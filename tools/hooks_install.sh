@@ -11,7 +11,7 @@ for hook in post-merge post-checkout pre-commit; do
     cp -- "$ROOT/.githooks/$hook" "$HOOKS_DIR/$hook"
     chmod +x "$HOOKS_DIR/$hook"
 done
-cp -- "$ROOT/bunfig.toml" "$HOOKS_DIR/bunfig.toml"
+cp -- "$ROOT/bunfig.toml" "$ROOT/rustfmt.toml" "$HOOKS_DIR/"
 git -C "$ROOT" config core.hooksPath "$HOOKS_DIR"
 echo "hooks-install: installed reviewed hooks at $HOOKS_DIR (local)."
 echo "hooks-install: checkout/merge will not execute working-tree code."

@@ -712,15 +712,37 @@ clone's Git common directory. Git does not enable them on clone. Rerun installat
 only when intending to trust updated hook bytes. Checkout and merge hooks only print
 sync instructions. They do not run code from the checked-out branch.
 
-The installed hook uses the reviewed copy of `bunfig.toml`, not your worktree
-copy. It checks staged JS/TS for lint and formatting errors. Changes to
-a TypeScript package or its shared inputs also run native type checks on staged source for the three core packages
-and additional first-party packages that declare a `typecheck` script. The hook
-never stages or changes source files. Use the pinned Bun
-and install package dependencies with the staged manifest and frozen lockfile before
-committing package changes. The hook does not install dependencies or replace CI.
+The installed hook uses the reviewed copies of `bunfig.toml` and `rustfmt.toml`, not
+your worktree copies. It checks the staged version of a file and never stages or
+changes it. Staged Rust must match rustfmt. Staged JS/TS must pass lint and format.
+Changes to a TypeScript package or its shared inputs also run native type checks for
+the three core packages and for other first-party packages with a `typecheck` script.
+Use the pinned Bun and install package dependencies with the staged manifest and
+frozen lockfile before committing package changes. The hook does not install
+dependencies or replace CI, and it does not run clippy.
 Run `just js-lint-check` for a full local lint pass. Both local CI modes run it
 as a separate gate; `just js-fmt-check` remains format and codegen only.
+
+### Lint policy
+
+`Cargo.toml` (`[workspace.lints]`) and `clippy.toml` own the Rust rules. `bunfig.toml`
+owns the JS/TS rules. A finding fails CI. Fix the cause; a suppression needs a reason
+in the code, and Rust refuses one without it.
+
+| You write | Do this |
+|---|---|
+| `#[allow(...)]` | Add `reason = "..."` inside the attribute. |
+| `unsafe { ... }` | Put its `// SAFETY:` proof directly above that statement. |
+| `std::thread::sleep` | Wait on the channel, condvar or handle with a deadline. A bounded poll needs an `#[allow]` that says what it polls. |
+| `value.clone()` on an `Arc` or `Rc` | Write `Arc::clone(&value)`. |
+| An exported `interface` or `type` | Declare it in the package's `src/types/`, with members in alphabetical order. |
+| A type that mirrors a Rust wire type | Put it in `src/types/wire.ts` and keep the Rust field order. |
+| A promise you do not wait for | `await` it, or write `void` when that is intended. |
+| `any`, `@ts-ignore`, an empty `catch` | Use `unknown` and narrow it; fix the type; handle or report the error. |
+
+`bun lint --no-script --fix` sorts imported names. Rust sorts `use` items in `cargo fmt`.
+Do not sort Rust enum variants or struct fields to tidy them: for kipc payloads the
+declaration order is the wire format.
 
 ### Agent session hooks
 

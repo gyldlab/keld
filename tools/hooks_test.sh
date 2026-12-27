@@ -25,8 +25,8 @@ cp "$source_root/justfile" "$fixture/justfile"
 for hook in post-checkout post-merge pre-commit; do
   cp "$source_root/.githooks/$hook" "$fixture/.githooks/$hook"
 done
-cp "$source_root/bunfig.toml" "$fixture/bunfig.toml"
-git -C "$fixture" add justfile bunfig.toml .githooks
+cp "$source_root/bunfig.toml" "$source_root/rustfmt.toml" "$fixture/"
+git -C "$fixture" add justfile bunfig.toml rustfmt.toml .githooks
 git -C "$fixture" commit -qm base
 
 git -C "$fixture" switch -qc attack
@@ -87,6 +87,7 @@ if grep -Eq '^[[:space:]]*just[[:space:]]' \
 fi
 
 cmp "$source_root/bunfig.toml" "$hooks_path/bunfig.toml"
+cmp "$source_root/rustfmt.toml" "$hooks_path/rustfmt.toml"
 grep -Fq 'just research-sync' "$fixture/checkout.out"
 grep -Fq 'just competitors-sync' "$fixture/checkout.out"
 echo "hooks checkout trust-boundary test ok"
@@ -145,14 +146,64 @@ if git -C "$fixture" commit -qm 'invalid staged ES module' >"$fixture/module.out
   echo 'error: pre-commit parsed a staged ES module as CommonJS' >&2
   exit 1
 fi
-grep -Fq 'entry.js:1:1' "$fixture/module.out"
-# An empty nested manifest ends the outer module scope. Keep this return valid.
-mv "$fixture/$module_dir/entry.js" "$fixture/$module_dir/inner/entry.js"
-printf '%s\n' '{}' >"$fixture/$module_dir/inner/package.json"
+# Bun prints another layout when an AI agent runs it. Match only the words both share.
+grep -F 'entry.js' "$fixture/module.out" >/dev/null
+grep -F 'outside of function' "$fixture/module.out" >/dev/null
+# CommonJS says so in its file name. Keep this return valid inside an ES module package.
+mv "$fixture/$module_dir/entry.js" "$fixture/$module_dir/inner/entry.cjs"
 git -C "$fixture" rm -q --cached -- "$module_dir/entry.js"
 git -C "$fixture" add "$module_dir/inner"
 git -C "$fixture" commit -qm 'valid staged nested CommonJS'
 echo 'hooks staged module scope test ok'
+
+# Each case must be refused by name, and its repaired form must be accepted.
+expect_rule() { # <rule> <path> <bad source> <good source>
+  mkdir -p "$fixture/${2%/*}"
+  printf '%s\n' "$3" >"$fixture/$2"
+  git -C "$fixture" add "$2"
+  if git -C "$fixture" commit -qm "bad $1" >"$fixture/rule.out" 2>&1; then
+    echo "error: pre-commit accepted a staged $1 violation" >&2
+    exit 1
+  fi
+  grep -F "$1" "$fixture/rule.out" >/dev/null || { cat "$fixture/rule.out" >&2; exit 1; }
+  printf '%s\n' "$4" >"$fixture/$2"
+  git -C "$fixture" add "$2"
+  git -C "$fixture" commit -qm "good $1"
+}
+# The callee is staged too: a type-aware rule must resolve it from the index.
+mkdir -p "$fixture/lint"
+printf '%s\n' 'export async function save(): Promise<void> {}' >"$fixture/lint/save.ts"
+git -C "$fixture" add lint/save.ts
+save='import { save } from "./save.ts";'
+expect_rule no-floating-promises lint/call.ts "$save"$'\n\nsave();' "$save"$'\n\nawait save();'
+expect_rule no-explicit-any lint/any.ts 'export let value: any;' 'export let value: unknown;'
+expect_rule ban-ts-comment lint/ignore.ts $'// @ts-ignore\nexport const one = 1;' 'export const one = 1;'
+expect_rule no-empty lint/empty.ts $'try {\n  JSON.parse("");\n} catch {}' \
+  $'try {\n  JSON.parse("");\n} catch (error) {\n  console.error(error);\n}'
+expect_rule sort-imports lint/sorted.ts \
+  $'import { join, dirname } from "node:path";\n\nconsole.log(join, dirname);' \
+  $'import { dirname, join } from "node:path";\n\nconsole.log(join, dirname);'
+printf '%s\n' 'import { back } from "./cycle.ts";' '' 'export const cycle = () => back;' \
+  >"$fixture/lint/cycle-back.ts"
+git -C "$fixture" add lint/cycle-back.ts
+expect_rule no-cycle lint/cycle.ts \
+  $'import { cycle } from "./cycle-back.ts";\n\nexport const back = () => cycle;' \
+  'export const back = 1;'
+echo 'hooks lint policy test ok'
+
+# Rust is checked from the index as well, and never rewritten.
+printf '%s\n' 'fn main(){}' >"$fixture/main.rs"
+git -C "$fixture" add main.rs
+printf '%s\n' 'fn main() {}' >"$fixture/main.rs"
+if git -C "$fixture" commit -qm 'unformatted staged Rust' >"$fixture/rust.out" 2>&1; then
+  echo 'error: pre-commit accepted unformatted staged Rust' >&2
+  exit 1
+fi
+grep -F 'not formatted: main.rs' "$fixture/rust.out" >/dev/null
+test "$(git -C "$fixture" show :main.rs)" = 'fn main(){}'
+git -C "$fixture" add main.rs
+git -C "$fixture" commit -qm 'formatted staged Rust'
+echo 'hooks staged Rust format test ok'
 
 # Adding a first-party package must not silently omit its staged type errors.
 # A failing script marker ensures that the hook calls native Bun, not package scripts.
@@ -210,9 +261,23 @@ if git -C "$fixture" commit -qm 'malformed staged core package manifest' >"$fixt
   echo 'error: pre-commit accepted malformed staged JSON in a core package manifest' >&2
   exit 1
 fi
-grep -Fq 'invalid staged JSON in packages/@keld/kipc/package.json.' "$fixture/manifest.out"
+# Bun's lint reads manifests before the typecheck does, so either may report it.
+grep -E '(invalid staged JSON in|Cannot read config file:).*packages/@keld/kipc/package.json' \
+  "$fixture/manifest.out" >/dev/null
 git -C "$fixture" show ":$manifest" | cmp - "$fixture/staged-manifest"
 cmp "$fixture/$manifest" "$fixture/staged-manifest"
 cp "$fixture/core-manifest" "$fixture/$manifest"
 git -C "$fixture" add "$manifest"
 echo 'hooks staged core manifest test ok'
+
+# A shared type belongs in src/types/, with sorted members; wire.ts keeps the Rust order.
+types=packages/@keld/api/src
+expect_rule no-restricted-syntax "$types/shape.ts" $'export interface Shape {\n  id: number;\n}' \
+  $'interface Shape {\n  id: number;\n}\n\nexport const shape: Shape = { id: 1 };'
+unsorted=$'export interface Size {\n  width: number;\n  height: number;\n}'
+expect_rule member-ordering "$types/types/size.ts" "$unsorted" \
+  $'export interface Size {\n  height: number;\n  width: number;\n}'
+printf '%s\n' "$unsorted" >"$fixture/$types/types/wire.ts"
+git -C "$fixture" add "$types/types/wire.ts"
+git -C "$fixture" commit -qm 'wire type in Rust field order'
+echo 'hooks shared type placement test ok'

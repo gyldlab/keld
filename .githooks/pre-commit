@@ -7,6 +7,28 @@ cd "$root"
 
 js_types=(':(glob)**/*.js' ':(glob)**/*.jsx' ':(glob)**/*.mjs' ':(glob)**/*.cjs'
           ':(glob)**/*.ts' ':(glob)**/*.tsx' ':(glob)**/*.mts' ':(glob)**/*.cts')
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/keld-precommit.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+
+# rustfmt reads the staged bytes from stdin, so it cannot see or write the working copy.
+git diff --cached --no-renames --no-ext-diff --diff-filter=ACMT --name-only -z -- \
+    ':(glob)**/*.rs' > "$scratch/rust"
+unformatted=false
+while IFS= read -r -d '' path; do
+    git show ":$path" > "$scratch/staged.rs"
+    # rustfmt --check exits 0 for stdin even when it prints a diff. Compare instead.
+    rustfmt --edition 2024 --config-path "$hook_dir/rustfmt.toml" \
+        < "$scratch/staged.rs" > "$scratch/formatted.rs"
+    if ! cmp -s "$scratch/staged.rs" "$scratch/formatted.rs"; then
+        printf 'keld pre-commit: not formatted: %s\n' "$path" >&2
+        unformatted=true
+    fi
+done < "$scratch/rust"
+if [[ "$unformatted" == true ]]; then
+    echo "keld pre-commit: run just fmt, then stage the result." >&2
+    exit 1
+fi
+
 type_inputs=(':(glob)packages/@keld/**/*.ts' ':(glob)packages/@keld/**/*.tsx'
              ':(glob)packages/@keld/**/*.mts' ':(glob)packages/@keld/**/*.cts' ':(glob)packages/@keld/**/tsconfig*.json'
              ':(glob)packages/@keld/**/package.json' ':(glob)packages/@keld/**/bun.lock'
@@ -35,62 +57,14 @@ if [[ ! -f "$config" ]]; then
     echo "keld pre-commit: reviewed Bun config missing. Rerun just hooks-install from a reviewed checkout." >&2
     exit 1
 fi
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/keld-precommit.XXXXXX")"
-trap 'rm -rf -- "$scratch"' EXIT
 unset BUN_OPTIONS
 : > "$scratch/empty"
-mkdir "$scratch/source"
-git diff --cached --no-renames --no-ext-diff --diff-filter=ACMT --name-only -z -- \
-    "${js_types[@]}" > "$scratch/changed"
-files=()
-while IFS= read -r -d '' path; do
-    record="$(git ls-files --stage -- ":(literal)$path")"
-    read -r mode oid stage _ <<< "$record"
-    if [[ "$stage" != 0 || ( "$mode" != 100644 && "$mode" != 100755 ) ]]; then
-        printf 'keld pre-commit: unsupported staged JS/TS entry: %s\n' "$path" >&2
-        exit 1
-    fi
-    if [[ "$path" == */* ]]; then
-        mkdir -p -- "$scratch/source/${path%/*}"
-    fi
-    git cat-file blob "$oid" > "$scratch/source/$path"
-    files+=("./$path")
-    # Bun uses the nearest package type to parse .js and .jsx. Stage only that
-    # field, never unreviewed scripts or configuration from a manifest.
-    case "$path" in
-        *.js|*.jsx)
-            dir="./$path"
-            while [[ "$dir" == */* ]]; do
-                dir="${dir%/*}"
-                manifest="$dir/package.json"
-                [[ ! -f "$scratch/source/$manifest" ]] || break
-                entry="$(git ls-files --stage -- ":(literal)${manifest#./}")"
-                [[ -n "$entry" ]] || continue
-                read -r mode oid stage _ <<< "$entry"
-                if [[ "$stage" != 0 || ( "$mode" != 100644 && "$mode" != 100755 ) ]]; then
-                    printf 'keld pre-commit: unsupported staged manifest: %s\n' "$manifest" >&2
-                    exit 1
-                fi
-                git cat-file blob "$oid" | (cd "$scratch" && "$bun" --config="$config" -e '
-                    const type = Bun.JSONC.parse(await Bun.stdin.text())?.type;
-                    console.log(JSON.stringify(type === "module" || type === "commonjs" ? {type} : {}));
-                ') > "$scratch/source/$manifest"
-                break
-            done
-            ;;
-    esac
-done < "$scratch/changed"
-
-(
-    cd "$scratch/source"
-    # A script named lint must not masquerade as Bun's native linter.
-    "$bun" --config="$config" lint --no-script --help >/dev/null
-    if [[ -s "$scratch/changed" ]]; then
-        "$bun" --config="$config" lint --no-script --no-ignore "${files[@]}"
-        "$bun" --config="$config" fmt --no-script --check --no-config --no-editorconfig \
-            --ignore-path="$scratch/empty" "${files[@]}"
-    fi
-)
+# A script named lint must not masquerade as Bun's native linter.
+"$bun" --config="$config" lint --no-script --help >/dev/null
+# Both read the staged version of a file, and neither writes: no --fix, and --check.
+"$bun" --config="$config" lint --no-script --no-ignore --staged
+"$bun" --config="$config" fmt --no-script --check --staged --no-config --no-editorconfig \
+    --ignore-path="$scratch/empty" "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
 
 if [[ "$check_types" == true ]]; then
     mkdir "$scratch/tree"

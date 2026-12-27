@@ -1,7 +1,7 @@
 # Spec: Stable Bun and native JavaScript tooling
 
 Status: implementing
-Linear: KEL-177 · Public: GH-1091 (user-requested combined PR) · Owner: GYLDLAB · Updated: 2026-12-19
+Linear: KEL-177 · Public: GH-1091 (user-requested combined PR) · Owner: GYLDLAB · Updated: 2026-12-28
 
 Approved by the repository owner in this session, 2026-10-23: continue with stable
 Bun 1.4.4 native formatting; track native lint until it is available in stable.
@@ -46,6 +46,16 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
    the selected, exact upstream tool version actually supports native lint. Upstream
    support alone is not evidence that KELD runs it.
 
+8. `bun lint --no-script` passes on the repository with zero warnings. For each rule
+   family that the hook test plants (unawaited promise, `any`, `@ts-ignore`, empty
+   catch, import order, import cycle, shared-type placement, member order) the staged
+   violation is refused by rule name and its repair is accepted.
+9. Exported types of `@keld/api` and `@keld/electron` live in `src/types/`. Public
+   exports from each `index.ts` are unchanged.
+10. Workspace clippy with warnings denied passes with the T3 Rust rules on the macOS,
+   Windows and Linux targets. No suppression in the workspace lacks a reason.
+11. The hook gives the same verdicts with and without AI-agent environment variables.
+
 ## 4. Design
 
 Reuse the upstream Bun binary and existing `just`/CI inventory, input-fingerprint
@@ -85,6 +95,32 @@ for Bun options; it preserves the manual transport body. It computes all outputs
 before any write so a late computation failure leaves destinations unchanged.
 Filesystem write errors are not a multi-file transaction. Read-only local/hosted
 checks run explicit codegen freshness and the direct native formatter check.
+
+### Lint (T3, GH-1167)
+
+The repository owner asked on 2026-12-28 for one PR that covers Rust as well as
+TypeScript, with ordered types, one home for shared types, and rules aimed at mistakes
+agents repeat. The rules stay in the two existing owners: `[workspace.lints]` plus
+`clippy.toml`, and `bunfig.toml`. No plugin, package or new script is added.
+
+- JS/TS rule categories stay off and each rule is named, so a Bun upgrade cannot
+  change the policy. Warnings fail.
+- `no-restricted-syntax` rejects exported types outside `src/types/`. `transport.ts`
+  is exempt because it ships to applications as one stamped file. Generated files are
+  exempt because their generator owns them.
+- `member-ordering` applies in `src/types/` except `wire.ts`, which mirrors Rust field
+  order. No built-in rule checks the order of declarations within a file.
+- `BrowserWindow` keeps its interface beside the class: TypeScript merges the two.
+- `disallowed_methods` bans `std::thread::sleep`. `keld-updater-helper` has its own
+  `clippy.toml` and restates the entry.
+- The hosted lint step has no installed packages, so type-aware rules cannot see types
+  from `@types/bun` or `node:` there. They still see KELD's own functions. Local runs
+  with installed packages see both.
+- Rejected after measuring on this repository: `arbitrary_source_item_ordering` (2,508
+  findings, and postcard uses enum order), `let_underscore_must_use` (about 390),
+  `unreachable_pub` (360), `map_err_ignore` (about 244) and `sort-keys` (1,391).
+
+`tools/fmt_included.sh` now also covers `tools/*.rs`, which no Cargo package owns.
 
 Generated applications expose `format` invoking `bun fmt --no-script` over the
 JS/TS family glob and `format:check = bun run format --check`, forwarding the
@@ -130,6 +166,7 @@ The original combined request applied to 1.4.4. GH-1673 tracks the 1.5.0 upgrade
   and generated apps, with failure-first check/mutation tests and CI admission.
 - [ ] T3, separate from the pin upgrade: PR #1675 proposes native lint under GH-1167.
   Verify the stable command before enabling it; do not install canary for lint.
+  Includes the Rust rules, `src/types/` and the staged-source hook (criteria 8-11).
 
 ## 7. Test plan
 
@@ -146,8 +183,13 @@ AC7: the 1.4.4 failure below is historical. Verify actual native lint execution 
 PR #1675, not in the pin upgrade. Tests use isolated temporary directories,
 awaited subprocess exit, no sleep synchronization or external network.
 
+AC8, AC9, AC11: `tools/hooks_test.sh`, package type checks and tests. AC10: warning-denied
+clippy per target; CI runs it on each OS.
+
 ## 8. Review gates triggered
 
+T3: `unsafe` for proof comments moved in production files, with no changed operation;
+TypeScript type declarations move without a changed public export.
 Dependency (Bun runtime bump); independent architecture/dependency review of exact
 diff. Unsafe, public Rust/TS API, permission model and wire protocol: none.
 CI/shared input owners also require independent review under existing policy.
