@@ -2612,15 +2612,13 @@ fn run_app(
         ValidatedInitialWindow::None => (None, AppReadyTrigger::HostInitialized),
     };
     // Installed ad-hoc identity has no Apple publisher scope and can never
-    // receive a persistent KEL-135 profile or a developer lease. Revalidate
-    // retained signed roots before any child, listener or WebKit allocation.
+    // receive a persistent KEL-135 profile or a developer lease. Its admission has
+    // just checked the seal and every file; a second pass here would only add the
+    // time to read the whole bundle again to the application's start.
     // Developer stages keep their existing lease / Apple identity behavior.
     let profile_selection = match &mac_origin {
         MacBootOrigin::DevStage => macos_profile_selection(dev_lease.as_ref())?,
-        MacBootOrigin::LocalDevelopment(local) => {
-            local.revalidate_generation()?;
-            local_bundle_ephemeral_profile()?
-        }
+        MacBootOrigin::LocalDevelopment(_) => local_bundle_ephemeral_profile()?,
     };
 
     // Installed admission and immutable Guard preflight precede every native

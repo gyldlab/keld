@@ -33,15 +33,6 @@ export const ELECTRON_VERSION_SHIM = "0.0.1";
 /** Electron's `process.type` in the main process. */
 export const MAIN_PROCESS_TYPE = "browser";
 
-/** Electron leaves these `undefined` in the main process; Keld never defines them. */
-export const MAIN_ROLE_UNDEFINED_FLAGS = Object.freeze([
-  "mas",
-  "windowsStore",
-  "sandboxed",
-  "contextIsolated",
-  "isMainFrame",
-] as const);
-
 /** The `process`-shaped object the installer writes to; `process` satisfies it. */
 export interface ProcessFactsTarget {
   readonly versions: object;

@@ -27,8 +27,8 @@ use crate::WebviewId;
 use crate::error::WvError;
 use crate::wv_link::{AppPageCall, AppWvLinkEnvelope, decode_app_wv_link};
 use crate::wv_link::{
-    WvConsumerDisposition, WvDispatchCertainty, WvLinkEnvelope, WvLinkMode, WvLinkRejectReason,
-    decode_wv_link, decode_wv_link_for_mode,
+    WvConsumerDisposition, WvDispatchCertainty, WvLinkEnvelope, WvLinkRejectReason,
+    decode_compat_wv_link, decode_wv_link,
 };
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -545,13 +545,6 @@ impl RendererBridgeRequest {
         self.native_facts
             .as_ref()
             .and_then(NativeMessageFacts::origin)
-    }
-    /// Actual same-message native origin tuple; serialization is separately qualified.
-    #[must_use]
-    pub fn native_origin_tuple(&self) -> Option<(&str, &str, i64)> {
-        self.native_facts
-            .as_ref()
-            .map(NativeMessageFacts::native_origin_tuple)
     }
 
     /// Returns the host-minted `WebView` identity that admitted this request.
@@ -2053,7 +2046,7 @@ fn route_compat_ingress<F>(
 ) -> Result<CompatIngress<F>, WvError> {
     if role != HandlerRole::App {
         let facts = capture_facts()?;
-        let envelope = decode_wv_link_for_mode(text.as_bytes(), WvLinkMode::CompatV2)
+        let envelope = decode_compat_wv_link(text.as_bytes())
             .map_err(|reason| bridge_error(reject_detail(reason)))?;
         return Ok(CompatIngress::Trusted(envelope, facts));
     }
@@ -2201,12 +2194,15 @@ mod compat_ingress_tests {
     #[test]
     fn trusted_nonterminal_and_malformed_messages_keep_source_gate() {
         let malformed = FINISHED.replace(r#""call":2"#, r#""call":0"#);
-        let release = FINISHED.replace("call-finished", "release-call");
+        let registered = format!(
+            r#"{{"v":1,"kind":"registered","document":"{}","methods":["request","registerMsgListener","sendMessage","listenOnce"]}}"#,
+            "0".repeat(32)
+        );
         let meta_checks = std::cell::Cell::new(0);
         for (role, input) in [
             (HandlerRole::Trusted, CONSUMED),
             (HandlerRole::Trusted, FINISHED),
-            (HandlerRole::App, release.as_str()),
+            (HandlerRole::App, registered.as_str()),
             (HandlerRole::App, malformed.as_str()),
         ] {
             assert!(
@@ -2231,9 +2227,9 @@ mod compat_ingress_tests {
             ))
         ));
         assert!(matches!(
-            route_compat_ingress(HandlerRole::App, &release, || Ok(Some(())), || Ok(())),
+            route_compat_ingress(HandlerRole::App, &registered, || Ok(Some(())), || Ok(())),
             Ok(CompatIngress::SourceBound(
-                Ok(AppWvLinkEnvelope::ReleaseCall { .. }),
+                Ok(AppWvLinkEnvelope::Registered { .. }),
                 Some(())
             ))
         ));
@@ -3167,23 +3163,6 @@ fn handle_app_control(
                 webview,
                 &ivars.world,
                 &format!("globalThis.__keldAppNativeRegistered({token});"),
-                app.clone(),
-                EvaluationPurpose::Control,
-            );
-        }
-        AppWvLinkEnvelope::ReleaseCall { document, call } => {
-            if !state.authentic(&document, HandlerRole::App) || state.retiring_at.is_some() {
-                return Err(bridge_error(
-                    "old original cleanup cannot affect a successor page",
-                ));
-            }
-            let token = serde_json::to_string(&document)
-                .map_err(|_| bridge_error("private cleanup serialization failed"))?;
-            drop(state);
-            evaluate_owned(
-                webview,
-                &ivars.world,
-                &format!("globalThis.__keldAppNativeRefusal({token},{call});"),
                 app.clone(),
                 EvaluationPurpose::Control,
             );

@@ -48,7 +48,6 @@ interface RuntimeWindow extends Window {
     disposition: { status: string; code?: string; message?: string };
   }) => number | undefined;
   __keldPageReady?: (ready: boolean) => void;
-  __keldPageRelease?: (call: number) => void;
 }
 interface NativeCall {
   document: string;
@@ -205,7 +204,6 @@ export function installPage(facts: PreloadFacts): void {
       if (![...calls.values()].some((owned) => owned.ids.includes(id)))
         callbacks.delete(id);
   };
-  w.__keldPageRelease = releasePageCall;
   // A request ends in one of its callbacks. draw.io, for example, holds a save lock
   // that only they release, so a silent end or a throw would stop saving for good.
   // It runs after the page's own call returns.
@@ -908,6 +906,9 @@ export function installApp(
   });
   w.__keldAppNativeRefusal = (document, call) => {
     if (document !== credential) return;
+    console.error(
+      "KELD-COMPAT-103: the Host refused a page request; the application log names a missing permission",
+    );
     endUnanswered(call);
     dom.dispatchEvent(new CustomEvent(PAGE_REFUSAL_EVENT, { detail: call }));
   };

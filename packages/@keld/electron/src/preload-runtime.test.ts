@@ -63,10 +63,6 @@ function fixture(
         __keld_app_world: port((value) => {
           appMessages.push(value);
           if (value.kind === "call") pageMessages.push(value);
-          if (value.kind === "release-call")
-            (page.__keldPageRelease as (id: number) => void)(
-              value.call as number,
-            );
         }),
       },
     },
