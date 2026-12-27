@@ -263,6 +263,25 @@ fn same_uid_in_place_preload_edit_revokes_even_restored_graph_bytes() {
     );
 }
 
+/// Opening a window reads one preload. Checking every file of the application
+/// belongs to admission and to each new Bun generation, not to each window.
+#[test]
+fn a_new_window_checks_its_own_files_and_not_the_whole_application() {
+    let fixture = Fixture::new();
+    let graph = fixture.admitted();
+    fs::write(fixture.root.join(MAIN), b"changed after admission").expect("other member");
+
+    assert_eq!(
+        graph
+            .read_selected_preload_bytes(&fixture.root.join(PRELOAD))
+            .expect("this window's own file is unchanged"),
+        PRELOAD_BYTES
+    );
+    graph
+        .recheck()
+        .expect_err("the next generation must refuse the changed member");
+}
+
 #[test]
 fn racing_same_uid_preload_writer_never_returns_unpinned_bytes() {
     let fixture = Fixture::new();

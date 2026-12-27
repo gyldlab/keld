@@ -1775,7 +1775,9 @@ impl AdmittedStageGraph {
                 "not the exact sealed boot-selected preload member",
             ));
         }
-        self.recheck()?;
+        // This runs for every window with the session's locks held, so it checks
+        // the root and this file, not every file of the application.
+        self.recheck_custody()?;
         let preload_path = selected_source
             .preload_path
             .to_str()
@@ -1859,15 +1861,15 @@ impl AdmittedStageGraph {
         Ok(self.root.join(MEMBER))
     }
 
-    /// Select native resource custody after one complete graph recheck, using
-    /// only the closed boot-6 source root and entry already bound by Core.
+    /// Select native resource custody from the graph that admission has just
+    /// checked completely, using only the source root and entry bound by Core.
     /// The native document/CSP owner still enforces each resource request.
     ///
     /// # Errors
     /// Refuses an unselected graph, changed root, absent directory or entry.
     pub(super) fn verified_selected_source(&self) -> Result<VerifiedWebAppSource, HostAppError> {
         let selected = self.selected_source()?;
-        self.recheck()?;
+        self.recheck_custody()?;
         let code_root = self.clone_code_root()?;
         let assets = self.resource_assets()?;
         Ok(VerifiedWebAppSource {
@@ -1960,15 +1962,21 @@ impl AdmittedStageGraph {
         Ok(assets)
     }
 
+    /// The admitted root and the selected entry and preload are still in place.
+    pub(super) fn recheck_custody(&self) -> Result<(), HostAppError> {
+        if root_identity(&self.root, &self.retained_root)? != self.root_identity {
+            return Err(graph_error("retained stage", "root identity changed"));
+        }
+        self.recheck_selected_file_identities()
+    }
+
     /// Revalidates current members against the retained graph and selected roots.
+    /// Reads every member: for admission and each new generation only.
     ///
     /// # Errors
     /// Refuses changed roots, selected identities, graph bytes or resource members.
     pub fn recheck(&self) -> Result<(), HostAppError> {
-        let current = root_identity(&self.root, &self.retained_root)?;
-        if current != self.root_identity {
-            return Err(graph_error("retained stage", "root identity changed"));
-        }
+        self.recheck_custody()?;
         let file = open_relative_file(&self.retained_root, Path::new(GRAPH_FILE), "graph leaf")?;
         let bytes = read_bounded(file, MAX_GRAPH_BYTES, "graph size")?;
         if bytes != self.graph_bytes || graph_hash(&bytes) != self.graph_sha256 {

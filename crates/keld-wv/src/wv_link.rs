@@ -231,15 +231,6 @@ pub fn decode_wv_link(input: &[u8]) -> Result<WvLinkEnvelope, WvLinkRejectReason
     }
 }
 
-/// Endpoint construction selects a protocol; hostile input cannot downgrade it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WvLinkMode {
-    /// Existing KEL142 numeric-only protocol.
-    LegacyV1,
-    /// Approved GH540 closed extension on the same endpoint/ledger.
-    CompatV2,
-}
-
 /// Exact addressed event consumer terminal state, independent of transport release.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "status", deny_unknown_fields)]
@@ -455,15 +446,9 @@ fn valid_document(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Decode the construction-selected private protocol using this one parser owner.
-/// The legacy entry point below remains exact v1 and never auto-negotiates input.
-pub fn decode_wv_link_for_mode(
-    input: &[u8],
-    mode: WvLinkMode,
-) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
-    if mode == WvLinkMode::LegacyV1 {
-        return decode_wv_link(input);
-    }
+/// Decode the v2 protocol of a compatibility endpoint. Endpoint construction
+/// selects it: [`decode_wv_link`] stays exact v1, and input never negotiates.
+pub fn decode_compat_wv_link(input: &[u8]) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
     if input.len() > MAX_WV_LINK_ENVELOPE_LEN {
         return Err(WvLinkRejectReason::MalformedEnvelope);
     }
@@ -632,7 +617,7 @@ mod compat_v2_tests {
     use super::*;
     const DOC: &str = "0123456789abcdef0123456789abcdef";
     fn decode(value: &str) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
-        decode_wv_link_for_mode(value.as_bytes(), WvLinkMode::CompatV2)
+        decode_compat_wv_link(value.as_bytes())
     }
     #[test]
     fn protocol_mode_never_negotiates_or_downgrades() {
@@ -649,17 +634,14 @@ mod compat_v2_tests {
     #[test]
     fn compat_envelope_requires_a_named_root() {
         let named = b" \t\r\n{\"v\":2,\"kind\":\"bind\"}";
-        assert_eq!(
-            decode_wv_link_for_mode(named, WvLinkMode::CompatV2),
-            Ok(WvLinkEnvelope::Bind)
-        );
+        assert_eq!(decode_compat_wv_link(named), Ok(WvLinkEnvelope::Bind));
         assert!(matches!(
             decode_app_wv_link(named),
             Ok(AppWvLinkEnvelope::Transport(WvLinkEnvelope::Bind))
         ));
         for positional in [br#"[2,"bind"]"#.as_slice(), b"[]"] {
             assert_eq!(
-                decode_wv_link_for_mode(positional, WvLinkMode::CompatV2),
+                decode_compat_wv_link(positional),
                 Err(WvLinkRejectReason::MalformedEnvelope)
             );
             assert!(matches!(
@@ -718,7 +700,7 @@ mod compat_v2_tests {
         // text-sentinel classifier returned PayloadTooLarge for this key.
         let spoofed = br#"{"v":2,"kind":"bind","keld-wv-link-payload-too-large":true}"#;
         assert_eq!(
-            decode_wv_link_for_mode(spoofed, WvLinkMode::CompatV2),
+            decode_compat_wv_link(spoofed),
             Err(WvLinkRejectReason::MalformedEnvelope)
         );
         assert!(matches!(
@@ -727,7 +709,7 @@ mod compat_v2_tests {
         ));
         let spoofed_kind = br#"{"v":2,"kind":"keld-wv-link-payload-too-large"}"#;
         assert_eq!(
-            decode_wv_link_for_mode(spoofed_kind, WvLinkMode::CompatV2),
+            decode_compat_wv_link(spoofed_kind),
             Err(WvLinkRejectReason::MalformedEnvelope)
         );
         assert!(matches!(
@@ -752,7 +734,7 @@ mod compat_v2_tests {
                 .expect("bounded test envelope");
                 assert!(input.len() <= MAX_WV_LINK_ENVELOPE_LEN);
 
-                let v2 = decode_wv_link_for_mode(&input, WvLinkMode::CompatV2);
+                let v2 = decode_compat_wv_link(&input);
                 let app = decode_app_wv_link(&input);
                 if count == MAX_RENDERER_PAYLOAD_LEN {
                     assert!(
@@ -841,13 +823,6 @@ pub enum AppWvLinkEnvelope {
         /// Actual exact four-function registry.
         methods: Vec<String>,
     },
-    /// Actual local cleanup completed; transport credit is independently owned.
-    ReleaseCall {
-        /// Current world credential.
-        document: String,
-        /// Original local correlation.
-        call: u32,
-    },
     /// Original Function invocation turn ended, possibly with retained bookkeeping.
     CallFinished {
         /// Current world credential.
@@ -924,7 +899,7 @@ pub fn decode_app_wv_link(input: &[u8]) -> Result<AppWvLinkEnvelope, WvLinkRejec
             }
             Ok(AppWvLinkEnvelope::Registered { document, methods })
         }
-        "release-call" | "call-finished" => {
+        "call-finished" => {
             if input.len() > 4096 {
                 return Err(WvLinkRejectReason::ControlTooLarge);
             }
@@ -940,11 +915,7 @@ pub fn decode_app_wv_link(input: &[u8]) -> Result<AppWvLinkEnvelope, WvLinkRejec
             if call == 0 {
                 return Err(WvLinkRejectReason::ZeroRequest);
             }
-            if raw.kind == "release-call" {
-                Ok(AppWvLinkEnvelope::ReleaseCall { document, call })
-            } else {
-                Ok(AppWvLinkEnvelope::CallFinished { document, call })
-            }
+            Ok(AppWvLinkEnvelope::CallFinished { document, call })
         }
         _ => Err(WvLinkRejectReason::MalformedEnvelope),
     }
@@ -1050,7 +1021,7 @@ mod app_local_decode_tests {
             decode_app_wv_link(call),
             Ok(AppWvLinkEnvelope::Call(_))
         ));
-        assert!(decode_wv_link_for_mode(call, WvLinkMode::CompatV2).is_err());
+        assert!(decode_compat_wv_link(call).is_err());
         for field in [
             r#", "channel":"rendererReq""#,
             r#", "call":2"#,

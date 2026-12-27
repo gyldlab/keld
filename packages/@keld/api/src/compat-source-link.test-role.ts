@@ -40,8 +40,7 @@ async function checkDeliveryTerminals(link: LifecycleLink): Promise<void> {
     };
     const sent = link.callCompat(request, () => true);
     // A later mutation cannot change which operation owns this terminal.
-    if (value === 2)
-      Object.assign(request, { variant: "DeliverToCurrentMain" });
+    if (value === 2) Object.assign(request, { variant: "ReleaseConsumed" });
     return sent;
   };
   // NoListener, Stale, Refused and both retirement certainties are not ACKs.

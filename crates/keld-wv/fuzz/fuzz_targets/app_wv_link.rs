@@ -10,8 +10,7 @@ mod production_wv_link;
 
 use production_wv_link::{
     AppWvLinkEnvelope, MAX_APP_WV_LINK_ENVELOPE_LEN, MAX_RENDERER_PAYLOAD_LEN,
-    MAX_WV_LINK_ENVELOPE_LEN, WvLinkEnvelope, WvLinkMode, decode_app_wv_link,
-    decode_wv_link_for_mode,
+    MAX_WV_LINK_ENVELOPE_LEN, WvLinkEnvelope, decode_app_wv_link, decode_compat_wv_link,
 };
 
 fn document(value: &str) {
@@ -39,7 +38,7 @@ fn transport(envelope: &WvLinkEnvelope) {
 }
 
 libfuzzer_sys::fuzz_target!(|data: &[u8]| {
-    if let Ok(envelope) = decode_wv_link_for_mode(data, WvLinkMode::CompatV2) {
+    if let Ok(envelope) = decode_compat_wv_link(data) {
         assert!(data.len() <= MAX_WV_LINK_ENVELOPE_LEN);
         transport(&envelope);
     }
@@ -54,11 +53,7 @@ libfuzzer_sys::fuzz_target!(|data: &[u8]| {
             AppWvLinkEnvelope::Registered {
                 document: named, ..
             } => document(named),
-            AppWvLinkEnvelope::ReleaseCall {
-                document: named,
-                call,
-            }
-            | AppWvLinkEnvelope::CallFinished {
+            AppWvLinkEnvelope::CallFinished {
                 document: named,
                 call,
             } => {

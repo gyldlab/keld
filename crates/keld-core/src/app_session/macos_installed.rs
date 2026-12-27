@@ -475,12 +475,14 @@ impl ValidatedMacLocalBundle {
 
     /// Refreshes Apple's full seal and each retained filesystem identity.
     ///
-    /// The Host retains this origin for the whole session. A Guardian derives
-    /// its own origin independently and calls this before every new generation.
+    /// The Host admits its origin once, just before the session, and retains it.
+    /// A Guardian derives its own origin independently and calls this before
+    /// every generation after its first.
     pub(super) fn revalidate_generation(&self) -> Result<(), HostAppError> {
         if let Some(graph) = &self.graph {
-            graph.recheck()?;
+            graph.recheck_custody()?;
         }
+        // A complete admission: it reads every file once more.
         let next = Self::from_current_process()?;
         if self.graph.as_deref().map(AdmittedStageGraph::graph_sha256)
             != next.graph.as_deref().map(AdmittedStageGraph::graph_sha256)

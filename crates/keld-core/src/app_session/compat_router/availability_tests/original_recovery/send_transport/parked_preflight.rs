@@ -143,5 +143,15 @@ fn busy_lane_still_refuses_an_ungranted_channel_at_once() -> TestResult {
     ));
     assert_eq!(parked(&fixture), NONE);
     assert_eq!(admitted(&fixture), Some(41));
+    // The log names the missing permission, and a page cannot flood it.
+    let reported = || {
+        let state = fixture.state.lock().expect("compat state");
+        state.reported_denials.clone()
+    };
+    assert_eq!(reported().into_iter().collect::<Vec<_>>(), ["not-granted"]);
+    for request in 43..143 {
+        preflight(&fixture, request, &format!("not-granted-{request}"))?;
+    }
+    assert_eq!(reported().len(), 64);
     Ok(())
 }
