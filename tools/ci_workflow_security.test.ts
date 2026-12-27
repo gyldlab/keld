@@ -5,6 +5,7 @@ import "./ci_verisentry_refresh.test";
 import { expect, test } from "bun:test";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1940,6 +1941,46 @@ test("native receipt loop must capture and export its fresh invocation identity"
     expect(changed).not.toBe(script);
     native.run = changed;
     expect(() => check(f)).toThrow("exact reviewed native commands");
+  }
+});
+
+test("native cargo bin setup uses Bash on Unix and preserves Windows PowerShell", () => {
+  const f = fixture();
+  const unix = step(f, "check", "Ensure cargo bin dir exists (Unix)");
+  const windows = step(f, "check", "Ensure cargo bin dir exists");
+  expect(unix.if).toBe("matrix.os != 'windows-latest'");
+  expect(unix.shell).toBe("bash");
+  expect(windows.if).toBe("matrix.os == 'windows-latest'");
+  expect(windows.shell).toBe("pwsh");
+  expect(String(windows.run)).toContain("New-Item -ItemType Directory -Force");
+
+  if (process.platform !== "win32") {
+    const root = mkdtempSync(join(tmpdir(), "keld cargo home "));
+    try {
+      for (const cargoHome of [join(root, "custom cargo"), ""]) {
+        const expected = join(cargoHome || join(root, ".cargo"), "bin");
+        const run = () =>
+          Bun.spawnSync(["/bin/bash", "-e", "-c", String(unix.run)], {
+            env: { ...process.env, HOME: root, CARGO_HOME: cargoHome },
+          });
+        expect(run().exitCode).toBe(0);
+        expect(existsSync(expected)).toBe(true);
+        expect(run().exitCode).toBe(0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  for (const name of [
+    "Ensure cargo bin dir exists (Unix)",
+    "Ensure cargo bin dir exists",
+  ]) {
+    const altered = fixture();
+    step(altered, "check", name).if = "false";
+    expect(() => check(altered)).toThrow(
+      "native check reviewed step inventory",
+    );
   }
 });
 
