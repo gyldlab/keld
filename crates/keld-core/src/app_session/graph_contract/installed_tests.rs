@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     AdmittedStageGraph, ApprovedGraphCaptureInput, GRAPH_FILE, SelectedRendererSource,
-    collect_census_children, make_graph_leaf_from_retained_root,
+    collect_census_children, graph_error, make_graph_leaf_from_retained_root, on_workers,
     read_bound_graph_leaf_from_retained_root,
 };
 
@@ -603,4 +603,51 @@ fn file_hash_reads_exact_bytes_or_one_overrun_byte() {
     let (_, overrun) = super::read_hash_bounded(&mut longer, allowed).expect("overrun count");
     assert_eq!(overrun, allowed + 1);
     assert_eq!(longer.position(), overrun);
+}
+
+#[test]
+fn workers_keep_item_order_and_report_the_first_refusal() {
+    let items: Vec<usize> = (0..1000).collect();
+    let done = on_workers(&items, 3, || (), |(), item| Ok(item * 2)).expect("all items");
+    assert_eq!(done, items.iter().map(|item| item * 2).collect::<Vec<_>>());
+    let none: [usize; 0] = [];
+    let done = on_workers(&none, 3, || (), |(), item| Ok(*item)).expect("no items");
+    assert_eq!(done, none);
+    for _ in 0..50 {
+        let error = on_workers(
+            &items,
+            3,
+            || (),
+            |(), item| {
+                if *item >= 400 && item % 7 == 0 {
+                    return Err(graph_error("fixture", item));
+                }
+                Ok(())
+            },
+        )
+        .expect_err("refused items");
+        assert!(error.to_string().contains("406"), "{error}");
+    }
+}
+
+#[test]
+fn item_of_a_failed_worker_refuses_the_graph() {
+    let helper_failed = std::sync::atomic::AtomicBool::new(false);
+    let error = on_workers(
+        &[0, 1],
+        1,
+        || (),
+        |(), _| {
+            if std::thread::current().name() == Some("keld-graph-read") {
+                helper_failed.store(true, Ordering::Release);
+                panic!("fixture worker failure");
+            }
+            while !helper_failed.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            Ok(())
+        },
+    )
+    .expect_err("one item was never verified");
+    assert!(error.to_string().contains("was not verified"), "{error}");
 }

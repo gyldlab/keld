@@ -32,8 +32,9 @@ fn fixture(root: &Path) -> MacosPackageInput {
             version: "1.2.3".to_owned(),
             bundle_version: "4".to_owned(),
             minimum_system_version: "13.0".to_owned(),
-            icon: false,
-            bun_sha256: [0; 32],
+            bun_tree_sha256: [0; 32],
+            boot_sha256: [0; 32],
+            icon_sha256: None,
         },
         host: MacosExecutableInput {
             path: PathBuf::from("host"),
@@ -354,7 +355,6 @@ fn refuses_preexisting_output_with_real_native_pinned_inputs() {
     run_tool(sign_bun);
     request.host.sha256 = digest_file(&host).expect("qualified test Host hash");
     request.bun.sha256 = digest_file(&bun).expect("qualified signed test Bun hash");
-    request.metadata.bun_sha256 = request.bun.sha256;
     let output = request.project_root.join("output");
     fs::create_dir(&output).expect("existing output");
     fs::write(output.join("keep"), b"must survive").expect("existing output contents");
@@ -482,7 +482,6 @@ fn native_assembly_verifies_app_image_copy_and_rejects_mutations() {
     run_tool(sign_bun);
     request.host.sha256 = digest_file(&host).expect("fixture Host hash");
     request.bun.sha256 = digest_file(&bun).expect("fixture Bun hash");
-    request.metadata.bun_sha256 = request.bun.sha256;
     let original_bun = request.bun.sha256;
     let output = produce_macos_local(&request).expect("real native package, DMG and copy");
     assert_signed_package_receipt(&output, &original_bun);

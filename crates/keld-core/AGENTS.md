@@ -12,12 +12,13 @@ Extends root `AGENTS.md`; owns shipping host-session composition.
   `SecCodeCopyStaticCode`, `SecCodeCopySigningInformation`, `SecCodeCopyPath`,
   `SecStaticCodeCheckValidityWithErrors` and owned typed CF conversions.
   KEL-135 identity requires Apple-chain validation; failure is KELD-WV-009.
-  GH-1404 local facts require dynamic/full static validation, ad-hoc origin
-  and sealed metadata. No caller-selected code/path or blanket unsafe.
+  GH-1404 local facts: ad-hoc origin, dynamic + static Host/Info.plist validation; its digests
+  seal the rest (no file list: full resources). No caller-selected code/path.
   Every block needs local SAFETY; independently review the exact final diff.
-- Boot and immutable Guard preflight precede resources. Preserve observable order:
+- Boot and immutable Guard preflight precede resources (not the waiting
+  installed Guardian). Preserve order:
   revoke, link close, child reap, window exit, cleanup; errors stay independently
-  observable. Never delete installed apps.
+  observable. Never delete apps.
 - Recovery/shutdown fail closed: pre-attach revocation, accepted shutdown, stale
   generation or missing owner cannot provision a successor. Transition changes
   require real-platform tests plus mutation/negative controls.

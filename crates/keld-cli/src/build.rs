@@ -300,8 +300,10 @@ fn run_macos_native() -> Result<(), BuildError> {
         version: app.version,
         bundle_version: build.bundle_version,
         minimum_system_version: build.minimum_system_version,
-        icon: build.icon.is_some(),
-        bun_sha256: build.bun.sha256,
+        // Pack takes these from the files it seals.
+        bun_tree_sha256: [0; 32],
+        boot_sha256: [0; 32],
+        icon_sha256: None,
     };
     metadata
         .validate()

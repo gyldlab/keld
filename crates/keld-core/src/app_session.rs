@@ -52,7 +52,9 @@ mod macos_installed;
 #[cfg(target_os = "macos")]
 mod macos_profile_selection;
 #[cfg(target_os = "macos")]
-pub use self::macos_installed::{MacLocalGuardianFacts, MacLocalIntegrityPins};
+pub use self::macos_installed::{
+    MacLocalGuardianAdmission, MacLocalGuardianFacts, MacLocalIntegrityPins,
+};
 #[cfg(all(test, target_os = "macos"))]
 use self::macos_profile_selection::MacValidatedAppIdentity;
 #[cfg(target_os = "macos")]
@@ -278,6 +280,9 @@ const fn is_forced_cause(cause: u8) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 static LISTENER_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+/// Children this Host asked to run application code. The Guardian of a signed
+/// application counts from its launch hand-over; before that it is a second
+/// copy of this Host that only checks the application.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 static CHILD_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -444,6 +449,10 @@ struct AppBootSelection {
     auth_configuration: AuthConfiguration,
     #[cfg(target_os = "macos")]
     mac_origin: MacBootOrigin,
+    /// The Guardian of a signed application, which already checks it. It cannot
+    /// start Bun before this Host sends its launch; dropping it kills it.
+    #[cfg(target_os = "macos")]
+    waiting_guardian: Option<GuardianBootstrap>,
     #[cfg(windows)]
     mode: WindowsBootMode,
 }
@@ -1313,10 +1322,16 @@ impl ValidatedBootSelection {
         #[cfg(target_os = "macos")]
         {
             if macos_local_app_candidate()? {
+                // Host and Guardian each check the whole application. Started
+                // here, they do it at the same time.
+                let guardian = spawn_waiting_guardian()?;
                 let local = macos_installed::validate_current_exe_local_bundle()?;
                 Ok(Self {
                     schema: local.schema,
-                    app: local.app,
+                    app: AppBootSelection {
+                        waiting_guardian: Some(guardian),
+                        ..local.app
+                    },
                     permissions_file: local.permissions_file,
                     permissions_digest: local.permissions_digest,
                 })
@@ -1541,6 +1556,8 @@ fn validate_from_root(root: &Path) -> Result<ValidatedBootSelection, HostAppErro
             auth_configuration: parsed.auth_configuration,
             #[cfg(target_os = "macos")]
             mac_origin: MacBootOrigin::DevStage,
+            #[cfg(target_os = "macos")]
+            waiting_guardian: None,
         },
         permissions_file,
         permissions_digest: parsed.permissions_digest,
@@ -2518,6 +2535,32 @@ impl SessionShutdownState {
     }
 }
 
+/// Private role argument of a Guardian that receives its launch from its Host.
+#[cfg(target_os = "macos")]
+pub const INSTALLED_GUARDIAN_ARG: &str = "local-bundle-await-launch";
+
+/// Starts the Guardian of a signed application before the Host has checked it.
+///
+/// It is this same executable with a fixed command line, so it can tell nothing
+/// about the application yet and can start nothing from it.
+#[cfg(target_os = "macos")]
+fn spawn_waiting_guardian() -> Result<GuardianBootstrap, HostAppError> {
+    let executable =
+        std::env::current_exe().map_err(|source| app_io("current executable", &source))?;
+    let mut command = Command::new(executable);
+    // The installed Guardian must not inherit Bun/Node/DYLD overrides, ambient
+    // Keld startup flags or a developer PATH. Runtime owns the exact allowlist
+    // and leaves the authenticated bootstrap injection to GuardianBootstrap
+    // after these launch defaults are cleared.
+    keld_runtime::primary::configure_local_macos_guardian_startup(&mut command);
+    command
+        .arg(keld_runtime::macos_guardian::SUPERVISED_GUARDIAN_ARG)
+        .arg(INSTALLED_GUARDIAN_ARG)
+        .stderr(Stdio::inherit());
+    GuardianBootstrap::spawn_awaiting_launch(command)
+        .map_err(|source| app_runtime("guardian bootstrap", &source))
+}
+
 #[cfg(target_os = "macos")]
 fn configure_guardian_boot_mode(
     command: &mut Command,
@@ -2595,6 +2638,7 @@ fn run_app(
         initial_window,
         auth_configuration,
         mac_origin,
+        waiting_guardian,
     } = boot;
     let (html, ready_trigger) = match initial_window {
         ValidatedInitialWindow::Renderer(renderer_html) => {
@@ -2705,13 +2749,6 @@ fn run_app(
     let executable =
         std::env::current_exe().map_err(|source| app_io("current executable", &source))?;
     let mut guardian_command = Command::new(executable);
-    if matches!(&mac_origin, MacBootOrigin::LocalDevelopment(_)) {
-        // The installed Guardian must not inherit Bun/Node/DYLD overrides,
-        // ambient Keld startup flags or a developer PATH. Runtime owns the
-        // exact allowlist and leaves the authenticated bootstrap injection to
-        // GuardianBootstrap after these launch defaults are cleared.
-        keld_runtime::primary::configure_local_macos_guardian_startup(&mut guardian_command);
-    }
     guardian_command
         .arg(keld_runtime::macos_guardian::SUPERVISED_GUARDIAN_ARG)
         .arg(&root)
@@ -2763,8 +2800,25 @@ fn run_app(
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     CHILD_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
-    let pending = GuardianBootstrap::spawn_supervised(guardian_command)
-        .map_err(|source| app_runtime("guardian bootstrap", &source))?;
+    let pending = match waiting_guardian {
+        // It gets the arguments of this command, and nothing else of it, over
+        // its authenticated registration.
+        Some(mut pending) => {
+            pending.set_launch(
+                guardian_command
+                    .get_args()
+                    .skip(1)
+                    .map(|argument| argument.to_str().map(str::to_owned))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| {
+                        app_detail("guardian bootstrap", "the application path is not UTF-8")
+                    })?,
+            );
+            pending
+        }
+        None => GuardianBootstrap::spawn_supervised(guardian_command)
+            .map_err(|source| app_runtime("guardian bootstrap", &source))?,
+    };
     drop(entry_file);
     let registration_deadline = Instant::now() + APP_LINK_IO_DEADLINE;
     let mut guardian = if original_source.is_some() {
@@ -2774,14 +2828,38 @@ fn run_app(
     }
     .map_err(|source| app_runtime("guardian registration", &source))?;
     LISTENER_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
-    let Some(initial) = await_bound_generation(
+    if cancelled_by_lease_loss(&mut guardian, dev_lease.as_mut())? {
+        return Ok(());
+    }
+    // Bun starts in its own process now, so the main thread prepares the native
+    // event loop and the profile while it would otherwise only wait for it.
+    let mut engine = WkWebViewEngine::new_with_application_name_for_user_agent(
+        profile_selection,
+        application_name_for_user_agent,
+    )
+    .map_err(|source| {
+        let ended = guardian
+            .shutdown()
+            .map(drop)
+            .map_err(|source| app_runtime("guardian shutdown", &source));
+        append_app_cleanup(
+            app_webview_error("macOS profile store initialization", &source),
+            [ended],
+        )
+    })?;
+    let initial = match await_bound_generation(
         &mut guardian,
         dev_lease.as_mut(),
         Instant::now() + APP_LINK_IO_DEADLINE,
         "initial app-link authentication",
-    )?
-    else {
-        return Ok(());
+    ) {
+        Ok(Some(initial)) => initial,
+        Ok(None) => return Ok(()),
+        Err(primary) => {
+            // Bun ends before the native engine does.
+            drop(guardian);
+            return Err(primary.into());
+        }
     };
 
     // Consume the same prepared graph/source after canonical pre-entry capture.
@@ -2893,27 +2971,6 @@ fn run_app(
         }
     };
 
-    let mut engine = match WkWebViewEngine::new_with_application_name_for_user_agent(
-        profile_selection,
-        application_name_for_user_agent,
-    ) {
-        Ok(engine) => engine,
-        Err(source) => {
-            let primary = app_webview_error("macOS profile store initialization", &source);
-            drop(renderer_requests_tx);
-            drop(renderer_outcomes_rx);
-            return cleanup_window_start_failure(
-                &primary,
-                guard_snapshot,
-                window_events_tx,
-                event_coordinator,
-                Some(renderer_dispatch),
-                (router, presentation_owner, main_thread),
-                guardian_owner,
-            )
-            .map_err(HostRunFailure::from);
-        }
-    };
     // Only renderer-declared boots create a host window. In a facade boot the
     // first window belongs to the application's later authenticated Create.
     // Do not fabricate an invisible anchor: a zero-window Init is observable.
@@ -5129,6 +5186,31 @@ fn cleanup_window_start_failure(
     })
 }
 
+/// Ends the Guardian in order when the development lease is already gone.
+#[cfg(target_os = "macos")]
+fn cancelled_by_lease_loss(
+    guardian: &mut GuardedPrimary,
+    dev_lease: Option<&mut DevHostLease>,
+) -> Result<bool, HostAppError> {
+    let Some(lease) = dev_lease else {
+        return Ok(false);
+    };
+    if !lease.poll_lost()? {
+        return Ok(false);
+    }
+    // Lease loss is a host shutdown, not a Bun-accepted Quit. Before the first
+    // generation exists the Guardian refuses Q; orderly S is acknowledged at
+    // every startup stage and denies recovery under the lock that orders it
+    // against initial PREPARE.
+    guardian.shutdown().map_err(|source| {
+        app_guardian_fatal(
+            "orderly shutdown after dev lease loss before Bound",
+            &source,
+        )
+    })?;
+    Ok(true)
+}
+
 #[cfg(target_os = "macos")]
 fn await_bound_generation(
     guardian: &mut GuardedPrimary,
@@ -5137,19 +5219,7 @@ fn await_bound_generation(
     phase: &'static str,
 ) -> Result<Option<BoundPrimaryGeneration>, HostAppError> {
     loop {
-        if let Some(lease) = dev_lease.as_deref_mut()
-            && lease.poll_lost()?
-        {
-            // Lease loss is a host shutdown, not a Bun-accepted Quit. Before
-            // the first generation exists the Guardian refuses Q; orderly S
-            // is acknowledged at every startup stage and denies recovery
-            // under the lock that orders it against initial PREPARE.
-            guardian.shutdown().map_err(|source| {
-                app_guardian_fatal(
-                    "orderly shutdown after dev lease loss before Bound",
-                    &source,
-                )
-            })?;
+        if cancelled_by_lease_loss(guardian, dev_lease.as_deref_mut())? {
             return Ok(None);
         }
         let now = Instant::now();

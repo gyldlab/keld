@@ -86,7 +86,22 @@ def mutate(app: Path, kind: str) -> bool:
         update_plist(app, lambda value: value["KELDLocalBundle"].update(extra="not-admitted"))
         return True
     elif kind == "wrong-runtime-pin":
-        update_plist(app, lambda value: value["KELDLocalBundle"].update(bunSha256="00" * 32))
+        update_plist(app, lambda value: value["KELDLocalBundle"].update(bunTreeSha256="00" * 32))
+        return True
+    elif kind == "wrong-boot-pin":
+        update_plist(app, lambda value: value["KELDLocalBundle"].update(bootSha256="00" * 32))
+        return True
+    elif kind == "resigned-extra-helper":
+        extra = app / "Contents/Helpers/extra"
+        extra.write_bytes(b"#!/bin/sh\n")
+        extra.chmod(0o755)
+        subprocess.run(["/usr/bin/codesign", "--sign", "-", str(extra)], check=True, capture_output=True)
+        return True
+    elif kind == "resigned-extra-resource":
+        (app / "Contents/Resources/extra.txt").write_bytes(b"not in the package\n")
+        return True
+    elif kind == "resigned-host-in-app":
+        shutil.copyfile(app / "Contents/MacOS/keld-host", root / "keld-host")
         return True
     elif kind == "invalid-app-identifier":
         update_plist(app, lambda value: value.update(CFBundleIdentifier="dev..invalid"))
@@ -98,11 +113,12 @@ def mutate(app: Path, kind: str) -> bool:
         value = json.loads(boot.read_bytes())
         value["permissions"]["content_sha256"] = "sha256:" + smoke.file_hash(policy)
         boot.write_text(json.dumps(value, separators=(",", ":")) + "\n")
+        update_plist(app, lambda info: info["KELDLocalBundle"].update(bootSha256=smoke.file_hash(boot)))
         return True
     elif kind == "duplicate-local-key":
         leaf = app / "Contents/Info.plist"
         text = leaf.read_text()
-        needle = "<key>schema</key><integer>1</integer>"
+        needle = "<key>schema</key><integer>2</integer>"
         smoke.require(text.count(needle) == 1, "unexpected producer XML shape")
         leaf.write_text(text.replace(needle, needle + needle))
         return True
@@ -141,7 +157,7 @@ def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) 
         identity = entry.stat()
         arguments += [smoke.ROLE_ARG, str(app_root), "src/main.ts", str(identity.st_dev),
                       str(identity.st_ino), "0", "local-bundle-v1",
-                      info["KELDLocalBundle"]["bunSha256"], smoke.file_hash(app_root / "keld.boot.json"),
+                      info["KELDLocalBundle"]["bunTreeSha256"], smoke.file_hash(app_root / "keld.boot.json"),
                       smoke.file_hash(app_root / "keld.permissions.jsonc")]
     try:
         if kind == "host-not-executable":
@@ -207,7 +223,8 @@ def main() -> int:
     try:
         cases = ["modified-resource", "missing-entry", "missing-bun", "modified-bun",
                  "bun-not-executable", "host-not-executable", "missing-local-record",
-                 "unknown-local-field", "wrong-runtime-pin", "invalid-app-identifier",
+                 "unknown-local-field", "wrong-runtime-pin", "wrong-boot-pin",
+                 "resigned-extra-helper", "resigned-extra-resource", "resigned-host-in-app", "invalid-app-identifier",
                  "strict-rehashed-policy", "duplicate-local-key", "dev-lease-stdin-v1",
                  "dev-lease-invalid", "unauthenticated-guardian"]
         for kind in cases:
