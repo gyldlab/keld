@@ -41,7 +41,13 @@ export function makeFixture() {
     apiBegin,
   );
   assert(apiBegin > 0 && apiEnd > apiBegin, "existing API owner slice missing");
-  api = api.slice(apiBegin, apiEnd).replaceAll("export function ", "function ");
+  const urlBegin = api.indexOf("export function getWindowPageUrl(");
+  const urlEnd = api.indexOf("\n}\n", urlBegin) + 3;
+  assert(urlBegin > 0 && urlEnd > urlBegin, "document URL owner slice missing");
+  api = (api.slice(apiBegin, apiEnd) + api.slice(urlBegin, urlEnd)).replaceAll(
+    "export function ",
+    "function ",
+  );
   if (mutation === "omit-source-check")
     api = api.replace(
       "currentOriginalWindowSession() !== session ||\n      session.windowSource !== source",

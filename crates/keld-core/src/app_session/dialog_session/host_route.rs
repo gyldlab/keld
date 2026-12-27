@@ -3,8 +3,8 @@ use std::io::Write as _;
 use super::{
     ActivePrimaryGeneration, CallError, CancelDisposition, CorrelationId, DialogFault, DialogOwner,
     DialogReplyV1, DialogSession, DialogWorkOptions, FrameKind, HostAppError, MacDialogUiOutcome,
-    PrimaryCallerContext, PrimaryRouterHandle, WebviewId, WindowOwner, app_detail, app_ipc, encode,
-    with_primary_caller_locked, write_frame,
+    PrimaryCallerContext, PrimaryRouterHandle, WebviewId, WindowOwner, app_detail, app_ipc,
+    app_reply_write, encode, with_primary_caller_locked, write_frame,
 };
 
 fn write_error(
@@ -18,7 +18,7 @@ fn write_error(
         correlation,
         error,
     )
-    .map_err(|source| app_ipc("dialog correlated refusal", &source))
+    .map_err(|source| app_reply_write("dialog correlated refusal", &source))
 }
 
 fn write_reply(
@@ -35,7 +35,7 @@ fn write_reply(
         correlation,
         &bytes,
     )
-    .map_err(|source| app_ipc("dialog correlated reply", &source))
+    .map_err(|source| app_reply_write("dialog correlated reply", &source))
 }
 
 impl PrimaryRouterHandle {

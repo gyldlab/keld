@@ -142,10 +142,10 @@ show it; the bulk plane is the route if it matters. One reply that carries sever
 documents counts them together: draw.io lists the drafts of a crashed session that way
 and ignores the error, so drafts above 8 MiB in total are not offered for recovery.
 
-### U-2: A send the app main refuses keeps its page budget
+### U-2: A send the app main never answers keeps its page budget
 
-If no answer ever arrives (the listener throws or never replies, no listener exists, or
-the app main restarts), the page keeps counting that call until it reloads. Once such
+If a listener takes a call and never replies, the page keeps counting that call until the
+document or the app main ends. Once such
 calls total 17,235,968 bytes of escaped text, for example two 8 MiB saves, the next large
 one is refused by name; small calls still work. An app that always answers, as
 draw.io does, does not reach this. Separately, a reply whose object key or Error text

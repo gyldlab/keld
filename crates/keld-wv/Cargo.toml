@@ -44,6 +44,8 @@ workspace = true
 [target.'cfg(target_os="macos")'.dependencies]
 dispatch2 = { workspace = true }
 tao = "0.37.2"
+# Names the type of the URLs in Tao's open request; the same pin Tao already uses.
+url = { workspace = true }
 # KEL-135/T3 reuses Wry's `WKWebView` construction while the host owns one
 # selected WKWebsiteDataStore and reads back its identifier/persistence before
 # the first view. These are the exact objc2 versions already pinned by Wry.

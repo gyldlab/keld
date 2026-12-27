@@ -569,13 +569,12 @@ function receiveNativeIntent(
       count >= DEFAULT_RING_RECORDS ||
       pendingNativeBytes + bytes > DEFAULT_RING_BYTES
     ) {
-      failReadyWaiters(
-        linkError(
-          "KELD-IPC-026",
-          "native lifecycle intents exceeded the startup enrollment budget",
-        ),
+      // These are optional notices. An app that never listens for them must not
+      // lose its session, and any open document, because they piled up.
+      reportListenerError(
+        "KELD-WV-015: a native notice was dropped because the app has not listened for the earlier ones:",
+        intent.kind,
       );
-      session.close();
       return;
     }
     pendingNativeSession = session;
@@ -797,6 +796,16 @@ export const app: AppLifecycle = {
 export function getWindowSnapshot(ref: WindowRef): WindowSnapshot | undefined {
   if (!hostReady) return undefined;
   return connectedLink?.windowSource?.get(ref);
+}
+
+/** Where this document's page last said it is, in a Host-qualified message. The
+ * commit's URL goes stale when the page itself moves to a fragment. */
+export function getWindowPageUrl(
+  ref: WindowRef,
+  generation: number,
+): string | undefined {
+  const seen = connectedLink?.captureCurrentWindowDocument(ref);
+  return seen?.navigation === generation ? seen.url : undefined;
 }
 
 /** Returns host identities, never locally allocated BrowserWindow ids. */

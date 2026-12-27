@@ -298,10 +298,11 @@ validated local bundle. The existing private 7-argument development and 11-argum
 development path explicitly defines its absence. No environment authority or
 application IPC channel is added.
 
-One Core source list supplies three fixed generated files below
+One Core source list supplies the fixed generated files below
 `keld-launch-facts/`: the intact KIPC launch-fact codec, the intact Electron
 process-facts owner and their tiny preload composition, with their relative package
-layout preserved. Installed admission compares all three against the Host's compiled
+layout preserved. An original-graph bundle has a fourth: the startup entry that
+selects the original main module. Installed admission compares every one against the Host's compiled
 owner bytes, retains their file identities and repeats validation before each Bun
 generation. The existing transport generator embeds the same standalone codec into
 the stamped canonical transport, so development/template sidecar layout stays
@@ -447,3 +448,25 @@ Reject mocked or foreign-OS receipts. #1405 maps #1182/#1183 and KEL-19/122/135/
 #1406 maps #1124 and KEL-96/135/75/78/79/82. #1404 supplies reviewed boundaries/evidence
 only; macOS source-specific code is not an assumed portable foundation. KEL-137/KEL-53
 become dependencies only if canonical updates are selected later.
+
+### 4.9 Opening documents and Dock clicks
+
+macOS hands an app the files that a user opens from Finder, and its Dock clicks, as
+one-way notices. The Host forwards them on the lifecycle channel only for an installed
+original app, and only to its current, authenticated role
+([wire tags](../../architecture/02-ipc.md)).
+
+- A path is a notice, not a grant. File access stays with the existing permission
+  owners. Each path must be absolute, valid UTF-8 and at most 4096 bytes, with no `..`
+  part, NUL or backslash. Web addresses and other schemes are refused.
+- Opening several files sends one notice for each file, in order. A refused item does
+  not stop the others.
+- Files opened during the first start wait in the Host, at most 256 of them, until the
+  app is ready and subscribed. They are discarded if that first
+  role ends.
+- A file that cannot be delivered or kept, for example while a crashed app process is
+  being replaced, is reported as `KELD-WV-015` and dropped. The user opens it again.
+- `@keld/electron` turns the notices into `open-file` and `activate`. It announces
+  `will-finish-launching` once, before `ready`, because Electron apps add their
+  `open-file` listener there. It keeps early notices until a listener exists, within
+  the ring budget; further ones are reported and dropped. They never end the session.

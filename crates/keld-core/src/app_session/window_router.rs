@@ -147,12 +147,10 @@ fn original_refusal_detail(error: keld_wv::NativeNavigationRefusal) -> &'static 
     }
 }
 
+/// Files that macOS asks for before the app can hear about them. With the path limit
+/// of 4 KiB this holds at most 1 MiB, the same as one app-link ring.
 #[cfg(target_os = "macos")]
-enum StartupOpenIntent {
-    Waiting,
-    Pending(String),
-    Closed,
-}
+const MAX_STARTUP_OPEN_FILES: usize = 256;
 
 /// One optional facade service for the whole app session. None in the parent is
 /// the permanent renderer mode; current production boot constructors pass None.
@@ -163,10 +161,10 @@ pub(super) struct WindowSession {
     original_selection: Option<std::sync::Arc<super::original_webapp::OriginalLoadSelection>>,
     // The one subscription owner is this live link, not the window instances.
     subscribed: Option<WindowOwner>,
-    // The installed original app supports one initial document. Retain it
-    // only during the initial Host startup, not across role replacement.
+    // Files opened during the initial Host startup, in order. `None` once they are
+    // delivered or the first role retires: they never pass to a later role.
     #[cfg(target_os = "macos")]
-    startup_open: StartupOpenIntent,
+    startup_open: Option<Vec<String>>,
     #[cfg(target_os = "macos")]
     desktop_required: bool,
     #[cfg(target_os = "macos")]
@@ -190,7 +188,7 @@ impl WindowSession {
             original_selection: None,
             subscribed: None,
             #[cfg(target_os = "macos")]
-            startup_open: StartupOpenIntent::Waiting,
+            startup_open: Some(Vec::new()),
             #[cfg(target_os = "macos")]
             desktop_required: false,
             #[cfg(target_os = "macos")]
@@ -980,7 +978,7 @@ impl PrimaryRouterHandle {
             #[cfg(target_os = "macos")]
             {
                 // An initial OS intent cannot become a successor's intent.
-                session.startup_open = StartupOpenIntent::Closed;
+                session.startup_open = None;
             }
             #[cfg(target_os = "macos")]
             if session
@@ -2218,22 +2216,22 @@ impl PrimaryRouterHandle {
         current: &mut Option<ActivePrimaryGeneration>,
         failed: &mut Option<u32>,
     ) -> Result<(), HostAppError> {
-        if !matches!(session.startup_open, StartupOpenIntent::Closed)
+        if session.startup_open.is_some()
             && self.shutdown.is_running()
             && self.window_ready.load(Ordering::Acquire)
             && let Some(recipient) = session.subscribed
             && session.original_menu_quit_selected(recipient)
             && let Some(active) = active_owner(current, recipient)
         {
-            let retained = std::mem::replace(&mut session.startup_open, StartupOpenIntent::Closed);
-            if let StartupOpenIntent::Pending(path) = retained
-                && active.attempt == 1
-            {
-                Self::write_original_lifecycle(
-                    active,
-                    &LifecycleEvent::OpenFileRequested { path },
-                    failed,
-                )?;
+            let retained = session.startup_open.take().unwrap_or_default();
+            if active.attempt == 1 {
+                for path in retained {
+                    Self::write_original_lifecycle(
+                        active,
+                        &LifecycleEvent::OpenFileRequested { path },
+                        failed,
+                    )?;
+                }
             }
         }
         Ok(())
@@ -2284,26 +2282,28 @@ impl PrimaryRouterHandle {
         {
             return Self::write_original_lifecycle(active, lifecycle, failed);
         }
-        // Retain only the first local file selected by the native OS startup
-        // event. No early publication, extra grant, or recovery replay.
-        if !matches!(session.startup_open, StartupOpenIntent::Closed)
-            && session.native_supported
+        let LifecycleEvent::OpenFileRequested { path } = lifecycle else {
+            return Ok(());
+        };
+        // Retain the files of the native OS startup events, in order. No early
+        // publication, extra grant, or recovery replay.
+        if session.native_supported
             && session.original_selection.is_some()
             && !self.pre_ready_link_failed.load(Ordering::Acquire)
             && self.last_revoked_attempt.load(Ordering::Acquire) == 0
             && current.as_ref().is_none_or(|active| {
                 active.attempt == 1 && !active.reader_stop.load(Ordering::Acquire)
             })
-            && let LifecycleEvent::OpenFileRequested { path } = lifecycle
+            && let Some(files) = &mut session.startup_open
+            && files.len() < MAX_STARTUP_OPEN_FILES
         {
-            if matches!(session.startup_open, StartupOpenIntent::Waiting) {
-                session.startup_open = StartupOpenIntent::Pending(path.clone());
-            } else {
-                let _ = writeln!(
-                    std::io::stderr().lock(),
-                    "KELD-WV-004: another initial native file-open is already pending"
-                );
-            }
+            files.push(path.clone());
+        } else {
+            // The path is the user's: say that a file was not opened, not which.
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "KELD-WV-015: a file was not opened because the app process cannot receive it now; open it again once the app is running"
+            );
         }
         Ok(())
     }
@@ -2525,6 +2525,11 @@ impl PrimaryRouterHandle {
                 current.as_mut().map_or(Ok(()), |active| {
                     let admission = self.cancel_window_native_admissions(owner(active));
                     let compat = self.retire_compat_locked(active);
+                    // With no reader left, only retirement lets a closed panel
+                    // leave custody; the main loop waits for exactly that.
+                    if let Some(dialog) = &self.dialog {
+                        dialog.retire(active.identity, active.attempt);
+                    }
                     collapse_app_results([admission, compat])
                 })
             });

@@ -1053,31 +1053,19 @@ impl WkWebViewEngine {
                     Event::Opened { urls }
                         if native_original_open_file_selected(ready_trigger, original_lifecycle_admitted) =>
                     {
-                        // AppKit may deliver the cold file-open before Init.
-                        // Core retains one initial file and publishes only
-                        // after genuine Ready and current subscription. The
-                        // existing one-local-file grammar remains unchanged.
-                        if let [url] = urls.as_slice()
-                            && url.scheme() == "file"
-                            && url.host_str().is_none_or(|host| host == "localhost")
-                            && url.username().is_empty()
-                            && url.password().is_none()
-                            && url.port().is_none()
-                            && url.query().is_none()
-                            && url.fragment().is_none()
-                            && let Ok(path) = url.to_file_path()
-                            && let Some(path) = path.to_str()
-                            && path.starts_with('/')
-                            && path.len() <= 4096
-                            && !path.contains(['\0', '\\'])
-                            && !path.split('/').any(|part| part == "..")
-                        {
-                            if events.send(AppWindowEvent::NativeOriginalOpenFileRequested { path: path.to_owned() }).is_err() {
+                        // AppKit may deliver the cold file-open before Init, and
+                        // several files at once. Core retains them and publishes
+                        // only after genuine Ready and current subscription.
+                        let (paths, refused) = local_open_paths(&urls);
+                        for path in paths {
+                            if events.send(AppWindowEvent::NativeOriginalOpenFileRequested { path }).is_err() {
                                 fatal_in_loop.store(true, Ordering::Release);
                                 terminal_requested = true;
+                                break;
                             }
-                        } else {
-                            eprintln!("KELD-WV-004: native open-file intent refused; one bounded local file is required");
+                        }
+                        if refused != 0 {
+                            eprintln!("KELD-WV-015: {refused} item(s) were not opened because each must be a local file with a bounded UTF-8 path");
                         }
                     }
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
@@ -1094,23 +1082,18 @@ impl WkWebViewEngine {
                             if events.send(AppWindowEvent::MacNativeQuitRequested).is_err() {
                                 eprintln!("KELD-WV-004: native Quit retained; the app lifecycle coordinator is unavailable");
                             }
-                        } else {
-                            match native_quit.request_renderer_close(
-                            ready_trigger,
-                            navigation_finished(&startup_in_loop),
-                            &views,
-                            &closing,
-                        ) {
-                            Ok(true) => {}
-                            Ok(false) => eprintln!(
-                                "KELD-WV-004: native Quit retained; this window composition has no admitted renderer close route"
-                            ),
-                            Err(error) => {
-                                main_owner_failure.get_or_insert(error);
-                                fatal_in_loop.store(true, Ordering::Release);
-                                terminal_requested = true;
-                            }
-                            }
+                        } else if views.is_empty() {
+                            // No window is left to ask, and AppKit's own
+                            // answer to this Quit is to end the application.
+                            native_quit.consume_intent();
+                            terminal_requested = true;
+                        } else if let Err(error) = native_quit
+                            .request_renderer_closes(&views, &closing)
+                            .and_then(|()| managed_windows::request_closes(&views, &events))
+                        {
+                            main_owner_failure.get_or_insert(error);
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
                         }
                     }
                     Event::WindowEvent {
@@ -1684,6 +1667,32 @@ fn native_original_open_file_selected(
     ready_trigger == AppReadyTrigger::HostInitialized && original_lifecycle_admitted
 }
 
+/// The local files among the URLs of one open request, in order, and how many of the
+/// URLs were refused. One bad item does not stop the rest, and a path is no grant.
+fn local_open_paths(urls: &[url::Url]) -> (Vec<String>, usize) {
+    let paths: Vec<String> = urls
+        .iter()
+        .filter(|url| {
+            url.scheme() == "file"
+                && url.host_str().is_none_or(|host| host == "localhost")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+        .filter_map(|url| url.to_file_path().ok()?.to_str().map(str::to_owned))
+        .filter(|path| {
+            path.starts_with('/')
+                && path.len() <= 4096
+                && !path.contains(['\0', '\\'])
+                && !path.split('/').any(|part| part == "..")
+        })
+        .collect();
+    let refused = urls.len() - paths.len();
+    (paths, refused)
+}
+
 fn native_original_lifecycle_ready(
     ready_trigger: AppReadyTrigger,
     host_init_emitted: bool,
@@ -1811,6 +1820,19 @@ mod startup_tests {
             false,
             true
         ));
+    }
+
+    #[test]
+    fn opening_several_files_at_once_keeps_every_good_one() {
+        let url = |text: &str| text.parse().expect("fixture URL");
+        let urls = [
+            url("file:///tmp/a.drawio"),
+            url("https://example.com/x.drawio"),
+            url("file:///tmp/b%20c.drawio"),
+            url("file:///tmp/a.drawio?query"),
+        ];
+        let expected = ["/tmp/a.drawio", "/tmp/b c.drawio"].map(str::to_owned);
+        assert_eq!(super::local_open_paths(&urls), (expected.to_vec(), 2));
     }
 
     #[test]

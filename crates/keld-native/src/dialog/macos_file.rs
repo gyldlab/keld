@@ -382,7 +382,6 @@ impl MacFilePanel {
     ) -> Result<Self, IpcError> {
         validate_save_options(options)?;
         let panel = NSSavePanel::savePanel(main);
-        panel.setCanCreateDirectories(false);
         Self::finish_setup(
             FilePanel::Save(panel),
             options.default_path.as_ref(),
@@ -442,9 +441,13 @@ impl MacFilePanel {
     /// Ask the actual parent to end its retained sheet; never invent a clicked
     /// file path or assume physical cleanup from the Cancel call alone.
     ///
+    /// `AppKit` detaches a sheet when its parent window closes, and then never
+    /// calls the completion handler. That dialog can only end as a Cancel, so
+    /// this records one; `poll_outcome` still waits for the panel to be hidden.
+    ///
     /// # Errors
     ///
-    /// Refuses an inconsistent native sheet-parent state.
+    /// None at present; the signature is shared with the message box owner.
     pub fn request_cancel(&mut self) -> Result<bool, IpcError> {
         match self.state {
             PanelState::Prepared => {
@@ -457,10 +460,15 @@ impl MacFilePanel {
                     return Ok(false);
                 }
                 let sheet: &NSWindow = self.panel.save_panel();
-                let parent = sheet
-                    .sheetParent()
-                    .ok_or_else(|| invalid("native file sheet lost its parent"))?;
-                parent.endSheet_returnCode(sheet, NSModalResponseCancel);
+                if let Some(parent) = sheet.sheetParent() {
+                    parent.endSheet_returnCode(sheet, NSModalResponseCancel);
+                } else {
+                    if sheet.isVisible() {
+                        sheet.orderOut(None);
+                    }
+                    self.completion
+                        .set(Some((NSModalResponseCancel, Instant::now())));
+                }
                 self.state = PanelState::CancelRequested;
                 Ok(true)
             }

@@ -82,6 +82,7 @@ const modes = [
   "same-drain-intents-ended-after-ready",
   "same-drain-intents-quit-veto",
   "same-drain-intents-overflow",
+  "same-drain-intents-will-finish-launching",
   "optional-file-missing",
   "optional-reopen-missing",
   "capacity-byte-quit-veto",

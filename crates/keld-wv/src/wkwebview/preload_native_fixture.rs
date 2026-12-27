@@ -21,6 +21,7 @@ use wry::WebViewExtMacOS;
 
 mod call_flood;
 mod event_retired;
+mod page_reload;
 mod resource_budget;
 mod send_backpressure;
 
@@ -121,6 +122,8 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
             | "preload-call-flood"
             | "preload-call-flood-loading"
             | "preload-resource-budget"
+            | "preload-page-reload"
+            | "preload-resource-fanout"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -447,6 +450,8 @@ impl<'a> PreloadFixture<'a> {
                 self.advance_call_flood(native, id)?;
             }
             "preload-resource-budget" => self.advance_resource_budget(id)?,
+            "preload-page-reload" => self.advance_page_reload(id)?,
+            "preload-resource-fanout" => self.advance_resource_fanout(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"

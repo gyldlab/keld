@@ -65,6 +65,26 @@ function emit(event: string, ...args: unknown[]): boolean {
   return listenerFailed;
 }
 
+// Every event this facade emits. A listener for any other name can never run, so
+// registering one says so once instead of leaving the app waiting for it.
+const announcedEvents = new Set([
+  "will-finish-launching",
+  "ready",
+  "window-all-closed",
+  "before-quit",
+  "activate",
+  "open-file",
+  "web-contents-created",
+  "browser-window-created",
+]);
+function warnUndeliveredEvent(event: string): void {
+  if (announcedEvents.has(event)) return;
+  announcedEvents.add(event);
+  console.warn(
+    `KELD-COMPAT-013: @keld/electron does not deliver the app event "${event}" yet, so its listener will not run.`,
+  );
+}
+
 /** Electron event names and application listeners have this single owner. */
 export function emitNativeAppEvent(event: string, ...args: unknown[]): void {
   emit(event, ...args);
@@ -85,12 +105,13 @@ function observeReady(): Promise<void> {
   const ready = apiApp.whenReady();
   readyObservation = ready;
   ignoreIfUnawaited(ready);
-  if (hostWasReady) {
-    readyEventEmitted = true;
-    return ready;
-  }
+  // Electron announces this once, before `ready`, and apps enroll `open-file` in
+  // it. An app that is already ready when it asks has missed it there too.
+  const launching = !apiApp.isReady();
+  if (hostWasReady) readyEventEmitted = true;
   void ready.then(
     () => {
+      if (launching) emit("will-finish-launching");
       if (readyEventEmitted) return;
       readyEventEmitted = true;
       emit("ready");
@@ -393,11 +414,13 @@ export const app = defineSessionFactAccessors({
     // if the underlying API already observed the Host event. Pre-Ready
     // listeners remain enrolled in the existing one-shot observer.
     if (event === "ready" && hasObservedHostReady()) return;
+    warnUndeliveredEvent(event);
     const list = stateMapGet(listeners, event) ?? [];
     list.push(listener);
     stateMapSet(listeners, event, list);
     enrollNativeDataListener(event);
-    if (event === "ready") ignoreIfUnawaited(observeReady());
+    if (event === "ready" || event === "will-finish-launching")
+      ignoreIfUnawaited(observeReady());
   },
 
   removeListener: removeAppListener,

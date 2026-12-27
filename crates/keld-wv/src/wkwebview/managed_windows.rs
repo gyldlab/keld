@@ -353,6 +353,25 @@ pub(super) fn request_native_close(
     )
 }
 
+/// An operating-system Quit asks every registry-owned window to close, as its
+/// close button does. Each window's own `close` handler may still refuse.
+pub(super) fn request_closes(
+    views: &BTreeMap<u32, View>,
+    events: &Sender<AppWindowEvent>,
+) -> Result<(), WvError> {
+    views
+        .iter()
+        .filter(|(_, view)| view.registry_managed)
+        .try_for_each(|(id, _)| {
+            send(
+                events,
+                AppWindowEvent::WindowCloseRequested {
+                    view: WebviewId(*id),
+                },
+            )
+        })
+}
+
 pub(super) fn command(
     command: AppWindowCommand,
     native: &NativeBuild<'_>,

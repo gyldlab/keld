@@ -35,15 +35,9 @@ pub(super) use super::s1_resource_lifecycle_observer::{
 };
 
 #[derive(Default)]
-struct BaselineObservation {
-    inflight: bool,
-    ready: bool,
-}
-#[derive(Default)]
 struct LoadObservation {
     finished: bool,
     fetch_started: bool,
-    baseline: BaselineObservation,
 }
 #[derive(Default)]
 struct GateObservation {
@@ -73,9 +67,6 @@ pub(super) struct LifecycleProbe {
     held_task: Option<usize>,
     releases: usize,
     join_wakes: usize,
-    proxy: tao::event_loop::EventLoopProxy<WkUserEvent>,
-    fanout_inflight: bool,
-    fanout: Option<Value>,
 }
 
 impl LifecycleProbe {
@@ -120,32 +111,6 @@ impl LifecycleProbe {
                     "live_callback_positive":self.census.total(),"window_released":self.releases}),
                 )?;
             }
-            Event::UserEvent(WkUserEvent::S1FixtureSnapshot { view, stamp, raw })
-                if self.case == "resource-fanout" && self.load.baseline.inflight =>
-            {
-                self.accept_baseline(*view, *stamp, raw, views)?;
-            }
-            Event::UserEvent(WkUserEvent::ResourceLifecycle(LifecycleEvent::ObserveFanout)) => {
-                self.observe_fanout(views)?;
-            }
-            Event::UserEvent(WkUserEvent::ResourceLifecycle(LifecycleEvent::FanoutSnapshot(
-                raw,
-            ))) => {
-                self.fanout_inflight = false;
-                let value = super::s1_resource_fixture::snapshot(raw)?;
-                let (_, _, credit, tasks) = self
-                    .view(views)?
-                    .resource
-                    .as_ref()
-                    .ok_or_else(|| failure("fanout handler absent"))?
-                    .handler
-                    .lifecycle_status();
-                emit(
-                    &json!({"phase":"fanout-observation","case":self.case,"result":value,
-                    "native_tasks":tasks,"retained_bytes":credit,"gate_released":self.gate.released}),
-                )?;
-                self.fanout = Some(value);
-            }
             Event::UserEvent(WkUserEvent::ResourceLifecycle(LifecycleEvent::Abort)) => {
                 self.view(views)?
                     .webview
@@ -184,107 +149,6 @@ impl LifecycleProbe {
             }
             _ => {}
         }
-        Ok(())
-    }
-
-    fn observe_baseline(&mut self, views: &BTreeMap<u32, View>) -> Result<(), WvError> {
-        if self.load.baseline.inflight || self.load.baseline.ready {
-            return Ok(());
-        }
-        let view = self.view(views)?;
-        let resource = view
-            .resource
-            .as_ref()
-            .ok_or_else(|| failure("baseline resource owner absent"))?;
-        let stamp = resource
-            .navigation
-            .current_committed()
-            .ok_or_else(|| failure("baseline native commit absent"))?;
-        let id = self.view.ok_or_else(|| failure("baseline view absent"))?;
-        let proxy = self.proxy.clone();
-        view.webview.evaluate_script_with_callback(
-            "JSON.stringify({complete:document.documentElement.getAttribute('data-probe-complete')==='yes',result:(document.getElementById('result')?.textContent||'').slice(0,8192)})",
-            move |raw| {
-                if let Err(error) = proxy.send_event(WkUserEvent::S1FixtureSnapshot { view: id, stamp, raw }) {
-                    eprintln!("baseline observation queue closed: {error}");
-                }
-            },
-        ).map_err(|error| failure(error.to_string()))?;
-        self.load.baseline.inflight = true;
-        Ok(())
-    }
-
-    fn accept_baseline(
-        &mut self,
-        view: WebviewId,
-        stamp: super::macos_document::NativeCommittedStamp,
-        raw: &str,
-        views: &BTreeMap<u32, View>,
-    ) -> Result<(), WvError> {
-        let resource = self
-            .view(views)?
-            .resource
-            .as_ref()
-            .ok_or_else(|| failure("baseline resource owner absent"))?;
-        if self.view != Some(view) || resource.navigation.current_committed() != Some(stamp) {
-            return Err(failure("baseline snapshot lost its native document"));
-        }
-        self.load.baseline.inflight = false;
-        let snapshot = super::s1_resource_fixture::snapshot(raw)?;
-        if snapshot["complete"] != true {
-            return Ok(());
-        }
-        let result: Value = serde_json::from_str(
-            snapshot["result"]
-                .as_str()
-                .ok_or_else(|| failure("completed baseline has no result"))?,
-        )
-        .map_err(|error| failure(error.to_string()))?;
-        if result.get("failure").is_some()
-            || result["case"] != "baseline"
-            || result["observerAlive"] != "yes"
-            || result["wasm"]["compiled"] != true
-            || result["text"]["status"] != 200
-            || result["wasmResource"]["status"] != 200
-        {
-            return Err(failure(
-                "baseline probe did not complete successfully before fanout",
-            ));
-        }
-        let (_, _, credit, tasks) = self
-            .view(views)?
-            .resource
-            .as_ref()
-            .ok_or_else(|| failure("baseline resource owner absent"))?
-            .handler
-            .lifecycle_status();
-        if tasks != 0 {
-            return Ok(());
-        }
-        self.load.baseline.ready = true;
-        emit(&json!({"phase":"fanout-baseline-complete","case":self.case,
-            "native_tasks":tasks,"retained_bytes":credit,"result":result}))
-    }
-
-    fn observe_fanout(&mut self, views: &BTreeMap<u32, View>) -> Result<(), WvError> {
-        if self.case != "resource-fanout" || self.fanout_inflight {
-            return Err(failure("fanout observation absent or already in flight"));
-        }
-        let proxy = self.proxy.clone();
-        self.view(views)?
-            .webview
-            .evaluate_script_with_callback(
-                "JSON.stringify(globalThis.__keldResourceFanout||null)",
-                move |raw| {
-                    if let Err(error) = proxy.send_event(WkUserEvent::ResourceLifecycle(
-                        LifecycleEvent::FanoutSnapshot(raw),
-                    )) {
-                        eprintln!("fanout observation queue closed: {error}");
-                    }
-                },
-            )
-            .map_err(|error| failure(error.to_string()))?;
-        self.fanout_inflight = true;
         Ok(())
     }
 
@@ -350,8 +214,7 @@ impl LifecycleProbe {
             || self.join_wakes != 1
             || self.census.after_stop() != 0
             || (self.case == "native-task-stop" && !self.stop.drained)
-            || (!matches!(self.case.as_str(), "native-task-stop" | "resource-fanout")
-                && !self.gate.cancellation_reported)
+            || (self.case != "native-task-stop" && !self.gate.cancellation_reported)
         {
             return Err(failure("actual lifecycle observables incomplete"));
         }
@@ -364,26 +227,13 @@ impl LifecycleProbe {
         "window_released":self.releases,"joined_wakes":self.join_wakes,
         "callbacks_after_stop":self.census.after_stop(),"live_callback_positive":self.census.total(),
         "retained_bytes":self.source.retained_credit_account().load(Ordering::Acquire),
-        "original_app_executed":false,"shipping_policy":"NOT PROVED",
-        "fanout":self.fanout});
+        "original_app_executed":false,"shipping_policy":"NOT PROVED"});
         Ok(report)
     }
 
     fn start_resource_workload(&mut self, views: &BTreeMap<u32, View>) -> Result<(), WvError> {
         self.load.fetch_started = true;
-        let script = if self.case == "resource-fanout" {
-            r"globalThis.__keldResourceFanout={requested:5,settled:0,fulfilled:0,rejected:0,allSame:false};
-                const state=globalThis.__keldResourceFanout;
-                Promise.allSettled(Array.from({length:5},(_,i)=>fetch('leak.svg?'+(i===0?'lifecycle=held':'fanout='+i),{cache:'no-store'}).then(r=>{if(!r.ok)throw Error('status');return r.text();}).then(body=>{state.fulfilled++;state.settled++;return body;},error=>{state.rejected++;state.settled++;throw error;}))).then(results=>{
-                  const bodies=results.filter(r=>r.status==='fulfilled').map(r=>r.value);
-                  state.allSame=bodies.length===5&&bodies[0].length>0&&bodies.every(body=>body===bodies[0]);
-                });"
-        } else {
-            "globalThis.__keldLifecycleAbort=new AbortController();fetch('leak.svg?lifecycle=held',{signal:globalThis.__keldLifecycleAbort.signal}).then(r=>r.text()).catch(()=>{});"
-        };
-        if self.case == "resource-fanout" {
-            emit(&json!({"phase":"fanout-started","requested":5}))?;
-        }
+        let script = "globalThis.__keldLifecycleAbort=new AbortController();fetch('leak.svg?lifecycle=held',{signal:globalThis.__keldLifecycleAbort.signal}).then(r=>r.text()).catch(()=>{});";
         self.view(views)?
             .webview
             .evaluate_script(script)
@@ -398,11 +248,7 @@ impl LifecycleProbe {
             observed?;
         }
         if self.load.finished && !self.load.fetch_started {
-            if self.case == "resource-fanout" && !self.load.baseline.ready {
-                self.observe_baseline(views)?;
-            } else {
-                self.start_resource_workload(views)?;
-            }
+            self.start_resource_workload(views)?;
         }
         if self.held.is_some() && !self.gate.released && !self.gate.cancellation_reported {
             let view = self.view(views)?;
@@ -493,11 +339,6 @@ fn spawn_controller(
                             .send(command)
                             .map_err(|error| error.to_string())?;
                     }
-                    "observe" if control_case == "resource-fanout" => proxy
-                        .send_event(WkUserEvent::ResourceLifecycle(
-                            LifecycleEvent::ObserveFanout,
-                        ))
-                        .map_err(|error| error.to_string())?,
                     "release" => proxy
                         .send_event(WkUserEvent::ResourceLifecycle(LifecycleEvent::Release))
                         .map_err(|error| error.to_string())?,
@@ -547,9 +388,6 @@ pub(super) fn run(source: Arc<AdmittedWebAppSource>, case: &str) -> Result<Value
         held_task: None,
         releases: 0,
         join_wakes: 0,
-        proxy: proxy.clone(),
-        fanout_inflight: false,
-        fanout: None,
     }));
     engine.resource_lifecycle_probe = Some(Rc::clone(&probe));
     commands
@@ -599,9 +437,6 @@ pub(super) fn run(source: Arc<AdmittedWebAppSource>, case: &str) -> Result<Value
         &json!({"phase":"owners-dropped","case":case,"pid":std::process::id(),
         "read_fd":report["read_fd"],"root_fd":report["root_fd"],"inode":report["inode"]}),
     )?;
-    if case == "resource-fanout" {
-        validate_fanout_report(&report)?;
-    }
     finish_controller(controller, Ok(report))
 }
 
@@ -639,20 +474,4 @@ fn failed_fixture_does_not_wait_for_a_blocked_parent_controller() {
         .expect("failed fixture returned before parent release")
         .expect_err("failure cannot publish a successful report");
     assert!(error.contains("original fixture failure"), "{error}");
-}
-
-fn validate_fanout_report(report: &Value) -> Result<(), WvError> {
-    let result = &report["fanout"];
-    let passed = result["requested"] == 5
-        && result["settled"] == 5
-        && result["fulfilled"] == 5
-        && result["rejected"] == 0
-        && result["allSame"] == true;
-    emit(&json!({"phase":"fanout-result","passed":passed,"result":result}))?;
-    if !passed {
-        return Err(failure(
-            "five parallel verified resources did not all complete; see fanout-result",
-        ));
-    }
-    Ok(())
 }
