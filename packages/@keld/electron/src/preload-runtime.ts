@@ -76,7 +76,7 @@ const READY_QUERY = "__keld_page_ready_query_v1";
 const PAGE_CALL_EVENT = "__keld_page_call_data_v1";
 const PAGE_REFUSAL_EVENT = "__keld_page_refusal_data_v1";
 const PAGE_UNANSWERED_EVENT = "__keld_page_unanswered_data_v1";
-const PAGE_LISTENING_EVENT = "__keld_page_listening_data_v1";
+const PAGE_KEPT_EVENT = "__keld_page_kept_data_v1";
 const CALLBACK_EVENT = "__keld_app_callback_data_v1";
 const CALLBACK_RESULT = "__keld_page_callback_result_v1";
 // The page is refused, before its message leaves, before the endpoint
@@ -93,10 +93,12 @@ const MAX_KEY_TEXT = 65_535; // The endpoint codec writes a key length as u16.
 const MAX_LOCAL_ARGUMENTS = 16; // Matches the native BoundedLocalArguments limit.
 // draw.io keeps one unused `listenOnce` listener after every export, so kept listeners
 // must not use up the slots for requests. They still share MAX_RETAINED with them.
-const MAX_CALLBACKS = 4_096;
+const MAX_LISTENERS = 4_096;
 // Matches the native queue's record limit. A listener counts until it is in place, so
 // that a page adding hundreds in one turn is refused here and not by the Host.
 const MAX_OPEN_CALLS = 64;
+// Open calls keep room for their few callbacks when every listener slot is taken.
+const MAX_CALLBACKS = MAX_LISTENERS + 8 * MAX_OPEN_CALLS;
 // The endpoint value nests every argument inside its argument array, which is level 1.
 const MAX_LOCAL_DEPTH = 15;
 const apply = Reflect.apply;
@@ -178,9 +180,10 @@ export function installPage(facts: PreloadFacts): void {
   const functionIds = new WeakMap<Listener, number>();
   const calls = new Map<
     number,
-    { ids: number[]; bytes: number; registers: boolean; failed?: Listener }
+    { ids: number[]; bytes: number; failed?: Listener }
   >();
-  const registrations = new Set<number>(); // Listeners that are in place.
+  // Calls that have ended and keep their callbacks: listeners and running watches.
+  const kept = new Set<number>();
   let openText = 0,
     serial = 0,
     callbackSerial = 0,
@@ -195,7 +198,7 @@ export function installPage(facts: PreloadFacts): void {
     const released = calls.get(call);
     if (!released) return;
     calls.delete(call);
-    registrations.delete(call);
+    kept.delete(call);
     openText -= released.bytes;
     for (const id of released.ids)
       if (![...calls.values()].some((owned) => owned.ids.includes(id)))
@@ -218,9 +221,9 @@ export function installPage(facts: PreloadFacts): void {
     );
     call.failed = undefined;
   });
-  dom.addEventListener(PAGE_LISTENING_EVENT, (event: Event) => {
+  dom.addEventListener(PAGE_KEPT_EVENT, (event: Event) => {
     const call = (event as CustomEvent<number>).detail;
-    if (calls.get(call)?.registers) registrations.add(call);
+    if (calls.has(call)) kept.add(call);
   });
   function snapshot(values: unknown[], call: number, method: Method): string {
     let keys = 0,
@@ -228,9 +231,9 @@ export function installPage(facts: PreloadFacts): void {
     const seen = new WeakSet<object>();
     const registers =
       method === "registerMsgListener" || method === "listenOnce";
-    if (registers && registrations.size >= MAX_CALLBACKS)
+    if (registers && kept.size >= MAX_LISTENERS)
       refuse("document callback-registration limit exhausted");
-    if (calls.size - registrations.size >= MAX_OPEN_CALLS)
+    if (calls.size - kept.size >= MAX_OPEN_CALLS)
       refuse("document unanswered-call limit exhausted");
     const owned: number[] = [];
     const newlyOwned: number[] = [];
@@ -349,7 +352,7 @@ export function installPage(facts: PreloadFacts): void {
             MAX_PAGE_CALL_TEXT +
             " bytes",
         );
-      calls.set(call, { ids: owned, bytes: size, registers });
+      calls.set(call, { ids: owned, bytes: size });
       openText += size;
       return text;
     } catch (error) {
@@ -480,6 +483,9 @@ export function installApp(
   const watchCharges = new Map<number, number>();
   let copyingCall: number | undefined;
   /** Tells the page that no response can reach this call. Precedes its release. */
+  function keepCall(call: number): void {
+    dom.dispatchEvent(new CustomEvent(PAGE_KEPT_EVENT, { detail: call }));
+  }
   function endUnanswered(call: number): void {
     dom.dispatchEvent(new CustomEvent(PAGE_UNANSWERED_EVENT, { detail: call }));
   }
@@ -675,7 +681,7 @@ export function installApp(
     if (
       typeof topic !== "string" ||
       typeof fn !== "function" ||
-      listenerCount() >= MAX_CALLBACKS
+      listenerCount() >= MAX_LISTENERS
     )
       refuse("bounded renderer listener registration refused");
     const rows = listeners.get(topic) ?? [];
@@ -1105,9 +1111,7 @@ export function installApp(
         call: call.call,
       });
       // After the Host has the end of this call, so the page cannot overrun its queue.
-      dom.dispatchEvent(
-        new CustomEvent(PAGE_LISTENING_EVENT, { detail: call.call }),
-      );
+      if (localCharges.has(call.call)) keepCall(call.call);
     }
   };
   w.__keldAppNativeEvent = (event) => {
@@ -1234,8 +1238,10 @@ export function installApp(
             requests.delete(response.reqId);
             charged -= req.bytes;
             if (req.watchPath) retireIdleWatchRoute(req.watchPath);
-            if (req.watchPath) retireUnownedWatch(req.call);
-            else if (![...watches.values()].includes(req.call))
+            if (req.watchPath) {
+              retireUnownedWatch(req.call);
+              if (watchCharges.has(req.call)) keepCall(req.call);
+            } else if (![...watches.values()].includes(req.call))
               releaseCall(req.call);
           }
         }

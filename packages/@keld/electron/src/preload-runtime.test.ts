@@ -1333,6 +1333,37 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("neither running watches nor kept listeners take the slots of a save", () => {
+    const f = fixture();
+    try {
+      let delivery = 0;
+      const answer = (value: Record<string, unknown>, error?: () => void) => {
+        const answered: unknown[] = [];
+        f.call(
+          "request",
+          value,
+          () => answered.push(true),
+          error ?? (() => {}),
+        );
+        const { reqId } = decodeEndpointArguments(
+          wireBytes(f.sends().at(-1)!.payload),
+        )[0] as { reqId: number };
+        f.event("mainResp", [{ reqId, data: true }], ++delivery);
+        expect(answered).toEqual([true]);
+      };
+      const path = (i: number) => `/test/${i}.xml`;
+      for (let i = 0; i < 64; i++)
+        answer({ action: "watchFile", path: path(i), listener: () => {} });
+      answer({ action: "saveFile", data: "with 64 watches" });
+      answer({ action: "unwatchFile", path: path(0) });
+      expect(() => {
+        for (;;) f.call("listenOnce", "export-error", () => {});
+      }).toThrow("callback-registration limit");
+      answer({ action: "saveFile", data: "with every listener slot taken" });
+    } finally {
+      f.restore();
+    }
+  });
   test("a page value nested deeper than a message carries is refused at the page", () => {
     const nested = (depth: number): unknown =>
       depth === 0 ? "leaf" : [nested(depth - 1)];
