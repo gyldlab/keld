@@ -11,7 +11,7 @@ Do not paste review-bot release notes into this body.
 
 ## Summary
 
-<!-- 1–3 bullets. Why, not a file list. -->
+<!-- 1–3 bullets. Why, not a file list. Say what you deleted or reused, and why the new code must exist. -->
 
 ## Spec refs
 

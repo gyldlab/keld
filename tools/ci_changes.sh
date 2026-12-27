@@ -890,7 +890,7 @@ classify_path() {
 
     case "$changed_file" in
         # Agent instruction and assembly changes must run both generated-doc
-        # freshness and the merge-blocking instruction-context/hygiene gates.
+        # freshness and the merge-blocking hygiene gates.
         AGENTS.md | AGENTS.override.md | */AGENTS.md | */AGENTS.override.md | CLAUDE.md | \
         .agents/*.md | .agents/*.txt | docs/agents/*.md)
             docs="$TRUE"
@@ -1004,8 +1004,8 @@ classify_path() {
         # These inputs own the repository-hygiene contract, but do not affect a
         # product build or graphical window.
         .github/CODEOWNERS | .github/PULL_REQUEST_TEMPLATE.md | .github/ISSUE_TEMPLATE/* | \
-        .gitignore | justfile | .codex/* | .agents/instruction-budget.tsv | \
-        tools/ci_hygiene.rs | tools/atomic_protocol.rs | tools/agent_context.rs | tools/markdown_contract.rs | \
+        .gitignore | justfile | .codex/* | \
+        tools/ci_hygiene.rs | tools/markdown_contract.rs | \
         tools/justfile_contract.rs | tools/git_base_contract.rs | tools/spec_structure.rs | tools/spec_structure_tests.rs)
             hygiene="$TRUE"
             # The shared justfile parser decides which recipes count as the Mermaid gate.

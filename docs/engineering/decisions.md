@@ -477,8 +477,7 @@ Counsel reviews the first external distribution.
 ## 6. Nested crate `AGENTS.md` only for invariants
 
 **Chose.** Four crate files exist: `keld-wv`, `keld-ipc`, `keld-guard`,
-`keld-compat`. Root `AGENTS.md` § Repo map: crate `AGENTS.md` only where invariants
-exist. Skeletons (`keld-core`, `keld-native`, `keld-runtime`, `keld-update`,
+`keld-compat`. A crate gets an `AGENTS.md` only where invariants exist. Skeletons (`keld-core`, `keld-native`, `keld-runtime`, `keld-update`,
 `keld-pack`, `keld-host`) and `keld-cli` get a spec pointer in the repo-map table,
 not a hollow file. `keld-cli` `expect` is already sanctioned in root § Rust, TypeScript,
 and naming.
@@ -621,7 +620,8 @@ the same change as an unrelated in-flight review.
 
 ## 10. First-principles and YAGNI tests
 
-Quoted from `AGENTS.md` § Working invariants (these **do** bind agents):
+The tests that we chose at the time. The rules that bind today are in `AGENTS.md`
+§ Engineering principles and § Working invariants:
 
 1. Decompose every design to OS / process / memory / trust-boundary facts across
    host / Bun child / webview. If it does not change who owns a handle, who can

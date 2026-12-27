@@ -46,18 +46,17 @@ ci-route:
 #   the incoming branch's recipe through it); it fails, never skips, without just.
 # SelectionTests and the remaining hosted Python contracts run through
 # tools/ci_changes_test.sh; ci-router-test additionally drives real Just recipes.
-# agent-context's workspace.py check also runs hosted, but only a developer
-# checkout has task records for it to validate.
+# Task records are not a gate: a stale record of one session must not block another.
 # cache-check-test also runs hosted, unchanged, as two steps of the clippy + test
 # matrix on ubuntu, macos and windows: "Worktree cache tool native tests" (the
 # worktree_cache.rs unit tests) and "Worktree cache tool provenance test"
 # (tools/cache_tool_provenance_test.sh). Its cfg(windows) and cfg(unix) paths each
 # compile only on their own OS.
 [parallel]
-ci-policy: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-ci product-status-test product-status-check llms-test llms-check hygiene
+ci-policy: agents-md work-test cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-ci product-status-test product-status-check llms-test llms-check hygiene
 
 [parallel]
-ci-policy-full: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-full product-status-test product-status-check llms-test llms-check hygiene
+ci-policy-full: agents-md work-test cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-full product-status-test product-status-check llms-test llms-check hygiene
 
 mermaid-ci:
     #!/usr/bin/env bash
@@ -94,30 +93,6 @@ audit-docs: audit-docs-test
 
 audit-docs-test:
     {{python_command}} -B docs/audits/test_verify.py
-
-# KEL-145: one canonical atomic problem-solving protocol plus narrow references.
-atomic-protocol:
-    mkdir -p target/atomic-protocol
-    rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test
-    target/atomic-protocol/atomic-protocol-test
-    rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol
-    target/atomic-protocol/atomic-protocol check .
-
-# KEL-147: instruction inventory, routing, and Codex automatic-chain budgets.
-# Live ignored workspace/task records are checked even with an empty Git diff.
-agent-context: agent-context-test
-    mkdir -p target/agent-context
-    rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context
-    target/agent-context/agent-context check .
-    {{python_command}} -B tools/workspace.py check
-
-agent-context-test:
-    mkdir -p target/agent-context
-    rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test
-    target/agent-context/agent-context-test
-    {{python_command}} -B tools/test_session_closeout.py
-    {{python_command}} -B tools/test_session_closeout_hook.py
-    {{python_command}} -B tools/test_workspace.py
 
 # Allocate an isolated task worktree below .keld-work/ (usage: just work-start <issue-id> <slug> [--session <id>]).
 work-start *args:
@@ -217,6 +192,7 @@ cache-check-test:
     bash tools/cache_tool_provenance_test.sh
 
 work-test:
+    {{python_command}} -B tools/test_session_closeout.py
     {{python_command}} -B tools/test_workspace.py
 
 # Generate the canonical Current/Target/Evidence status view.
