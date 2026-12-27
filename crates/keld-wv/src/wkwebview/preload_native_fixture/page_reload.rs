@@ -56,6 +56,8 @@ impl PreloadFixture<'_> {
                     return Err(failure("the page replaced its own document"));
                 }
                 self.navigation.finished = false;
+                // The page's own step reaches the Host after it asked for the load.
+                script(self, "history.replaceState({}, '', '#moved-while-loading')")?;
                 self.platform
                     .command(native, &self.events, load(id, 2, &self.query)?)?;
                 self.progress.stage = 2;
@@ -72,7 +74,25 @@ impl PreloadFixture<'_> {
                 if !url.ends_with("true") || self.navigation.commits != 2 || !ready {
                     return Err(failure("page history replaced the document"));
                 }
-                self.ending.report = Some(json!({ "document_kept": true }));
+                self.navigation.finished = false;
+                // A page step after the Host's own replaces it inside `WebKit`.
+                self.platform
+                    .command(native, &self.events, load(id, 3, &self.query)?)?;
+                script(self, "location.reload()")?;
+                self.progress.stage = 4;
+            }
+            // `WebKit` lost the load without a callback, so only the owner can end it.
+            4 if self.navigation.failed == 1 => {
+                self.platform
+                    .command(native, &self.events, load(id, 4, &self.query)?)?;
+                self.progress.stage = 5;
+            }
+            4 if self.navigation.finished => {
+                return Err(failure("the page's reload no longer replaces a Host load"));
+            }
+            5 if self.navigation.commits == 3 && ready => {
+                self.ending.report =
+                    Some(json!({ "document_kept": true, "replaced_load_settled": true }));
                 self.ending.terminal = true;
             }
             _ => {}

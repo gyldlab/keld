@@ -565,7 +565,7 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
     // not a Quit intent published on an unqualified subscription.
     handle
         .request_original_native_quit()
-        .expect("pre-Ready intent is retained");
+        .expect("pre-Ready intent is reported, not published");
     let owner = std::thread::spawn(move || {
         let app::GuardianOwnerCommand::ArmRecovery(_, reply) = owner_commands
             .recv_timeout(Duration::from_secs(3))

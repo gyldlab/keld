@@ -1,6 +1,6 @@
 # Spec: Explicit empty-stylesheet admission for installed original content
 
-- Status: draft
+- Status: implementing
 - Tracker: GH-553
 - Owner: Guard catalog and original-source composition
 - Updated: 2026-11-15
@@ -122,7 +122,8 @@ only its selected catalog name; source, preload, channels and other grants do no
 
 ## 6. Tasks
 
-- [ ] Exact independent design approval and owning tracker record.
+- [x] Exact independent design approval and owning tracker record:
+  [2026-11-06 receipt](https://github.com/gyldlab/keld/issues/1404#issuecomment-6695080039), implementation only.
 - [ ] Failure-first parser/catalog/mixed-ambiguity and schema7 controls.
 - [ ] Small owner implementation, generated transport refresh and source review.
 - [ ] Qualified fresh providers/Host, explicit manifest, signed original app and

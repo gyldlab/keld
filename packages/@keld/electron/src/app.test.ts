@@ -230,7 +230,9 @@ describe("GH451 D2 local before-quit preflight", () => {
       expect(code).toBe(0);
       // Only this scenario's listener throws.
       if (scenario === "throw-retry")
-        expect(stderr).toContain("KELD application listener error:");
+        expect(stderr).toMatch(
+          /KELD application listener error:[\s\S]*KELD did not quit: a before-quit listener threw/,
+        );
       else expect(stderr).toBe("");
       expect(JSON.parse(stdout)).toMatchObject({ scenario, status: "PASS" });
     });

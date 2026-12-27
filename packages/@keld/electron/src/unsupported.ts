@@ -15,6 +15,13 @@
 /** The registered code every refusal carries (`docs/engineering/keld-error-codes.md`). */
 export const UNSUPPORTED_MEMBER_CODE = "KELD-COMPAT-013";
 
+/** @internal Names a refused option in an error, bounded because the app chose it. */
+export function optionName(value: unknown): string {
+  return typeof value === "string"
+    ? JSON.stringify(value.slice(0, 64))
+    : `of type ${typeof value}`;
+}
+
 /** The gyldlab/keld issue that owns a member's implementation, as `GH-<n>`. */
 export type TrackingIssue = `GH-${number}`;
 

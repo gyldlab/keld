@@ -104,6 +104,22 @@ test("witnessed handoff settles before callback while RPC reply is still pending
   await second;
 });
 
+for (const [variant, quits] of [
+  ["AlreadyClosing", true],
+  ["CloseRequested", false],
+] as const)
+  test(`a quit answered ${variant} ${quits ? "ends" : "does not yet end"} the app with its window`, async () => {
+    const f = setup();
+    f.run(`var quitAfterClose=false, nativeFacadeBootSelected=true;
+      var apiApp={isReady:()=>true};
+      var getWindowSnapshots=()=>[{window:selectedWindow,host_destroyed:false}];
+      scope.dispatchedPendingClose=()=>null;
+      scope.requestClose=()=>Promise.resolve({variant:"${variant}"});
+      var captureOriginalWindowQuitScope=()=>scope;`);
+    await f.run("quit()");
+    expect(f.read("quitAfterClose")).toBe(quits);
+  });
+
 test("unrelated WindowRef, incarnation or close sequence cannot settle an attempt", async () => {
   const f = setup();
   const first = f.run(

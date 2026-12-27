@@ -1,6 +1,6 @@
 # Spec: macOS synchronous Electron message box over the existing WorkerLink (GH-564)
 
-- Status: draft
+- Status: implementing
 - Tracker: GH-564
 - Owner: gyldlab/keld
 - Updated: 2026-11-15
@@ -8,7 +8,9 @@
 
 ## 1. Goal & non-goals
 
-Bounded parented consumer decision: pending exact-content independent review and owner receipt; no production approval is asserted by this amendment.
+The bounded parented consumer was approved for implementation, not for merge or native
+acceptance, in the [GH-564 receipt of 2026-11-06](https://github.com/gyldlab/keld/issues/564#issuecomment-6694538063). The
+full GH-564 target is not approved.
 
 Make the pinned draw.io application's **unmodified**
 `dialog.showMessageBoxSync([window, ]options)` usable under KELD's explicit
@@ -69,8 +71,7 @@ do not follow from this bounded decision.
 Implementation of this slice requires an exact-content independent review
 and an owner-delegated receipt on GH564 and the integrating task. That
 receipt must identify this canonical revision and the three production
-files in §5. Until it exists, only the assigned spec and failure-first
-tests may be written. After it exists, its authority covers this bounded
+files in §5. The receipt linked in §1 is that record. Its authority covers this bounded
 slice only; all broader draft criteria and unqualified native acceptance
 remain open. It does not dismiss a formal review.
 

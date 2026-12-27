@@ -392,6 +392,14 @@ fn install_reply(
     result
 }
 
+/// The user's Quit reached the Host while no application generation could answer it.
+fn report_undelivered_quit() {
+    eprintln!(
+        "keld-core: Quit was not delivered because the application is starting or restarting; \
+         choose Quit again once its window responds"
+    );
+}
+
 impl PrimaryRouterHandle {
     fn original_menu_quit_selected(
         &self,
@@ -422,6 +430,7 @@ impl PrimaryRouterHandle {
         let Some(active) = current.as_mut().filter(|active| {
             active.identity.is_primary() && !active.reader_stop.load(super::Ordering::Acquire)
         }) else {
+            report_undelivered_quit();
             return Ok(());
         };
         let caller = PrimaryCallerContext {
@@ -430,6 +439,7 @@ impl PrimaryRouterHandle {
             reader_stop: Arc::clone(&active.reader_stop),
         };
         if !self.original_menu_quit_selected(&caller)? {
+            report_undelivered_quit();
             return Ok(());
         }
         // The typed OS notification is a lifecycle intent, not an app-owned

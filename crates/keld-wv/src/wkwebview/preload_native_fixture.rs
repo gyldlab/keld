@@ -617,6 +617,11 @@ impl<'a> PreloadFixture<'a> {
             crate::engine::MacOriginalNavigationFact::Failed {
                 revoked: Some(_), ..
             } if self.case.starts_with("preload-call-flood") => self.navigation.failed += 1,
+            crate::engine::MacOriginalNavigationFact::Failed { revoked: None, .. }
+                if self.case == "preload-page-reload" && self.progress.stage == 4 =>
+            {
+                self.navigation.failed += 1;
+            }
             crate::engine::MacOriginalNavigationFact::Failed { .. }
                 if self.case == "preload-event-page-killed" && self.progress.stage >= 2 => {}
             crate::engine::MacOriginalNavigationFact::Failed { attempt, revoked } => {
