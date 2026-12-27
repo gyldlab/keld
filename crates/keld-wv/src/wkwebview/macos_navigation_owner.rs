@@ -124,16 +124,23 @@ struct NativeLoad {
     committed_url: Option<(NativeCommittedStamp, [u8; 32])>,
 }
 
-/// Whether `WebKit` keeps the document for this navigation: a fragment change or a
-/// history step between two fragments of the same page.
-fn stays_in_document(kind: WKNavigationType, current: &str, target: &str) -> bool {
+/// Whether a main-frame navigation may go on without replacing the document behind the
+/// Host's back. The Host's own load may, and so may a step to a fragment of the same
+/// page. A history step to the page without one loads an older document again.
+fn may_navigate(live: bool, kind: WKNavigationType, current: &str, target: &str) -> bool {
     let page = |url: &str| url.split('#').next().map(str::to_owned);
-    page(current) == page(target)
-        && match kind {
-            WKNavigationType::BackForward => true,
-            WKNavigationType::LinkActivated | WKNavigationType::Other => target.contains('#'),
-            _ => false,
-        }
+    // The view already shows the URL of a pending Host load as its own, while the old
+    // page still runs.
+    let host_load = !live && kind == WKNavigationType::Other && target == current;
+    host_load
+        || target.contains('#')
+            && page(current) == page(target)
+            && matches!(
+                kind,
+                WKNavigationType::LinkActivated
+                    | WKNavigationType::Other
+                    | WKNavigationType::BackForward
+            )
 }
 
 // A missing/changed URL or a non-current commit stays on the normal
@@ -435,12 +442,14 @@ impl KeldNavigationOwner {
 
     /// Only a Host load may replace the document. `WebKit` would commit a page's
     /// own reload or navigation without a Host witness, and the window would then
-    /// be dead for good. While a Host load is pending there is no live document.
+    /// be dead for good. While a Host load is pending the old page still runs, so only
+    /// the load that the view was asked for may pass.
     #[allow(unsafe_code)] // Getters of the callback's own action and view.
     fn replaces_live_document(&self, view: &WKWebView, action: &WKNavigationAction) -> bool {
-        if !self.owns(view) || self.ivars().document.borrow().current_stamp().is_none() {
+        if !self.owns(view) {
             return false;
         }
+        let live = self.ivars().document.borrow().current_stamp().is_some();
         // SAFETY: WebKit lends this live action to the main-thread callback of the
         // checked view. The getters retain nothing beyond this function.
         let (main_frame, download, kind, target, current) = unsafe {
@@ -455,11 +464,11 @@ impl KeldNavigationOwner {
             )
         };
         let (Some(target), Some(current)) = (target, current) else {
-            return main_frame;
+            return main_frame && live;
         };
         main_frame
             && !download
-            && !stays_in_document(kind, &current.to_string(), &target.to_string())
+            && !may_navigate(live, kind, &current.to_string(), &target.to_string())
     }
 
     fn revoke_unexpected(&self) {
@@ -1103,6 +1112,23 @@ mod native_entry_request_tests {
     use super::*;
 
     const ENTRY: &str = "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+
+    #[test]
+    fn a_page_moves_only_inside_its_document_even_while_the_host_loads() {
+        use super::{WKNavigationType as Kind, may_navigate};
+        let page = "keld-resource://a/index.html?x";
+        let fragment = "keld-resource://a/index.html?x#two";
+        for live in [false, true] {
+            assert!(may_navigate(live, Kind::Other, page, fragment));
+            assert!(may_navigate(live, Kind::BackForward, page, fragment));
+            assert!(!may_navigate(live, Kind::BackForward, page, page));
+            assert!(!may_navigate(live, Kind::Reload, page, page));
+            assert!(!may_navigate(live, Kind::Other, page, "about:blank"));
+            assert!(!may_navigate(live, Kind::LinkActivated, page, page));
+            // Only the Host's own load, which the view already shows, is let through.
+            assert_eq!(may_navigate(live, Kind::Other, page, page), !live);
+        }
+    }
 
     #[test]
     fn replay_bypasses_capture_only_with_same_current_commit_and_bounded_url() {

@@ -1,6 +1,6 @@
 //! A page cannot replace its own document: a reload or a link away would commit
 //! without a Host load and leave the window dead. Moving inside the page works.
-use super::{PreloadFixture, WebviewId, WvError, failure};
+use super::{NativeBuild, PreloadFixture, WebviewId, WvError, failure, load};
 use serde_json::json;
 use wry::WebViewExtMacOS;
 
@@ -18,17 +18,33 @@ const LEAVE: &str = r##"(async () => {
   if (globalThis.keptDocument) location.hash = "#kept-after" + location.hash.slice(1);
 })();"##;
 
+/// The successor's history still holds steps of the document before it.
+const LEAVE_BY_HISTORY: &str = r##"(async () => {
+  const turn = () => new Promise((resolve) => setTimeout(resolve, 100));
+  globalThis.keptDocument = true;
+  for (let step = 1 - history.length; step < 0; step += 1) { history.go(step); await turn(); }
+  if (globalThis.keptDocument) location.hash = "#kept-history-" + (history.length > 1);
+})();"##;
+
 impl PreloadFixture<'_> {
-    pub(super) fn advance_page_reload(&mut self, id: WebviewId) -> Result<(), WvError> {
+    pub(super) fn advance_page_reload(
+        &mut self,
+        native: &NativeBuild<'_>,
+        id: WebviewId,
+    ) -> Result<(), WvError> {
+        let script = |fixture: &Self, script: &str| {
+            fixture
+                .platform
+                .view(id)?
+                .webview
+                .evaluate_script(script)
+                .map_err(|error| failure(error.to_string()))
+        };
         let bridge = self.platform.bridge(id)?;
         let ready = self.navigation.finished && bridge.fixture_ready();
         match self.progress.stage {
             0 if ready => {
-                self.platform
-                    .view(id)?
-                    .webview
-                    .evaluate_script(LEAVE)
-                    .map_err(|error| failure(error.to_string()))?;
+                script(self, LEAVE)?;
                 self.progress.stage = 1;
             }
             1 => {
@@ -38,6 +54,23 @@ impl PreloadFixture<'_> {
                 }
                 if self.navigation.commits != 1 || self.navigation.failed != 0 || !ready {
                     return Err(failure("the page replaced its own document"));
+                }
+                self.navigation.finished = false;
+                self.platform
+                    .command(native, &self.events, load(id, 2, &self.query)?)?;
+                self.progress.stage = 2;
+            }
+            2 if self.navigation.commits == 2 && ready => {
+                script(self, LEAVE_BY_HISTORY)?;
+                self.progress.stage = 3;
+            }
+            3 => {
+                let url = self.page_url(id)?;
+                if !url.contains("#kept-history-") {
+                    return Ok(());
+                }
+                if !url.ends_with("true") || self.navigation.commits != 2 || !ready {
+                    return Err(failure("page history replaced the document"));
                 }
                 self.ending.report = Some(json!({ "document_kept": true }));
                 self.ending.terminal = true;

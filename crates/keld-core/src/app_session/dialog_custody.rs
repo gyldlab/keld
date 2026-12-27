@@ -276,9 +276,12 @@ impl DialogCustody {
         else {
             return false;
         };
+        // The main loop asks on every turn while it stops. One wake is enough, and a
+        // second one would only cause the next turn.
+        let first = !active.retired;
         active.retired = true;
         self.release_if_drained();
-        true
+        first
     }
 
     pub(super) fn quiesced(&mut self, owner: DialogOwner) -> Result<(), ReserveError> {

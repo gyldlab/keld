@@ -5837,8 +5837,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-WV-005
 
 - crate: keld-wv
-- message: Navigation (load HTML/URL) failed
-- fix: Check the target URL scheme and that the webview still exists.
+- message: Navigation (load HTML/URL) failed, or the Host refused what a page asked for
+- fix: Check the target URL scheme and that the webview still exists. A page cannot reload or leave its own document; load the page again from the app main instead. For a refused page resource, request fewer files at once.
 
 ## KELD-WV-006
 

@@ -121,6 +121,10 @@ fn retired_generation_suppresses_wire_reply_but_keeps_native_custody() {
     assert_eq!(original.nonce, successor.nonce);
     custody.reserve(original).expect("first panel");
     assert!(custody.retire(original.identity, 4));
+    assert!(
+        !custody.retire(original.identity, 4),
+        "a repeated stop must not wake the main loop again"
+    );
     assert!(!custody.may_present(original));
     assert_eq!(custody.take_original_terminal(original), None);
     assert_eq!(custody.reserve(successor), Err(ReserveError::Busy));
