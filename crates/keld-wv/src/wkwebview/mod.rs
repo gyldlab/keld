@@ -1261,7 +1261,7 @@ impl WkWebViewEngine {
         // NSApp.run termination. The callback only borrowed these real owners.
         let mut tail_failure = main_owner_failure.or_else(|| native_quit.failure());
         // Retire the callback before native tail servicing can pump AppKit again.
-        // Late requests still cancel but cannot reach the ended UI loop.
+        // Late requests are ignored and cannot reach the ended UI loop.
         drop(native_quit);
         let mut drained = !resource_unproved;
         if drained

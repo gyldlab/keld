@@ -740,3 +740,43 @@ fn a_failed_image_creation_detaches_the_volume_it_leaves() {
 
     assert!(!listed(), "{failure:?}");
 }
+
+/// Spotlight or a malware scan can hold the working volume just as `hdiutil`
+/// detaches it. `hdiutil` then gives up with "Resource busy" and leaves nothing.
+#[test]
+fn an_image_whose_working_volume_was_busy_is_created_again() {
+    let directory = tempfile::tempdir().expect("owned image fixture");
+    let root = fs::canonicalize(directory.path()).expect("canonical fixture root");
+    let source = root.join("image-source");
+    fs::create_dir(&source).expect("image folder");
+    fs::write(source.join("member"), vec![7_u8; 4 * 1024 * 1024]).expect("image member");
+    let image = root.join("fixture.dmg");
+    let volume = format!("Keld Busy Volume {}", std::process::id());
+    let working = Path::new("/Volumes").join(&volume);
+    let device = |path: &Path| fs::metadata(path).map(|facts| facts.dev()).ok();
+    let system = device(Path::new("/Volumes"));
+    let done = std::sync::atomic::AtomicBool::new(false);
+
+    std::thread::scope(|scope| {
+        let holder = scope.spawn(|| {
+            let mut held = None;
+            while !done.load(std::sync::atomic::Ordering::Acquire) {
+                // The first volume only: a second attempt mounts a new one. Its
+                // own device shows that this is the volume, not an empty folder.
+                if held.is_none() && device(&working).is_some_and(|own| Some(own) != system) {
+                    held = File::open(&working).ok();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            held.is_some()
+        });
+        let created = create_image(&source, &volume, &[], &image);
+        done.store(true, std::sync::atomic::Ordering::Release);
+        assert!(
+            holder.join().expect("volume holder"),
+            "the working volume must be held open"
+        );
+        created.expect("the image is created once the volume is free");
+    });
+    assert!(image.is_file());
+}
