@@ -395,8 +395,8 @@ fn install_reply(
 /// The user's Quit reached the Host while no application generation could answer it.
 fn report_undelivered_quit() {
     eprintln!(
-        "keld-core: Quit was not delivered because the application is starting or restarting; \
-         choose Quit again once its window responds"
+        "keld-core: Quit was not delivered because the application cannot receive it now; if it is \
+         starting or restarting, choose Quit again once its window responds"
     );
 }
 

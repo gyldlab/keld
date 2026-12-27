@@ -481,7 +481,12 @@ impl KeldNavigationOwner {
                 view.URL().and_then(|url| url.absoluteString()),
             )
         };
-        if !main_frame || download {
+        if !main_frame {
+            return false;
+        }
+        if download {
+            // It stays on the page, yet `WebKit` drops the load it had not started.
+            self.fail_replaced_load();
             return false;
         }
         let target = target.map(|url| url.to_string());

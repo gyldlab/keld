@@ -120,6 +120,21 @@ for (const [variant, quits] of [
     expect(f.read("quitAfterClose")).toBe(quits);
   });
 
+test("a quit answered AlreadyClosing ends the app when its window is already gone", async () => {
+  const f = setup();
+  f.run(`var quitAfterClose=false, nativeFacadeBootSelected=true, ended=0;
+    var apiApp={isReady:()=>true,quit:()=>{ended++;return Promise.resolve();}};
+    var destroyed=false;
+    var getWindowSnapshots=()=>[{window:selectedWindow,host_destroyed:destroyed}];
+    scope.dispatchedPendingClose=()=>null;
+    scope.requestClose=()=>Promise.resolve({variant:"AlreadyClosing"});
+    var captureOriginalWindowQuitScope=()=>scope;`);
+  const quitting = f.run("quit()");
+  f.run("destroyed=true");
+  await quitting;
+  expect(f.read("ended")).toBe(1);
+});
+
 test("unrelated WindowRef, incarnation or close sequence cannot settle an attempt", async () => {
   const f = setup();
   const first = f.run(

@@ -90,7 +90,26 @@ impl PreloadFixture<'_> {
             4 if self.navigation.finished => {
                 return Err(failure("the page's reload no longer replaces a Host load"));
             }
+            // A download leaves the page in place, yet it drops the load as well.
             5 if self.navigation.commits == 3 && ready => {
+                self.navigation.finished = false;
+                self.platform
+                    .command(native, &self.events, load(id, 5, &self.query)?)?;
+                script(
+                    self,
+                    "Object.assign(document.createElement('a'), { href: 'index.html', download: 'kept' }).click()",
+                )?;
+                self.progress.stage = 6;
+            }
+            6 if self.navigation.failed == 2 => {
+                self.platform
+                    .command(native, &self.events, load(id, 6, &self.query)?)?;
+                self.progress.stage = 7;
+            }
+            6 if self.navigation.finished => {
+                return Err(failure("the page's download no longer drops a Host load"));
+            }
+            7 if self.navigation.commits == 4 && ready => {
                 self.ending.report =
                     Some(json!({ "document_kept": true, "replaced_load_settled": true }));
                 self.ending.terminal = true;
