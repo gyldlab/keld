@@ -450,7 +450,7 @@ impl<'a> PreloadFixture<'a> {
                 self.advance_call_flood(native, id)?;
             }
             "preload-resource-budget" => self.advance_resource_budget(id)?,
-            "preload-page-reload" => self.advance_page_reload(id)?,
+            "preload-page-reload" => self.advance_page_reload(native, id)?,
             "preload-resource-fanout" => self.advance_resource_fanout(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
