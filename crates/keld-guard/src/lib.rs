@@ -426,7 +426,8 @@ impl DenyReason {
                 "Widen `{json_pointer}` in keld.permissions.jsonc so it includes `{requested}`."
             ),
             Self::ChannelForbidden { channel } => format!(
-                "Add `{channel}` to this principal's channels list in keld.permissions.jsonc."
+                "Add `{}` to this principal's channels list in keld.permissions.jsonc.",
+                channel.escape_debug()
             ),
             Self::NotAppProcess { principal } => format!(
                 "v0 keld-guard only evaluates AppProcess grants; `{}` principals are denied. \
@@ -458,7 +459,8 @@ impl fmt::Display for DenyReason {
             ),
             Self::ChannelForbidden { channel } => write!(
                 f,
-                "KELD-GUARD003: channel `{channel}` is not granted to this principal. {}",
+                "KELD-GUARD003: channel `{}` is not granted to this principal. {}",
+                channel.escape_debug(),
                 self.fix()
             ),
             Self::NotAppProcess { principal } => write!(

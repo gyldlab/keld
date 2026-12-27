@@ -783,7 +783,7 @@ export function installApp(
   w.__keldAppNativeRefusal = (document, call) => {
     if (document !== credential) return;
     console.error(
-      "KELD-COMPAT-103: the Host refused a page request, so its callback will not run; the application log names a missing permission",
+      "KELD-COMPAT-103: the Host refused a page request, so its callback will not run; if a permission is missing, the application log names it",
     );
     dom.dispatchEvent(new CustomEvent(PAGE_REFUSAL_EVENT, { detail: call }));
   };
