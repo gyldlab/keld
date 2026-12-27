@@ -228,6 +228,7 @@ if (mode?.startsWith("same-drain-intents-will-finish-launching"))
   // draw.io enrolls its only `open-file` listener here.
   app.on("will-finish-launching", () => {
     launchOrder.push("will-finish-launching");
+    app.on("ready", () => launchOrder.push("ready from launch"));
     app.on("open-file", (_event: unknown, path: unknown) => {
       launchOrder.push(String(path));
     });
@@ -340,7 +341,7 @@ if (mode?.startsWith("same-drain-intents-will-finish-launching")) {
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(launchOrder, [
     "will-finish-launching",
-    ...(mode.endsWith("-after-ready") ? [] : ["ready"]),
+    ...(mode.endsWith("-after-ready") ? [] : ["ready", "ready from launch"]),
     "/private/tmp/first.drawio",
     "/private/tmp/second.drawio",
     "/private/tmp/warm.drawio",

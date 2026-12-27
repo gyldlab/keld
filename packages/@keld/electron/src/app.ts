@@ -94,6 +94,9 @@ function ignoreIfUnawaited(promise: Promise<unknown>): void {
   void promise.catch(() => {});
 }
 
+/** True while `will-finish-launching` listeners run ahead of the `ready` event. */
+let readyFollowsAnnouncement = false;
+
 function observeReady(): Promise<void> {
   // Suppressing a late ready event does not settle the pending API promise.
   if (readyObservation) return readyObservation;
@@ -111,7 +114,9 @@ function observeReady(): Promise<void> {
   if (hostWasReady) readyEventEmitted = true;
   void ready.then(
     () => {
+      readyFollowsAnnouncement = !readyEventEmitted;
       emit("will-finish-launching");
+      readyFollowsAnnouncement = false;
       if (readyEventEmitted) return;
       readyEventEmitted = true;
       emit("ready");
@@ -420,8 +425,14 @@ export const app = defineSessionFactAccessors({
   on(event: string, listener: AppListener): void {
     // A late registration must not join a queued facade Ready notification
     // if the underlying API already observed the Host event. Pre-Ready
-    // listeners remain enrolled in the existing one-shot observer.
-    if (event === "ready" && hasObservedHostReady()) return;
+    // listeners remain enrolled in the existing one-shot observer, and so do
+    // those that a `will-finish-launching` listener adds.
+    if (
+      event === "ready" &&
+      hasObservedHostReady() &&
+      !readyFollowsAnnouncement
+    )
+      return;
     warnUndeliveredEvent(event);
     const list = stateMapGet(listeners, event) ?? [];
     list.push(listener);
