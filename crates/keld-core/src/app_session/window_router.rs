@@ -2280,13 +2280,19 @@ impl PrimaryRouterHandle {
         if !self.shutdown.is_running() {
             return Ok(());
         }
-        self.flush_original_startup_open_locked(session, current, failed)?;
+        let report = |_: &HostAppError| {
+            if matches!(lifecycle, LifecycleEvent::OpenFileRequested { .. }) {
+                report_unopened_files(1);
+            }
+        };
+        self.flush_original_startup_open_locked(session, current, failed)
+            .inspect_err(report)?;
         if self.window_ready.load(Ordering::Acquire)
             && let Some(recipient) = session.subscribed
             && session.original_menu_quit_selected(recipient)
             && let Some(active) = active_owner(current, recipient)
         {
-            return Self::write_original_lifecycle(active, lifecycle, failed);
+            return Self::write_original_lifecycle(active, lifecycle, failed).inspect_err(report);
         }
         let LifecycleEvent::OpenFileRequested { path } = lifecycle else {
             return Ok(());

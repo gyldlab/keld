@@ -1615,6 +1615,55 @@ fn initial_native_file_is_discarded_on_initial_role_retirement() -> TestResult {
     Ok(())
 }
 
+/// The app's link has just broken and nobody has retired it yet.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_opened_on_a_broken_link_is_reported() -> TestResult {
+    use std::io::{Read as _, Seek as _};
+    const CHILD: &str = "KELD_BROKEN_LINK_OPEN_FILE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut fixture = Fixture::new(Some(true))?;
+        let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+        fixture
+            .handle
+            .windows
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .install_original_selection(selection)?;
+        fixture.subscribe()?;
+        fixture.ready()?;
+        drop(fixture.peer);
+        // The write owner decides what the broken link means for the session.
+        let _ =
+            fixture
+                .handle
+                .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                    path: "/private/tmp/a.drawio".into(),
+                });
+        return Ok(());
+    }
+    let mut stderr = tempfile::tempfile()?;
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "app_session::window_router::tests::a_file_opened_on_a_broken_link_is_reported",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr.try_clone()?)
+        .status()?;
+    assert!(status.success(), "{status:?}");
+    stderr.rewind()?;
+    let mut text = String::new();
+    stderr.read_to_string(&mut text)?;
+    assert_eq!(text.matches("KELD-WV-015: 1 file(s)").count(), 1, "{text}");
+    assert!(!text.contains("a.drawio"), "the path is the user's");
+    Ok(())
+}
+
 /// The actual socket/error owner and inherited stderr are independent observers.
 /// Fixture identities are component inputs, not Runtime/native authentication.
 #[test]
