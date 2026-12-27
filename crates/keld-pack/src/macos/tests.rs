@@ -97,7 +97,7 @@ fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
         Capture::plan(&request).is_err(),
         "a generated file cannot also be a parent directory"
     );
-    must_fail_before_publication(&request, "resource plan");
+    must_fail_before_publication(&request, "generated leaf");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
@@ -105,12 +105,12 @@ fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
         path: "keld.permissions.jsonc".into(),
         bytes: vec![1],
     });
-    must_fail_before_publication(&request, "resource plan");
+    must_fail_before_publication(&request, "generated leaf");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
     request.resources.push("../outside".to_owned());
-    must_fail_before_publication(&request, "resource plan");
+    must_fail_before_publication(&request, "path admission");
 }
 
 #[test]
