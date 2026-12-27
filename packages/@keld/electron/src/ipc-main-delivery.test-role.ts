@@ -1,6 +1,7 @@
 /** Local dispatch semantics only; no native/Host provenance or grants are proved. */
 import { expect, test } from "bun:test";
 import {
+  decodeEndpointArguments,
   encodeEndpointValue,
   decodeEndpointValue,
 } from "@keld/kipc/endpoint-value-codec";
@@ -189,6 +190,28 @@ test("a reply that cannot be encoded is reported and never thrown at the listene
   expect(sent).toEqual([]);
   expect(reports).toHaveLength(1);
   expect(String(reports[0]![0])).toContain("KELD-COMPAT-101");
+});
+
+test("a reply over the size limit is thrown, so the listener can answer with the error", () => {
+  live = true;
+  reports.length = 0;
+  sent.length = 0;
+  // draw.io's shape: its page waits for one `mainResp` with this `reqId`.
+  ipcMain.once("rendererReq", (event) => {
+    try {
+      event.reply("mainResp", { reqId: 9, data: "x".repeat(8_388_608) });
+    } catch (error) {
+      event.reply("mainResp", { reqId: 9, error: true, msg: String(error) });
+    }
+  });
+  expect(consume!(message(), () => live)).toEqual({ variant: "Consumed" });
+  expect(reports).toEqual([]);
+  expect(sent).toHaveLength(1);
+  const [answer] = decodeEndpointArguments(
+    (sent[0] as { payload: Uint8Array }).payload,
+  );
+  expect(answer).toMatchObject({ reqId: 9, error: true });
+  expect((answer as { msg: string }).msg).toContain("KELD-COMPAT-102");
 });
 
 test("reply after an actual async listener continuation cannot target a retired document", async () => {

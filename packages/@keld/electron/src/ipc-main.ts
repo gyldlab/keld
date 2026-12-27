@@ -30,6 +30,7 @@ import {
   decodeEndpointArguments,
   encodeEndpointArguments,
 } from "@keld/kipc/endpoint-value-codec";
+import { settleUnsentMessage } from "./callback-error.ts";
 import { refuse } from "./unsupported.ts";
 
 /**
@@ -262,8 +263,6 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
         if (!eligible()) return;
         const failed = (error: unknown): void =>
           owner.report(error, { webview, navigation, message });
-        // A reply that cannot be sent is reported, never thrown
-        // into the listener that is answering.
         try {
           void owner
             .send(
@@ -278,7 +277,7 @@ export function installIpcMainDelivery(owner: IpcMainDeliveryOwner): void {
             )
             .catch(failed);
         } catch (error) {
-          failed(error);
+          settleUnsentMessage(error, failed);
         }
       },
     };

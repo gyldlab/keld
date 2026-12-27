@@ -52,12 +52,16 @@ file API's 8 MiB content ceiling is in architecture 05.
 
 - **Given:** a value above the limit.
 - **When:** the page sends it, or the main replies with it.
-- **Then:** the sender's own call throws an error naming the byte limit; nothing is
-  written and the next message works.
+- **Then:** the sender learns the byte limit; nothing is written and the next message
+  works. A page `request` with an error callback gets it there, once, after the call
+  returns, because apps release their save lock only in a callback. Any other page call
+  throws. In the main, `event.reply` and `webContents.send` throw, so that the listener
+  can still answer the page. A value that no message can carry is reported and not
+  thrown, as in Electron.
 - **Negative control:**
   - **Single fault:** remove the page-side bound.
   - **At-risk precondition:** the text is above the page limit.
-  - **Expected RED:** the send returns without throwing.
+  - **Expected RED:** the error callback never runs and the send does not throw.
 
 ## 4. Design
 
@@ -70,7 +74,9 @@ file API's 8 MiB content ceiling is in architecture 05.
   above 65,535 bytes in one object key, or above 17,235,968 bytes of escaped JSON in
   one call or in all its unanswered calls together. Quotes, backslashes and newlines
   double when escaped; other control characters grow sixfold, so text made of them
-  meets the last limit first. The native queue of each window holds everything its
+  meets the last limit first. Files that an app carries as text stop earlier: a binary
+  file saved as one character per byte at about 5.5 MB, because half of those characters
+  need two bytes, and a file opened as base64 at about 6.29 MB. The native queue of each window holds everything its
   page accepts. That bound is per window; the session has no separate byte cap.
 - **Codec.** Tag 10 carries text above 65,535 bytes with a `u32` length. Every value
   that encoded before keeps the same bytes.
@@ -132,7 +138,9 @@ A role that never receives a document pays nothing new. No budget bench was run.
 ### U-1: Documents above 8 MiB
 
 How often real users exceed it is unknown. The refusal names the limit, so a report will
-show it; the bulk plane is the route if it matters.
+show it; the bulk plane is the route if it matters. One reply that carries several
+documents counts them together: draw.io lists the drafts of a crashed session that way
+and ignores the error, so drafts above 8 MiB in total are not offered for recovery.
 
 ### U-2: A send the app main refuses keeps its page budget
 

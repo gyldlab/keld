@@ -34,7 +34,7 @@ test("embedded codec refuses native Map contents instead of flattening them", ()
     anchor,
     "  globalThis.observeEncode = encodeEndpointArguments;\n" + anchor,
   );
-  const context = { TextEncoder, TextDecoder, atob, btoa };
+  const context = { TextEncoder, TextDecoder, atob, btoa, queueMicrotask };
   runInNewContext(observed, context, { timeout: 5_000 });
   const result = runInNewContext(
     `

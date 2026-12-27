@@ -77,7 +77,7 @@ const PAGE_CALL_EVENT = "__keld_page_call_data_v1";
 const PAGE_REFUSAL_EVENT = "__keld_page_refusal_data_v1";
 const CALLBACK_EVENT = "__keld_app_callback_data_v1";
 const CALLBACK_RESULT = "__keld_page_callback_result_v1";
-// The page is refused, synchronously and in its own call, before the endpoint
+// The page is refused, before its message leaves, before the endpoint
 // value (this text plus its tags, lengths and topic arguments) can overflow.
 const MAX_LOCAL_TEXT = ENDPOINT_VALUE_LIMIT - 65_536;
 // A quote, backslash or newline doubles when it is escaped. Bounds one call, and
@@ -110,6 +110,7 @@ const decodeText = TextDecoder.prototype.decode;
 function refuse(detail: string): never {
   throw new Error("KELD-COMPAT-103: " + detail);
 }
+const later = queueMicrotask;
 const toBase64 = btoa;
 const fromBase64 = atob;
 const charCodeAt = String.prototype.charCodeAt;
@@ -335,7 +336,19 @@ export function installPage(facts: PreloadFacts): void {
           post(stringify({ v: 1, kind: "call", call, method: name, args: [] }));
           return;
         }
-        const text = snapshot(args, call, name);
+        let text: string;
+        try {
+          text = snapshot(args, call, name);
+        } catch (error) {
+          // A request ends in one of its callbacks. draw.io, for example, holds a
+          // save lock that only they release, so a throw would end saving for good.
+          const failed = name === "request" ? args[2] : undefined;
+          if (typeof failed !== "function") throw error;
+          later(() =>
+            apply(failed, undefined, [(error as Error).message, error]),
+          );
+          return;
+        }
         try {
           post(text);
         } catch (error) {

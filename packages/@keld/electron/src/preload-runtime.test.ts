@@ -839,19 +839,28 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   }, 30_000);
-  test("an oversize save throws in the page's own call and strands nothing", () => {
+  test("an oversize save fails through its own error callback and strands nothing", async () => {
     const f = fixture();
     try {
       const page = f.page.electron as {
         request: (...args: unknown[]) => void;
       };
-      expect(() =>
-        page.request(
-          { action: "saveFile", data: "x".repeat(8_323_073) },
-          () => {},
-          () => {},
-        ),
-      ).toThrow("exceeds 8323072 bytes");
+      const large = { action: "saveFile", data: "x".repeat(8_323_073) };
+      const failures: unknown[][] = [];
+      page.request(
+        large,
+        () => failures.push(["answered"]),
+        (...values: unknown[]) => failures.push(values),
+      );
+      expect(failures).toEqual([]);
+      await Promise.resolve();
+      expect(failures).toHaveLength(1);
+      expect(failures[0]![0]).toContain("exceeds 8323072 bytes");
+      expect(failures[0]![1]).toBeInstanceOf(Error);
+      // Without an error callback only the page's own call can say so.
+      expect(() => page.request(large, () => {})).toThrow(
+        "exceeds 8323072 bytes",
+      );
       expect(f.pageMessages).toHaveLength(0);
       f.call(
         "request",
@@ -864,20 +873,27 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("text the native side could not hold is refused in the page's own call", () => {
+  test("text the native side could not hold is refused by name", async () => {
     const f = fixture();
     try {
       const page = f.page.electron as {
         request: (...args: unknown[]) => void;
       };
       const none = () => {};
-      const save = (data: unknown) =>
-        page.request({ action: "saveFile", data }, none, none);
+      const save = async (data: unknown) => {
+        const failures: unknown[] = [];
+        page.request({ action: "saveFile", data }, none, (text: unknown) =>
+          failures.push(text),
+        );
+        await Promise.resolve();
+        expect(failures).toHaveLength(1);
+        return failures[0];
+      };
       // Control characters grow sixfold when escaped, past the text limit.
-      expect(() => save("\u0001".repeat(3_000_000))).toThrow(
+      expect(await save("\u0001".repeat(3_000_000))).toContain(
         "with its escapes exceeds 17235968 bytes",
       );
-      expect(() => save({ ["k".repeat(65_536)]: 1 })).toThrow(
+      expect(await save({ ["k".repeat(65_536)]: 1 })).toContain(
         "key exceeds 65535 bytes",
       );
       expect(f.pageMessages).toHaveLength(0);
@@ -891,7 +907,7 @@ describe("original preload runtime only", () => {
           () => answers.push(id),
           none,
         );
-      expect(() => save("x".repeat(8_300_000))).toThrow(
+      expect(await save("x".repeat(8_300_000))).toContain(
         "together exceed 17235968 bytes",
       );
       const [first] = decodeEndpointArguments(

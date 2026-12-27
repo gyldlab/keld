@@ -41,7 +41,10 @@ import {
   emitNativeAppEvent,
   joinOriginalQuitBeforeClose,
 } from "./app.ts";
-import { reportNativeCallbackError } from "./callback-error.ts";
+import {
+  reportNativeCallbackError,
+  settleUnsentMessage,
+} from "./callback-error.ts";
 import { encodeEndpointArguments } from "@keld/kipc/endpoint-value-codec";
 
 /** Known draw.io preferences; other fields are reported, never made authoritative. */
@@ -368,8 +371,6 @@ class BrowserWindowWebContents extends EventEmitter {
       throw new TypeError("Missing required channel argument");
     const failed = (error: unknown): void =>
       reportNativeCallbackError("KELD webContents.send failed:", error);
-    // A message that cannot be sent is reported, never thrown:
-    // a page may be navigating while a main-process timer fires.
     try {
       // Capture the Host-selected document before yielding. Never substitute a
       // window id for a native webview id or retry an unknown native effect.
@@ -379,7 +380,7 @@ class BrowserWindowWebContents extends EventEmitter {
         encodeEndpointArguments(args),
       ).catch(failed);
     } catch (error) {
-      failed(error);
+      settleUnsentMessage(error, failed);
     }
   }
   getURL(): string {
