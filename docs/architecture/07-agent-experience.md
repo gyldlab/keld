@@ -182,7 +182,7 @@ the captured output before returning the error. See `crates/keld-cli/src/dev.rs`
 `forward_direct_primary_output`. **Target:** one principal-tagged stream
 combining host, app and renderer logs (architecture 06 §5). The CLI is the
 de-facto MCP for agents that don't speak MCP; both surfaces wrap the same internals.
-Spec-named verbs that are not in this binary (`build`, `migrate`, `gen`, `ext`)
+Spec-named verbs that are not in this binary (`migrate`, `gen`, `ext`)
 are `KELD-CLI-045` (exit 2): tracking issue plus the Phase 2 workaround — never a
 bare "unknown command" or "not implemented". Garbage verbs are `KELD-CLI-046`
 (exit 2). Extra tokens on `keld create` / `keld dev` are `KELD-CLI-044` (exit 2);
