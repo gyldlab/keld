@@ -14,7 +14,7 @@ use super::{
     app_reply_write, encode, with_primary_caller_locked, write_frame,
 };
 use keld_guard::verified_manifest::VerifiedManifest;
-use keld_guard::{Principal, RendererChannelQuery};
+use keld_guard::{DenyReason, Principal, RendererChannelQuery};
 use keld_ipc::compat_control::{
     self, CompatControlEvent, CompatControlRequest, CompatControlResponse, ConsumerDisposition,
     DispatchCertainty, TerminalDisposition,
@@ -29,7 +29,7 @@ use keld_wv::wkwebview::{
     RendererRoleWitness,
 };
 use keld_wv::wv_link::{WvConsumerDisposition, WvDispatchCertainty, WvTerminalDisposition};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::{
@@ -387,8 +387,20 @@ pub(super) struct CompatSession {
     parked: VecDeque<RendererBridgeRequest>,
     /// The dispatcher's own bounded queue, used only to wake it for `parked`.
     lane_wake: Option<SyncSender<RendererBridgeRequest>>,
+    /// Topics whose denial is already in the log, so a page cannot flood it.
+    reported_denials: BTreeSet<String>,
 }
 impl CompatSession {
+    /// Name a denied topic once. The page only learns that its call was refused.
+    fn report_denial(&mut self, topic: &str, reason: &DenyReason) -> bool {
+        const MAX_REPORTED: usize = 64;
+        let report = self.reported_denials.len() < MAX_REPORTED
+            && self.reported_denials.insert(topic.to_owned());
+        if report {
+            eprintln!("a page's message on {topic:?} was refused: {reason}");
+        }
+        report
+    }
     pub(super) fn new(verified: VerifiedManifest, outcomes: Sender<RendererBridgeOutcome>) -> Self {
         Self {
             verified,
@@ -397,6 +409,7 @@ impl CompatSession {
             ledger: CompatLedger::new(),
             parked: VecDeque::new(),
             lane_wake: None,
+            reported_denials: BTreeSet::new(),
         }
     }
     fn lane_busy(&self) -> bool {
@@ -1258,32 +1271,34 @@ impl PrimaryRouterHandle {
                     .is_some_and(|route| route.document.is_current());
             match request.operation() {
                 RendererBridgeOperation::Preflight { channel } => {
-                    let accepted = accepted
+                    let decision = route.as_ref().filter(|_| accepted).map(|route| {
+                        preflight_privileged_query(
+                            state.verified.manifest(),
+                            principal(route),
+                            query(&state, route, channel),
+                        )
+                    });
+                    if let Some(Err(reason)) = &decision {
+                        state.report_denial(channel, reason);
+                    }
+                    let accepted = matches!(decision, Some(Ok(())))
                         && route.as_ref().is_some_and(|route| {
                             let (Some(url), Some(origin)) = (request.url(), request.origin())
                             else {
                                 return false;
                             };
-                            preflight_privileged_query(
-                                state.verified.manifest(),
-                                principal(route),
-                                query(&state, route, channel),
-                            )
+                            compat_control::encode_event(&CompatControlEvent::RendererMessage {
+                                webview: key.webview,
+                                navigation: key.navigation,
+                                message: key.message,
+                                window_id: route.window.id.0,
+                                window_incarnation: route.window.incarnation.0,
+                                url: url.to_owned(),
+                                origin: origin.to_owned(),
+                                topic: channel.clone(),
+                                payload: Vec::new(),
+                            })
                             .is_ok()
-                                && compat_control::encode_event(
-                                    &CompatControlEvent::RendererMessage {
-                                        webview: key.webview,
-                                        navigation: key.navigation,
-                                        message: key.message,
-                                        window_id: route.window.id.0,
-                                        window_incarnation: route.window.incarnation.0,
-                                        url: url.to_owned(),
-                                        origin: origin.to_owned(),
-                                        topic: channel.clone(),
-                                        payload: Vec::new(),
-                                    },
-                                )
-                                .is_ok()
                         });
                     if accepted && state.lane_busy() {
                         settled = NamedDispatch::LaneBusy;
@@ -1579,11 +1594,6 @@ impl PrimaryRouterHandle {
             }
             drop(state);
             let (webview, navigation, topic, value) = match request {
-                CompatControlRequest::DeliverToCurrentMain {
-                    webview,
-                    topic,
-                    payload,
-                } => (webview, None, topic, payload),
                 CompatControlRequest::DeliverToOriginalDocument {
                     webview,
                     navigation,

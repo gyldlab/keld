@@ -26,16 +26,7 @@ pub const COMPAT_TOPIC_BYTES: usize = 256;
 /// A compatibility delivery or release requested by the authenticated Bun role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompatControlRequest {
-    /// Bun main → current admitted native main document at admission.
-    DeliverToCurrentMain {
-        /// Host-registered `WebView` selector.
-        webview: u32,
-        /// Literal topic, checked separately against exact Host grant.
-        topic: String,
-        /// Encoded endpoint value, opaque to Host.
-        payload: Vec<u8>,
-    },
-    /// Main's addressed reply → original committed document only.
+    /// Bun main → one exact committed document: a send or a reply.
     DeliverToOriginalDocument {
         /// Host-registered `WebView` selector.
         webview: u32,
@@ -226,11 +217,6 @@ fn valid_terminal(disposition: &TerminalDisposition) -> bool {
 /// Returns the existing `KELD-IPC-003` codec failure for out-of-domain fields.
 pub fn validate_request(request: &CompatControlRequest) -> Result<(), IpcError> {
     let good = match request {
-        CompatControlRequest::DeliverToCurrentMain {
-            webview,
-            topic,
-            payload,
-        } => valid_identity(*webview) && valid_topic(topic) && valid_payload(payload),
         CompatControlRequest::DeliverToOriginalDocument {
             webview,
             navigation,

@@ -47,7 +47,6 @@ interface RuntimeWindow extends Window {
     disposition: { status: string; code?: string; message?: string };
   }) => void;
   __keldPageReady?: (ready: boolean) => void;
-  __keldPageRelease?: (call: number) => void;
 }
 interface NativeCall {
   document: string;
@@ -151,7 +150,6 @@ export function installPage(facts: PreloadFacts): void {
       if (![...calls.values()].some((owned) => owned.includes(id)))
         callbacks.delete(id);
   };
-  w.__keldPageRelease = releasePageCall;
   function snapshot(values: unknown[], call: number, method: Method): string {
     let keys = 0,
       bytes = 0;
@@ -783,8 +781,11 @@ export function installApp(
     if (nativeRegistered) dom.dispatchEvent(new CustomEvent(READY_EVENT));
   });
   w.__keldAppNativeRefusal = (document, call) => {
-    if (document === credential)
-      dom.dispatchEvent(new CustomEvent(PAGE_REFUSAL_EVENT, { detail: call }));
+    if (document !== credential) return;
+    console.error(
+      "KELD-COMPAT-103: the Host refused a page request, so its callback will not run; the application log names a missing permission",
+    );
+    dom.dispatchEvent(new CustomEvent(PAGE_REFUSAL_EVENT, { detail: call }));
   };
   w.__keldAppNativeRegistered = (document) => {
     if (document === credential && credential && registry && processPublished) {

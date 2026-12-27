@@ -355,11 +355,6 @@ const NATIVE_SCHEMAS: Readonly<Record<NativeEnumName, NativeSchema>> = {
     Token: { access_token: "String", expires_at: "u64", token_type: "String" },
   },
   CompatControlRequest: {
-    DeliverToCurrentMain: {
-      webview: "u32",
-      topic: "String",
-      payload: "Vec<u8>",
-    },
     DeliverToOriginalDocument: {
       webview: "u32",
       navigation: "u32",

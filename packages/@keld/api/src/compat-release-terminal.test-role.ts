@@ -36,7 +36,7 @@ const worker = {
   async call(channel: number, payload: Uint8Array) {
     if (channel === transport.LIFECYCLE_CHANNEL) return Uint8Array.of(1);
     assert.equal(channel, transport.COMPAT_CONTROL_CHANNEL);
-    assert.deepEqual(payload, Uint8Array.of(2, 1, 2, 1, 0));
+    assert.deepEqual(payload, Uint8Array.of(1, 1, 2, 1, 0));
     requests++;
     throw refusal;
   },

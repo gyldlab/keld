@@ -39,7 +39,7 @@ async function exerciseTerminals(
     correlations.add(header.corr);
     // Canonical original target 1/2, topic "result", fresh byte per request.
     expect(payload).toEqual(
-      Uint8Array.of(1, 1, 2, 6, 114, 101, 115, 117, 108, 116, 1, index + 1),
+      Uint8Array.of(0, 1, 2, 6, 114, 101, 115, 117, 108, 116, 1, index + 1),
     );
     await writer.writeFrame(
       index === 5 ? FrameKind.Err : FrameKind.Reply,
@@ -60,7 +60,7 @@ async function exerciseConcurrent(
     const { header, payload } = await withIoDeadline(reader.readFrame());
     expect(header.channel).toBe(COMPAT_CONTROL_CHANNEL);
     expect(payload).toEqual(
-      Uint8Array.of(1, value, 2, 6, 114, 101, 115, 117, 108, 116, 1, value),
+      Uint8Array.of(0, value, 2, 6, 114, 101, 115, 117, 108, 116, 1, value),
     );
     return header.corr;
   };
@@ -308,7 +308,7 @@ async function exchange(
       // Exact DeliverToOriginalDocument: real view 1, never WindowRef.id 7.
       expect(call.payload).toEqual(
         Uint8Array.of(
-          1,
+          0,
           1,
           outcome === "successor" ? 4 : 2,
           10,

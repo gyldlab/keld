@@ -201,7 +201,7 @@ import {encodeEndpointArguments,decodeEndpointArguments} from "@keld/kipc/endpoi
 import {encodeCompatControlRequest} from "@keld/kipc/compat-control";
 assert.deepEqual(decodeRuntimeProcessInit(encodeRuntimeProcessInit(snapshotRuntimeProcessFacts({bun:"test"}))).versions.bun,"test");
 assert.deepEqual(decodeEndpointArguments(encodeEndpointArguments(["value"])),["value"]);
-assert.deepEqual([...encodeCompatControlRequest({variant:"ReleaseConsumed",webview:1,navigation:1,message:1,disposition:{variant:"Consumed"}})],[2,1,1,1,0]);
+assert.deepEqual([...encodeCompatControlRequest({variant:"ReleaseConsumed",webview:1,navigation:1,message:1,disposition:{variant:"Consumed"}})],[1,1,1,1,0]);
 assert.equal(api.app, app);
 assert.equal(api.app, createRequire(import.meta.url)("@keld/api").app);
 assert.deepEqual(Array.from(encodeDialogRequest({variant: "Cancel", nonce: 1n})), [1, 1]);
