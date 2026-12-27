@@ -599,6 +599,85 @@ expect_flags "TypeScript package change runs the Bun lane and its Rust consumer 
 expect_output_package_token "TypeScript package change selects its Bun suite root" ts_packages packages/@keld/electron "$ts_classification"
 expect_package_token "TypeScript package change re-runs the crate that spawns its fixtures" keld-compat "$ts_classification"
 
+# PR #1671 changes Electron implementation, a Bun test and its fixture.
+# Existing CLI source scanning, Compat fixture execution and native Host
+# fixtures all read this package; an external test input must not silently lose
+# one of those readers or a native platform when routing becomes more precise.
+electron_1671="$(result_for_paths \
+    packages/@keld/electron/fixtures/app_surface_api_ready_first.ts \
+    packages/@keld/electron/src/app-surface.test.ts \
+    packages/@keld/electron/src/app.ts)"
+expect_output_package_token "Electron #1671 keeps its Bun suite" ts_packages packages/@keld/electron "$electron_1671"
+expect_package_token "Electron #1671 keeps CLI source scanner" keld-cli "$electron_1671"
+expect_package_token "Electron #1671 keeps Compat fixture reader" keld-compat "$electron_1671"
+expect_package_token "Electron #1671 keeps native Host fixture reader" keld-host "$electron_1671"
+expect_exact_output "Electron #1671 keeps all native OSes" check_os "$check_os_all" "$electron_1671"
+
+# A failed crate scan is not an empty consumer set. Keep the normal no-match
+# status distinct from an actual read error when classifying the real PR input.
+mkdir -p "$temp_dir/target/grep-failure"
+real_grep="$(command -v grep)"
+cat >"$temp_dir/target/grep-failure/grep" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == -rlF && "${2:-}" == --exclude-dir=target ]]; then
+    exit "$KELD_TEST_SCAN_STATUS"
+fi
+exec "$KELD_TEST_REAL_GREP" "$@"
+EOF
+chmod +x "$temp_dir/target/grep-failure/grep"
+scan_error_classification="$(PATH="$temp_dir/target/grep-failure:$PATH" KELD_TEST_REAL_GREP="$real_grep" KELD_TEST_SCAN_STATUS=2 result_for_paths packages/@keld/electron/src/app.ts)"
+expect_flags "unreadable TypeScript consumer scan fails broad" "$all_true" "$scan_error_classification"
+expect_package_token "unreadable TypeScript consumer scan includes unknown readers" keld-pack "$scan_error_classification"
+expect_exact_output "unreadable TypeScript consumer scan selects workspace contracts" workspace true "$scan_error_classification"
+scan_empty_classification="$(PATH="$temp_dir/target/grep-failure:$PATH" KELD_TEST_REAL_GREP="$real_grep" KELD_TEST_SCAN_STATUS=1 result_for_paths packages/@keld/electron/src/app.ts)"
+expect_exact_output "an empty TypeScript consumer scan does not force workspace contracts" workspace false "$scan_empty_classification"
+
+# A partially readable package tree must never publish an incomplete Bun suite
+# list. Inject one real find failure at each discovery layer, once only, so the
+# fixture-input path can prove fallback before final suite discovery runs again.
+mkdir -p "$temp_dir/target/find-failure"
+real_find="$(command -v find)"
+cat >"$temp_dir/target/find-failure/find" <<'EOF'
+#!/usr/bin/env bash
+if [[ ! -e "$KELD_TEST_FIND_MARK" ]]; then
+    if [[ "$KELD_TEST_FIND_FAULT" == manifest && "${1:-}" == */packages && "${3:-}" == package.json ]]; then
+        : >"$KELD_TEST_FIND_MARK"
+        [[ -f "$1/@keld/api/package.json" ]] || exit 3
+        if [[ " $* " == *' -print0 '* ]]; then
+            printf '%s\0' "$1/@keld/api/package.json"
+        else
+            printf '%s\n' "$1/@keld/api/package.json"
+        fi
+        exit 2
+    fi
+    if [[ "$KELD_TEST_FIND_FAULT" == tests && "${1:-}" == */packages/@keld/kipc && "${3:-}" == node_modules ]]; then
+        : >"$KELD_TEST_FIND_MARK"
+        [[ -f "$1/scripts/echo-codegen.test.ts" ]] || exit 3
+        printf '%s\0' "$1/scripts/echo-codegen.test.ts"
+        exit 2
+    fi
+fi
+exec "$KELD_TEST_REAL_FIND" "$@"
+EOF
+chmod +x "$temp_dir/target/find-failure/find"
+for find_fault in manifest tests; do
+    find_mark="$temp_dir/target/find-failure/source-$find_fault"
+    if find_failure="$(printf '%s\0' packages/@keld/api/src/index.ts | PATH="$temp_dir/target/find-failure:$PATH" KELD_TEST_REAL_FIND="$real_find" KELD_TEST_FIND_FAULT="$find_fault" KELD_TEST_FIND_MARK="$find_mark" "$router" classify 2>&1)"; then
+        echo "FAIL: $find_fault discovery failure published a TypeScript selection" >&2
+        exit 1
+    fi
+    if grep -Eq '^(ts|ts_packages)=' <<<"$find_failure"; then
+        echo "FAIL: $find_fault discovery failure published partial TypeScript output" >&2
+        exit 1
+    fi
+    echo "ok: $find_fault discovery failure refuses TypeScript output"
+
+    find_mark="$temp_dir/target/find-failure/fixture-$find_fault"
+    find_failure="$(printf '%s\0' crates/keld-native/tests/fixtures/fs-payload-v0.tsv | PATH="$temp_dir/target/find-failure:$PATH" KELD_TEST_REAL_FIND="$real_find" KELD_TEST_FIND_FAULT="$find_fault" KELD_TEST_FIND_MARK="$find_mark" "$router" classify)"
+    expect_flags "fixture $find_fault discovery failure fails broad" "$all_true" "$find_failure"
+    expect_output_package_token "fixture $find_fault discovery failure keeps its Bun reader" ts_packages packages/@keld/kipc "$find_failure"
+done
+
 kipc_classification="$(result_for_paths packages/@keld/kipc/src/transport.ts)"
 expect_flags "shared kipc transport change runs the Bun lane and its Rust embed consumers" "$ts_flags" "$kipc_classification"
 expect_output_package_token "shared kipc transport change selects its Bun suite root" ts_packages packages/@keld/kipc "$kipc_classification"
@@ -1314,6 +1393,67 @@ fake_ts_flags=$'rust=false\ndocs=false\nhygiene=true\ngui=false\nmsrv=false\nden
 expect_flags "pull-request TypeScript-only diff runs the Bun lane with no Rust consumer" "$fake_ts_flags" "$ts_pr_result"
 expect_output_package_token "pull-request TypeScript-only diff selects the changed Bun suite" ts_packages 'packages/@fake/pkg' "$ts_pr_result"
 expect_empty_packages "pull-request TypeScript-only diff selects no workspace package" "$ts_pr_result"
+
+# Exercise the real event entrypoints as well as classify: Bash command
+# substitutions must not publish a partial suite list after find emits one
+# valid result and then fails.
+mkdir -p "$temp_dir/target/event-find-failure"
+cat >"$temp_dir/target/event-find-failure/find" <<'EOF'
+#!/usr/bin/env bash
+if [[ -n "${KELD_TEST_FIND_MARK:-}" && -e "$KELD_TEST_FIND_MARK" ]]; then
+    exec "$KELD_TEST_REAL_FIND" "$@"
+fi
+if [[ "$KELD_TEST_FIND_FAULT" == manifest && "${1:-}" == */packages && "${3:-}" == package.json ]]; then
+    [[ -z "${KELD_TEST_FIND_MARK:-}" ]] || : >"$KELD_TEST_FIND_MARK"
+    [[ -f "$1/@fake/bootstrap/package.json" ]] || exit 3
+    if [[ " $* " == *' -print0 '* ]]; then
+        printf '%s\0' "$1/@fake/bootstrap/package.json"
+    else
+        printf '%s\n' "$1/@fake/bootstrap/package.json"
+    fi
+    exit 2
+fi
+if [[ "$KELD_TEST_FIND_FAULT" == tests && "${1:-}" == */packages/@fake/pkg && "${3:-}" == node_modules ]]; then
+    [[ -z "${KELD_TEST_FIND_MARK:-}" ]] || : >"$KELD_TEST_FIND_MARK"
+    [[ -f "$1/src/unit.test.ts" ]] || exit 3
+    printf '%s\0' "$1/src/unit.test.ts"
+    exit 2
+fi
+exec "$KELD_TEST_REAL_FIND" "$@"
+EOF
+chmod +x "$temp_dir/target/event-find-failure/find"
+for find_fault in manifest tests; do
+    for find_mode in github local; do
+        find_output="$temp_dir/target/find-$find_fault-$find_mode-output"
+        if [[ "$find_mode" == github ]]; then
+            if find_failure="$(cd "$temp_dir" && PATH="$temp_dir/target/event-find-failure:$temp_dir/fake-bin:$PATH" KELD_TEST_REAL_FIND="$real_find" KELD_TEST_FIND_FAULT="$find_fault" KELD_CI_EVENT_NAME=pull_request KELD_CI_BASE_SHA="$untested_sha" KELD_CI_HEAD_SHA="$ts_sha" GITHUB_OUTPUT="$find_output" run_pr_router github 2>&1)"; then
+                echo "FAIL: $find_mode published a selection after $find_fault discovery failed" >&2
+                exit 1
+            fi
+        else
+            if find_failure="$(cd "$temp_dir" && PATH="$temp_dir/target/event-find-failure:$temp_dir/fake-bin:$PATH" KELD_TEST_REAL_FIND="$real_find" KELD_TEST_FIND_FAULT="$find_fault" KELD_CI_BASE_REF="$untested_sha" GITHUB_OUTPUT="$find_output" "$router" local 2>&1)"; then
+                echo "FAIL: $find_mode published a selection after $find_fault discovery failed" >&2
+                exit 1
+            fi
+        fi
+        if [[ -e "$find_output" ]] || grep -Eq '^(ts|ts_packages)=' <<<"$find_failure"; then
+            echo "FAIL: $find_mode emitted partial output after $find_fault discovery failed" >&2
+            exit 1
+        fi
+        echo "ok: $find_mode refuses output after $find_fault discovery fails"
+    done
+done
+
+# This synthetic fixture has no registered Bun edge, so its TS lane starts
+# false. A one-shot discovery error must select the broad fallback; the second,
+# complete census still has to include the actual Bun fixture reader.
+for find_fault in manifest tests; do
+    find_mark="$temp_dir/target/fixture-once-$find_fault"
+    find_fixture="$(cd "$temp_dir" && printf '%s\0' "$fixture_path" | PATH="$temp_dir/target/event-find-failure:$temp_dir/fake-bin:$PATH" KELD_TEST_REAL_FIND="$real_find" KELD_TEST_FIND_FAULT="$find_fault" KELD_TEST_FIND_MARK="$find_mark" "$router" classify)"
+    expect_exact_output "initially unselected Bun fixture $find_fault error fails broad" workspace true "$find_fixture"
+    expect_exact_output "initially unselected Bun fixture $find_fault error selects Bun" ts true "$find_fixture"
+    expect_output_package_token "complete census retains the fixture reader after $find_fault error" ts_packages packages/@fake/pkg "$find_fixture"
+done
 
 fixture_with_consumer="$(cd "$temp_dir" && printf '%s\0' "$fixture_path" | PATH="$temp_dir/fake-bin:$PATH" "$router" classify)"
 fake_fixture_with_consumer=$'rust=true\ndocs=false\nhygiene=false\ngui=true\nmsrv=true\ndeny=false\nts=true\nwebkitgtk=false'
