@@ -55,9 +55,11 @@ file API's 8 MiB content ceiling is in architecture 05.
 - **Then:** the sender learns the byte limit; nothing is written and the next message
   works. A page `request` with an error callback gets it there, once, after the call
   returns, because apps release their save lock only in a callback. Any other page call
-  throws. In the main, `event.reply` and `webContents.send` throw, so that the listener
-  can still answer the page. A value that no message can carry is reported and not
-  thrown, as in Electron.
+  throws. The same error callback ends a request that can no longer be answered, because
+  the app process ended, refused it or has no listener, and says that it may or may not
+  have run. In the main, `event.reply` and `webContents.send` throw, so that the listener
+  can still answer the page. The same holds for the depth and node limits. A value
+  that no message can carry is reported and not thrown, as in Electron.
 - **Negative control:**
   - **Single fault:** remove the page-side bound.
   - **At-risk precondition:** the text is above the page limit.

@@ -75,6 +75,7 @@ const READY_EVENT = "__keld_app_ready_data_v1";
 const READY_QUERY = "__keld_page_ready_query_v1";
 const PAGE_CALL_EVENT = "__keld_page_call_data_v1";
 const PAGE_REFUSAL_EVENT = "__keld_page_refusal_data_v1";
+const PAGE_UNANSWERED_EVENT = "__keld_page_unanswered_data_v1";
 const CALLBACK_EVENT = "__keld_app_callback_data_v1";
 const CALLBACK_RESULT = "__keld_page_callback_result_v1";
 // The page is refused, before its message leaves, before the endpoint
@@ -167,7 +168,10 @@ export function installPage(facts: PreloadFacts): void {
     dom.dispatchEvent(new CustomEvent(PAGE_CALL_EVENT, { detail: text }));
   const callbacks = new Map<number, Listener>();
   const functionIds = new WeakMap<Listener, number>();
-  const calls = new Map<number, { ids: number[]; bytes: number }>();
+  const calls = new Map<
+    number,
+    { ids: number[]; bytes: number; failed?: Listener }
+  >();
   let openText = 0,
     serial = 0,
     callbackSerial = 0,
@@ -188,6 +192,22 @@ export function installPage(facts: PreloadFacts): void {
         callbacks.delete(id);
   };
   w.__keldPageRelease = releasePageCall;
+  // A request ends in one of its callbacks. draw.io, for example, holds a save lock
+  // that only they release, so a silent end or a throw would stop saving for good.
+  // It runs after the page's own call returns.
+  const fail = (failed: Listener, error: unknown): void =>
+    later(() => apply(failed, undefined, [(error as Error).message, error]));
+  dom.addEventListener(PAGE_UNANSWERED_EVENT, (event: Event) => {
+    const call = calls.get((event as CustomEvent<number>).detail);
+    if (!call?.failed) return;
+    fail(
+      call.failed,
+      new Error(
+        "KELD-COMPAT-103: the request ended without an answer, so it may or may not have run",
+      ),
+    );
+    call.failed = undefined;
+  });
   function snapshot(values: unknown[], call: number, method: Method): string {
     let keys = 0,
       bytes = 0;
@@ -336,19 +356,19 @@ export function installPage(facts: PreloadFacts): void {
           post(stringify({ v: 1, kind: "call", call, method: name, args: [] }));
           return;
         }
+        const failed =
+          name === "request" && typeof args[2] === "function"
+            ? (args[2] as Listener)
+            : undefined;
         let text: string;
         try {
           text = snapshot(args, call, name);
         } catch (error) {
-          // A request ends in one of its callbacks. draw.io, for example, holds a
-          // save lock that only they release, so a throw would end saving for good.
-          const failed = name === "request" ? args[2] : undefined;
-          if (typeof failed !== "function") throw error;
-          later(() =>
-            apply(failed, undefined, [(error as Error).message, error]),
-          );
+          if (!failed) throw error;
+          fail(failed, error);
           return;
         }
+        calls.get(call)!.failed = failed;
         try {
           post(text);
         } catch (error) {
@@ -434,6 +454,10 @@ export function installApp(
   const localCharges = new Map<number, number>();
   const watchCharges = new Map<number, number>();
   let copyingCall: number | undefined;
+  /** Tells the page that no response can reach this call. Precedes its release. */
+  function endUnanswered(call: number): void {
+    dom.dispatchEvent(new CustomEvent(PAGE_UNANSWERED_EVENT, { detail: call }));
+  }
   function releaseCall(call: number): void {
     const ids = callProxies.get(call);
     callProxies.delete(call);
@@ -833,6 +857,7 @@ export function installApp(
       console.error(
         "KELD-COMPAT-103: early page request refused without retention",
       );
+      endUnanswered(data.call);
       dom.dispatchEvent(
         new CustomEvent(PAGE_REFUSAL_EVENT, { detail: data.call }),
       );
@@ -853,8 +878,9 @@ export function installApp(
     if (nativeRegistered) dom.dispatchEvent(new CustomEvent(READY_EVENT));
   });
   w.__keldAppNativeRefusal = (document, call) => {
-    if (document === credential)
-      dom.dispatchEvent(new CustomEvent(PAGE_REFUSAL_EVENT, { detail: call }));
+    if (document !== credential) return;
+    endUnanswered(call);
+    dom.dispatchEvent(new CustomEvent(PAGE_REFUSAL_EVENT, { detail: call }));
   };
   w.__keldAppNativeRegistered = (document) => {
     if (document === credential && credential && registry && processPublished) {
@@ -883,7 +909,10 @@ export function installApp(
     ready = value === true;
     if (!ready) {
       activeWatches.clear();
-      for (const id of [...requests.keys()]) retireRequest(id);
+      for (const [id, request] of [...requests]) {
+        endUnanswered(request.call);
+        retireRequest(id);
+      }
     }
   };
   w.__keldAppNativeTerminal = (value) => {
@@ -896,6 +925,7 @@ export function installApp(
       for (const [id, record] of requests) {
         if (record.message !== value.message) continue;
         matchedLiveRequest = true;
+        endUnanswered(record.call);
         releasedCall = retireRequest(id);
         break;
       }
@@ -1027,6 +1057,7 @@ export function installApp(
         if (attemptedWatchPath) retireIdleWatchRoute(attemptedWatchPath);
         // releaseCall removes only this call's unshared callback proxies and
         // signals the page to release its matching callback registration.
+        endUnanswered(call.call);
         releaseCall(call.call);
       }
       console.error("KELD-COMPAT-103: original preload call refused", error);

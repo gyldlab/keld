@@ -873,6 +873,72 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("a request that can never be answered ends once in its error callback", async () => {
+    const f = fixture();
+    const previousError = console.error;
+    console.error = () => {};
+    try {
+      const outcomes: unknown[] = [];
+      const save = () =>
+        f.call(
+          "request",
+          { action: "saveFile", data: "x" },
+          () => outcomes.push("saved"),
+          (text: string, error: unknown) => {
+            expect(error).toBeInstanceOf(Error);
+            outcomes.push(text);
+          },
+        );
+      const setRoute = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      const endedOnce = async () => {
+        expect(outcomes).toEqual([]);
+        await Promise.resolve();
+        expect(outcomes).toHaveLength(1);
+        expect(outcomes.pop()).toContain("may or may not have run");
+      };
+      // The app process ends while the page waits for its answer, and then
+      // refuses the next call until its replacement is ready.
+      save();
+      setRoute(token, false);
+      await endedOnce();
+      save();
+      await endedOnce();
+      setRoute(token, true);
+      // The app has no listener for it, or the Host refuses it.
+      for (const status of ["no-listener", "refused"]) {
+        save();
+        const message = f.sends().at(-1)!.message;
+        for (const _ of [1, 2])
+          (f.app.__keldAppNativeTerminal as (v: unknown) => void)({
+            document: token,
+            message,
+            disposition: { status },
+          });
+        await endedOnce();
+      }
+      const refused = save();
+      (f.app.__keldAppNativeRefusal as (d: string, c: unknown) => void)(
+        token,
+        refused.call,
+      );
+      await endedOnce();
+      // An answered request never ends a second time.
+      save();
+      const [request] = decodeEndpointArguments(
+        wireBytes(f.sends().at(-1)!.payload),
+      ) as [{ reqId: number }];
+      f.event("mainResp", [{ reqId: request.reqId, data: true }]);
+      setRoute(token, false);
+      await Promise.resolve();
+      expect(outcomes).toEqual(["saved"]);
+    } finally {
+      console.error = previousError;
+      f.restore();
+    }
+  });
   test("text the native side could not hold is refused by name", async () => {
     const f = fixture();
     try {
