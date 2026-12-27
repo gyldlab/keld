@@ -59,9 +59,10 @@ installIpcMainDelivery({
 });
 // Electron keeps the main process alive when a promise nobody awaits rejects,
 // and prints a warning; Bun ends the process. An application's own listener
-// replaces this one. A throw or awaited rejection in the entry module never
-// reaches it, so that still ends the process.
-process.on("unhandledRejection", (reason) => {
+// replaces this one. This one runs first, so that it still counts a one-time
+// listener added before this import. A throw or awaited rejection in the entry
+// module never reaches it, so that still ends the process.
+process.prependListener("unhandledRejection", (reason) => {
   if (process.listenerCount("unhandledRejection") > 1) return;
   try {
     console.error("KELD unhandled promise rejection:", reason);
@@ -73,7 +74,7 @@ process.on("unhandledRejection", (reason) => {
 // Keld reports it. An application that fails before it is ready still ends. So
 // does one whose entry module fails later: Bun gives that failure the origin
 // "unhandledRejection", and an ordinary rejection goes to the listener above.
-process.on("uncaughtException", (error, origin) => {
+process.prependListener("uncaughtException", (error, origin) => {
   if (process.listenerCount("uncaughtException") > 1) return;
   const running = hostApp.isReady() && origin !== "unhandledRejection";
   try {
