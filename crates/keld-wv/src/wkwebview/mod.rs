@@ -1051,10 +1051,9 @@ impl WkWebViewEngine {
                     Event::Opened { urls }
                         if native_original_open_file_selected(ready_trigger, original_lifecycle_admitted) =>
                     {
-                        let (mut paths, refused) = local_open_paths(&urls);
-                        if !host_init_emitted {
-                            early_opens.append(&mut paths);
-                        } else if !send_opens(&events, &mut paths) {
+                        let (paths, refused) = local_open_paths(&urls);
+                        early_opens.extend(paths);
+                        if !send_opens(&events, host_init_emitted, &mut early_opens) {
                             fatal_in_loop.store(true, Ordering::Release);
                             terminal_requested = true;
                         }
@@ -1280,6 +1279,12 @@ impl WkWebViewEngine {
             .min();
             *control_flow = wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         });
+        if !early_opens.is_empty() {
+            let count = early_opens.len();
+            eprintln!(
+                "KELD-WV-015: {count} file(s) were not opened because the app did not start; open them again once the app is running"
+            );
+        }
         // Tao drops its stored callback on every return, including external
         // NSApp.run termination. The callback only borrowed these real owners.
         let mut tail_failure = main_owner_failure.or_else(|| native_quit.failure());
@@ -1687,17 +1692,22 @@ fn local_open_paths(urls: &[url::Url]) -> (Vec<String>, usize) {
     (paths, refused)
 }
 
-/// Core bounds these, and publishes them only after genuine Ready and subscription.
-fn send_opens(events: &Sender<AppWindowEvent>, paths: &mut Vec<String>) -> bool {
-    paths.drain(..).all(|path| {
-        events
-            .send(AppWindowEvent::NativeOriginalOpenFileRequested { path })
-            .is_ok()
-    })
+/// `AppKit` hands over a cold file-open before Init. Core ends the launch when anything
+/// but the Init pair is first in its queue after the Init deadline, so files wait for it.
+/// Core bounds them, and publishes them only after genuine Ready and subscription.
+fn send_opens(
+    events: &Sender<AppWindowEvent>,
+    host_init_emitted: bool,
+    opens: &mut Vec<String>,
+) -> bool {
+    !host_init_emitted
+        || opens.drain(..).all(|path| {
+            events
+                .send(AppWindowEvent::NativeOriginalOpenFileRequested { path })
+                .is_ok()
+        })
 }
 
-/// `AppKit` hands over a cold file-open before Init. Core ends the launch when anything
-/// but the Init pair is first in its queue after the Init deadline, so files follow it.
 fn send_first_init(
     events: &Sender<AppWindowEvent>,
     facts: Option<crate::AppDesktopFacts>,
@@ -1710,7 +1720,7 @@ fn send_first_init(
         && events
             .send(AppWindowEvent::HostInitialized { observed_at })
             .is_ok()
-        && send_opens(events, early_opens)
+        && send_opens(events, true, early_opens)
 }
 
 fn native_original_lifecycle_ready(
@@ -1862,6 +1872,8 @@ mod startup_tests {
         };
         let (events, queue) = std::sync::mpsc::channel();
         let mut early = vec![String::from("/tmp/a.drawio"), String::from("/tmp/b.drawio")];
+        assert!(super::send_opens(&events, false, &mut early));
+        assert!(queue.try_recv().is_err(), "nothing may precede the Init");
         assert!(super::send_first_init(&events, None, &mut early));
         assert!(early.is_empty(), "no file is delivered twice");
         assert!(matches!(
