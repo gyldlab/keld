@@ -512,9 +512,7 @@ impl RendererBridgeRequest {
         request.role_witness = Some(role);
         request.native_facts = Some(NativeMessageFacts {
             url,
-            protocol: None,
-            host: None,
-            port: 0,
+            native_origin: (None, None, 0),
             serialized_origin: Some(origin),
         });
         request
@@ -5086,9 +5084,13 @@ impl MacRendererBridge {
 #[derive(Debug)]
 pub(super) struct NativeMessageFacts {
     url: super::MacNavigationUrl,
-    protocol: Option<super::MacNavigationUrl>,
-    host: Option<super::MacNavigationUrl>,
-    port: i64,
+    /// Kept only for the origin probe; `serialized_origin` is what was qualified.
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    native_origin: (
+        Option<super::MacNavigationUrl>,
+        Option<super::MacNavigationUrl>,
+        i64,
+    ),
     serialized_origin: Option<super::MacNavigationUrl>,
 }
 
@@ -5101,15 +5103,15 @@ impl NativeMessageFacts {
             .as_ref()
             .map(super::MacNavigationUrl::as_str)
     }
-    pub(super) fn native_origin_tuple(&self) -> (&str, &str, i64) {
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    fn native_origin_tuple(&self) -> (&str, &str, i64) {
+        let (protocol, host, port) = &self.native_origin;
         (
-            self.protocol
+            protocol
                 .as_ref()
                 .map_or("", super::MacNavigationUrl::as_str),
-            self.host
-                .as_ref()
-                .map_or("", super::MacNavigationUrl::as_str),
-            self.port,
+            host.as_ref().map_or("", super::MacNavigationUrl::as_str),
+            *port,
         )
     }
 }
@@ -5194,9 +5196,8 @@ pub(super) fn capture_native_message_facts(
         })?;
     Ok(NativeMessageFacts {
         url,
-        protocol,
-        host,
-        port,
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        native_origin: (protocol, host, port),
         serialized_origin: Some(serialized_origin),
     })
 }
