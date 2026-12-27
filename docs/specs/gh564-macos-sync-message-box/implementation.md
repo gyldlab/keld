@@ -32,7 +32,7 @@ own assignment and review; this bounded receipt cannot authorize it.
 
 ## 6. Tasks
 
-- [ ] T1: obtain §1.1's independent exact-content review and owner receipt
+- [x] T1: obtain §1.1's independent exact-content review and owner receipt
       for the bounded GH564 consumer; consume the existing approved GH478
       v2 contract without re-approving it. Full-target approval remains open.
 - [ ] T2: consume the current GH477 mapped expected-fail sync cell;

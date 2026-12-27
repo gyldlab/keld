@@ -8,6 +8,7 @@ import type {
   MessageOptions,
 } from "@keld/api/internal/dialog-codec";
 import { encodeDialogRequest } from "@keld/api/internal/dialog-codec";
+import { optionName } from "./unsupported.ts";
 
 const MAX_MESSAGE_BYTES = 16 * 1024;
 const MAX_BUTTONS = 16;
@@ -66,7 +67,7 @@ function optionValues(input: unknown): Map<string, unknown> {
       PropertyDescriptor | undefined;
     if (!descriptor?.enumerable) continue;
     if (typeof name !== "string" || !ALLOWED_KEYS.has(name)) {
-      invalid("unknown own key");
+      invalid(`unsupported option ${optionName(name)}`);
     }
     if (!("value" in descriptor)) invalid(`accessor ${name} is unsupported`);
     fields.set(name, descriptor.value);

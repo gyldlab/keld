@@ -257,6 +257,11 @@ function requestQuitAfterBeforeEvent(
   };
   const listenerFailed = emit("before-quit", event);
   if (prevented || listenerFailed) {
+    if (listenerFailed)
+      reportNativeCallbackError(
+        "KELD did not quit: a before-quit listener threw. Fix the listener; Electron would quit here, Keld keeps the app open so that no unsaved work is lost.",
+        "",
+      );
     fulfillQuitAttempt(attempt);
     return promise;
   }
@@ -324,6 +329,9 @@ function quit(): Promise<void> {
                 "KELD-IPC-003",
                 "original single-window Quit handoff received an invalid close response",
               );
+            // This window is past its close decision, so no further `close` event will
+            // join the quit. Its last-window-closed event ends the application.
+            if (reply.variant === "AlreadyClosing") quitAfterClose = true;
           });
         }
       }

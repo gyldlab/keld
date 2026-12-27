@@ -122,25 +122,29 @@ struct NativeLoad {
     context: NativeNavigationContext,
     witness: RetainedNavigationWitness,
     committed_url: Option<(NativeCommittedStamp, [u8; 32])>,
+    /// Present until `WebKit` starts this load. Until then a step of the old page
+    /// replaces it, and `WebKit` reports neither a failure nor a finish.
+    unstarted: Option<UnstartedLoad>,
 }
 
-/// Whether a main-frame navigation may go on without replacing the document behind the
-/// Host's back. The Host's own load may, and so may a step to a fragment of the same
-/// page. A history step to the page without one loads an older document again.
-fn may_navigate(live: bool, kind: WKNavigationType, current: &str, target: &str) -> bool {
+struct UnstartedLoad {
+    url: String,
+    allowed: bool,
+}
+
+/// Whether a page may take this main-frame step. It may move to a fragment of its own
+/// page; anything else would replace the document behind the Host's back. A history step
+/// to the page without a fragment loads an older document again.
+fn page_may_navigate(kind: WKNavigationType, current: &str, target: &str) -> bool {
     let page = |url: &str| url.split('#').next().map(str::to_owned);
-    // The view already shows the URL of a pending Host load as its own, while the old
-    // page still runs.
-    let host_load = !live && kind == WKNavigationType::Other && target == current;
-    host_load
-        || target.contains('#')
-            && page(current) == page(target)
-            && matches!(
-                kind,
-                WKNavigationType::LinkActivated
-                    | WKNavigationType::Other
-                    | WKNavigationType::BackForward
-            )
+    target.contains('#')
+        && page(current) == page(target)
+        && matches!(
+            kind,
+            WKNavigationType::LinkActivated
+                | WKNavigationType::Other
+                | WKNavigationType::BackForward
+        )
 }
 
 // A missing/changed URL or a non-current commit stays on the normal
@@ -211,7 +215,7 @@ define_class!(
             action: &WKNavigationAction,
             handler: &block2::Block<dyn Fn(WKNavigationActionPolicy)>,
         ) {
-            if self.replaces_live_document(view, action) {
+            if self.refuses_navigation(view, action) {
                 eprintln!(
                     "KELD-WV-005: a page tried to reload or leave its own document; the document stays open, and only the application can load it again"
                 );
@@ -267,6 +271,22 @@ define_class!(
             };
             self.record_native_finish(view, navigation);
             self.forward_finish(view, navigation);
+        }
+
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn did_start(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            if self.owns(view)
+                && let Some(navigation) = navigation
+                && let Some(load) = self
+                    .ivars()
+                    .actual_load
+                    .borrow_mut()
+                    .as_mut()
+                    .filter(|load| load.witness.matches(self.ivars().view, navigation))
+            {
+                load.unstarted = None;
+            }
+            // Wry 0.56.1 does not implement this optional selector.
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -442,14 +462,12 @@ impl KeldNavigationOwner {
 
     /// Only a Host load may replace the document. `WebKit` would commit a page's
     /// own reload or navigation without a Host witness, and the window would then
-    /// be dead for good. While a Host load is pending the old page still runs, so only
-    /// the load that the view was asked for may pass.
+    /// be dead for good.
     #[allow(unsafe_code)] // Getters of the callback's own action and view.
-    fn replaces_live_document(&self, view: &WKWebView, action: &WKNavigationAction) -> bool {
+    fn refuses_navigation(&self, view: &WKWebView, action: &WKNavigationAction) -> bool {
         if !self.owns(view) {
             return false;
         }
-        let live = self.ivars().document.borrow().current_stamp().is_some();
         // SAFETY: WebKit lends this live action to the main-thread callback of the
         // checked view. The getters retain nothing beyond this function.
         let (main_frame, download, kind, target, current) = unsafe {
@@ -463,12 +481,54 @@ impl KeldNavigationOwner {
                 view.URL().and_then(|url| url.absoluteString()),
             )
         };
+        if !main_frame || download {
+            return false;
+        }
+        let target = target.map(|url| url.to_string());
+        if kind == WKNavigationType::Other
+            && let Some(load) = self
+                .ivars()
+                .actual_load
+                .borrow_mut()
+                .as_mut()
+                .and_then(|load| load.unstarted.as_mut())
+                .filter(|load| Some(&load.url) == target.as_ref())
+        {
+            load.allowed = true;
+            return false;
+        }
+        self.fail_replaced_load();
         let (Some(target), Some(current)) = (target, current) else {
-            return main_frame && live;
+            return true;
         };
-        main_frame
-            && !download
-            && !may_navigate(live, kind, &current.to_string(), &target.to_string())
+        !page_may_navigate(kind, &current.to_string(), &target)
+    }
+
+    /// A page step after the Host load was allowed, but before `WebKit` started it, has
+    /// replaced that load without a callback. Settle it, so the application can retry.
+    fn fail_replaced_load(&self) {
+        let replaced = self
+            .ivars()
+            .actual_load
+            .borrow_mut()
+            .take_if(|load| load.unstarted.as_ref().is_some_and(|load| load.allowed));
+        if let Some(load) = replaced {
+            self.settle_failed(&load);
+        }
+    }
+
+    fn settle_failed(&self, load: &NativeLoad) {
+        let attempt = load.witness.attempt;
+        let previous = self.ivars().document.borrow().current_stamp();
+        self.ivars().document.borrow_mut().fail_attempt(attempt);
+        self.ivars().finished.set(None);
+        self.publish(
+            load.context,
+            MacOriginalNavigationFact::Failed {
+                attempt: MacNativeAttempt(attempt),
+                revoked: previous.map(MacNativeDocumentStamp),
+            },
+        );
     }
 
     fn revoke_unexpected(&self) {
@@ -622,10 +682,20 @@ impl KeldNavigationOwner {
             );
             return;
         }
+        // Read now: `WebKit` normalizes the URL it was asked for and shows it as the
+        // view's own only until the old page next changes its address.
+        // SAFETY: a getter on the same live view, on its UI thread.
+        let pending = unsafe { view.URL() }
+            .or_else(|| request.URL())
+            .and_then(|url| url.absoluteString());
         self.ivars().actual_load.borrow_mut().replace(NativeLoad {
             context,
             witness,
             committed_url: None,
+            unstarted: pending.map(|url| UnstartedLoad {
+                url: url.to_string(),
+                allowed: false,
+            }),
         });
         self.publish(
             context,
@@ -927,28 +997,17 @@ impl KeldNavigationOwner {
         if !self.owns(view) {
             return;
         }
-        let owned = self.ivars().actual_load.borrow();
-        let Some(witness) = owned.as_ref() else {
-            return;
-        };
-        if navigation.is_some_and(|nav| witness.witness.matches(self.ivars().view, nav)) {
-            let attempt = witness.witness.attempt;
-            let context = witness.context;
-            drop(owned);
-            let previous = self.ivars().document.borrow().current_stamp();
-            self.ivars().document.borrow_mut().fail_attempt(attempt);
-            self.ivars().actual_load.borrow_mut().take();
-            self.ivars().finished.set(None);
-            self.publish(
-                context,
-                MacOriginalNavigationFact::Failed {
-                    attempt: MacNativeAttempt(attempt),
-                    revoked: previous.map(MacNativeDocumentStamp),
-                },
-            );
-        }
+        let failed = navigation.and_then(|navigation| {
+            self.ivars()
+                .actual_load
+                .borrow_mut()
+                .take_if(|load| load.witness.matches(self.ivars().view, navigation))
+        });
         // An unrelated renderer provisional cancellation is not a matching
         // Host load failure; GH542 current committed B stays usable.
+        if let Some(load) = failed {
+            self.settle_failed(&load);
+        }
     }
 
     /// The bridge revoked this exact document. `WebKit` still finishes its page,
@@ -1114,20 +1173,17 @@ mod native_entry_request_tests {
     const ENTRY: &str = "keld-resource://0123456789abcdef0123456789abcdef/index.html";
 
     #[test]
-    fn a_page_moves_only_inside_its_document_even_while_the_host_loads() {
-        use super::{WKNavigationType as Kind, may_navigate};
-        let page = "keld-resource://a/index.html?x";
-        let fragment = "keld-resource://a/index.html?x#two";
-        for live in [false, true] {
-            assert!(may_navigate(live, Kind::Other, page, fragment));
-            assert!(may_navigate(live, Kind::BackForward, page, fragment));
-            assert!(!may_navigate(live, Kind::BackForward, page, page));
-            assert!(!may_navigate(live, Kind::Reload, page, page));
-            assert!(!may_navigate(live, Kind::Other, page, "about:blank"));
-            assert!(!may_navigate(live, Kind::LinkActivated, page, page));
-            // Only the Host's own load, which the view already shows, is let through.
-            assert_eq!(may_navigate(live, Kind::Other, page, page), !live);
-        }
+    fn a_page_may_only_move_to_a_fragment_of_itself() {
+        use super::{WKNavigationType as Kind, page_may_navigate};
+        let page = "keld-app://a/index.html?q";
+        let fragment = "keld-app://a/index.html?q#z";
+        assert!(page_may_navigate(Kind::Other, page, fragment));
+        assert!(page_may_navigate(Kind::BackForward, page, fragment));
+        assert!(!page_may_navigate(Kind::BackForward, page, page));
+        assert!(!page_may_navigate(Kind::Reload, page, page));
+        assert!(!page_may_navigate(Kind::Other, page, page));
+        assert!(!page_may_navigate(Kind::Other, page, "about:blank"));
+        assert!(!page_may_navigate(Kind::LinkActivated, page, page));
     }
 
     #[test]

@@ -10,7 +10,7 @@ import {
   type MenuRequestV1,
 } from "@keld/api/internal/menu-codec";
 import { readSessionFact } from "./app-session-facts.ts";
-import { refuse } from "./unsupported.ts";
+import { optionName, refuse } from "./unsupported.ts";
 import type { BrowserWindow } from "./browser-window.ts";
 
 export type MenuItemType = "normal" | "separator" | "submenu" | "checkbox";
@@ -202,7 +202,7 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     }
     for (const key of Reflect.ownKeys(fields)) {
       if (typeof key !== "string" || !FIELDS.has(key))
-        return invalid("menu item has an unsupported own key");
+        return invalid(`menu item has an unsupported field ${optionName(key)}`);
       if (!("value" in fields[key]!))
         return invalid("menu item accessors are unsupported");
     }

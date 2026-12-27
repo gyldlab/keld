@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
+import { normalizeOpenDialogOptions } from "./file-dialog-options.ts";
 import { Menu, MenuItem, MenuTemplateError } from "./menu.ts";
 import { isUnsupportedMemberError } from "./unsupported.ts";
 
@@ -175,6 +176,18 @@ test("GH480 both original macOS template variants construct all source menus, ro
     [false],
     [],
   ]);
+});
+
+test("a refused option or field is named in the error", () => {
+  expect(() =>
+    Menu.buildFromTemplate([{ label: "a", accelerator: "Cmd+A" }] as never),
+  ).toThrow('unsupported field "accelerator"');
+  expect(() => normalizeOpenDialogOptions({ buttonLabel: "Pick" })).toThrow(
+    'unsupported option "buttonLabel"',
+  );
+  expect(() =>
+    normalizeOpenDialogOptions({ properties: ["createDirectory"] }),
+  ).toThrow('unsupported Open property "createDirectory"');
 });
 
 test("GH480 malformed options, prototype forgery, sharing, depth and count fail before installation", () => {

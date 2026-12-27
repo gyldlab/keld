@@ -1,6 +1,6 @@
 # Spec: Generic original source and preload in a local macOS installation
 
-- Status: draft
+- Status: implementing
 - Tracker: GH-1404
 - Owner: GYLDLAB
 - Updated: 2026-11-15
@@ -11,9 +11,9 @@
 This is the proposed original-content integration amendment to
 [GH-1404 macOS local packaging](gh1404-macos-local-app-packaging/index.md) §§4.3–4.6, A12 and A14.
 The user already authorized the local ad-hoc goal and routine technical decisions.
-The exact source/boot/graph extension below still needs independent root review and
-recorded delegated spec approval before implementation. No native acceptance is
-claimed by this draft.
+The source/boot/graph extension below was approved for implementation in the
+[GH-1404 receipt of 2026-11-06](https://github.com/gyldlab/keld/issues/1404#issuecomment-6685095991).
+No native acceptance is claimed by this spec.
 
 Ship the original, source-pinned draw.io desktop application through KELD's real
 installed macOS Host, bundled Bun, guarded Electron facade, original preload and
@@ -312,7 +312,7 @@ foreign working trees, main branch or unowned native/GUI work.
 
 ## 6. Tasks
 
-- [ ] **T0 — independent exact-content approval.** Root reviews this
+- [x] **T0 — independent exact-content approval.** Root reviews this
   amendment against GH-1404/GH-499/GH-553/GH-484 and records delegated
   approval plus exact revision. Until then, implementation is blocked.
 - [ ] **T1 — generic installed source, real native cell.** Add the closed
