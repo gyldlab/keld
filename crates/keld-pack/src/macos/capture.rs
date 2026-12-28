@@ -236,14 +236,21 @@ fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
     Ok(())
 }
 
-/// Type declarations and source maps of installed packages. Bun never reads them, so
-/// they would only be downloaded, stored and checked at every start. The SDK's own
-/// packages, one of them installed as `electron`, stay whole: digests pin their trees.
+/// Type declarations and source maps of installed packages: Bun runs a program without
+/// them, and they would be downloaded, stored and checked at every start. A stack trace
+/// through such a package then names its built code. The SDK's own packages, one of them
+/// installed as `electron`, stay whole because digests pin their trees, and `typescript`
+/// stays whole because its compiler reads its declarations while it runs.
 fn is_development_only(directory: &str, name: &str) -> bool {
     let mut parts = directory.split('/');
-    if !parts.any(|part| part == "node_modules")
-        || matches!(parts.next(), Some("@keld" | "electron"))
-    {
+    let mut installed = false;
+    while parts.any(|part| part == "node_modules") {
+        installed = true;
+        if matches!(parts.next(), Some("@keld" | "electron" | "typescript")) {
+            return false;
+        }
+    }
+    if !installed {
         return false;
     }
     let source = name.strip_suffix(".map").unwrap_or(name);
@@ -277,6 +284,9 @@ fn only_declarations_and_source_maps_of_installed_packages_are_left_out() {
         ("node_modules/@keld/api", "index.d.ts"),
         ("node_modules/electron/dist", "index.d.ts"),
         ("node_modules/@keld/api/dist", "index.js.map"),
+        ("node_modules/@keld/api/node_modules/b", "index.d.ts"),
+        ("node_modules/typescript/lib", "lib.es5.d.ts"),
+        ("node_modules/a/node_modules/typescript/lib", "lib.es5.d.ts"),
     ] {
         assert!(!is_development_only(directory, name), "{directory}/{name}");
     }

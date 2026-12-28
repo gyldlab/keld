@@ -1221,6 +1221,38 @@ mod tests {
     }
 
     #[test]
+    fn a_small_frame_is_one_write_with_the_bytes_of_two() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let largest = 1_024 - HEADER_LEN;
+        for (len, writes) in [(0, 1), (largest, 1), (largest + 1, 2)] {
+            let payload = vec![7u8; len];
+            let mut sent = Writes(Vec::new());
+            write_frame(
+                &mut sent,
+                FrameKind::Call,
+                0,
+                ChannelId(1),
+                CorrelationId(1),
+                &payload,
+            )
+            .expect("write");
+            assert_eq!(sent.0.len(), writes, "{len} bytes");
+            let (header, body) =
+                read_frame(&mut Cursor::new(sent.0.concat())).expect("read the frame back");
+            assert_eq!((header.channel, body), (ChannelId(1), payload));
+        }
+    }
+
+    #[test]
     fn ensure_payload_len_rejects_over_max() {
         assert!(ensure_payload_len(MAX_FRAME_LEN).is_ok());
         assert!(matches!(
