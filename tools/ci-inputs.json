@@ -122,38 +122,19 @@
         "crates/*",
         "AGENTS.md",
         "*/AGENTS.md",
-        ".agents/*"
+        ".agents/*",
+        "docs/agents/workflow.md"
       ],
       "contract": "",
       "reader_set": "policy-readers"
     },
     {
-      "owner": "Atomic protocol",
+      "owner": "Workspace self-tests",
       "outputs": [
-        "local_atomic-protocol"
+        "local_work-test"
       ],
-      "inputs": [
-        "AGENTS.md",
-        ".agents/*",
-        ".github/*",
-        "docs/agents/*",
-        "docs/onboarding/*",
-        "CONTRIBUTING.md"
-      ],
+      "inputs": [],
       "contract": "",
-      "reader_set": "policy-readers"
-    },
-    {
-      "owner": "Instruction and workspace self-tests",
-      "outputs": [
-        "local_agent-context-test"
-      ],
-      "inputs": [
-        ".codex/*",
-        ".agents/*",
-        "docs/agents/*"
-      ],
-      "contract": "The live agent-context and workspace checks remain unconditional because local task records are not Git diff inputs.",
       "reader_set": "policy-readers"
     },
     {
@@ -510,7 +491,6 @@
     }
   },
   "live_inputs": {
-    "agent-context": "Ignored/local workspace task and resource records are read by tools/workspace.py check; malformed records can fail with identical tracked bytes.",
     "audit-docs": "Publication ancestry, historical report bytes and Git object availability are read by docs/audits/verify.py; missing/replaced history can fail with identical tracked bytes.",
     "product-status-check": "The ledger names evidence commits whose object availability and ancestry are validated; that live Git state is not represented by changed source paths.",
     "deny": "cargo deny check consumes the mutable advisory database as well as the lockfile; a new advisory can change its result with identical tracked bytes."

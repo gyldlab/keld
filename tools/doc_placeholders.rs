@@ -35,15 +35,10 @@ const SCANNED_DIRS: &[&str] = &["docs", ".agents"];
 const SCANNED_FILES: &[&str] = &["llms.txt", "llms-full.txt", "AGENTS.md", "README.md"];
 /// Directory names never scanned.
 ///
-/// Mirrors `should_skip_dir` in `tools/agent_context.rs` and adds the research
-/// worktrees, which land as `docs/keld-research-<n>-<slug>` siblings of the nested
-/// `docs/research` checkout. They are untracked private material: scanning them
-/// produced 385 findings against another agent's notes, and a gate that fires on
-/// content the repository does not own is a gate somebody switches off. Extracting
-/// this set into `tools/repo_path_contract.rs` alongside its two current users is
-/// the DRY end state; it is parked because that file is the instruction-budget
-/// checker's dependency and widening this PR into instruction governance is a
-/// separate concern.
+/// Includes the research worktrees, which land as `docs/keld-research-<n>-<slug>`
+/// siblings of the nested `docs/research` checkout. They are untracked private
+/// material: scanning them produced 385 findings against another agent's notes, and a
+/// gate that fires on content the repository does not own is a gate somebody switches off.
 const SKIPPED_DIRS: &[&str] = &[
     ".bun",
     ".git",
