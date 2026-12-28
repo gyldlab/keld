@@ -117,9 +117,21 @@ the highest run. These are not results of a released Keld application.
 - Test on a Retina display too. At twice the scale, graphics memory for draw.io rose from
   24 to 63 MB.
 - State the memory pressure and the number of runs. Alternate the two sides.
-- Do not claim that Keld uses less memory than Electron in general. In the last whole-app
-  comparison with a visible window, draw.io used more in Keld (307 against 273 at 90
-  seconds, one run each, growth factor 1.2).
+- Do not claim that Keld uses less memory than Electron in general. See the next table.
+
+## draw.io 31.7.0, whole application, window visible
+
+Sum of all processes in MB, mean of four alternating runs, with the range. "Cleanup" is a
+prototype that cleans the page once, 8 seconds after it loads.
+
+| Time after start | Keld, growth settings | Keld, settings and cleanup | Electron |
+|---|---|---|---|
+| 20 s | 329 (319 to 332) | 283 (278 to 288) | 326 (320 to 330) |
+| 45 s | 328 (318 to 332) | 282 (280 to 285) | 266 (260 to 282) |
+| 90 s | 325 (318 to 332) | 275 (267 to 282) | 258 (253 to 268) |
+
+Keld with the cleanup is lower at 20 seconds and higher from 45 seconds on. Its main
+process ran on Bun, not as a compiled program.
 
 ## Rejected
 
