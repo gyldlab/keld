@@ -5,10 +5,11 @@
 //! it is asked for on its main thread, and otherwise runs each case in a child.
 
 #[cfg(all(target_os = "macos", debug_assertions))]
-const CASES: [&str; 28] = [
+const CASES: [&str; 29] = [
     "blocked-destroy",
     "blocked-quit",
     "native-task-stop",
+    "page-collection",
     "preload-origin",
     "preload-preflight-facts",
     "preload-postbind-burst",
@@ -84,7 +85,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("running {} tests", cases.len());
     if let ([case], true) = (cases.as_slice(), exact) {
         // These hold a real file read open, so they take commands as they go.
-        return if case.starts_with("preload-") || std::env::var_os(DRIVEN).is_some() {
+        return if *case == "page-collection" {
+            println!(
+                "{}",
+                keld_wv::wkwebview::run_page_collection_fixture_child()?
+            );
+            Ok(())
+        } else if case.starts_with("preload-") || std::env::var_os(DRIVEN).is_some() {
             run(case)
         } else {
             drive(case)
