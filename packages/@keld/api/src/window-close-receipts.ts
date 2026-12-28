@@ -20,6 +20,8 @@ interface CloseRecord {
   pending: bigint | null;
   /** Highest authenticated settled close; bounded to one scalar per Host id. */
   ackedThrough: bigint | null;
+  /** The close whose Veto was sent. Its Host ack may still be on the way. */
+  refused?: bigint;
 }
 
 export class WindowCloseReceipts {
@@ -66,6 +68,21 @@ export class WindowCloseReceipts {
         return;
       earlier.pending = fact.close_seq;
     }
+  }
+
+  refuse(window: WindowRef, closeSeq: bigint): void {
+    const record = stateMapGet(this.#records, window.id);
+    if (record?.ref.incarnation === window.incarnation)
+      record.refused = closeSeq;
+  }
+
+  /** The delivered close that may still go through, not one the app refused. */
+  open(window: WindowRef): bigint | null {
+    const record = stateMapGet(this.#records, window.id);
+    return record?.ref.incarnation === window.incarnation &&
+      record.pending !== record.refused
+      ? record.pending
+      : null;
   }
 
   /** Only after the exact Host CloseReply ack; preserve later dispatched seq. */

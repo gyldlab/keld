@@ -6561,8 +6561,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-COMPAT-012
 
 - crate: @keld/electron
-- message: `app.quit()` asks every open window to close and ends the app after the last one, but it closed no window here: a window cannot be asked yet because its page is still loading, the Host has not confirmed the open windows, or the app does not run as an installed Keld app. A direct Host Quit would skip the unsaved-document close veto
-- fix: Quit again after the page has loaded, or close each window first. `will-quit` and the rest of the Electron quit order belong to GH451; do not claim application compatibility until independently reviewed.
+- message: `app.quit()` asks every open window to close and ends the app after the last one, but it closed no window here: a window cannot be asked now because its page is still loading or already gone, the Host has not confirmed the open windows, or the app does not run as an installed Keld app. A direct Host Quit would skip the unsaved-document close veto
+- fix: Quit again in a moment, or close each window first. `will-quit` and the rest of the Electron quit order belong to GH451; do not claim application compatibility until independently reviewed.
 
 ## KELD-COMPAT-013
 

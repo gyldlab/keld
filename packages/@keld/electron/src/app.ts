@@ -388,7 +388,7 @@ function quit(): Promise<void> {
           if (!scope)
             return Promise.reject(
               new Error(
-                "KELD-COMPAT-012: app.quit() closed no window, because one of them cannot be asked yet: its page is still loading, or this app does not run as an installed Keld app. Quit again after the page has loaded, or close each window first; GH451 owns the full quit choreography.",
+                "KELD-COMPAT-012: app.quit() closed no window, because one of them cannot be asked now: its page is still loading or already gone, or this app does not run as an installed Keld app. Quit again in a moment, or close each window first; GH451 owns the full quit choreography.",
               ),
             );
           closes[closes.length] = { scope, closeSeq: undefined };
