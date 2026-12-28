@@ -102,6 +102,7 @@ const modes = [
   "scope-noncurrent-document",
   "scope-unfinished-document",
   "scope-destroyed-window",
+  "scope-refused-close",
   "scope-retired",
   "scope-ended",
   "scope-replaced-session",

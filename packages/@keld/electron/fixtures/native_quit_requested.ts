@@ -161,7 +161,8 @@ if (mode === "same-drain-intents-will-finish-launching-after-ready") {
 }
 const { app, cancelQuitAfterClose, joinOriginalQuitBeforeClose } =
   await import("../src/app.ts");
-const { captureOriginalWindowQuitScope } = await import("../../api/src/app.ts");
+const { captureOriginalWindowQuitScope, invokeWindow } =
+  await import("../../api/src/app.ts");
 let before = 0;
 let nested: Promise<void> | undefined;
 const controlOrder: string[] = [];
@@ -558,6 +559,46 @@ if (
   );
   assert.deepEqual(scope.window, window);
   assert.equal(scope.isCurrentPending(window, 1n), true);
+  if (mode === "scope-refused-close") {
+    handlers.onWindowFact?.({
+      variant: "Created",
+      window,
+      state: {
+        bounds: { x: 0, y: 0, width: 640, height: 480 },
+        focused: false,
+        maximized: false,
+        full_screen: false,
+      },
+      pending_close: 1n,
+    });
+    assert.equal(scope.dispatchedPendingClose(), 1n);
+    // The page may go away while the close is still open.
+    snapshot.document.current = false;
+    assert.equal(
+      captureOriginalWindowQuitScope(window)?.dispatchedPendingClose(),
+      1n,
+    );
+    snapshot.document.current = true;
+    // The Veto is sent and not yet acknowledged, so a quit has to ask again.
+    void invokeWindow({
+      variant: "CloseReply",
+      window,
+      close_seq: 1n,
+      verdict: "Veto",
+    });
+    assert.equal(scope.dispatchedPendingClose(), null);
+    void scope.requestClose();
+    assert.equal(outbound.at(-1)?.variant, "RequestClose");
+    snapshot.pending_close = 2n;
+    handlers.onWindowFact?.({
+      variant: "CloseRequested",
+      window,
+      close_seq: 2n,
+    });
+    assert.equal(scope.dispatchedPendingClose(), 2n);
+    console.log("PASS native-quit-requested-source " + mode);
+    process.exit(0);
+  }
   if (mode === "scope-stale-window")
     snapshot.window = { ...window, incarnation: window.incarnation + 1n };
   else if (mode === "scope-noncurrent-document")
@@ -573,7 +614,12 @@ if (
   else if (mode === "scope-replaced-session")
     handlers.onConnected?.({ ...session } as unknown as LifecycleLink);
   else throw new Error("unknown scope mode: " + mode);
-  assert.equal(scope.isCurrentPending(window, 1n), false);
+  // A close that was already asked for outlives the page it belongs to.
+  assert.equal(
+    scope.isCurrentPending(window, 1n),
+    mode === "scope-noncurrent-document" ||
+      mode === "scope-unfinished-document",
+  );
   if (mode !== "scope-replaced-session")
     assert.equal(captureOriginalWindowQuitScope(window), undefined);
   await assert.rejects(scope.requestClose(), /KELD-CORE-043/);
