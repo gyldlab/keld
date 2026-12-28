@@ -2,6 +2,21 @@
 
 ## 1. keld-runtime: Bun as a supervised component
 
+**Explicit-profile implementation (KEL-78 / GH #586 and #588):**
+the [profile amendment](../specs/kel78-explicit-legacy-profile/design.md#44-boot-version-compatibility-and-downgrade-prevention)
+R1 correction separates renderer/profile schema 3 from facade/profile schema 4,
+preserving current schema 1 and GH #446's no-profile facade schema 2. This
+correction has a separate delegated design approval on #1120/KEL-78. The compiler
+and guarded macOS primary reader enforce window mode, exact version and verified declaration together before
+application execution, including alternate diagnostic entries. Unsupported
+combinations refuse; there is no schema downgrade or implicit legacy fallback.
+The descriptor carries no second profile value. Public kipc and role bootstrap
+remain unchanged. Renderer/profile and facade/profile launch are implemented for
+the macOS primary role; other roles/platforms refuse unsupported explicit profiles.
+This source implementation does not qualify Strict OS containment, trusted product
+receipts, original-app workflows or released/installed artifacts. Availability requires
+a matching compiler/host pair from an integrated revision.
+
 - **Contract, not embedding.** Bun has no stable embedding C API (oven-sh/bun#12017 /
   #14252 remain unshipped; bun:ffi is explicitly experimental). Keld therefore treats
   the runtime as a *versioned process contract*. The live bootstrap contract is exactly
@@ -34,17 +49,27 @@
   send `Ready` again and continue echo/lifecycle dispatch. Status-zero
   self-termination remains terminal; a status-zero exit after an accepted
   correlated Quit is host-authorized and is not added to that ledger. Shipping
-  `keld dev` now compiles the same
-  owner-private stage, launches that host with no Keld argument, directly
-  forwards its stdout/stderr, places it in a process group separate from the
-  terminal-facing CLI, and retains only the host process handle plus the write
-  end of a private stdin-v1 liveness pipe. The host makes its reader
+  `keld dev` stages the app and launches that host with no Keld argument in
+  a separate process group. The host inherits the CLI's stdout and stderr
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`). On macOS, the guardian
+  forwards captured Bun output at shutdown, not as a live stream. If
+  supervision returns no report, forwarding is skipped. If cleanup alone
+  fails, the guardian forwards the captured output before returning the error
+  (`crates/keld-host/src/main.rs`: `run_supervised_guardian`). The CLI retains
+  the host process handle and the write end of a private stdin-v1 liveness
+  pipe. The host makes its reader
   non-inheritable before guardian/Bun spawn. CLI death yields EOF and enters
   the host's existing accepted-shutdown attribution, quiesce, link-close,
-  guardian-reap and UI-exit tail without a fabricated lifecycle reply. The
-  dev-leased host removes its own validated `.keld/dev/<nonce>` root on every
-  ordered return, including CLI loss; an uncatchable host `SIGKILL` can retain
-  that owner-private stage for a future bounded GC policy.
+  guardian-reap and UI-exit tail without a fabricated lifecycle reply.
+  On ordinary return the host attempts cleanup of its validated
+  `.keld/dev/<nonce>` unless it retains main custody. The guardian also
+  attempts cleanup after supervision unless the facade host owns that stage
+  (`crates/keld-host/src/main.rs`: `main`, `run_supervised_guardian`;
+  `crates/keld-core/src/app_session.rs`: `KELD_HOST_OWNS_FACADE_STAGE_CLEANUP`).
+  The [CLI lease-loss test](../../crates/keld-host/tests/no_flag/macos/dev_lifecycle.rs)
+  checks the stage count. The [host `SIGKILL` test](../../crates/keld-host/tests/no_flag/macos/support/recovery_cycle.rs)
+  checks process-group cleanup, not stage deletion. Stage retention after
+  host `SIGKILL` is therefore an open test question (KEL-96).
 - **Windows no-flag primary (KEL-96/T4 Windows slice):** `keld dev` creates a
   fresh protected-current-user stage and an unnamed, non-inheritable,
   kill-on-close outer attempt Job, then launches `keld-host.exe` with no Keld
@@ -134,14 +159,28 @@
   only that guardian's fixed `KGR1` group record on the generic one-child API;
   callers cannot inject a numeric process-group id. KEL-96/T3 keeps the same
   authenticated stream open for fixed, bounded `KGC1` generation-control
-  records. Each generation registers its exact Bun group, waits for host link
+  records. The Guardian of a signed application starts before its Host has chosen
+  the launch; there one bounded `KGL1` launch hand-over comes first (GH-1404). Each generation registers its exact Bun group, waits for host link
   revocation, clears the retired group, and only then prepares its successor.
   The guardian validates both inherited bootstraps
   before child creation, prevents the liveness reader from reaching Bun, runs a
   fresh command in an isolated process group, revokes registered resources on
   every post-start failure, signals the group once, and waits its direct child.
-  `HostGuardian` consumes the group identity on every terminal path, so an API
-  retry cannot signal a reused PGID. Unexpected guardian exit produces
+  `HostGuardian` teardown is terminal: closing its original liveness writer
+  forbids an API retry that could signal a recycled PGID. In the separate,
+  **unmerged** macOS hardening draft
+  [#948](https://github.com/gyldlab/keld/pull/948), successful birth-attested
+  native cleanup releases the stored group identity, but failed cleanup
+  retains the original kernel-birth witness and reports the failure;
+  retention does not reopen that closed session or guarantee a later `Drop`
+  rescue. Generic KGR1 orderly shutdown documents signal/Guardian-wait
+  outcomes, not dual kernel group-absence proof. The distinct **unmerged**
+  [#945](https://github.com/gyldlab/keld/pull/945) KGC1 `CONTROL_CLEAR`
+  fix requires both original-leader `getpgid` and full-group `kill(-PGID, 0)`
+  to return `ESRCH` within one `GUARDIAN_SHUTDOWN_DEADLINE` budget. The
+  Guardian starts this budget when processing `CONTROL_CLEAR`, independently
+  of the host shutdown deadline, before acknowledging `CLEARED` or admitting
+  a successor. Unexpected guardian exit produces
   `KELD-RUNTIME-013` only after the host fail-safe; orderly shutdown closes the
   same writer. The KEL-96 supervised variant may first write one fixed
   non-authority accepted-Quit byte through that host-exclusive pipe; the
@@ -155,17 +194,26 @@
   KEL-78 `run` path continues to reject all pipe data. KEL-96 now provides its first shipping caller by composing the
   existing `Supervisor` inside the guardian and consuming the result from the
   no-flag host owner. The guardian still does not implement App Sandbox or
-  Strict admission.
+  Strict admission. It also does not provide kernel-pinned custody for detached
+  new-session descendants or survival after simultaneous host/Guardian death;
+  those guarantees require a separately reviewed native OS custodian.
 - **Linux strict mechanism (KEL-78/T4):**
   `keld_runtime::linux_strict` constructs one unprivileged, fail-closed role
   boundary through a validated root-owned non-setuid/capability Bubblewrap and
   a reviewed Keld launcher. Bubblewrap owns fresh user/mount/PID/network
   namespaces, the empty-root exact-file mount table, zero capabilities,
   `no_new_privs`, a PID-1 reaper and parent-death coupling. Keld passes two
-  x86_64 architecture-checked seccomp programs only through child-private FDs
-  3–4; every other architecture currently fails closed before command creation;
-  an async-signal-safe pre-exec step duplicates those FDs and marks every
-  higher descriptor close-on-exec without mutating caller-owned flags. The
+  x86_64 architecture-checked seccomp programs through child-private setup FDs
+  3–4, a launcher-only readiness writer on FD 5, and a retained, validated
+  role-root directory mount capability on FD 6 via `--bind-fd`. The target
+  inherits none of those setup capabilities; every other architecture
+  currently fails closed before command creation. An async-signal-safe
+  pre-exec step duplicates these four FDs and marks FD 7 and higher
+  close-on-exec without mutating caller-owned flags. Every role-root ancestor
+  and the mounted role directory are checked through retained descriptors for
+  local kernel-enforced DAC filesystem provenance (ext2/3/4, btrfs, XFS,
+  tmpfs, overlayfs, F2FS); FUSE, remote, and unknown types fail closed even
+  when their UID/mode metadata appears owner-private. The
   read-only launcher stacks the highest supported Landlock filesystem/network
   ABI, records `NotImplemented` when the kernel lacks Landlock, fails on a
   disabled or broken available implementation, emits the exact observed state
@@ -205,9 +253,17 @@ adds no sanction and owns only rationale, resource and native-proof details.
 
 **Authenticated Guardian startup versus host shutdown.** Guarded Guardian validates the host-only liveness descriptor **before** establishing authenticated KGC1 control. A legitimate immediate `S` after authentication but before a first supervisor generation receives exactly one `KSA`, then requires bounded host EOF; an early `Q` or duplicate/conflicting shutdown byte is rejected without a forged acknowledgment. Native subprocess cuts after private authentication **and** immediately after the no-pending-S probe (before synchronous first-PREPARE startup) prove that a real S write/flush receives KSA and the Guardian exits without executing Bun. The post-probe case first failed because host recovery denial rejected initial PREPARE before the Guardian could read S. On that exact startup-failure path, the Guardian now distinguishes authenticated S from bare EOF, sends KSA only after real S, and requires bounded host EOF. The host accepts only its privately typed first-PREPARE recovery-denial result after verified KSA, permanent initial denial, and absence of a registered group. The host retains its original recovery mutex through the physical S write/flush so a control worker cannot observe denied recovery before the actual orderly byte is queued; it drops the lock before reading KSA or joining the worker. A Guardian that has already received an authentic initial `CONTROL_PREPARED` stores that admission fact and cannot reinterpret a later local factory/spawn/codec error—even `UnexpectedEof`—as the host denying initial PREPARE. Native adversarial tests exercise a held real after-PREPARED failing factory and a complete first KGC1 PREPARE decoded by the host while its denial-before-S mutex remains held; mutation controls independently demonstrate false-clean startup failure and early denial exposure when each check is removed. No new timeout, privilege, wire record or public API was introduced. These exercised cuts do not establish every later shutdown interleaving. The no-flag host therefore cancels an unbound startup after dev-lease loss with that orderly S, never Q; a real host test with the lease closed before Bound failed with the Guardian's missing KQA and passes with S. When a stop arrives after a successor was prepared but before it was spawned, the Supervisor drops the unspawned command (and with it the only child-side pre-exec PID writer) before revoking its lease, so revoke proceeds at pipe EOF instead of waiting out the PID-receipt deadline that would overrun the host's own Guardian-exit deadline.
 
-**Post-shutdown `CONTROL_SPAWNED` admission.** An already minted `CONTROL_PREPARED` locator does not grant future execution. The host now holds the same recovery decision mutex across native `SPAWNED` lineage/birth validation, registered-generation retention and the complete `CONTROL_REGISTERED` write. The physical host `S` is serialized against that release: if permanent denial wins first, no `REGISTERED` or Bun pre-exec permit may be emitted. A late, real Guardian-child `SPAWNED` takes temporary birth-attested host custody, terminates that native group and revokes its prepared role lease before reporting a fatal refused-registration result. Unexpected, malformed or foreign-PID records never gain signal authority. A failure-first real macOS test stops the Guardian reporter before its KGC1 `SPAWNED`, flushes the host's actual S, and independently witnesses the host decoding the full post-S SPAWNED record, verifying the original Guardian-child kernel birth, refusing the corresponding REGISTERED gate, retiring the group and observing no Bun JavaScript marker. The pre-fix host wrongly reached REGISTERED; after the fix the native denied child does not receive an exec permit. This intentionally **does not promise clean KSA** when an initial native spawn was already in flight: the host reports that shutdown cut as a terminal startup/refusal if it cannot attribute the acknowledgment, rather than certifying an unfinished generation. A separate real-process KGC1 state regression proves that after `REVOKE` consumes the prepared lease, a later `SPAWNED` cannot use even a genuine test-owned live child as a native signaling target; removing the missing-lease guard makes the test fail. This latter test exercises host recovery state, not a physical S writer. Existing read-then-signal PGID limitations remain; no kernel-pinned group handle or outside-process custody was introduced.
+**Post-shutdown `CONTROL_SPAWNED` admission.** An already minted `CONTROL_PREPARED` locator does not grant future execution. The host now holds the same recovery decision mutex across native `SPAWNED` lineage/birth validation, registered-generation retention and the complete `CONTROL_REGISTERED` write. The physical host `S` is serialized against that release: if permanent denial wins first, no `REGISTERED` or Bun pre-exec permit may be emitted. A late, real Guardian-child `SPAWNED` takes temporary birth-attested host custody, terminates that native group and revokes its prepared role lease before returning its private refused-registration result (fatal unless reconciled as below). Unexpected, malformed or foreign-PID records never gain signal authority. A failure-first real macOS test stops the Guardian reporter before its KGC1 `SPAWNED`, flushes the host's actual S, and independently witnesses the host decoding the full post-S SPAWNED record, verifying the original Guardian-child kernel birth, refusing the corresponding REGISTERED gate, retiring the group and observing no Bun JavaScript marker. The pre-fix host wrongly reached REGISTERED; after the fix the native denied child does not receive an exec permit. A refused in-flight spawn is an **orderly cancellation only after both sides prove retirement** (GH-824: CLI lease loss before the first Bound sends S at any startup stage, so a spawn can already be in flight). The host's refusal carries a private type only after its attested custody signal succeeded and released and the prepared lease was revoked; the host reconciles that type only with an actual KSA, permanent denial and no registered group. The Guardian's reporter marks the host's control close in place of `CONTROL_REGISTERED`; because no exec permit was written, the direct pre-exec child is the whole group, so the lease skips REVOKE/CLEAR on the closed control and retires that exact unreaped Child (kill, then reap) instead of probing its zombie group, which Darwin reports as ambiguous `EPERM` until the parent reaps it. The Guardian exits successfully only for that retired refusal plus an authenticated S with KSA (read after the failure, followed by the bounded host-EOF wait, if the liveness loop had not yet consumed it; if the loop already sent KSA the Guardian exits without that wait, which containment does not need because the refused child was already reaped). The host's reconcile requires the orderly KSA specifically, not the KQA of an accepted Quit, behind its single acknowledgment check. A denial without S, a Q, a bare EOF, a failed host cleanup or a missing KSA stays fatal. Native negative controls deny recovery without S, or through an accepted Quit with a genuine KQA, and require the refusal to stay fatal; mutation controls remove each reconciliation, the exact-child retirement and the closed-control skip in turn. A separate real-process KGC1 state regression proves that after `REVOKE` consumes the prepared lease, a later `SPAWNED` cannot use even a genuine test-owned live child as a native signaling target; removing the missing-lease guard makes the test fail. This latter test exercises host recovery state, not a physical S writer. Existing read-then-signal PGID limitations remain; no kernel-pinned group handle or outside-process custody was introduced.
 
 **macOS reaped-member ambiguity after Guardian CLEAR.** The later hosted macOS `dev_lifecycle::dev_lease_bytes_are_non_authority_and_only_eof_stops_the_host` run exposed another kernel timing cut even with the original Bun `Child` reaped: a killed same-group descendant can temporarily remain a zombie under a different parent. The registered leader then yields `getpgid(leader) == ESRCH`, while `kill(-PGID, 0)` yields `EPERM` until that member is itself reaped. The previous host fail-closed path returned immediately, closed authenticated KGC1, and made the Guardian's orderly shutdown fatal. The host now retries **only that ambiguous, read-only absence probe** for at most one quarter of the existing five-second shutdown deadline, using the existing control polling interval. It accepts retirement only on genuine `ESRCH`; if a signallable group is observed at the FIRST probe with the original leader already missing, the original retained-group kill path still applies; after any EPERM ambiguity, only ESRCH can succeed and a newly signallable group fails closed. No EPERM is accepted as absence, no unknown group gains kill authority, and the shipping timeout remains unchanged. A deterministic macOS test with two real test-owned same-group children, the original leader reaped and the killed second member temporarily left as a zombie, reproduced the exact previous `registered group identity unavailable` fault before the patch and passed after it. That local proof does not yet imply a green hosted macOS rerun or atomic kernel custody.
+
+**macOS last-member exit between the check and the one group signal (GH-824).** Hosted and local macOS no-flag runs intermittently hung the Host after an accepted Quit with `macOS guardian process-group signal — Operation not permitted`. XNU `killpg1` (`bsd/kern/kern_sig.c`) counts an *exiting* member as found but skips `SZOMB` members, and with POSIX semantics returns `EPERM` when the group still exists but it found no member. The host link-failure fail-safe and the Guardian's own revoke signal the same group within milliseconds of each other. So whichever signal comes second can meet a group whose last member finishes exiting between the kernel check that authorized the signal and the single birth-attested `killpg(SIGKILL)`. That check is either the zero-signal probe that finds the original leader reaped and the group live, or the birth-matched `proc_pidinfo` read of a live leader. The signal then returns `EPERM`. That is the same zombie-only state as the paragraph above, not a refused signal and not proof of absence. `terminate_attested_group` previously failed straight away. On the `CONTROL_CLEAR` path that closed authenticated KGC1, the Guardian exited 1, and `shutdown_and_wait` failed. Both arms now hand exactly that denied signal (`EPERM`, with a follow-up probe that is not `ESRCH`) to `reconcile_denied_signal_after_reap`. That function is a bounded, read-only reconciliation: it never signals, and only `require_attested_group_absence` certifies retirement. **Within that call** the group is never signalled again. Retirement is certified only when the original leader PID and the whole group both read `ESRCH` inside the same quarter-deadline budget. If the group stays zombie-only past that budget, or a live, reused or newly signallable member appears, the call fails closed with the one signal's typed signal-phase `EPERM` (`macOS guardian process-group signal — Operation not permitted`). **Guardian side.** The Guardian (and the supervised and legacy authenticated runners) is the Bun leader's own OS parent and holds that `Child` unreaped. While it does, its zombie keeps the group zombie-only, so an in-call absence wait could never succeed. If the host's fail-safe lands just before the Guardian's revoke, that wait would burn its quarter-deadline and fail the revoke. These callers therefore use `retire_own_child_group`. It makes at most one group-signal decision with no in-call wait, then reaps the exact own `Child`, and only then proves absence read-only within the existing post-signal `GUARDIAN_SHUTDOWN_DEADLINE`. The Guardian and supervised leases bound that reap by the same deadline. The legacy authenticated runner keeps its existing unbounded blocking `wait()` on its own child, which the group SIGKILL has normally already hit; only its absence proof is bounded. A denied signal goes through the same `reconcile_denied_signal_after_reap`, so its error is the same typed signal-phase `EPERM`. A zombie-only group found before any signal keeps the existing `registered group identity unavailable` error. A zombie the Guardian does not parent still fails closed. This is a per-call rule. After a failed call, a later call on the same retained birth (a later `CONTROL_CLEAR`, `shutdown`/Drop or `fail_current_generation`) starts its own decision and can signal again, exactly as before this change. At most one host-side signal per *generation* is the separate owner rule tracked on #947, and is not enforced here. Native tests place the exit exactly in that window through test-only fault points, for both the reaped-leader and the birth-matched-leader arms. Further tests show retirement after the parent reaps, the typed signal-phase `EPERM` while the zombie is held, and no second signal (and the same typed `EPERM`) when a fresh process joins the group after the denial, in both arms. Guardian-side tests run the real lease revoke, or `retire_own_child_group`, sequentially on one thread with no concurrent reaper:
+
+- In the first, the host's signal lands before the revoke; in the second, it lands between the Guardian's birth check and its signal. Both retire after the Guardian's own reap with no in-call wait.
+- In two negative controls, a zombie the Guardian does not parent keeps the revoke failing closed, on both the ambiguous and the denied path.
+- In two more, a fresh process that joins the group during the reap is never signalled; the oracle is that it dies from the test's own `SIGTERM`, not a product `SIGKILL`.
+
+The host-side tests fail with the hosted error text, or with a second signal, when the change is reverted. With the Guardian change reverted, the first two Guardian tests fail after the 1.25 s in-call wait, and the controls pass either way. Mutants that take post-reap `EPERM` as absence, or send a second signal after the reap, turn the matching control or joiner test red. Separately, Core's accepted-Quit `finish_tail` now sends `Fatal` to the UI loop when the owner shutdown fails, and only for a lifecycle Quit, because CLI lease loss and handover keep their own terminal paths. So any remaining owner fault ends the Host with a typed error instead of a silent hang.
 
 **macOS containment limit and stronger packaged owner.** The birth check is a point-in-time observation, **not** an atomic kernel-bound signal handle: there remains a check-to-`killpg` race, and a denied unknown group may contain legitimate escaped descendants. A process group alone cannot prevent a Bun child calling `setsid`/changing groups, guarantee that a `SIGSTOP`-suspended pre-exec child promptly processes pipe EOF, or clean up when both the host and Guardian are killed after Bun exec. macOS offers no portable unprivileged parent-death kill primitive in this raw executable-adjacent stage. Apple's app-bundled XPC/launchd custody and `AbandonProcessGroup` rules are a distinct packaged, independently validated candidate (KEL-78 primary-source ledger M13), not an authorized implicit dependency of the raw-stage Guardian. Do not admit a `strict` containment state or claim universal descendant cleanup until that separate lifecycle, signing/sandbox and adversarial OS evidence exists.
 
@@ -319,8 +375,8 @@ roles follow only after those slices and their shipping integration gates.
 | Verb | Contract |
 |---|---|
 | `keld create` / `create-keld` | templates: vanilla-ts, react, vue, svelte, solid, electron-migration; first window < 60 s from cold |
-| `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI owns logs, the host handle and a liveness writer but no window, app link, token or Bun supervisor. Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
-| `keld build` | app bundle via the app's bundler → `keld-pack` → signed installers + update artifacts; `--frozen-permissions` gate |
+| `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI passes through host output and holds the host handle and liveness writer, but owns no window, app link, token or Bun supervisor. On Windows it also owns the outer attempt Job, startup directory pins and cleanup release (§1; `crates/keld-cli/src/dev.rs`: `finish_windows_dev_host`, `WindowsStageCleanupSentinel::wait`; `crates/keld-cli/src/boot.rs`: `DevBootStage`). Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
+| `keld build` | **Today:** a local macOS arm64 app and disk image through `keld-pack`, with an ad-hoc signature. **Destination:** app bundle via the app's bundler → `keld-pack` → signed installers + update artifacts; `--frozen-permissions` gate |
 | `keld migrate` | Electron analyzer + config generator + compat report (see 04-electron-compat) |
 | `keld doctor` | env checks, native-module DB scan, permission diffs, web-baseline scan (`--web-compat`), Linux GPU matrix probe |
 | `keld gen` | schema → TS/Rust codegen (also runs inside dev/build) |
@@ -396,7 +452,7 @@ crash-loop budget or restart. Non-zero and signal terminations still follow
 `RestartPolicy`, so one crash or crashes spaced beyond the window do not by themselves
 mean no app is running. Every unrequested termination remains durable even when the
 breaker does not trip. Under a strict post-ready liveness policy, an unrecovered
-termination under a clean `Stopped` outcome surfaces `KELD-RUNTIME-012`; completed
+termination under a `Stopped` outcome (no restart-policy error) surfaces `KELD-RUNTIME-012`; completed
 windowless work accepts status-zero termination after its reply is captured. The host
 reads both decisions from ledger state it never has to drain.
 
@@ -417,12 +473,26 @@ breaker terminal. The windowless echo path has completed its observable work aft
 captured, so it selects `shutdown_after_completed_work` and accepts only status-zero
 self-termination; non-zero and terminal lifecycle failures still fail.
 
-Whether the breaker also trips depends on how the restarted generation fails, which
-is not something the host should have to predict. In the retained legacy diagnostic
-run, restarted children cannot re-enter the session at all — the v0 echo listener admits exactly
-one authenticated session (`crates/keld-core/src/echo_link.rs`) and their `connect`
-failed outright — so they crashed fast enough to trip the breaker. The ledger makes
-the verdict independent of that timing.
+Whether the breaker also trips must not depend on how fast restarted generations
+fail or on when the caller tears down. In the retained legacy diagnostic run,
+restarted children cannot re-enter the session at all: the v0 echo listener admits
+exactly one authenticated session (`crates/keld-core/src/echo_link.rs`), and a
+successor's `connect` fails outright. Such successors used to be provisioned anyway,
+so two of them tripped the breaker whenever teardown came late, and the nested code
+was `002` or `012` by timing alone (GH-674). The session therefore provisions no
+successor after its one admission, except in the two bounded cases that
+`docs/architecture/02-ipc.md` §2 records: the admission record trails the HELLO reply,
+and the crash-loop breaker runs before the gate. Both still fail the run. The
+supervisor's one successor gate
+(`Supervisor::start_with_stdout_markers_and_successor_gate`, at its existing
+post-revocation boundary) stops supervision at the recorded crash, and the ledger
+decides the verdict. That stop is reported as `SupervisorEvent::Stopped` and
+`SupervisorOutcome::Stopped`, the same value an exit-zero child or a requested
+shutdown produces, so `Stopped` is not a clean-exit claim: for this supervisor it covers a
+zero exit, a requested shutdown and a gate refusal after a recorded crash. A primary
+role's denied recovery is another such gate and can also follow a host-requested
+generation restart that records no crash (`SupervisorEvent::Stopped` lists every case),
+so every caller reads `Supervisor::crash_ledger` before treating it as clean.
 
 A crash the supervisor *recovered* from before the app reported ready stays a
 success (KEL-70 AC1/AC3). Separating the two cases cannot be done by counting
@@ -450,8 +520,8 @@ lifecycle adapter import it, and both open the role's link through its GH-527
 transport Worker (#528 T3). That Worker's entry is the transport file itself
 (`new Worker(new URL(import.meta.url))`), so the transport MUST stay its own staged
 file and MUST NOT be bundled into `src/main.ts`; `WorkerLink.open` refuses to run from
-any other file name. A release build of the transport (the future `keld build`,
-KEL-19) MUST build it as that separate file with `KELD_KIPC_RELEASE` defined as `true`
+any other file name. A release build of the transport (the bundled `keld build`
+destination, KEL-19) MUST build it as that separate file with `KELD_KIPC_RELEASE` defined as `true`
 and syntax minification, which removes every test-hook code path
 (`packages/@keld/kipc/src/release-build.test.ts`). `keld create` already writes every
 app's `src/kipc-transport.ts` with that constant defined
@@ -466,8 +536,8 @@ call from inside a transport Worker. A name is not identity, so it also refuses 
 whose line-1 transport stamp is not the SHA-256 of the bytes after it (#653,
 `TRANSPORT_STAMP_PREFIX`). It checks this before the Worker exists, so a bundle named
 `transport.js` is never evaluated by a transport Worker. `bun run echo:generate`
-restamps the canonical file and `keld create` restamps the copy it writes; the future
-`keld build` MUST stamp the transport file it stages.
+restamps the canonical file and `keld create` restamps the copy it writes; `keld build`
+MUST stamp any transport file it generates.
 The non-release boot compiler copies that sidecar
 into the owner-private stage when present so `keld dev` Bun can resolve it.
 Linux strict remaps the entry to `/code/main.ts` and, when the sidecar exists,
@@ -491,6 +561,19 @@ use the [source-build quick-start](../onboarding/README.md#run-the-current-demo)
 the [product-status ledger](../engineering/product-status.md#packages) owns package maturity.
 
 ## 3. keld-pack: packaging & cross-compilation
+
+**Current versus proposed:** `keld-pack` implements the separately scoped Windows
+update/container primitives; format names alone do not implement installers.
+[GH-1404's approved local macOS successor](../specs/gh1404-macos-local-app-packaging/index.md)
+is being implemented using native Apple `codesign` and `hdiutil` for a local ad-hoc
+`.app`/DMG, with executable-derived installed-bundle admission. The candidate build
+command supports only native arm64 macOS and explicit Legacy; original draw.io
+integration, installed workflow and final-artifact qualification remain separate
+open gates. Local ad-hoc consistency never grants publisher, Strict or updater
+authority. The formats and cross-host signing below remain longer-term targets;
+the future Windows/Linux packaging records [GH-1405](https://github.com/gyldlab/keld/issues/1405)
+and [GH-1406](https://github.com/gyldlab/keld/issues/1406) are design-only and defer
+their implementation and final installer-format choices.
 
 - Formats: macOS `.app`/`.dmg` (+ notarization via rcodesign — pure Rust, no Xcode
   needed for CI), Windows NSIS + MSI (WiX-free Rust authoring, Deno proved viability),
@@ -1412,6 +1495,8 @@ attempt. Delta never changes provenance, journal, health, trust-floor, LKG or ro
 - Unified logs: host (tracing, JSON), app process (stdout), renderer (console capture)
   interleaved in one stream with principal tags; `keld dev --inspect-ipc` is **planned**
   (decoded kipc JSON dump). Today the flag is `KELD-CLI-044` (not live).
-- DevTools: system engines expose what they have (CDP on WebView2, Safari inspector on
-  macOS, WebKitGTK inspector); `keld dev` prints exact attach instructions per OS —
-  no pretending parity exists where it doesn't.
+- **DevTools target:** print engine-specific attach instructions (CDP on
+  WebView2, Safari inspector on macOS, WebKitGTK inspector). These are not
+  part of today's `keld dev` output; `--devtools` is rejected
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`;
+  `crates/keld-cli/src/flags.rs`: `dev_watch_and_inspect_are_044`).

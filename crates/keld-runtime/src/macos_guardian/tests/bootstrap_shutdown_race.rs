@@ -24,6 +24,10 @@ const FACTORY_ERROR_GATE_ENV: &str = "KELD_TEST_GUARDED_FACTORY_ERROR_GATE";
 const BUN_MARKER_ENV: &str = "KELD_TEST_GUARDED_EARLY_BUN_MARKER";
 const VERIFIED_BUN_ENV: &str = "KELD_TEST_GUARDED_VERIFIED_BUN_PATH";
 const POST_S_SPAWN_DENIAL_ENV: &str = "KELD_TEST_GUARDED_POST_S_SPAWN_DENIAL";
+// Negative control values: the host denies recovery WITHOUT writing S, or
+// denies it through an accepted Quit (Q/KQA) instead of an orderly S.
+const POST_DENIAL_WITHOUT_S: &str = "deny-without-s";
+const POST_DENIAL_BY_QUIT: &str = "deny-by-quit";
 const ROLE_TEST: &str =
     "macos_guardian::tests::bootstrap_shutdown_race::immediate_shutdown_guardian_role";
 
@@ -83,30 +87,39 @@ fn immediate_shutdown_guardian_role() {
         .open("/dev/fd/3")
         .expect("original OS shutdown ACK writer");
     let factory_fault = std::env::var_os(FACTORY_ERROR_GATE_ENV).is_some();
-    let post_s_spawn_denial = std::env::var_os(POST_S_SPAWN_DENIAL_ENV).is_some();
+    let post_s_spawn_denial = std::env::var_os(POST_S_SPAWN_DENIAL_ENV);
     let result = run_guarded_primary(
         io::stdin().lock(),
-        move |_link| {
-            if factory_fault {
-                // Only reached after the real host minted and replied to
-                // initial KGC1 PREPARE. Release once the host sent real S.
-                hold_guardian_at_stage_gate(FACTORY_ERROR_GATE_ENV, "PREPARED")?;
-                return Err(super::super::lifecycle_error(
-                    "test native factory failure after PREPARED",
-                    // A local factory can also return UnexpectedEof. Its I/O
-                    // kind must never be confused with the host-rejected
-                    // first PREPARE transport EOF after valid PREPARED.
-                    io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "intentional native factory startup failure",
-                    ),
-                ));
-            }
-            let mut command = Command::new(&bun);
-            command
+        move || {
+            let selection_marker = std::path::Path::new(&marker).with_extension("selection");
+            let mut receipt = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(selection_marker)
+                .expect("selection occurs exactly once after authenticated bootstrap");
+            receipt.write_all(b"SELECTED").expect("selection observer");
+            Ok(move |_link: &str| {
+                if factory_fault {
+                    // Only reached after the real host minted and replied to
+                    // initial KGC1 PREPARE. Release once the host sent real S.
+                    hold_guardian_at_stage_gate(FACTORY_ERROR_GATE_ENV, "PREPARED")?;
+                    return Err(super::super::lifecycle_error(
+                        "test native factory failure after PREPARED",
+                        // A local factory can also return UnexpectedEof. Its I/O
+                        // kind must never be confused with the host-rejected
+                        // first PREPARE transport EOF after valid PREPARED.
+                        io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "intentional native factory startup failure",
+                        ),
+                    ));
+                }
+                let mut command = Command::new(&bun);
+                command
                 .args(["-e", "require('node:fs').writeFileSync(process.env.KELD_TEST_GUARDED_EARLY_BUN_MARKER, 'EXECUTED')"])
                 .env(BUN_MARKER_ENV, &marker);
-            Ok(command)
+                Ok(command)
+            })
         },
         ack,
     );
@@ -125,13 +138,30 @@ fn immediate_shutdown_guardian_role() {
         } else {
             eprintln!("KELD_TEST_FACTORY_ERROR_SUPPRESSED {result:?}");
         }
-    } else if post_s_spawn_denial {
-        // The host's native registration refusal can make this initial
-        // spawn fail before Supervisor startup. The independent parent
-        // proves no REGISTERED was emitted and the pre-exec group retired.
-        // A missing KSA must not be converted into a false clean result.
-        let refusal = result.expect_err("host-denied SPAWNED must not start Bun cleanly");
-        eprintln!("KELD_TEST_POST_S_SPAWN_TERMINAL {refusal}");
+    } else if let Some(case) = post_s_spawn_denial {
+        // The independent parent proves no REGISTERED was emitted, no Bun
+        // ran and the pre-exec group retired. This role reports only the
+        // Guardian's own result: after an authenticated S the refused,
+        // unexecuted spawn is an orderly cancellation; a host denial with
+        // no S must not be converted into a false clean result.
+        match &result {
+            Ok(_) => eprintln!("KELD_TEST_POST_S_SPAWN_ORDERLY"),
+            Err(error) => eprintln!("KELD_TEST_POST_S_SPAWN_TERMINAL {error}"),
+        }
+        if case == POST_DENIAL_WITHOUT_S || case == POST_DENIAL_BY_QUIT {
+            let error = result.expect_err("a refused spawn without host S is not orderly");
+            assert!(
+                error
+                    .to_string()
+                    .contains("host closed generation control instead of CONTROL_REGISTERED"),
+                "the host-closed registration must stay the Guardian's terminal cause: {error}"
+            );
+        } else {
+            assert!(
+                result.is_ok(),
+                "an in-flight spawn refused after authenticated S is an orderly cancellation: {result:?}"
+            );
+        }
     } else {
         assert!(
             result.is_ok(),
@@ -255,6 +285,19 @@ fn assert_native_held_shutdown(gate_env: &str, marker: &str) {
         !bun_marker.exists(),
         "early shutdown permitted the Bun JavaScript marker"
     );
+    let selection_marker = bun_marker.with_extension("selection");
+    if gate_env == GATE_ENV {
+        assert!(
+            !selection_marker.exists(),
+            "shutdown accepted before selection must not capture startup inputs"
+        );
+    } else {
+        assert_eq!(
+            std::fs::read(selection_marker).expect("selection after admitted idle probe"),
+            b"SELECTED",
+            "the existing post-probe race still reaches the one-shot selector"
+        );
+    }
 }
 
 #[test]
@@ -306,13 +349,16 @@ fn pre_generation_duplicate_orderly_control_cannot_acknowledge_twice() {
 
 #[test]
 fn malformed_pre_auth_liveness_has_priority_over_private_registration() {
+    type CommandFactory = fn(&str) -> Result<Command, RuntimeError>;
     let (reader, writer) = nix::unistd::pipe().expect("native host-only liveness pipe");
     rustix::io::write(&writer, &[SUPERVISED_ORDERLY_SHUTDOWN])
         .expect("attempt S before authenticated KGC1");
     let reader = File::from(reader);
     let result = run_guarded_primary(
         reader,
-        |_link| panic!("no private auth or Bun factory may start for malformed bootstrap"),
+        || -> Result<CommandFactory, RuntimeError> {
+            panic!("no selection or Bun factory may start for malformed bootstrap")
+        },
         io::sink(),
     );
     let error = result.expect_err("unattributed pre-auth S cannot become valid shutdown");

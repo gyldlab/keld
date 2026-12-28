@@ -19,6 +19,7 @@ pub mod bootstrap;
 pub mod call_error;
 pub mod channel_table;
 pub mod codec;
+pub mod compat_control;
 pub mod echo;
 pub mod frame;
 pub mod guard_dispatch;
@@ -27,6 +28,7 @@ pub mod link;
 pub mod receive;
 pub mod session;
 pub mod token;
+pub mod window;
 #[cfg(windows)]
 mod windows_named_pipe;
 
@@ -60,7 +62,9 @@ pub use bootstrap::{
 pub use call_error::{CallError, write_call_error};
 pub use echo::{ECHO_CHANNEL, EchoRequest, EchoResponse};
 pub use frame::{ChannelId, CorrelationId, FrameHeader, FrameKind, HeaderError};
-pub use lifecycle::{LIFECYCLE_CHANNEL, LifecycleEvent, LifecycleRequest, LifecycleResponse};
+pub use lifecycle::{
+    LIFECYCLE_CHANNEL, LifecycleEvent, LifecycleRequest, LifecycleResponse, SubscribeRefusal,
+};
 pub use link::AppLinkDeadlines;
 pub use receive::{AbsoluteDeadline, ReceivePolicy, ValidatedFrameHeader};
 pub use session::{
@@ -156,7 +160,7 @@ impl core::fmt::Display for IpcError {
             Self::PayloadTooLarge => write!(
                 f,
                 "KELD-IPC-004: frame payload exceeds MAX_FRAME_LEN ({MAX_FRAME_LEN} bytes). \
-                 Shrink the payload or move large transfers to an approved measured bulk/resource adapter."
+                 Shrink the payload to fit one frame. No bulk/resource transport is implemented on this app-link; large transfers require a separately reviewed and measured transport."
             ),
             Self::Protocol { detail } => write!(
                 f,
@@ -332,11 +336,17 @@ mod tests {
         assert_code_and_fix(
             &IpcError::PayloadTooLarge,
             "KELD-IPC-004",
-            "bulk/resource adapter",
+            "No bulk/resource transport is implemented",
         );
         assert!(
             !IpcError::PayloadTooLarge.to_string().contains("keld://"),
             "the error must not prescribe one unqualified engine resource scheme"
+        );
+        assert!(
+            !IpcError::PayloadTooLarge
+                .to_string()
+                .contains("move large transfers"),
+            "the error must not prescribe a nonexistent app-link adapter"
         );
         assert_code_and_fix(
             &IpcError::Protocol {

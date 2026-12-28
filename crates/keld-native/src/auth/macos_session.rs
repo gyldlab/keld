@@ -1,6 +1,9 @@
 //! Native-owned main-thread AS presentation and primitive handoff.
 //! No profile, PKCE, grant, registry, caller or capacity policy lives here.
-#![allow(unsafe_code)] // KEL-89 typed AS operations; nearest AGENTS.md owns the exact allowance.
+#![allow(
+    unsafe_code,
+    reason = "KEL-89 typed AS operations; nearest AGENTS.md owns the exact allowance"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::OperationId;
@@ -353,7 +356,7 @@ impl Execution {
         // callback is already counted when main revokes and checks its fence.
         if context
             .executions
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 count.checked_add(1)
             })
             .is_err()
@@ -388,7 +391,7 @@ impl Drop for Execution {
         if self
             .0
             .executions
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                 count.checked_sub(1)
             })
             .is_err()

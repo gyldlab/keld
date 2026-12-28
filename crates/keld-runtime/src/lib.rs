@@ -513,8 +513,20 @@ pub enum SupervisorEvent {
     },
     /// The crash-loop breaker tripped; supervision has stopped permanently.
     CrashLoopTripped,
-    /// The child exited zero (or `shutdown()` was called); supervision has
-    /// stopped and will not restart.
+    /// Supervision has stopped and will not restart. This is not proof that
+    /// the child ended cleanly: it is sent when the child exited zero, when
+    /// `shutdown()` was called or the host accepted a primary's shutdown (the
+    /// primary role on Linux and Windows, the Guardian's accepted Quit on
+    /// macOS), or when a successor gate refused a successor at the
+    /// post-revocation boundary. Gates include, for example, the closure given
+    /// to [`Supervisor::start_with_stdout_markers_and_successor_gate`] and a
+    /// primary role's denied recovery ([`primary::PrimaryRecoveryGate::deny`]).
+    /// A gate is consulted only after a non-zero or signal termination the
+    /// supervisor has already recorded in [`Supervisor::crash_ledger`] or, on
+    /// Linux and Windows, after a host-requested primary-role generation
+    /// restart, which kills a live child and records no crash. A caller must
+    /// read [`Supervisor::crash_ledger`] before it treats any `Stopped` as a
+    /// clean stop.
     Stopped,
 }
 
@@ -582,10 +594,12 @@ pub struct CrashLedger {
 /// Terminal outcome of [`Supervisor::wait_for_outcome`].
 #[derive(Debug)]
 pub enum SupervisorOutcome {
-    /// The child exited zero or the host requested shutdown; supervision ended
-    /// without a restart-policy error. A generation may still have terminated
-    /// itself — read [`Supervisor::crash_ledger`] for that fact
-    /// (KEL-105/KEL-116).
+    /// The child exited zero, the host requested shutdown, or a successor gate
+    /// refused a crash successor; supervision ended without a restart-policy
+    /// error. A gate refusal follows a crash the supervisor has already
+    /// recorded, and any other stop can still follow a generation that
+    /// terminated itself, so a caller must read [`Supervisor::crash_ledger`]
+    /// before it treats `Stopped` as a clean exit (KEL-105/KEL-116, GH-674).
     Stopped,
     /// The crash-loop breaker tripped.
     CrashLoop(RuntimeError),
@@ -615,6 +629,12 @@ pub(crate) enum RevocationCause {
 
 /// Host-owned authority that is invalidated with one prepared child attempt.
 pub(crate) trait GenerationLease: Send + 'static {
+    /// Binds the retained process before `Spawned`, admission, or capture publication.
+    /// An error uses this supervisor's existing revoke/kill/reap path.
+    fn bind_child(&mut self, _child: &Child) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     /// Records that the prepared child became observable to the supervisor.
     fn child_spawned(&mut self, _pid: u32, _attempt: u32) -> Result<(), RuntimeError> {
         Ok(())
@@ -698,13 +718,17 @@ impl GenerationLease for NoLease {
     }
 }
 
-struct CommandPreparer<F> {
+struct CommandPreparer<F, G> {
     factory: F,
+    /// Answers, at the supervisor's one post-revocation boundary, whether a
+    /// crash successor could still be served (GH-674).
+    successor_gate: G,
 }
 
-impl<F> ChildPreparer for CommandPreparer<F>
+impl<F, G> ChildPreparer for CommandPreparer<F, G>
 where
     F: FnMut() -> Command + Send + 'static,
+    G: FnMut() -> bool + Send + 'static,
 {
     type Lease = NoLease;
 
@@ -713,6 +737,14 @@ where
             command: (self.factory)().into(),
             lease: NoLease,
         })
+    }
+
+    fn allow_restart(
+        &mut self,
+        _shutdown: &AtomicBool,
+        _accepted_shutdown: &AtomicBool,
+    ) -> Result<bool, RuntimeError> {
+        Ok((self.successor_gate)())
     }
 }
 
@@ -881,15 +913,46 @@ impl Supervisor {
     pub fn start_with_stdout_markers<F>(
         policy: RestartPolicy,
         markers: &[&str],
-        mut command_factory: F,
+        command_factory: F,
     ) -> Result<Self, RuntimeError>
     where
         F: FnMut() -> Command + Send + 'static,
+    {
+        Self::start_with_stdout_markers_and_successor_gate(policy, markers, command_factory, || {
+            true
+        })
+    }
+
+    /// Starts supervision whose crash successors are provisioned only while
+    /// `successor_gate` returns `true`.
+    ///
+    /// The gate runs at the supervisor's one post-revocation boundary, after a
+    /// crash is recorded in the [`CrashLedger`] and its backoff has elapsed,
+    /// and before the successor's command is built. `false` ends supervision
+    /// with [`SupervisorOutcome::Stopped`]: the crash stays in the ledger, no
+    /// successor is spawned, and the breaker counts no crash the host could
+    /// never have served. A caller whose endpoint admits one session uses it to
+    /// stop restarting once that session is consumed (GH-674). Restart backoff,
+    /// the crash-loop breaker and shutdown are unchanged; this adds no second
+    /// restart loop.
+    ///
+    /// # Errors
+    /// Same as [`Self::start_with_stdout_markers`].
+    pub fn start_with_stdout_markers_and_successor_gate<F, G>(
+        policy: RestartPolicy,
+        markers: &[&str],
+        mut command_factory: F,
+        successor_gate: G,
+    ) -> Result<Self, RuntimeError>
+    where
+        F: FnMut() -> Command + Send + 'static,
+        G: FnMut() -> bool + Send + 'static,
     {
         Self::start_prepared_with_capture(
             policy,
             CommandPreparer {
                 factory: move || command_factory(),
+                successor_gate,
             },
             CaptureState::new(markers)?,
         )
@@ -1036,9 +1099,13 @@ impl Supervisor {
         self.events_rx.recv_timeout(timeout).ok()
     }
 
-    /// Blocks until supervision reaches a terminal state: the child exited
-    /// zero, or the crash-loop breaker tripped. There is no internal
-    /// timeout — the crash-loop breaker itself bounds the number of
+    /// Blocks until supervision reaches a terminal state:
+    /// [`SupervisorOutcome::Stopped`] (the child exited zero, the host
+    /// requested or accepted shutdown, or a successor gate refused a
+    /// successor; see [`SupervisorEvent::Stopped`]), [`SupervisorOutcome::CrashLoop`], or
+    /// [`SupervisorOutcome::Failed`]. `Stopped` is not proof of a clean exit;
+    /// read [`Self::crash_ledger`] before treating it as one. There is no
+    /// internal timeout — the crash-loop breaker itself bounds the number of
     /// spawn/wait cycles, so this call always terminates.
     #[must_use]
     pub fn wait_for_outcome(&self) -> SupervisorOutcome {
@@ -1264,8 +1331,14 @@ fn cleanup_error_by_priority(
     revocation_error.or(capture_error).or(primary_error)
 }
 
-#[allow(clippy::too_many_arguments)] // internal worker; grouping into a struct would not reduce coupling
-#[allow(clippy::too_many_lines)] // one lifecycle state machine keeps lease/child ownership transitions contiguous
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal worker; grouping into a struct would not reduce coupling"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one lifecycle state machine keeps lease/child ownership transitions contiguous"
+)]
 fn supervise<P>(
     policy: RestartPolicy,
     mut preparer: P,
@@ -1287,7 +1360,10 @@ fn supervise<P>(
     let mut attempt: u32 = 1;
     loop {
         let pid = child.id();
-        if let Err(error) = lease.child_spawned(pid, attempt) {
+        if let Err(error) = lease
+            .bind_child(&child)
+            .and_then(|()| lease.child_spawned(pid, attempt))
+        {
             let terminal =
                 match lease.revoke_with_child(RevocationCause::AdmissionFailed, &mut child) {
                     Ok(()) => error,
@@ -1700,7 +1776,10 @@ struct CaptureStartError {
     threads: CaptureThreads,
 }
 
-#[allow(clippy::too_many_lines)] // one transaction must return every partial thread/handle/budget when the second capture spawn fails
+#[allow(
+    clippy::too_many_lines,
+    reason = "one transaction must return every partial thread/handle/budget when the second capture spawn fails"
+)]
 fn start_capture_threads(
     child: &mut Child,
     output: &Arc<Mutex<CaptureState>>,
@@ -2070,6 +2149,10 @@ where
                 if let Err(error) = lease.poll() {
                     return Ok(WaitResult::LeaseFailed(error));
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "supervisor poll: every pass rechecks child exit, stop and restart"
+                )]
                 thread::sleep(POLL_INTERVAL);
             }
             Ok(Some(status)) => return Ok(WaitResult::Exited(status)),
@@ -2105,6 +2188,10 @@ fn wait_for_self_termination(child: &mut Child) -> Option<std::process::ExitStat
                 if Instant::now() >= deadline {
                     return None;
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 thread::sleep(POLL_INTERVAL);
             }
             Err(_) => return None,
@@ -2363,7 +2450,10 @@ fn spawn_capture_thread(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only availability query on a live borrowed pipe handle
+#[allow(
+    unsafe_code,
+    reason = "read-only availability query on a live borrowed pipe handle"
+)]
 fn peek_pipe_available_handle(handle: usize) -> std::io::Result<u32> {
     let handle = std::ptr::with_exposed_provenance_mut(handle);
     let mut available = 0_u32;
@@ -2407,6 +2497,10 @@ fn wait_backoff_or_stop(
         let Some(remaining) = delay.checked_sub(elapsed) else {
             return stop_was_requested(shutdown, accepted_shutdown);
         };
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "backoff wait: every pass rechecks stop and the remaining delay"
+        )]
         thread::sleep(remaining.min(POLL_INTERVAL));
     }
 }
@@ -3600,7 +3694,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // test-only observation of an exact fixture PID
+    #[allow(unsafe_code, reason = "test-only observation of an exact fixture PID")]
     fn open_observed_process(pid: u32, description: &str) -> ObservedTestProcess {
         // SAFETY: the PID came from this test's live fixture. A non-null result
         // is one fresh owning handle, converted exactly once below.
@@ -3618,7 +3712,10 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // read-only wait on a live test-owned process handle
+    #[allow(
+        unsafe_code,
+        reason = "read-only wait on a live test-owned process handle"
+    )]
     fn process_wait_result(process: &ObservedTestProcess, timeout_ms: u32) -> u32 {
         // SAFETY: the borrowed raw handle remains live for this call.
         unsafe { WaitForSingleObject(process.handle.as_raw_handle().cast(), timeout_ms) }
@@ -3858,7 +3955,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     impl ObservedUnixProcess {
-        #[allow(unsafe_code)] // test-only EVFILT_PROC registration contains no borrowed file descriptor
+        #[allow(
+            unsafe_code,
+            reason = "test-only EVFILT_PROC registration contains no borrowed file descriptor"
+        )]
         fn new(pid: u32) -> std::io::Result<Self> {
             let raw_pid = i32::try_from(pid)
                 .map_err(|_| std::io::Error::other("descendant PID exceeds i32"))?;
@@ -3888,7 +3988,10 @@ mod tests {
             Ok(Self { queue })
         }
 
-        #[allow(unsafe_code)] // test-only wait on the owned kqueue registered in `new`
+        #[allow(
+            unsafe_code,
+            reason = "test-only wait on the owned kqueue registered in `new`"
+        )]
         fn wait_for_exit(&self) -> std::io::Result<()> {
             let mut event_storage =
                 [std::mem::MaybeUninit::<rustix::event::kqueue::Event>::uninit()];
@@ -5513,6 +5616,56 @@ mod tests {
         let out = sup.output();
         assert!(out.stdout.contains("out-marker"), "{out:?}");
         assert!(out.stderr.contains("err-marker"), "{out:?}");
+    }
+
+    /// GH-674: the successor gate is consulted once per crash, after the
+    /// ledger records it and before the successor's command is built, and a
+    /// closed gate ends supervision as `Stopped` instead of restarting.
+    ///
+    /// The gate opens for the first crash and closes for the second, so the
+    /// oracle tells both arms apart: two commands built, two crashes recorded,
+    /// and `Stopped` although the policy would allow a third attempt. A gate
+    /// the supervisor ignored builds a third command and trips the breaker
+    /// (the always-open case is `crash_loop_breaker_trips_after_max_crashes`).
+    #[test]
+    fn a_closed_successor_gate_stops_supervision_after_the_recorded_crash() {
+        let built = Arc::new(AtomicU32::new(0));
+        let consulted = Arc::new(AtomicU32::new(0));
+        let built_by_factory = Arc::clone(&built);
+        let consulted_by_gate = Arc::clone(&consulted);
+        let sup = Supervisor::start_with_stdout_markers_and_successor_gate(
+            RestartPolicy {
+                max_crashes: 3,
+                window_secs: 60,
+            },
+            &[],
+            move || {
+                built_by_factory.fetch_add(1, Ordering::SeqCst);
+                shell_command(&joined_steps(&["echo gated-crash 1>&2", "exit 3"]))
+            },
+            move || consulted_by_gate.fetch_add(1, Ordering::SeqCst) == 0,
+        )
+        .expect("first spawn must succeed");
+
+        match sup.wait_for_outcome() {
+            SupervisorOutcome::Stopped => {}
+            other => panic!("a closed successor gate must stop supervision, got {other:?}"),
+        }
+        assert_eq!(built.load(Ordering::SeqCst), 2, "commands built");
+        assert_eq!(consulted.load(Ordering::SeqCst), 2, "gate consultations");
+        let ledger = sup.crash_ledger();
+        assert_eq!(ledger.count, 2, "both crashes stay recorded");
+        match ledger.last {
+            Some(RuntimeError::ChildCrashed {
+                exit_code,
+                stderr_tail,
+                ..
+            }) => {
+                assert_eq!(exit_code, Some(3));
+                assert!(stderr_tail.contains("gated-crash"), "{stderr_tail}");
+            }
+            other => panic!("expected the recorded crash, got {other:?}"),
+        }
     }
 
     #[test]

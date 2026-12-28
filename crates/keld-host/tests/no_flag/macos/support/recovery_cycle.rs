@@ -2,8 +2,11 @@ use crate::support::DARK_BG;
 use crate::support::EVENT_DEADLINE;
 use crate::support::MARKER;
 use crate::support::TITLE;
+use crate::support::control::AcceptFailure;
 use crate::support::control::parse_pid;
 use crate::support::control::read_control_line;
+use crate::support::control::try_accept_before_observing;
+use crate::support::control::wait_child_output;
 use crate::support::control::wait_child_output_observing;
 use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::await_same_native_windows;
@@ -29,7 +32,6 @@ use std::process::ChildStdin;
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
-use std::thread;
 use std::time::Instant;
 
 pub(crate) struct RecoveryCycle {
@@ -54,6 +56,19 @@ pub(crate) struct RecoveryEvidence {
 
 impl RecoveryCycle {
     pub(crate) fn launch(fixture: &ProductFixture, name: &str) -> Self {
+        Self::launch_host(fixture, name, || {
+            let mut command = Command::new(fixture.stage().host());
+            command.env("KELD_DEV_LEASE", "stdin-v1");
+            command
+        })
+    }
+
+    /// Launch the Host that `prepare` names once the renderer exists.
+    pub(crate) fn launch_host(
+        fixture: &ProductFixture,
+        name: &str,
+        prepare: impl FnOnce() -> Command,
+    ) -> Self {
         let beacon = Beacon::bind(MARKER);
         fs::write(
             fixture.project.join("index.html"),
@@ -63,16 +78,14 @@ impl RecoveryCycle {
             ),
         )
         .expect("T3 renderer with exact beacon");
-        let stage = fixture.stage();
+        let mut command = prepare();
         let control_path = fixture.root.path().join(format!("{name}.sock"));
         let listener = UnixListener::bind(&control_path).expect("bind T3 fixture control");
         listener
             .set_nonblocking(true)
             .expect("nonblocking T3 fixture control");
         let mut presentation = fixture.observe_initial_window();
-        let mut command = Command::new(stage.host());
         command
-            .env("KELD_DEV_LEASE", "stdin-v1")
             .stdin(Stdio::piped())
             .env("KELD_T1B_CONTROL", &control_path)
             .stdout(Stdio::piped())
@@ -81,14 +94,24 @@ impl RecoveryCycle {
         let dev_lease_writer = child.stdin.take();
         let host_pid = child.id();
         let mut cleanup = ShippingLaunchCleanup::new(child);
-        let mut current = RecoveryGeneration::accept(&listener, "initial");
+        let mut current = match RecoveryGeneration::try_accept(&listener, "initial") {
+            Ok(current) => current,
+            Err(error) => {
+                let mut host = cleanup.release();
+                let _ = host.kill();
+                // Retain the original failure if bounded capture itself times out.
+                eprintln!("{error}");
+                let output = wait_child_output(host, EVENT_DEADLINE);
+                panic!("{error}; host output: {output:?}");
+            }
+        };
+        cleanup.bun_group = Some(current.bun_pid);
         current.expect_ready_and_echoes();
         beacon.assert_exact();
         assert_eq!(parent_process(current.guardian_pid), host_pid);
         assert_eq!(process_group(current.bun_pid), current.bun_pid);
         assert_eq!(process_group(current.descendant_pid), current.bun_pid);
         let first_group = current.bun_pid;
-        cleanup.bun_group = Some(first_group);
         let mut cycle = Self {
             host: Some(cleanup.release()),
             dev_lease_writer,
@@ -275,22 +298,28 @@ impl RecoveryGeneration {
     }
 
     pub(crate) fn try_accept(listener: &UnixListener, label: &str) -> Result<Self, String> {
-        let deadline = Instant::now() + EVENT_DEADLINE;
-        let stream = loop {
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if Instant::now() >= deadline {
-                        return Err(format!("{label}: Bun did not connect the fixture control"));
+        Self::try_accept_before(listener, label, Instant::now() + EVENT_DEADLINE)
+    }
+
+    fn try_accept_before(
+        listener: &UnixListener,
+        label: &str,
+        deadline: Instant,
+    ) -> Result<Self, String> {
+        let stream =
+            try_accept_before_observing(listener, deadline, || {}).map_err(
+                |failure| match failure {
+                    AcceptFailure::Deadline => {
+                        format!("{label}: Bun did not connect the fixture control")
                     }
-                    thread::yield_now();
-                }
-                Err(error) => return Err(format!("{label}: accept fixture control: {error}")),
-            }
-        };
-        stream
-            .set_nonblocking(false)
-            .map_err(|error| format!("{label}: normalize T3 control stream: {error}"))?;
+                    AcceptFailure::Accept(error) => {
+                        format!("{label}: accept fixture control: {error}")
+                    }
+                    AcceptFailure::Normalize(error) => {
+                        format!("{label}: normalize T3 control stream: {error}")
+                    }
+                },
+            )?;
         stream
             .set_read_timeout(Some(EVENT_DEADLINE))
             .map_err(|error| format!("{label}: T3 control deadline: {error}"))?;
@@ -354,4 +383,27 @@ impl RecoveryGeneration {
             .expect("recovery app link token")
             .1
     }
+}
+
+#[test]
+fn recovery_accept_refuses_a_queued_control_peer_after_the_original_deadline() {
+    let root = tempfile::tempdir().expect("recovery accept root");
+    let path = root.path().join("control.sock");
+    let listener = UnixListener::bind(&path).expect("own recovery control listener");
+    let deadline = Instant::now();
+    let peer = UnixStream::connect(&path).expect("queued control peer");
+    // A silent, write-closed peer: if accepted, the HELLO read fails at once.
+    peer.shutdown(std::net::Shutdown::Write)
+        .expect("close queued peer writes");
+    match RecoveryGeneration::try_accept_before(&listener, "late", deadline) {
+        Ok(_) => panic!("a queued peer after the deadline became a generation"),
+        Err(error) => assert_eq!(error, "late: Bun did not connect the fixture control"),
+    }
+    listener
+        .set_nonblocking(true)
+        .expect("probe the queue without blocking");
+    assert!(
+        listener.accept().is_ok(),
+        "the late peer was dequeued instead of left unaccepted"
+    );
 }

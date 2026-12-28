@@ -1,5 +1,8 @@
 //! Cross-platform host argument boundary.
-#![allow(clippy::expect_used)] // integration-test process/output assertions
+#![allow(
+    clippy::expect_used,
+    reason = "integration-test process/output assertions"
+)]
 
 use std::process::Command;
 

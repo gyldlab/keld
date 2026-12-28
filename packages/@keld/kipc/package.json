@@ -1,7 +1,7 @@
 {
   "name": "@keld/kipc",
   "version": "0.0.1",
-  "packageManager": "bun@1.4.2",
+  "packageManager": "bun@1.5.0",
   "type": "module",
   "description": "Canonical TypeScript kipc v0 app-link transport (KEL-136)",
   "scripts": {
@@ -9,10 +9,13 @@
     "echo:check": "bun run scripts/echo-codegen.ts check",
     "echo:generate": "bun run scripts/echo-codegen.ts generate",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script -p tsconfig.json"
   },
   "exports": {
-    ".": "./src/transport.ts"
+    ".": "./src/transport.ts",
+    "./endpoint-value-codec": "./src/endpoint-value-codec.ts",
+    "./compat-control": "./src/compat-control.generated.ts",
+    "./runtime-process-facts": "./src/runtime-process.generated.ts"
   },
   "files": [
     "src"

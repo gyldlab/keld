@@ -10,13 +10,18 @@
 //! handles explicitly, the admitted copies or null, because process creation
 //! otherwise hands the child this process's own standard handles.
 
-#![allow(unsafe_code)] // isolated Win32 security/process ABI; every call has a local proof
+#![allow(
+    unsafe_code,
+    reason = "isolated Win32 security/process ABI; every call has a local proof"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString, c_void};
+use std::fs::OpenOptions;
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::os::windows::io::{AsRawHandle as _, BorrowedHandle, FromRawHandle as _, OwnedHandle};
 use std::path::Path;
 
@@ -25,9 +30,9 @@ use windows_sys::Win32::Foundation::{
     WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, NO_MULTIPLE_TRUSTEE,
-    SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID,
-    TRUSTEE_IS_USER, TRUSTEE_W,
+    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GetSecurityInfo, NO_MULTIPLE_TRUSTEE,
+    SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
+    TRUSTEE_W,
 };
 use windows_sys::Win32::Security::Isolation::{
     CreateAppContainerProfile, DeleteAppContainerProfile,
@@ -38,7 +43,9 @@ use windows_sys::Win32::Security::{
     TokenIsAppContainer,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_TRAVERSE,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
@@ -250,26 +257,69 @@ impl WindowsLpacProfile {
     /// Adds the package SID to an existing filesystem DACL without replacing
     /// its other access entries.
     ///
+    /// The DACL is read, merged and written through one retained handle to the
+    /// object the path named when it was opened, so renaming or replacing the
+    /// path afterwards cannot redirect the write.
+    ///
+    /// Only the final path component (the leaf) is checked for a reparse point.
+    /// Reparse points in ancestor components (junctions, directory symbolic
+    /// links, mount points) are followed by the open like any Win32 path, so
+    /// the grant lands on whatever object the resolved path named at open
+    /// time. The caller must pass a path whose ancestors a less-trusted
+    /// principal cannot replace.
+    ///
     /// # Errors
     ///
-    /// Fails if the path does not exist or its DACL cannot be read, merged,
-    /// and written exactly.
+    /// Fails if the path does not exist, the opened leaf is a reparse point,
+    /// or that exact object's DACL cannot be read, merged, and written.
     pub fn grant_path(
         &self,
         path: &Path,
         access: WindowsLpacPathAccess,
     ) -> Result<(), WindowsLpacError> {
-        let path_wide = wide_nul(path.as_os_str(), "ACL path")?;
-        let metadata = std::fs::metadata(path)
-            .map_err(|error| WindowsLpacError::contract("ACL path metadata", error.to_string()))?;
+        self.prepare_grant(path, access)?.publish()
+    }
+
+    /// Opens the grant target, refuses a reparse-point leaf, and reads and
+    /// merges that exact object's DACL. [`PreparedGrant::publish`] writes the
+    /// merged DACL through the same retained handle.
+    fn prepare_grant(
+        &self,
+        path: &Path,
+        access: WindowsLpacPathAccess,
+    ) -> Result<PreparedGrant, WindowsLpacError> {
+        // Preserve the API's explicit embedded-NUL refusal before opening.
+        let _ = wide_nul(path.as_os_str(), "ACL path")?;
+        // This handle owns both the identity and the authority to read/write
+        // its DACL. The share mode does not stop a rename: this handle asks
+        // for no data or DELETE access, so Windows does not check sharing
+        // against it; on Windows 11 a rename succeeds while it is open.
+        // Identity rests on this retained HANDLE alone.
+        // OPEN_REPARSE_POINT permits fail-closed inspection of the final leaf.
+        let original = OpenOptions::new()
+            .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+            .map_err(|error| WindowsLpacError::contract("ACL object open", error.to_string()))?;
+        let metadata = original.metadata().map_err(|error| {
+            WindowsLpacError::contract("ACL object metadata", error.to_string())
+        })?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(WindowsLpacError::contract(
+                "ACL object admission",
+                "refuse a reparse-point grant target",
+            ));
+        }
 
         let mut old_acl = std::ptr::null_mut();
         let mut security_descriptor = std::ptr::null_mut();
-        // SAFETY: `path_wide` is NUL terminated; the requested output slots
-        // are live. The returned descriptor owns the borrowed old ACL.
+        // SAFETY: `original` is a live READ_CONTROL handle to the admitted
+        // object. The output slots are writable, and the returned LocalAlloc
+        // descriptor owns the borrowed old ACL.
         let status = unsafe {
-            GetNamedSecurityInfoW(
-                path_wide.as_ptr(),
+            GetSecurityInfo(
+                original.as_raw_handle().cast(),
                 SE_FILE_OBJECT,
                 DACL_SECURITY_INFORMATION,
                 std::ptr::null_mut(),
@@ -316,24 +366,10 @@ impl WindowsLpacProfile {
             return Err(WindowsLpacError::win32("filesystem DACL merge", status));
         }
         let new_acl = LocalAllocation(new_acl.cast());
-        // SAFETY: the path is live and `new_acl` contains the merged DACL;
-        // SetNamedSecurityInfoW copies it before returning.
-        let status = unsafe {
-            SetNamedSecurityInfoW(
-                path_wide.as_ptr().cast_mut(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                new_acl.0.cast(),
-                std::ptr::null(),
-            )
-        };
+        // The merged ACL is its own allocation; the read descriptor that owns
+        // the old ACL is no longer referenced.
         drop(descriptor);
-        if status != ERROR_SUCCESS {
-            return Err(WindowsLpacError::win32("filesystem DACL write", status));
-        }
-        Ok(())
+        Ok(PreparedGrant { original, new_acl })
     }
 
     /// Creates a suspended LPAC child with an explicit environment and exact
@@ -581,6 +617,7 @@ fn create_suspended_process(
         // SAFETY: both handles are fresh, non-null owning handles returned by
         // CreateProcessW and each is converted exactly once.
         process: unsafe { OwnedHandle::from_raw_handle(process.hProcess.cast()) },
+        // SAFETY: as above, for the thread handle.
         thread: Some(unsafe { OwnedHandle::from_raw_handle(process.hThread.cast()) }),
         pid: process.dwProcessId,
         terminated: false,
@@ -1036,6 +1073,39 @@ impl InheritedHandleCopies {
     }
 }
 
+/// A merged DACL ready to be written to the exact object
+/// [`WindowsLpacProfile::prepare_grant`] opened and read.
+struct PreparedGrant {
+    /// The retained `READ_CONTROL | WRITE_DAC` handle the DACL was read from.
+    original: std::fs::File,
+    /// The merged DACL, one `LocalAlloc` allocation from `SetEntriesInAclW`.
+    new_acl: LocalAllocation,
+}
+
+impl PreparedGrant {
+    /// Writes the merged DACL through the retained handle and closes it.
+    fn publish(self) -> Result<(), WindowsLpacError> {
+        // SAFETY: `original` is still the exact WRITE_DAC handle from the
+        // preceding GetSecurityInfo; renaming the path cannot redirect this
+        // write. The merged DACL is live for the synchronous SetSecurityInfo.
+        let status = unsafe {
+            SetSecurityInfo(
+                self.original.as_raw_handle().cast(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                self.new_acl.0.cast(),
+                std::ptr::null(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(WindowsLpacError::win32("filesystem DACL write", status));
+        }
+        Ok(())
+    }
+}
+
 struct LocalAllocation(*mut c_void);
 
 impl Drop for LocalAllocation {
@@ -1236,10 +1306,261 @@ mod tests {
         assert_eq!(copies.copies.len(), 1);
     }
 
+    #[test]
+    fn grant_path_reparse_alias_does_not_mutate_an_unrelated_directory() {
+        use std::ffi::OsString;
+        use std::os::windows::fs::symlink_dir;
+        use std::path::Path;
+        use std::process::Command;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let fixture = tempfile::tempdir().expect("own an isolated LPAC grant fixture");
+        let ordinary = fixture.path().join("ordinary");
+        let outsider = fixture.path().join("outsider");
+        let alias = fixture.path().join("reparse-alias");
+        std::fs::create_dir(&ordinary).expect("own ordinary grant directory");
+        std::fs::create_dir(&outsider).expect("own unrelated directory");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("monotonic positive wall-clock generation")
+            .as_nanos();
+        let profile_name =
+            OsString::from(format!("keld-grant-alias-{}-{nonce}", std::process::id()));
+        let profile = super::WindowsLpacProfile::create(&profile_name)
+            .expect("fresh profile is under the native test owner");
+        profile
+            .grant_path(&ordinary, super::WindowsLpacPathAccess::ReadExecute)
+            .expect("ordinary owner-controlled directory admits a positive grant");
+
+        // Junction fallback requires no elevated symlink privilege on Windows.
+        // Both the alias and its target are test-owned paths under one TempDir.
+        if let Err(link_error) = symlink_dir(&outsider, &alias) {
+            let result = Command::new("cmd.exe")
+                .args(["/d", "/c", "mklink", "/J"])
+                .arg(&alias)
+                .arg(&outsider)
+                .status()
+                .expect("invoke built-in junction creator");
+            assert!(
+                result.success(),
+                "test-owned reparse alias unavailable: symlink {link_error}; junction {result}"
+            );
+        }
+
+        let before = observed_dacl(&outsider);
+        let granted = profile.grant_path(&alias, super::WindowsLpacPathAccess::RolePrivate);
+        let after = observed_dacl(&outsider);
+        // Remove exactly this test-owned alias, never recursively remove its target.
+        std::fs::remove_dir(&alias).expect("unlink only test-owned alias");
+        assert_eq!(
+            after, before,
+            "granting a reparse alias must never change the unrelated target's actual DACL"
+        );
+        // The exact admission refusal, not any open or metadata failure.
+        assert_eq!(
+            granted
+                .expect_err("a reparse alias must not be admitted as a grant target")
+                .to_string(),
+            "KELD-RUNTIME-015: Windows LPAC admission failed during ACL object admission: \
+             refuse a reparse-point grant target. Do not start an unconfined replacement; \
+             repair the profile, ACL, or handle list."
+        );
+        assert!(
+            Path::new(&outsider).is_dir(),
+            "unrelated target was not removed"
+        );
+    }
+
+    #[test]
+    fn grant_path_retained_directory_refuses_post_read_substitution() {
+        use std::ffi::OsString;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let fixture = tempfile::tempdir().expect("own an isolated pathname-swap fixture");
+        let claimed = fixture.path().join("claimed");
+        let outsider = fixture.path().join("outsider");
+        let moved = fixture.path().join("original-moved");
+        std::fs::create_dir(&claimed).expect("test owns the claimed original");
+        std::fs::create_dir(&outsider).expect("test owns the independent outsider");
+        // An unlocked fixture must support renaming. Without this preflight,
+        // an unrelated path/ACL failure could make the later race test green.
+        std::fs::rename(&claimed, &moved).expect("unlocked original can be renamed");
+        std::fs::rename(&moved, &claimed).expect("restore original after rename preflight");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("positive fixture generation")
+            .as_nanos();
+        let name = OsString::from(format!("keld-grant-race-{}-{nonce}", std::process::id()));
+        let profile = super::WindowsLpacProfile::create(&name).expect("fresh test-owned LPAC SID");
+        let outsider_before = observed_dacl(&outsider);
+        let original_before = observed_dacl(&claimed);
+
+        // The substitution runs between the shipping ACL read and merge and
+        // the publish, in this test body rather than inside the code under
+        // test. The same-user rename may succeed on this Windows build: only
+        // original HANDLE identity can guarantee that the outsider never
+        // receives this ACL grant.
+        let prepared = profile
+            .prepare_grant(&claimed, super::WindowsLpacPathAccess::RolePrivate)
+            .expect("an ordinary retained directory admits its DACL read and merge");
+        let mut substituted = false;
+        match std::fs::rename(&claimed, &moved) {
+            Ok(()) => {
+                if let Err(error) = std::fs::rename(&outsider, &claimed) {
+                    std::fs::rename(&moved, &claimed)
+                        .expect("rescue original after failed outsider substitution");
+                    panic!("test-owned outsider substitution failed: {error}");
+                }
+                substituted = true;
+            }
+            Err(error) => {
+                // The grant handle asks for no data or DELETE access, so
+                // Windows 11 does not check sharing against it and the rename
+                // succeeds. A build or filesystem that does refuse it may only
+                // do so with an actual sharing/permission refusal; a missing
+                // path or another fixture error must fail.
+                assert!(
+                    matches!(error.raw_os_error(), Some(5 | 32)),
+                    "unexpected original-rename failure instead of substitution or OS refusal: {error}"
+                );
+                assert!(
+                    claimed.is_dir() && outsider.is_dir() && !moved.exists(),
+                    "a refused rename must leave both test-owned identities intact"
+                );
+            }
+        }
+        let grant = prepared.publish();
+        let outsider_after = observed_dacl(if substituted { &claimed } else { &outsider });
+        let original_after = observed_dacl(if substituted { &moved } else { &claimed });
+        if substituted {
+            // Restore only test-owned entries before any assertion panics. Do
+            // not follow links or remove unrelated files in this cleanup.
+            std::fs::rename(&claimed, &outsider).expect("rescue owned outsider name");
+            std::fs::rename(&moved, &claimed).expect("restore original owner path");
+        }
+        assert_eq!(
+            outsider_after, outsider_before,
+            "path substitution must not publish the original ACL grant onto the outsider"
+        );
+        assert_ne!(
+            original_after, original_before,
+            "the grant must apply to the original retained object even after rename"
+        );
+        grant.expect("an ordinary retained directory receives its intended package grant");
+    }
+
+    #[test]
+    fn grant_path_retained_handle_preserves_original_after_forced_directory_swap() {
+        use std::ffi::OsString;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let fixture = tempfile::tempdir().expect("own isolated forced-swap fixture");
+        let claimed = fixture.path().join("claimed");
+        let outsider = fixture.path().join("outsider");
+        let moved = fixture.path().join("original-moved");
+        std::fs::create_dir(&claimed).expect("create owned original");
+        std::fs::create_dir(&outsider).expect("create independent outsider");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("positive fixture generation")
+            .as_nanos();
+        let name = OsString::from(format!("keld-forced-swap-{}-{nonce}", std::process::id()));
+        let profile = super::WindowsLpacProfile::create(&name).expect("test-owned profile SID");
+        let outsider_before = observed_dacl(&outsider);
+        let original_before = observed_dacl(&claimed);
+
+        // This native oracle MUST replace the pathname while the shipping
+        // grant handle stays open: that handle asks for no data or DELETE
+        // access, so its share mode does not refuse the rename. Refusing
+        // either rename is a failure, not an acceptable green path. The swap
+        // runs in this test body, between the shipping read and merge and the
+        // publish, with the shipping open configuration.
+        let prepared = profile
+            .prepare_grant(&claimed, super::WindowsLpacPathAccess::RolePrivate)
+            .expect("an ordinary retained directory admits its DACL read and merge");
+        std::fs::rename(&claimed, &moved)
+            .expect("the shipping grant handle must permit the forced rename");
+        if let Err(error) = std::fs::rename(&outsider, &claimed) {
+            std::fs::rename(&moved, &claimed)
+                .expect("restore owned original if outsider substitution fails");
+            panic!("forced outsider substitution failed: {error}");
+        }
+        let grant = prepared.publish();
+        let outsider_after = observed_dacl(&claimed);
+        let original_after = observed_dacl(&moved);
+        std::fs::rename(&claimed, &outsider).expect("restore owned outsider");
+        std::fs::rename(&moved, &claimed).expect("restore owned original");
+
+        assert_eq!(
+            outsider_after, outsider_before,
+            "forced pathname swap must never grant the unrelated outsider's DACL"
+        );
+        assert_ne!(
+            original_after, original_before,
+            "retained HANDLE must publish the intended ACL to the renamed original"
+        );
+        grant.expect("the forced rename does not prevent a grant on the retained HANDLE");
+    }
+
+    fn observed_dacl(path: &std::path::Path) -> String {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows_sys::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SE_FILE_OBJECT,
+        };
+        use windows_sys::Win32::Security::DACL_SECURITY_INFORMATION;
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut descriptor = std::ptr::null_mut();
+        // SAFETY: live NUL-terminated path, writable descriptor output.
+        let status = unsafe {
+            GetNamedSecurityInfoW(
+                wide.as_ptr(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &raw mut descriptor,
+            )
+        };
+        assert_eq!(status, 0, "read independently observed test-owned DACL");
+        let _descriptor = super::LocalAllocation(descriptor);
+        let mut sddl = std::ptr::null_mut();
+        assert_ne!(
+            // SAFETY: live security descriptor, writable string output.
+            unsafe {
+                ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                    descriptor,
+                    1,
+                    DACL_SECURITY_INFORMATION,
+                    &raw mut sddl,
+                    std::ptr::null_mut(),
+                )
+            },
+            0,
+            "convert actual kernel DACL to independent SDDL"
+        );
+        let _sddl = super::LocalAllocation(sddl.cast());
+        let mut len = 0;
+        while len < 4096 {
+            // SAFETY: conversion guarantees a terminated UTF-16 LocalAlloc string.
+            if unsafe { *sddl.add(len) } == 0 {
+                break;
+            }
+            len += 1;
+        }
+        assert!(len < 4096, "bounded SDDL conversion");
+        // SAFETY: LocalAlloc string is live and terminated at this bounded offset.
+        String::from_utf16(unsafe { std::slice::from_raw_parts(sddl, len) })
+            .expect("OS descriptor has valid UTF-16")
+    }
+
     fn is_inheritable(handle: HANDLE) -> bool {
         let mut flags = 0_u32;
-        // SAFETY: the test supplies a live borrowed handle and writable flags.
         assert_ne!(
+            // SAFETY: the test supplies a live borrowed handle and writable flags.
             unsafe { GetHandleInformation(handle, &raw mut flags) },
             0,
             "query handle flags: {}",

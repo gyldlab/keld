@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Fast local check with Bun and rustfmt. CI is the gate; this only answers sooner.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+staged() { ! git diff --cached --quiet -- "$@"; }
+
+bun lint --no-script --staged
+bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --staged --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+if staged '*.rs'; then cargo fmt --all --check; fi
+if staged packages; then
+    for project in packages/@keld/*/tsconfig.json; do bun check --no-script -p "$project"; done
+fi

@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  decodeCallError,
   ECHO_CHANNEL,
   FrameKind,
   MAX_FRAME_LEN,
-  decodeCallError,
-} from "../../kipc/src/transport.ts";
-import { resolveEchoCall, type EchoCallHandler } from "./echo-call.ts";
+} from "@keld/kipc";
+import { resolveEchoCall } from "./echo-call.ts";
+import type { EchoCallHandler } from "./types/channels.ts";
 
 const PAYLOAD = new Uint8Array([0x00, 0x00]);
 
@@ -40,13 +41,16 @@ describe("Echo CALL answers", () => {
       expect(reply.kind).toBe(FrameKind.Err);
       const error = decodeCallError(reply.payload);
       expect(error.code).toBe("KELD-API-001");
-      expect(error.message).toBe("KELD-API-001: application channel call failed");
+      expect(error.message).toBe(
+        "KELD-API-001: application channel call failed",
+      );
       expect(error.message).not.toContain("secret stack detail");
     }
   });
 
   test("oversized handler reply becomes one KELD-API-001 Err", async () => {
-    const handler: EchoCallHandler = async () => new Uint8Array(MAX_FRAME_LEN + 1);
+    const handler: EchoCallHandler = async () =>
+      new Uint8Array(MAX_FRAME_LEN + 1);
     const reply = await resolveEchoCall(ECHO_CHANNEL, PAYLOAD, handler);
     expect(reply.kind).toBe(FrameKind.Err);
     expect(decodeCallError(reply.payload).code).toBe("KELD-API-001");

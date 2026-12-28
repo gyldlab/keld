@@ -228,6 +228,7 @@ These are proposed interfaces; they do not exist until T1/T2 land.
 | Command | Contract |
 |---|---|
 | `just work-status` | Read-only task/session/legacy summary; sizes only with `--sizes` |
+| `just work-recover <task> --session <id> --expected-head <commit> --record-sha256 <digest> [--apply]` | Explicit original-owner recovery of an absent active checkout; preview by default, no branch or record rewrite |
 | `just work-start kel-245 workspace` | Create/reuse the issue tree; default base is local `origin/main`; `--base` overrides it |
 | `just work-run kel-245-workspace -- just ci` | Run argv in the registered tree with scoped scratch and captured evidence |
 | `just work-finish kel-245-workspace` | Release this session after valid closeout; print eligible cleanup plan |

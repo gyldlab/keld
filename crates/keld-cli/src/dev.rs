@@ -32,7 +32,10 @@ use keld_runtime::windows_job::{
 use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
 use crate::boot::{ProjectOwnershipError, ensure_current_principal_owns};
-use crate::doctor::{all_ok, renderer_load_message, renderer_path_problem, run_checks};
+use crate::doctor::{
+    facade_mode_for_project, launch_check_ok, renderer_load_message, renderer_path_problem,
+    run_checks,
+};
 
 pub use crate::doctor::RENDERER_LOAD_CODE;
 
@@ -134,6 +137,8 @@ impl From<keld_core::HelloSessionError> for DevError {
         let rendered = value.to_string();
         match value {
             keld_core::HelloSessionError::WindowPhase { .. } => Self::WindowPhase(rendered),
+            keld_core::HelloSessionError::Manifest(_)
+            | keld_core::HelloSessionError::Profile(_) => Self::Doctor(rendered),
             keld_core::HelloSessionError::Io(_)
             | keld_core::HelloSessionError::Runtime(_)
             | keld_core::HelloSessionError::Timeout { .. }
@@ -210,6 +215,11 @@ pub fn hello_title_for_project(project_root: &Path) -> String {
 /// Returns [`DevError::Renderer`] (`KELD-CLI-035`) for a missing file or unsafe
 /// path, or [`DevError::Io`] when the file exists but cannot be read.
 pub fn load_dev_window_html(project_root: &Path) -> Result<String, DevError> {
+    if facade_mode_for_project(project_root).map_err(DevError::Doctor)? {
+        return Err(DevError::Doctor(String::from(
+            "KELD-CLI-047: initialWindow: 'none' has no initial renderer. Use `keld dev` with the staged Host; the retained hello-window loader cannot create a facade-owned first window.",
+        )));
+    }
     let renderer =
         read_config_renderer(project_root).unwrap_or_else(|| DEFAULT_RENDERER.to_owned());
     let rel = validate_renderer_relpath(&renderer)?;
@@ -235,13 +245,23 @@ fn validate_renderer_relpath(renderer: &str) -> Result<&Path, DevError> {
 }
 
 fn doctor_or_err(project_root: &Path) -> Result<(), DevError> {
-    let checks = run_checks(Some(project_root));
-    if all_ok(&checks) {
+    report_checks(run_checks(Some(project_root)).into_iter())
+}
+
+fn report_checks(checks: impl Iterator<Item = crate::doctor::Check>) -> Result<(), DevError> {
+    let checks: Vec<_> = checks.collect();
+    if checks.iter().all(launch_check_ok) {
         return Ok(());
     }
     let mut msg = String::from("KELD-CLI-032: environment checks failed:\n");
     for check in &checks {
-        let mark = if check.ok { "ok" } else { "FAIL" };
+        let mark = if check.ok {
+            "ok"
+        } else if launch_check_ok(check) {
+            "host admission required"
+        } else {
+            "FAIL"
+        };
         let _ = writeln!(msg, "  [{mark}] {} — {}", check.label, check.detail);
     }
     Err(DevError::Doctor(msg))
@@ -739,6 +759,10 @@ where
     W: FnOnce(&str, &str) -> Result<(), DevError>,
 {
     doctor_or_err(project_root)?;
+    // Retained diagnostic/test seam can construct only a hello window. A
+    // facade app owns its first window after Host Ready; reject before Bun
+    // spawn instead of inventing one via the legacy hello window callback.
+    let html = load_dev_window_html(project_root)?;
     let ready = format!(
         "{}: main process ready (IPC echo ok)",
         hello_title_for_project(project_root)
@@ -768,7 +792,6 @@ where
 
     // Window phase while echo listener + Bun are still live.
     let title = hello_title_for_project(project_root);
-    let html = load_dev_window_html(project_root)?;
     let window_result = window(&title, &html);
     // Window returned (tao `run_return`) — reap Bun, stop the listener, and
     // read how supervision actually ended across the window phase (KEL-105).
@@ -828,10 +851,89 @@ pub fn start_dev_session_with_stdout_markers(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn valid_strict_request_reaches_host_admission_despite_static_doctor_unknown() {
+        let root = tempfile::tempdir().expect("owned strict project");
+        std::fs::create_dir(root.path().join("src")).expect("owned entry directory");
+        std::fs::write(root.path().join("src/main.ts"), "export {};\n").expect("entry");
+        std::fs::write(root.path().join("keld.config.ts"), "export default {};\n").expect("config");
+        std::fs::write(root.path().join("index.html"), "<!doctype html>").expect("renderer");
+        std::fs::write(
+            root.path().join("keld.permissions.jsonc"),
+            r#"{"profile":"strict"}"#,
+        )
+        .expect("explicit strict request");
+        let static_checks = crate::doctor::run_checks(Some(root.path()));
+        let profile = static_checks
+            .iter()
+            .find(|check| check.label == "security_profile")
+            .expect("static profile finding");
+        assert!(!profile.ok, "doctor still has no runtime proof");
+        assert_eq!(
+            profile.error.as_ref().expect("missing proof").code,
+            "KELD-GUARD011"
+        );
+        super::doctor_or_err(root.path())
+            .expect("actual host, not static doctor, owns Strict admission");
+        std::fs::write(
+            root.path().join("keld.permissions.jsonc"),
+            r#"{"profile":null}"#,
+        )
+        .expect("invalid source policy");
+        assert!(
+            super::doctor_or_err(root.path()).is_err(),
+            "invalid policy must still block launch"
+        );
+        std::fs::write(
+            root.path().join("keld.permissions.jsonc"),
+            r#"{"profile":"strict"}"#,
+        )
+        .expect("restore valid request");
+        std::fs::remove_file(root.path().join("index.html"))
+            .expect("break independent renderer input");
+        assert!(
+            super::doctor_or_err(root.path()).is_err(),
+            "missing renderer must still block launch"
+        );
+    }
+
     use super::*;
     use std::fs;
     #[cfg(windows)]
     use std::time::Instant;
+
+    #[test]
+    fn diagnostic_profile_errors_preserve_the_original_code_and_fix() {
+        let project = tempfile::tempdir().expect("owned diagnostic project");
+        for (policy, code) in [
+            (r#"{"profile":null}"#, "KELD-GUARD005"),
+            (r#"{"profile":"strict"}"#, "KELD-CORE-035"),
+            (r#"{"profile":"legacy"}"#, "KELD-CORE-035"),
+        ] {
+            fs::write(project.path().join("keld.permissions.jsonc"), policy)
+                .expect("test-owned source policy");
+            let source = HostOwnedHelloSession::start(
+                project.path(),
+                project.path().join("must-not-execute.ts"),
+                RestartPolicy::default(),
+            )
+            .expect_err("policy must refuse before opening a diagnostic child");
+            let expected = source.to_string();
+            assert!(expected.starts_with(code), "{expected}");
+            let converted = DevError::from(source);
+            assert!(
+                matches!(&converted, DevError::Doctor(_)),
+                "preflight failure must not become a window-phase failure: {converted:?}"
+            );
+            let actual = converted.to_string();
+            assert_eq!(
+                actual, expected,
+                "CLI must preserve the owning error verbatim"
+            );
+            assert!(!actual.contains("KELD-CLI-031"), "{actual}");
+            assert!(!actual.contains("Re-run `keld doctor`"), "{actual}");
+        }
+    }
 
     fn window_phase_failure() -> keld_core::HelloSessionError {
         keld_core::HelloSessionError::WindowPhase {
@@ -1002,8 +1104,14 @@ mod tests {
     fn finds_config_from_nested_dir() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("app");
-        fs::create_dir_all(root.join("src")).expect("src");
-        fs::write(root.join("keld.config.ts"), "export default {}\n").expect("config");
+        #[cfg(windows)]
+        crate::boot::create_owned_windows_project_fixture(&root)
+            .expect("current-user-owned project fixture");
+        #[cfg(not(windows))]
+        {
+            fs::create_dir_all(root.join("src")).expect("src");
+            fs::write(root.join("keld.config.ts"), "export default {}\n").expect("config");
+        }
         assert_eq!(
             find_project_root(&root.join("src"))
                 .expect("owned project discovery")
@@ -1108,6 +1216,59 @@ mod tests {
         );
     }
 
+    /// GH-1188 D15 at T2: staged-host preflight and doctor share the admitted
+    /// facade contract. Missing renderer and invalid `initialWindow` remain errors;
+    /// no separate CLI filter may suppress a doctor finding.
+    #[cfg(windows)]
+    #[test]
+    fn staged_host_preflight_and_doctor_agree_on_windows_facade_admission() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src")).expect("src");
+        fs::write(dir.path().join("src/main.ts"), "export {}\n").expect("main");
+        let config = dir.path().join("keld.config.ts");
+
+        fs::write(&config, "export default {}\n").expect("renderer config");
+        let msg = doctor_or_err(dir.path())
+            .expect_err("a missing renderer must fail before staging")
+            .to_string();
+        assert!(msg.contains("[FAIL] renderer"), "{msg}");
+        assert!(msg.contains(RENDERER_LOAD_CODE), "{msg}");
+
+        fs::write(
+            &config,
+            "export default { initialWindow: \"window\" } as const;\n",
+        )
+        .expect("invalid facade config");
+        let msg = doctor_or_err(dir.path())
+            .expect_err("an invalid initialWindow must fail before staging")
+            .to_string();
+        assert!(msg.contains("KELD-CLI-047"), "{msg}");
+
+        fs::write(
+            &config,
+            "export default { entry: \"src/main.ts\", initialWindow: \"none\" } as const;\n",
+        )
+        .expect("facade config");
+        if let Err(error) = doctor_or_err(dir.path()) {
+            let msg = error.to_string();
+            assert!(!msg.contains("renderer"), "{msg}");
+        }
+        let doctor = run_checks(Some(dir.path()));
+        let renderer = doctor
+            .iter()
+            .find(|check| check.label == "renderer")
+            .expect("doctor renderer check");
+        assert!(
+            renderer.ok,
+            "T2 admits the valid zero-renderer facade: {renderer:?}"
+        );
+        assert!(renderer.error.is_none());
+        assert!(
+            renderer.detail.contains("no initial renderer"),
+            "{renderer:?}"
+        );
+    }
+
     #[test]
     fn window_title_comes_from_config_name() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1178,6 +1339,22 @@ mod tests {
         .expect("html");
         let html = load_dev_window_html(dir.path()).expect("renderer");
         assert!(html.contains("default-index"), "{html}");
+    }
+
+    #[test]
+    fn legacy_window_loader_refuses_facade_instead_of_inventing_an_index_window() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("keld.config.ts"),
+            "export default { initialWindow: 'none' } as const;",
+        )
+        .expect("facade config");
+        fs::write(dir.path().join("index.html"), "<p>must not load</p>").expect("index");
+        let error = load_dev_window_html(dir.path())
+            .expect_err("facade has no initial renderer, even if index exists");
+        let text = error.to_string();
+        assert!(text.contains("KELD-CLI-047"), "{text}");
+        assert!(text.contains("no initial renderer"), "{text}");
     }
 
     #[test]

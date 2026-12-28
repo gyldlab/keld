@@ -96,7 +96,7 @@ tools for your operating system. The commands must be available on your shell's
 `PATH`, which is the list of directories the shell searches when you type a
 command such as `cargo` or `bun`.
 
-KELD pins **Rust 1.97.1** in [`rust-toolchain.toml`](rust-toolchain.toml).
+KELD pins **Rust 1.99.1** in [`rust-toolchain.toml`](rust-toolchain.toml).
 **rustup** is Rust's toolchain manager. It reads that file and selects the
 required Rust compiler automatically. **rustc** is the Rust compiler, and
 **Cargo** is Rust's build and package tool.
@@ -106,9 +106,9 @@ required Rust compiler automatically. **rustc** is the Rust compiler, and
 1. **Git** — install it from [git-scm.com/downloads](https://git-scm.com/downloads).
 2. **Rust through rustup** — install it from [rustup.rs](https://rustup.rs/).
    Restart your terminal after installation if the `cargo` command is not found.
-3. **Bun** — install it from the [Bun installation guide](https://bun.sh/docs/installation).
-   The source-built demo needs Bun available on `PATH`. The full repository
-   verification gate, `just ci`, currently requires **Bun 1.4.2**.
+3. **Bun** — put [Bun 1.5.0](https://github.com/oven-sh/bun/releases/tag/bun-v1.5.0)
+   on `PATH`. The full repository verification gate, `just ci`, requires that
+   exact version. See the [Bun installation guide](https://bun.com/docs/installation).
 
 Verify the core tools:
 
@@ -121,7 +121,7 @@ bun --version
 ```
 
 After you clone the repository and enter the `keld` directory,
-`rustc --version` should use the pinned **1.97.1** toolchain.
+`rustc --version` should use the pinned **1.99.1** toolchain.
 
 ### 2. Install the platform build tools
 
@@ -311,7 +311,7 @@ and limited lifecycle compatibility are implemented. KELD is ready for
 |---|---|
 | Permissions | Manifest parsing and guard-before-handler checks exist. The retained filesystem broker and guarded host route are implemented for `fs.read`/`write` calls on the canonical app link (macOS-verified project-policy capture; absent-policy all-denied fallback). This guard applies only to brokered calls; direct Bun `node:fs` does not pass through the broker and is not denied by it (OS sandbox containment is separate and not yet fully qualified). Non-macOS policy producers, renderer forwarding, and broader native services remain unfinished. |
 | Process isolation | Linux strict launch is implemented for the current primary process. Full strict-profile admission across platforms remains incomplete; authenticated IPC alone is not a complete sandbox. |
-| Building and shipping apps | `keld build`, packaged releases, installers, signing, and signed updates are not available yet. |
+| Building and shipping apps | `keld build` makes a local macOS arm64 app and disk image with an ad-hoc signature, for testing on your own Mac. Publisher signing, notarization, installers, signed updates, and other platforms are not available yet. |
 
 The [product-status ledger](docs/engineering/product-status.md) tracks the
 implementation; the [roadmap](ROADMAP.md) describes the destination.

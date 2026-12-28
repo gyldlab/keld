@@ -205,7 +205,10 @@ pub struct ReceivePolicy {
 /// [`crate::token::SESSION_TOKEN_LEN`] as the wire `u32` declared length.
 // A const assert guards the narrowing so the owner constant growing past
 // `u32` fails compilation here instead of truncating silently.
-#[allow(clippy::cast_possible_truncation)] // guarded by the const assert below
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "guarded by the const assert below"
+)]
 const SESSION_TOKEN_WIRE_LEN: u32 = {
     assert!(crate::token::SESSION_TOKEN_LEN <= u32::MAX as usize);
     crate::token::SESSION_TOKEN_LEN as u32
@@ -340,6 +343,16 @@ impl ReceivePolicy {
         }
     }
 
+    /// Host-side window CALL receiver (GH-449). The owning Core router checks
+    /// trusted link identity and subscription before decoding or performing work.
+    /// This does not add a third channel to the baseline primary policy.
+    #[must_use]
+    pub const fn window_receiver() -> Self {
+        let mut policy = Self::lifecycle_receiver();
+        policy.channel = crate::channel_table::WINDOW.id();
+        policy
+    }
+
     /// The live primary app-link receiver: the one v0 session that
     /// multiplexes spec-table rows 3 and 5 — authenticated echo and
     /// lifecycle `CALL`s — plus the `PING` probe on a single stream.
@@ -459,16 +472,20 @@ impl ReceivePolicy {
     /// Privileged receiver: authenticated `CALL`s on one host-selected channel
     /// table entry (spec table row 8). This policy cannot mint authority — the
     /// guard still runs after payload decode. Only a
-    /// [`ReceiveClass::GuardedCall`] entry admits it, so this constructor builds
+    /// [`ReceiveClass::GuardedCall`] or [`ReceiveClass::GuardedCallWithEvents`]
+    /// entry admits it, so this constructor builds
     /// no policy for an unallocated id or a host-internal channel (GH-508 spec
     /// criterion 10). The class check runs at policy construction.
     ///
     /// # Errors
     ///
     /// Returns [`IpcError::Protocol`] (`KELD-IPC-005`) when `entry` is not a
-    /// [`ReceiveClass::GuardedCall`] channel.
+    /// guarded-call channel.
     pub const fn privileged_call_receiver(entry: &'static ChannelEntry) -> Result<Self, IpcError> {
-        if !matches!(entry.class(), ReceiveClass::GuardedCall) {
+        if !matches!(
+            entry.class(),
+            ReceiveClass::GuardedCall | ReceiveClass::GuardedCallWithEvents
+        ) {
             return Err(IpcError::Protocol {
                 detail: "channel class does not admit this policy",
             });
@@ -548,6 +565,9 @@ pub(crate) fn validate_primary_app_header_with_privileged_calls(
             validate_received_header(&ReceivePolicy::primary_echo_reply_waiter(corr), header)
         }
         FrameKind::Call => {
+            if header.channel == crate::channel_table::WINDOW.id() {
+                return validate_received_header(&ReceivePolicy::window_receiver(), header);
+            }
             if let Some(entry) = privileged_calls
                 .iter()
                 .copied()
@@ -780,6 +800,94 @@ impl AbsoluteDeadline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guarded_renderer_control_has_typed_err_and_events_but_menu_has_no_event_route() {
+        let control = &crate::channel_table::COMPAT_CONTROL;
+        let menu = &crate::channel_table::MENU;
+        let call = header(FrameKind::Call, 0, control.wire_id(), 37, 4);
+        assert!(validate_primary_app_header_with_privileged_calls(None, &[], call).is_err());
+        validate_primary_app_header_with_privileged_calls(None, &[control], call)
+            .expect("Host selects the canonical guarded control entry");
+        let control_event =
+            ReceivePolicy::event_receiver(control).expect("declared control events");
+        validate_received_header(
+            &control_event,
+            header(FrameKind::Event, 0, control.wire_id(), 0, 4),
+        )
+        .expect("uncorrelated event on declared canonical control id");
+        for entry in [control, menu] {
+            let waiter =
+                ReceivePolicy::reply_waiter(entry, CorrelationId(37)).expect("typed error waiter");
+            validate_received_header(&waiter, header(FrameKind::Err, 0, entry.wire_id(), 37, 4))
+                .expect("correlated CallError ERR");
+            assert!(
+                validate_received_header(
+                    &waiter,
+                    header(FrameKind::Err, 0, entry.wire_id(), 38, 4)
+                )
+                .is_err()
+            );
+            let policy = ReceivePolicy::privileged_call_receiver(entry).expect("guarded entry");
+            assert!(
+                validate_received_header(
+                    &policy,
+                    header(FrameKind::Event, 0, entry.wire_id(), 0, 4)
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            ReceivePolicy::event_receiver(menu).is_err(),
+            "GH556 menu activation EVENTs remain deferred"
+        );
+    }
+
+    #[test]
+    fn window_call_uses_its_named_policy_without_widening_baseline_primary() {
+        let window = crate::channel_table::WINDOW.wire_id();
+        let valid = header(FrameKind::Call, 0, window, 7, 8);
+        assert!(validate_received_header(&ReceivePolicy::primary_app_receiver(), valid).is_err());
+        validate_primary_app_header_with_privileged_calls(None, &[], valid)
+            .expect("fixed primary dispatcher selects the named window policy");
+        let policy = ReceivePolicy::window_receiver();
+        assert_eq!(policy.channel(), crate::channel_table::WINDOW.id());
+        assert_eq!(policy.also_channel(), None);
+        for bad in [
+            header(FrameKind::Call, 0, window, 0, 8),
+            header(FrameKind::Call, FLAG_RAW, window, 7, 8),
+            header(FrameKind::Event, 0, window, 0, 8),
+            header(FrameKind::Reply, 0, window, 7, 8),
+            header(FrameKind::Call, 0, u16::MAX, 7, 8),
+        ] {
+            assert!(
+                validate_primary_app_header_with_privileged_calls(None, &[], bad).is_err(),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn window_receiver_rejects_oversized_payload_before_body_read() {
+        // Frame size belongs to the shared reader, separately from the named
+        // header policy. No body exists, so removing its bound yields EOF.
+        let oversized = header(
+            FrameKind::Call,
+            0,
+            crate::channel_table::WINDOW.wire_id(),
+            7,
+            u32::try_from(crate::MAX_FRAME_LEN + 1).expect("frame limit fits u32"),
+        );
+        let mut input = std::io::Cursor::new(oversized.encode());
+        assert!(matches!(
+            crate::link::read_validated_frame(&mut input, &ReceivePolicy::window_receiver()),
+            Err(IpcError::PayloadTooLarge)
+        ));
+        assert_eq!(
+            input.position(),
+            u64::try_from(crate::HEADER_LEN).expect("fixed header length")
+        );
+    }
     use crate::frame::FLAG_RAW;
     use crate::{ECHO_CHANNEL, LIFECYCLE_CHANNEL};
 
