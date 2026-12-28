@@ -642,7 +642,7 @@ fn assert_corrupted_image_rejected(directory: &Path, dmg: &Path) {
         .expect("disposable corrupted image");
     let length = image.metadata().expect("size").len();
     assert!(length > 4096, "a real disk image is required");
-    // UDZO carries its required 512-byte UDIF trailer at EOF. A midpoint
+    // The image carries its required 512-byte UDIF trailer at EOF. A midpoint
     // bit flip can hit an unchecked extent; remove known container data instead.
     let trailer_offset = length - 512;
     image

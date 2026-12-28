@@ -108,8 +108,8 @@ installed paths are derived afresh from the verified bundle after relocation.
 A project-relative source `assets/icons/a.svg` is always installed as
 `Contents/Resources/app/assets/icons/a.svg`; selecting `assets` does not flatten
 its children. Reject duplicate or ancestor/descendant overlaps among explicit
-resource roots. An implicit entry/renderer already covered by a declared root is
-included once. The existing qualified producer owns provider and generated leaves;
+resource roots. A selected `node_modules` loses its declarations and source maps, but
+`@keld` stays whole. An implicit entry/renderer covered by a declared root is included once. The existing qualified producer owns provider and generated leaves;
 user resources cannot overwrite its boot, exact policy, graph or canonical preload
 destinations. Reject different sources mapping to one destination, including
 case-equivalent names on the output filesystem, before copying. The existing graph
@@ -425,9 +425,9 @@ publish success from a partial output. No global shell interpolation of metadata
 
 Use a new task-owned DMG staging directory with the final app and an `Applications`
 symlink to `/Applications`. That external symlink is outside the signed app.
-Use native `hdiutil create -srcfolder ... -format UDZO` with an explicit `-size` taken
-from the exact file lengths (its own estimate counts occupied disk blocks). Repeat that
-creation, three times at most, only when it reports "Resource busy" and left no image:
+Use native `hdiutil create -srcfolder ... -format UDRO` with an explicit `-size` taken
+from the exact file lengths (its own estimate counts occupied blocks), then `convert` to
+ULMO. Repeat the creation, three times at most, only on "Resource busy" without an image:
 another process then held its working volume. Verify with
 `hdiutil verify -nocache`, attach read-only with plist output and verify, copy with
 `ditto`, and detach the exact observed device. Never guess a disk number, use

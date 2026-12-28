@@ -38,6 +38,7 @@ pub enum CompatControlRequest {
         /// Exact literal topic.
         topic: String,
         /// Encoded endpoint value, opaque to Host.
+        #[serde(with = "crate::codec::byte_field")]
         payload: Vec<u8>,
     },
     /// Application consumer's terminal report (quantity-free, one ledger key).
@@ -76,6 +77,7 @@ pub enum CompatControlEvent {
         /// Literal application topic.
         topic: String,
         /// Opaque endpoint bytes.
+        #[serde(with = "crate::codec::byte_field")]
         payload: Vec<u8>,
     },
     /// Native document retirement: no new admitted work for this document.
