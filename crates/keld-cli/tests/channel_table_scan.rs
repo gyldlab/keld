@@ -10,7 +10,11 @@
 //! this package (the workspace external-reads edge), so a literal reintroduced in
 //! any crate is scanned on the PR that adds it.
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles"
+)]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

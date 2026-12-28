@@ -19,17 +19,17 @@ import {
   cargoDenyChecks,
   cargoDenyInstallStep,
   cargoDenyVersion,
-  webkitgtkAptJobs,
-  webkitgtkDebCachePath,
   checkPullRequestTargetWorkflow,
-  checkWindowsMediaOracle,
-  checkWindowsJustExtractor,
-  checkWindowsJustControls,
-  checkWorkflowSecurity,
-  checkRustToolchainPins,
   checkPythonToolchainPin,
+  checkRustToolchainPins,
+  checkWindowsJustControls,
+  checkWindowsJustExtractor,
+  checkWindowsMediaOracle,
+  checkWorkflowSecurity,
   codeqlLanguages,
   codeqlRoute,
+  webkitgtkAptJobs,
+  webkitgtkDebCachePath,
 } from "./ci_workflow_security";
 
 type Step = Record<string, unknown>;
@@ -80,6 +80,9 @@ test("direct native formatter selects JS/TS, honors ignores and checks without w
           process.execPath,
           "fmt",
           "--no-script",
+          "--no-config",
+          "--no-editorconfig",
+          "--ignore-path=.gitignore",
           ...flags,
           "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
         ],
@@ -110,34 +113,12 @@ test("direct native formatter selects JS/TS, honors ignores and checks without w
     expect(readFileSync(join(root, "ignored.ts"), "utf8")).toBe(original);
     expect(native().exitCode).toBe(0);
     expect(native("--check").exitCode).toBe(0);
-    const nestedIgnore = "crates/keld-cli/templates/hello/.gitignore";
-    const nestedSource = "crates/keld-cli/templates/hello/keld.config.ts";
-    mkdirSync(dirname(join(root, nestedSource)), { recursive: true });
-    const templateIgnore = readFileSync(
-      join(import.meta.dir, "../", nestedIgnore),
-      "utf8",
-    );
-    writeFileSync(join(root, nestedSource), original);
-    writeFileSync(
-      join(root, nestedIgnore),
-      templateIgnore + "\nkeld.config.ts\n",
-    );
-    expect(
-      Bun.spawnSync(["git", "add", "-f", nestedSource], { cwd: root }).exitCode,
-    ).toBe(0);
-    expect(Bun.spawnSync(["git", "add", "."], { cwd: root }).exitCode).toBe(0);
-    expect(native("--check").exitCode).toBe(0);
-    // Only the real nested ignore path changes; the tracked TS bytes do not.
-    writeFileSync(join(root, nestedIgnore), templateIgnore);
-    const changed = Bun.spawnSync(["git", "diff", "--name-only"], {
-      cwd: root,
-    });
-    expect(changed.exitCode).toBe(0);
-    expect(changed.stdout.toString().trim()).toBe(nestedIgnore);
+    // Only the root ignore file counts: a nested one cannot hide a source.
+    mkdirSync(join(root, "packages"));
+    writeFileSync(join(root, "packages/.gitignore"), "value.ts\n");
+    writeFileSync(join(root, "packages/value.ts"), original);
     expect(native("--check").exitCode).toBe(1);
-    expect(readFileSync(join(root, nestedSource), "utf8")).toBe(original);
     expect(native().exitCode).toBe(0);
-    expect(native("--check").exitCode).toBe(0);
     const invalid = "export const broken={{{\n";
     writeFileSync(join(root, "syntax-error.ts"), invalid);
     expect(native("--check").exitCode).toBe(2);
@@ -147,109 +128,38 @@ test("direct native formatter selects JS/TS, honors ignores and checks without w
   }
 }, 30_000);
 
-test("native configuration alone can reject unchanged TypeScript", () => {
-  const cases = [
-    {
-      path: "packages/@keld/api/package.json",
-      before: "{}\n",
-      after: '{"prettier":{"semi":false}}\n',
-    },
-    {
-      path: "crates/keld-cli/templates/hello/package.json",
-      before: "{}\n",
-      after: '{"prettier":{"semi":false}}\n',
-    },
-    {
-      path: "crates/keld-cli/templates/hello/.editorconfig",
-      before: "[*]\nindent_size=2\n",
-      after: "[*]\nindent_size=4\n",
-    },
-    {
-      path: "crates/keld-cli/templates/hello/.prettierrc",
-      before: "{}\n",
-      after: '{"semi":false}\n',
-    },
-    {
-      path: "crates/keld-cli/templates/hello/.oxfmtrc.jsonc",
-      before: "{}\n",
-      after: '{"semi":false}\n',
-    },
-    {
-      path: "crates/keld-cli/templates/hello/package.yaml",
-      before: "{}\n",
-      after: "prettier:\n  semi: false\n",
-    },
-    {
-      path: ".prettierignore",
-      before: "packages/probe/src/value.ts\n",
-      after: "\n",
-    },
-  ];
-  // Windows resolves config basenames without regard to ASCII case.
-  if (process.platform === "win32")
-    cases.push(
-      {
-        path: "crates/keld-cli/templates/hello/.PrettierRC",
-        before: "{}\n",
-        after: '{"semi":false}\n',
-      },
-      { path: ".GITIGNORE", before: "src/value.ts\n", after: "\n" },
-      {
-        path: ".PRETTIERIGNORE",
-        before: "packages/probe/src/value.ts\n",
-        after: "\n",
-      },
+test("no other formatter config can change the result", () => {
+  const root = mkdtempSync(join(tmpdir(), "keld-format-config-"));
+  try {
+    // Unformatted, so a config that hides it or accepts it would pass the check.
+    writeFileSync(join(root, "value.ts"), "export const answer={value:42}\n");
+    writeFileSync(join(root, ".prettierignore"), "value.ts\n");
+    const check = () =>
+      Bun.spawnSync(
+        [
+          process.execPath,
+          "fmt",
+          "--no-script",
+          "--no-config",
+          "--no-editorconfig",
+          "--ignore-path=.gitignore",
+          "--check",
+          "**/*.ts",
+        ],
+        { cwd: root },
+      ).exitCode;
+    expect(check()).toBe(1);
+    // Formatted, so a config that changes the style would fail the check.
+    writeFileSync(join(root, "value.ts"), "if (true) {\n  run();\n}\n");
+    writeFileSync(
+      join(root, "package.json"),
+      '{"prettier":{"semi":false,"tabWidth":8}}\n',
     );
-  for (const config of cases) {
-    const root = mkdtempSync(join(tmpdir(), "keld-native-config-"));
-    try {
-      const prettierIgnore = config.path.toLowerCase() === ".prettierignore";
-      const ignored =
-        prettierIgnore || config.path.toLowerCase() === ".gitignore";
-      const source = prettierIgnore
-        ? "packages/probe/src/value.ts"
-        : join(dirname(config.path), "src/value.ts").replaceAll("\\", "/");
-      mkdirSync(dirname(join(root, source)), { recursive: true });
-      const bytes = ignored
-        ? "export const answer={value:42};\n"
-        : "export const answer = {\n  value: 42,\n};\n";
-      writeFileSync(join(root, source), bytes);
-      cpSync(
-        join(import.meta.dir, "../bunfig.toml"),
-        join(root, "bunfig.toml"),
-      );
-      writeFileSync(join(root, config.path), config.before);
-      for (const args of [
-        ["init", "--quiet"],
-        ["config", "maintenance.auto", "false"],
-        ["add", "-f", "."],
-      ])
-        expect(Bun.spawnSync(["git", ...args], { cwd: root }).exitCode).toBe(0);
-      const check = () =>
-        Bun.spawnSync(
-          [
-            process.execPath,
-            "fmt",
-            "--no-script",
-            "--check",
-            "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
-          ],
-          { cwd: root },
-        );
-      expect(check().exitCode, config.path).toBe(0);
-      writeFileSync(join(root, config.path), config.after);
-      const changed = Bun.spawnSync(["git", "diff", "--name-only"], {
-        cwd: root,
-      });
-      expect(changed.exitCode).toBe(0);
-      expect(changed.stdout.toString().trim()).toBe(config.path);
-      const rejected = check();
-      expect(rejected.exitCode, config.path).toBe(1);
-      expect(rejected.stdout.toString(), config.path).toContain(source);
-      expect(readFileSync(join(root, source), "utf8")).toBe(bytes);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    writeFileSync(join(root, ".prettierrc"), '{"semi":false,"tabWidth":8}\n');
+    writeFileSync(join(root, ".editorconfig"), "[*]\nindent_size=8\n");
+    expect(check()).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
 

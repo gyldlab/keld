@@ -257,6 +257,10 @@ fn plain_validated_read_closes_the_byte_trickle_gap() {
             if index == 0 {
                 let _ = first_tx.send(());
             }
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "drips input more slowly than the deadline under test"
+            )]
             thread::sleep(Duration::from_millis(20));
         }
         let _ = stop_rx.recv();

@@ -1,6 +1,8 @@
 //! Single data loader for the canonical receiver corpus; no protocol policy.
-// Different test consumers use different fixture columns and constants.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "different test consumers use different fixture columns and constants"
+)]
 
 use std::sync::OnceLock;
 

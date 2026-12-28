@@ -1,6 +1,9 @@
 #[test]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[allow(clippy::too_many_lines)] // one test preserves the full Ready/calls/Quit ordering oracle
+#[allow(
+    clippy::too_many_lines,
+    reason = "one test preserves the full Ready/calls/Quit ordering oracle"
+)]
 fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
     use std::io::Read as _;
     use std::os::unix::net::UnixStream;

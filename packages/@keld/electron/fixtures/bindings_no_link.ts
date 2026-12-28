@@ -27,7 +27,7 @@ LifecycleLink.connect = (async () => {
 }) as typeof LifecycleLink.connect;
 
 if (process.env.KELD_GH565_IMPORT_CONNECT_CONTROL === "1") {
-  void LifecycleLink.connect().catch(() => {});
+  void LifecycleLink.connect("", {} as never).catch(() => {});
 }
 const electron = await import("../src/index.ts");
 
@@ -126,7 +126,7 @@ if (process.env.KELD_GH565_REFUSAL_CONNECT_CONTROL === "1") {
 }
 if (process.env.KELD_GH565_DEFERRED_CONNECT_CONTROL === "1") {
   setImmediate(() => {
-    void LifecycleLink.connect().catch(() => {});
+    void LifecycleLink.connect("", {} as never).catch(() => {});
   });
 }
 // Let queued work run before the snapshot. Then keep the process alive naturally until

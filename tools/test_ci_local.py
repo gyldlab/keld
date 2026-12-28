@@ -570,9 +570,34 @@ class ExecutorTests(SelectionTests):
                                     env=environment, capture_output=True, text=True, encoding="utf-8")
             return result, trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
 
+    def test_native_js_lint_is_an_explicit_local_ci_gate(self):
+        source = Path(__file__).resolve().parent.parent
+        recipes = ci_local.inventory(source)
+        for name in ("ci-inventory", "ci-full-inventory"):
+            with self.subTest(inventory=name):
+                gates = ci_local.validate_inventory(recipes, name)
+                self.assertEqual(gates.count("js-lint-check"), 1)
+                chosen = ci_local.selection("local_contract=v1\nlocal_default=true\n", gates)
+                self.assertTrue(chosen["js-lint-check"])
+
     def test_typescript_recipe_checks_all_packages_with_frozen_installs(self):
         result, observed = self.run_production_typescript()
         self.assertEqual(result.returncode, 0, result.stderr)
+        # Compare against tracked first-party manifests, not another copy of
+        # the recipe's package list. A new package must not silently go unchecked.
+        source = Path(__file__).resolve().parent.parent
+        manifests = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", ":(glob)packages/@keld/*/package.json"],
+            cwd=source,
+        ).split(b"\0")
+        declared = set()
+        for raw in filter(None, manifests):
+            path = source / raw.decode("utf-8")
+            scripts = json.loads(path.read_text(encoding="utf-8")).get("scripts", {})
+            if isinstance(scripts.get("typecheck"), str) and scripts["typecheck"].strip():
+                declared.add(path.parent.name)
+        checked = {entry.split(":", 1)[0] for entry in observed if entry.endswith(":run typecheck")}
+        self.assertSetEqual(declared, checked)
         self.assertEqual(observed, [
             "kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
             "api:install --frozen-lockfile", "api:run typecheck", "api:test",
@@ -655,7 +680,7 @@ class ExecutorTests(SelectionTests):
             self.assertEqual((root / "src/included.rs").read_bytes(), b"pub fn included() {}\n")
             self.assertEqual((root / "src/path.rs").read_bytes(), b"pub fn path() {}\n")
             for command in (["bun", "packages/@keld/kipc/scripts/echo-codegen.ts", "check"],
-                            ["bun", "fmt", "--no-script", "--check", "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"]):
+                            ["bun", "fmt", "--no-script", "--no-config", "--no-editorconfig", "--ignore-path=.gitignore", "--check", "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"]):
                 checked = subprocess.run(command, cwd=root, capture_output=True)
                 self.assertEqual(checked.returncode, 0, checked.stderr.decode("utf-8", errors="replace"))
 
@@ -1306,39 +1331,8 @@ class ProductionConsumerTests(unittest.TestCase):
 
     def test_native_format_configuration_changes_select_both_format_gates(self):
         source = Path(__file__).resolve().parent.parent
-        # These are Bun 1.4.4's exact supported config basenames, not a copy of
-        # the production input globs. A known path must not need all-gate fallback.
-        names = [
-            '.oxfmtrc.json',
-            '.oxfmtrc.jsonc',
-            'oxfmt.config.ts',
-            'oxfmt.config.mts',
-            'package.json',
-            'package.yaml',
-            '.prettierrc',
-            '.prettierrc.json',
-            '.prettierrc.yml',
-            '.prettierrc.yaml',
-            '.prettierrc.json5',
-            '.prettierrc.js',
-            'prettier.config.js',
-            '.prettierrc.ts',
-            'prettier.config.ts',
-            '.prettierrc.mjs',
-            'prettier.config.mjs',
-            '.prettierrc.mts',
-            'prettier.config.mts',
-            '.prettierrc.cjs',
-            'prettier.config.cjs',
-            '.prettierrc.cts',
-            'prettier.config.cts',
-            '.prettierrc.toml',
-            '.editorconfig',
-        ]
-        paths = ["crates/keld-cli/templates/hello/" + name for name in names]
-        paths += ["packages/@keld/api/package.json",
-                  "crates/keld-cli/templates/hello/.PRETTIERRC",
-                  "crates/keld-ipc/fuzz/.prettierrc", ".gitignore",
+        paths = ["packages/@keld/api/package.json",
+                  "crates/keld-cli/templates/hello/package.json", ".gitignore",
                   "crates/keld-cli/templates/hello/.GITIGNORE",
                   "crates/keld-cli/templates/hello/.GitIgnore"]
         with tempfile.TemporaryDirectory(prefix="keld-native-config-route-") as temporary:

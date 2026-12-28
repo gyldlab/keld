@@ -1,8 +1,15 @@
 //! Real Windows LPAC, ACL, hostile-probe, and raw handle-census proof.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // isolated test-only NT/Win32 observation with local ABI proofs
-#![allow(clippy::expect_used, clippy::panic)] // process fixture invariants must abort loudly
+#![allow(
+    unsafe_code,
+    reason = "isolated test-only NT/Win32 observation with local ABI proofs"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "process fixture invariants must abort loudly"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[path = "support/windows_standard_handles.rs"]
@@ -89,7 +96,10 @@ struct SystemHandleEntry {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // one crash-safe end-to-end boundary fixture and oracle
+#[allow(
+    clippy::too_many_lines,
+    reason = "one crash-safe end-to-end boundary fixture and oracle"
+)]
 fn zero_capability_lpac_denies_host_authority_and_inherits_only_allowlisted_handles() {
     let temporary = tempdir().expect("create isolated LPAC fixture root");
     let root = temporary.path();
@@ -835,8 +845,8 @@ fn run_lpac_descendant_probe() {
 
 fn observe_current_token() -> (bool, u32) {
     let mut raw_token = std::ptr::null_mut();
-    // SAFETY: current-process pseudo-handle is valid and token output writable.
     assert_ne!(
+        // SAFETY: current-process pseudo-handle is valid and token output writable.
         unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw_token) },
         0,
         "open current LPAC token: {}",
@@ -846,8 +856,8 @@ fn observe_current_token() -> (bool, u32) {
     let token = unsafe { OwnedHandle::from_raw_handle(raw_token.cast()) };
     let mut is_app_container = 0_u32;
     let mut returned = 0_u32;
-    // SAFETY: token and both output slots are live.
     assert_ne!(
+        // SAFETY: token and both output slots are live.
         unsafe {
             GetTokenInformation(
                 token.as_raw_handle().cast(),
@@ -877,8 +887,8 @@ fn observe_current_token() -> (bool, u32) {
             .expect("capability size fits usize")
             .div_ceil(std::mem::size_of::<usize>())
     ];
-    // SAFETY: aligned storage has capability_bytes writable bytes.
     assert_ne!(
+        // SAFETY: aligned storage has capability_bytes writable bytes.
         unsafe {
             GetTokenInformation(
                 token.as_raw_handle().cast(),
@@ -914,8 +924,8 @@ fn grant_all_application_packages_read(path: &Path) {
             .expect("SID size fits usize")
             .div_ceil(std::mem::size_of::<usize>())
     ];
-    // SAFETY: aligned storage contains sid_bytes writable bytes.
     assert_ne!(
+        // SAFETY: aligned storage contains sid_bytes writable bytes.
         unsafe {
             CreateWellKnownSid(
                 WinBuiltinAnyPackageSid,
@@ -932,8 +942,8 @@ fn grant_all_application_packages_read(path: &Path) {
     let path_wide = wide_nul(path.as_os_str());
     let mut old_acl = std::ptr::null_mut();
     let mut descriptor = std::ptr::null_mut();
-    // SAFETY: path is NUL terminated and output slots are writable.
     assert_eq!(
+        // SAFETY: path is NUL terminated and output slots are writable.
         unsafe {
             GetNamedSecurityInfoW(
                 path_wide.as_ptr(),
@@ -962,8 +972,8 @@ fn grant_all_application_packages_read(path: &Path) {
         },
     };
     let mut new_acl = std::ptr::null_mut();
-    // SAFETY: entry and old ACL are live; new ACL output is writable.
     assert_eq!(
+        // SAFETY: entry and old ACL are live; new ACL output is writable.
         unsafe { SetEntriesInAclW(1, &raw const entry, old_acl, &raw mut new_acl) },
         0,
         "merge All Application Packages fixture DACL"
@@ -982,6 +992,7 @@ fn grant_all_application_packages_read(path: &Path) {
     };
     // SAFETY: both are LocalAlloc-family allocations returned above.
     let _ = unsafe { LocalFree(new_acl.cast()) };
+    // SAFETY: as above.
     let _ = unsafe { LocalFree(descriptor) };
     assert_eq!(status, 0, "write All Application Packages fixture DACL");
 }
@@ -1038,6 +1049,7 @@ fn direct_network_denied() -> bool {
     };
     // SAFETY: both calls release only resources created above.
     let _ = unsafe { closesocket(socket) };
+    // SAFETY: as above.
     let _ = unsafe { WSACleanup() };
     result == SOCKET_ERROR
 }
@@ -1112,8 +1124,8 @@ fn raw_process_handle_census(pid: u32) -> Vec<SystemHandleEntry> {
 
 fn process_handle_count(process: HANDLE) -> u32 {
     let mut count = 0_u32;
-    // SAFETY: process is a live borrowed process handle; count is writable.
     assert_ne!(
+        // SAFETY: process is a live borrowed process handle; count is writable.
         unsafe { GetProcessHandleCount(process, &raw mut count) },
         0,
         "GetProcessHandleCount failed: {}",
@@ -1189,8 +1201,8 @@ fn assert_no_other_inheritable_parent_object(
 
 fn set_inheritable(handle: HANDLE, inheritable: bool) {
     let value = if inheritable { HANDLE_FLAG_INHERIT } else { 0 };
-    // SAFETY: handle is live; only the inherit bit is changed.
     assert_ne!(
+        // SAFETY: handle is live; only the inherit bit is changed.
         unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, value) },
         0,
         "SetHandleInformation failed: {}",

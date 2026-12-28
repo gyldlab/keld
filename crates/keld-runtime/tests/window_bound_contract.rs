@@ -2,7 +2,11 @@
 //!
 //! This portable oracle validates future product observations. It does not add
 //! shipping role/window wiring or claim real renderer/reaper acceptance.
-#![allow(clippy::expect_used, clippy::panic)] // Integration-test assertions are the oracle.
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "Integration-test assertions are the oracle"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;

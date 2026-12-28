@@ -44,9 +44,9 @@ fn the_process_id_lister_grows_from_a_short_buffer_to_the_full_list() {
         create_job_completion_port(raw).expect("associate a completion port with the empty Job");
     let mut occupants: Vec<Child> = (0..3).map(|_| spawn_blocking_descendant()).collect();
     for occupant in &occupants {
-        // SAFETY: both handles are live; the occupant is a test-owned fixture
-        // assigned to a test-owned Job for the duration of this test.
         assert_ne!(
+            // SAFETY: both handles are live; the occupant is a test-owned fixture
+            // assigned to a test-owned Job for the duration of this test.
             unsafe { AssignProcessToJobObject(raw, occupant.as_raw_handle().cast()) },
             0,
             "assign an occupant: {}",

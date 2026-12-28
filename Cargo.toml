@@ -241,6 +241,7 @@ missing_debug_implementations = "warn"
 # today; `keld-ipc::shm` once that module exists) can opt in with an explicit,
 # reviewable module-scope `#[allow(unsafe_code)]` + `// SAFETY:` proof, per AGENTS.md.
 unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "warn"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -255,6 +256,17 @@ panic = "warn"
 todo = "warn"
 unimplemented = "warn"
 dbg_macro = "warn"
+# A suppression must say why, in the attribute, or it is only a way around a gate.
+allow_attributes_without_reason = "warn"
+# Blocking waits and other calls listed with a reason in clippy.toml.
+disallowed_methods = "warn"
+# Every unsafe block carries its own checkable proof, and no stale proofs remain.
+undocumented_unsafe_blocks = "warn"
+unnecessary_safety_comment = "warn"
+mem_forget = "warn"
+# Shared ownership is visible at the call site: `Arc::clone(&x)`, not `x.clone()`.
+clone_on_ref_ptr = "warn"
+use_self = "warn"
 
 # The shipped host binary: optimize for size and startup, keep panics abortive.
 [profile.release]
