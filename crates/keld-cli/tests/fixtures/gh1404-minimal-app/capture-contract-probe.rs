@@ -46,8 +46,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             version: "0.0.1".into(),
             bundle_version: "1".into(),
             minimum_system_version: "14.0".into(),
-            icon: false,
-            bun_sha256: [0; 32],
+            bun_tree_sha256: [0; 32],
+            boot_sha256: [0; 32],
+            icon_sha256: None,
         },
         // No executable is opened: the graph callback refuses first.
         // These deliberately invalid test inputs are never source approvals.

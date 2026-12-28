@@ -394,8 +394,10 @@ always fresh at merge time and never widened a later change, while October 2026 
 commits touch the file, 318 of them digest-only, plus repeated merge conflicts on the
 digest lines and every such diff forced all lanes. The v1 cross-change widening test is
 replaced by the explicit stateless contract test. It avoids guessing dependencies from
-filename extensions or source-text mentions. Rust's cross-tree readers and Bun's reads
-of IPC constants and CLI templates are included. Live workspace, audit-history,
+filename extensions or source-text mentions. Bun reads IPC constants and CLI templates.
+The `@keld/electron-updater` test also reads `docs/engineering/keld-error-codes.md`
+to check its refusal code and crate owner, so editing that registry selects both
+the Rust CLI reader and the Bun suites. Live workspace, audit-history,
 product-status and advisory checks still run with an empty Git diff; their expensive
 self-tests have separate input scopes. For example, an unrelated README edit omits
 workspace self-tests, Bun and Rust gates, while an IPC constant edit selects Bun and

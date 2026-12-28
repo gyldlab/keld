@@ -40,6 +40,7 @@ fn guarded_primary_rejects_non_supervised_bootstrap_before_generation() {
         liveness_writer: Some(writer),
         quit_ack_reader: None,
         registration,
+        launch: super::super::bootstrap::Launch::CommandLine,
     };
     let error = bootstrap
         .register_guarded_primary_until(Instant::now() + Duration::from_secs(5))

@@ -103,8 +103,9 @@ agents repeat. The rules stay in the two existing owners: `[workspace.lints]` pl
 
 - JS/TS rule categories stay off and each rule is named, so a Bun upgrade cannot
   change the policy. Warnings fail.
-- `no-restricted-syntax` rejects exported types outside `src/types/`. `transport.ts`
-  is exempt because it ships to applications as one stamped file. Generated files are
+- `no-restricted-syntax` rejects exported types outside `src/types/`. `transport.ts`,
+  `launch-facts.ts` and `process-facts.ts` are exempt because each ships to applications
+  as one checked file. Generated files are
   exempt because their generator owns them.
 - `member-ordering` applies in `src/types/` except `wire.ts`, which mirrors Rust field
   order. No built-in rule checks the order of declarations within a file.

@@ -3,7 +3,7 @@ import {
   FrameKind,
   MAX_FRAME_LEN,
   type WorkerCallReply,
-} from "../../kipc/src/transport.ts";
+} from "@keld/kipc";
 import type { EchoCallHandler } from "./types/channels.ts";
 
 /**

@@ -17,6 +17,13 @@ import ci_inputs
 import ci_local
 
 
+def first_party_package_dirs(root: Path) -> list[str]:
+    """Tracked first-party package roots, excluding nested fixture manifests."""
+    manifests = subprocess.check_output(
+        ["git", "ls-files", "-z", "--", ":(glob)packages/@keld/*/package.json"], cwd=root)
+    return [name.decode("utf-8").removesuffix("/package.json") for name in manifests.split(b"\0") if name]
+
+
 def tracked_snapshot(source: Path, destination: Path) -> None:
     """Make a real Git fixture from tracked working bytes, without touching source.
 
@@ -582,7 +589,7 @@ class ExecutorTests(SelectionTests):
         with tempfile.TemporaryDirectory(prefix="keld-ci-typescript-") as temporary:
             root = Path(temporary)
             shutil.copyfile(source / "justfile", root / "justfile")
-            for package in ("kipc", "api", "electron"):
+            for package in ("kipc", "api", "electron", "electron-updater"):
                 (root / "packages/@keld" / package).mkdir(parents=True)
             (root / "bin").mkdir()
             bun = root / "bin/bun"
@@ -618,13 +625,9 @@ class ExecutorTests(SelectionTests):
         # Compare against tracked first-party manifests, not another copy of
         # the recipe's package list. A new package must not silently go unchecked.
         source = Path(__file__).resolve().parent.parent
-        manifests = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", ":(glob)packages/@keld/*/package.json"],
-            cwd=source,
-        ).split(b"\0")
         declared = set()
-        for raw in filter(None, manifests):
-            path = source / raw.decode("utf-8")
+        for package in first_party_package_dirs(source):
+            path = source / package / "package.json"
             scripts = json.loads(path.read_text(encoding="utf-8")).get("scripts", {})
             if isinstance(scripts.get("typecheck"), str) and scripts["typecheck"].strip():
                 declared.add(path.parent.name)
@@ -634,6 +637,8 @@ class ExecutorTests(SelectionTests):
             "kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
             "api:install --frozen-lockfile", "api:run typecheck", "api:test",
             "electron:install --frozen-lockfile", "electron:run typecheck", "electron:test",
+            "electron-updater:install --frozen-lockfile", "electron-updater:run typecheck",
+            "electron-updater:test",
         ])
 
     def test_typescript_recipe_stops_at_api_typecheck_or_test_failure(self):
@@ -664,11 +669,22 @@ class ExecutorTests(SelectionTests):
                        "packages/@keld/api/src/echo.generated.ts",
                        "packages/@keld/api/src/fs.generated.ts",
                        "packages/@keld/api/src/auth.generated.ts",
+                       "packages/@keld/api/src/menu.generated.ts",
+                       "packages/@keld/api/src/dialog.generated.ts",
+                       "packages/@keld/api/src/window-codec.ts",
+                       "packages/@keld/api/src/types/wire.ts",
+                       "packages/@keld/kipc/src/runtime-process.generated.ts",
+                       "packages/@keld/kipc/src/compat-control.generated.ts",
                        "packages/@keld/kipc/src/transport.ts"]
             for relative in outputs + ["justfile", "bunfig.toml", "tools/fmt_included.sh",
                     "packages/@keld/kipc/scripts/echo-codegen.ts",
+                    "packages/@keld/kipc/scripts/menu-codegen.ts",
+                    "packages/@keld/kipc/src/launch-facts.ts",
                     "crates/keld-ipc/src/echo.rs", "crates/keld-ipc/src/channel_table.rs",
-                    "crates/keld-native/src/fs.rs", "crates/keld-native/src/auth/mod.rs"]:
+                    "crates/keld-ipc/src/lifecycle.rs", "crates/keld-ipc/src/window.rs",
+                    "crates/keld-ipc/src/compat_control.rs",
+                    "crates/keld-native/src/fs.rs", "crates/keld-native/src/auth/mod.rs",
+                    "crates/keld-native/src/menu.rs", "crates/keld-native/src/dialog.rs"]:
                 destination = root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source / relative, destination)
@@ -1048,8 +1064,7 @@ class ProductionConsumerTests(unittest.TestCase):
                             self.assertEqual(set(selected["packages"].split()), packages)
                             self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
                             self.assertEqual(set(selected["doctest_packages"].split()), libraries)
-                            self.assertEqual(set(selected["ts_packages"].split()),
-                                             {"packages/@keld/api", "packages/@keld/electron", "packages/@keld/kipc"})
+                            self.assertCountEqual(selected["ts_packages"].split(), first_party_package_dirs(root))
                             self.assertEqual(json.loads(selected["check_os"]),
                                              ["ubuntu-latest", "macos-latest", "windows-latest"])
                             self.assertEqual(selected["rust_documentation_only"], "false")
@@ -1120,8 +1135,7 @@ class ProductionConsumerTests(unittest.TestCase):
                         for gate in ("rust", "rustfmt", "ts", "gui", "webkitgtk", "msrv", "doctest",
                                      "hygiene", "docs", "deny", "codeql_rust"):
                             self.assertEqual(selected[gate], "true", gate)
-                        self.assertEqual(set(selected["ts_packages"].split()),
-                                         {"packages/@keld/api", "packages/@keld/electron", "packages/@keld/kipc"})
+                        self.assertCountEqual(selected["ts_packages"].split(), first_party_package_dirs(root))
                         for gate in ("workspace", "mermaid", "codeql_javascript_typescript", "codeql_actions"):
                             self.assertEqual(selected[gate], "false" if paths == (handover,) else "true", gate)
                         self.assertEqual(set(selected["packages"].split()), packages)
@@ -1649,7 +1663,7 @@ class ProductionConsumerTests(unittest.TestCase):
             "crates/keld-cli/templates/hello/src/main-body.ts": ("input_ts", "input_rust"),
             "tools/atomic_protocol.rs": ("input_registry", "input_rust"),
             "docs/architecture/03-security.md": ("input_rust", "local_llms-check", "local_test"),
-            "docs/engineering/keld-error-codes.md": ("input_rust", "local_llms-check"),
+            "docs/engineering/keld-error-codes.md": ("input_rust", "local_llms-check", "input_ts", "local_typescript"),
             "crates/keld-compat/fixtures/lifecycle-corpus/report.md": ("input_rust", "local_test"),
             "docs/specs/kel53-full-package-activation.md": (
                 "input_rust", "input_package_keld-update", "local_test"),
@@ -1742,7 +1756,8 @@ NOT_GIT_ARGUMENT_AFTER = re.compile(r"^\s*(?:[=!]=|=>)")
 # Only an executable `config` call counts: a comment that names the setting, or
 # the key without `config`, configures nothing. That includes a whole-line `#` or
 # `//` comment of a script embedded in a string, such as a Rust raw string.
-MAINTENANCE_OFF = re.compile(r"\bconfig\W+maintenance\.auto\W+false\b")
+# Git's `--local` option before the key still writes the repository's config.
+MAINTENANCE_OFF = re.compile(r"\bconfig\W+(?:--local\W+)?maintenance\.auto\W+false\b")
 EMBEDDED_COMMENT_LINE = re.compile(r"""^\s*["'`]?\s*(?:#|//)""")
 MAINTENANCE_OFF_WINDOW = 4
 TEMP_REPOSITORY_SOURCES = ("*.py", "*.sh", "*.rs", "*.ts")
@@ -1948,6 +1963,18 @@ class TempRepositoryMaintenanceTests(unittest.TestCase):
         self.assertEqual(sites, {"tools/a.py:1": True, "tools/b.sh:1": True, "tools/c.rs:1": True,
                                  "tools/d.ts:1": True, "tools/e.py:1": True, "tools/f.sh:1": True,
                                  "tools/g.rs:2": True})
+
+    def test_census_accepts_explicit_local_maintenance_only(self):
+        sites = self.census({
+            "tools/local.ts": 'for (const args of [["{verb}", "--quiet"], '
+                              '["config", "--local", "maintenance.auto", "false"]]) git(...args);\n',
+            "tools/enabled.ts": 'git("{verb}");\ngit("config", "--local", "maintenance.auto", "true");\n',
+            "tools/global.ts": 'git("{verb}");\ngit("config", "--global", "maintenance.auto", "false");\n',
+            "tools/comment.ts": 'git("{verb}");\n// git config --local maintenance.auto false\n',
+        })
+        self.assertEqual(sites, {"tools/local.ts:1": True,
+                                 "tools/enabled.ts:1": False, "tools/global.ts:1": False,
+                                 "tools/comment.ts:1": False})
 
     def test_census_counts_every_quoted_init_in_a_file_that_mentions_git(self):
         # Fail closed: no call-shape attribution decides a site, so every shape that can

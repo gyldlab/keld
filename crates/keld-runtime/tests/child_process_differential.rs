@@ -286,7 +286,12 @@ fn digest_named_blobs(files: &[(&str, &[u8])]) -> String {
         hasher.update(len.to_le_bytes());
         hasher.update(bytes);
     }
-    format!("sha256:{:x}", hasher.finalize())
+    hasher
+        .finalize()
+        .iter()
+        .fold(String::from("sha256:"), |hex, byte| {
+            format!("{hex}{byte:02x}")
+        })
 }
 
 fn corpus_digest(dir: &Path) -> String {
@@ -304,7 +309,11 @@ fn corpus_digest(dir: &Path) -> String {
 }
 
 fn sha256_uri(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::from("sha256:"), |hex, byte| {
+            format!("{hex}{byte:02x}")
+        })
 }
 
 fn wire_result(verdict: Verdict) -> &'static str {

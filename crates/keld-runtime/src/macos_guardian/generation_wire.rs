@@ -5,7 +5,10 @@ use std::io::{self, Read, Write};
 use std::thread;
 use std::time::Instant;
 
-use super::{GUARDIAN_SHUTDOWN_DEADLINE, RevocationCause, RuntimeError, lifecycle_error};
+use super::{
+    GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE, RevocationCause, RuntimeError,
+    lifecycle_error,
+};
 
 const GENERATION_CONTROL_MAGIC: [u8; 4] = *b"KGC1";
 const GENERATION_CONTROL_PAYLOAD_MAX: usize = 384;
@@ -87,6 +90,10 @@ pub(super) fn write_generation_control(
     bytes[12..16].copy_from_slice(&record.pid.to_be_bytes());
     bytes[16..18].copy_from_slice(&payload_len.to_be_bytes());
     bytes[20..20 + record.payload.len()].copy_from_slice(&record.payload);
+    write_control_bytes(writer, &bytes)
+}
+
+fn write_control_bytes(writer: &mut impl Write, bytes: &[u8]) -> Result<(), RuntimeError> {
     let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
     let mut written = 0;
     while written < bytes.len() {
@@ -117,7 +124,7 @@ pub(super) fn write_generation_control(
                 "macOS guardian generation control write",
                 io::Error::new(
                     io::ErrorKind::TimedOut,
-                    "generation-control record exceeded its write deadline",
+                    "record exceeded its write deadline",
                 ),
             ));
         }
@@ -125,6 +132,97 @@ pub(super) fn write_generation_control(
     writer
         .flush()
         .map_err(|source| lifecycle_error("macOS guardian generation control flush", source))
+}
+
+const LAUNCH_MAGIC: [u8; 4] = *b"KGL1";
+/// Bound for one complete launch hand-over: paths, digests and 16 KiB of facts.
+const LAUNCH_MAX: usize = 32 * 1024;
+
+/// Sends the launch arguments that did not exist when this Guardian started.
+///
+/// They are the first bytes from the Host on the authenticated control stream,
+/// once, before any generation record: `KGL1`, a big-endian length, then the
+/// arguments, each ended by a NUL byte as in an argument vector.
+pub(super) fn write_launch(
+    writer: &mut impl Write,
+    arguments: &[String],
+) -> Result<(), RuntimeError> {
+    let invalid = |detail: &'static str| {
+        lifecycle_error(
+            "macOS guardian launch hand-over",
+            io::Error::new(io::ErrorKind::InvalidInput, detail),
+        )
+    };
+    let mut bytes = LAUNCH_MAGIC.to_vec();
+    bytes.extend([0_u8; 4]);
+    for argument in arguments {
+        if argument.contains('\0') {
+            return Err(invalid("a launch argument contains a NUL byte"));
+        }
+        bytes.extend_from_slice(argument.as_bytes());
+        bytes.push(0);
+    }
+    let length = bytes.len() - 8;
+    if length > LAUNCH_MAX {
+        return Err(invalid("the launch arguments exceed their fixed bound"));
+    }
+    let length =
+        u32::try_from(length).map_err(|_| invalid("the launch arguments exceed their bound"))?;
+    bytes[4..8].copy_from_slice(&length.to_be_bytes());
+    write_control_bytes(writer, &bytes)
+}
+
+/// Receives the one launch hand-over written by [`write_launch`].
+pub(super) fn read_launch(reader: &mut impl Read) -> Result<Vec<String>, RuntimeError> {
+    let invalid = |detail: &'static str| {
+        lifecycle_error(
+            "macOS guardian launch hand-over",
+            io::Error::new(io::ErrorKind::InvalidData, detail),
+        )
+    };
+    let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
+    let mut head = [0_u8; 8];
+    read_exact_until(reader, &mut head, deadline)?;
+    let [m0, m1, m2, m3, length @ ..] = head;
+    if [m0, m1, m2, m3] != LAUNCH_MAGIC {
+        return Err(invalid("the hand-over does not start with KGL1"));
+    }
+    let length = usize::try_from(u32::from_be_bytes(length))
+        .ok()
+        .filter(|length| *length <= LAUNCH_MAX)
+        .ok_or_else(|| invalid("the launch arguments exceed their fixed bound"))?;
+    let mut bytes = vec![0_u8; length];
+    read_exact_until(reader, &mut bytes, deadline)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid("the arguments are not UTF-8"))?;
+    let Some(arguments) = text.strip_suffix('\0') else {
+        return Err(invalid("the last argument is not complete"));
+    };
+    Ok(arguments.split('\0').map(str::to_owned).collect())
+}
+
+fn read_exact_until(
+    reader: &mut impl Read,
+    bytes: &mut [u8],
+    deadline: Instant,
+) -> Result<(), RuntimeError> {
+    let failed = |source| lifecycle_error("macOS guardian launch hand-over", source);
+    let mut filled = 0;
+    while filled < bytes.len() {
+        match reader.read(&mut bytes[filled..]) {
+            Ok(0) => return Err(failed(io::ErrorKind::UnexpectedEof.into())),
+            Ok(count) => filled += count,
+            Err(source) if source.kind() == io::ErrorKind::Interrupted => {}
+            Err(source) if is_control_poll_timeout(source.kind()) => {}
+            Err(source) => return Err(failed(source)),
+        }
+        if filled < bytes.len() && Instant::now() >= deadline {
+            return Err(failed(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the Host did not send the complete launch arguments in time",
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -238,6 +336,19 @@ impl GenerationControlReader {
                 }
             }
         }
+    }
+}
+
+/// Bound each read and write on the control stream. Darwin refuses the option
+/// with `EINVAL` once the peer has closed. That stream cannot block any more:
+/// it still gives its buffered records and then its end of file.
+pub(super) fn bound_generation_control(control: &std::os::unix::net::UnixStream) -> io::Result<()> {
+    let set = control
+        .set_read_timeout(Some(GENERATION_CONTROL_POLL))
+        .and_then(|()| control.set_write_timeout(Some(GENERATION_CONTROL_POLL)));
+    match set {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        set => set,
     }
 }
 

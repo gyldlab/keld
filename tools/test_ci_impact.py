@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import ci_impact as impact
-from test_ci_local import tracked_snapshot
+from test_ci_local import first_party_package_dirs, tracked_snapshot
 
 
 class IncrementalTests(unittest.TestCase):
@@ -354,6 +354,7 @@ class IncrementalTests(unittest.TestCase):
                 self.assertEqual(output[gate], "true", gate)
             self.assertEqual(set(output["packages"].split()), all_packages)
             self.assertEqual(set(output["ubuntu_packages"].split()), all_packages)
+            self.assertCountEqual(output["ts_packages"].split(), first_party_package_dirs(snapshot))
             self.assertCountEqual(json.loads(output["check_os"]),
                                   ["ubuntu-latest", "macos-latest", "windows-latest"])
             self.assertNotIn("test_focus", output)
@@ -379,6 +380,23 @@ class IncrementalTests(unittest.TestCase):
         # are still tested with every product reader and the actual docs lanes.
         registry_doc = "docs/engineering/keld-error-codes.md"
         corpus = "llms-full.txt"
+        # The updater's error-code provenance test reads the registry directly.
+        # The generated corpus alone remains a Rust documentation input.
+        for document in (registry_doc, corpus):
+            with self.subTest(document=document):
+                self.git("checkout", "-q", "--detach", base)
+                current = self.commit({document: (snapshot / document).read_text() + "\n# reader control\n"})
+                selected = route(current)
+                expected = "true" if document == registry_doc else "false"
+                self.assertEqual(selected["ts"], expected)
+                self.assertEqual(selected["local_typescript"], expected)
+                self.assertCountEqual(selected["ts_packages"].split(),
+                                      first_party_package_dirs(snapshot) if document == registry_doc else [])
+                if document == registry_doc:
+                    self.assertIn("packages/@keld/electron-updater", selected["ts_packages"].split())
+                self.assertEqual(selected["packages"], "keld-cli")
+                self.assertEqual(selected["docs"], "true")
+                self.assertEqual(selected["workspace"], "false")
         self.git("checkout", "-q", "--detach", base)
         current = self.commit({
             added: new_source,
