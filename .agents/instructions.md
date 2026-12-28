@@ -17,7 +17,7 @@ Use the ASD-STE100 rules in [`specs.md`](specs.md) § Writing. In short:
 - Use active voice, common words and one term for each thing.
 - Say what to do. Say when to stop.
 - Use MUST only for a hard rule: security, data loss, secrets, false claims or merge.
-- Use a Mermaid flowchart for steps with branches. Use a list for everything else.
+- Use a list for steps. For a diagram, use [`docs.md`](docs.md) § Diagram selection.
 
 ## Limits
 

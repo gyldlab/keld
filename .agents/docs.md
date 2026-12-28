@@ -38,6 +38,7 @@ These rules apply to documents, issues, PRs and comments.
 
 - Before you write a diagram, open the page of that type in the official
   [Mermaid documentation](https://mermaid.js.org/intro/). Do not write the syntax from memory.
+- Start the block with the type name. Do not copy a `---` header from an example.
 - Use only these types. Many others refuse `accTitle` or show no picture. For a new type, first
   change `tools/mermaid_docs.rs` and render it.
 - Each number and arrow comes from evidence that the text links. Otherwise its label says
@@ -57,10 +58,11 @@ classDef denied fill:#fee2e2,stroke:#b91c1c,color:#450a0a,stroke-width:2px
 ## Render evidence
 
 For a changed diagram, run `just mermaid-test`, `just mermaid-check` and
-`just mermaid-render-check`. The last one needs Docker and uses a pinned renderer. Look at
-the picture one time: a valid diagram can still show a wrong relation. Write the result in
+`just mermaid-render-check`. The last one needs Docker and uses a pinned renderer. To see
+the picture, run `KELD_MERMAID_KEEP_OUTPUT=1 just mermaid-render-check`, open the SVG in the
+folder that it prints, and delete that folder. A valid diagram can still show a wrong relation. Write the result in
 the PR. If the renderer cannot run, say so. Do not commit the pictures.
 
 These recipes read only Markdown files in the checkout. For a diagram in an issue, a PR or a
-comment, put the block in a temporary `.md` file, run `just mermaid-render-check`, and delete
-the file. GitHub has its own Mermaid version: if it shows an error, use a table.
+comment, put the block in a temporary `.md` file that Git does not ignore. Delete it after the
+check. GitHub has its own Mermaid version: if it shows an error, use a table.

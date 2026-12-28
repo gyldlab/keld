@@ -66,7 +66,7 @@ live issue for the work and cannot take one. Post claims, status and handoffs th
 An issue tells a person what is wrong and tells an agent when the work is done.
 
 1. Search the open issues and PRs first. If one covers the problem, update it.
-2. Prove the problem on current `main`: a failure, a measurement or a code link.
+2. Prove the problem on current `main`: a failure, a measurement, a code link or a spec line.
 3. Write the body in this form. Leave out a line that has no content.
 
 ```text

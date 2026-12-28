@@ -768,6 +768,18 @@ flowchart LR
     }
 
     #[test]
+    fn a_type_that_carries_accessible_text_passes_and_one_that_refuses_it_fails() {
+        // Mermaid 11.16.0 renders `packet` with `accTitle` and refuses it in `mindmap`.
+        let errors = |diagram: &str| {
+            let block =
+                format!("```mermaid\n{diagram}\naccTitle: Title\naccDescr: Description\n```\n");
+            validate_markdown(Path::new("doc.md"), &block)
+        };
+        assert!(errors("packet").is_empty());
+        assert_eq!(errors("mindmap").len(), 1);
+    }
+
+    #[test]
     fn disallowed_type_noncanonical_color_and_literal_newline_fail() {
         let errors = validate_markdown(
             Path::new("doc.md"),
