@@ -99,7 +99,7 @@ use webview2_com::{
 use webview2_com::{PermissionRequestedEventHandler, wait_with_pump};
 use windows::Win32::Foundation::{
     E_POINTER, E_UNEXPECTED, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INVALID_STATE,
-    FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, RECT, WAIT_FAILED, WAIT_TIMEOUT,
+    FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, RECT, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::Storage::FileSystem::{
@@ -1487,10 +1487,6 @@ struct BrowserExitObservation {
     token: i64,
 }
 
-const fn matching_browser_exit(expected: u32, actual: u32, normal: bool) -> bool {
-    expected != 0 && expected == actual && normal
-}
-
 /// Which `BrowserProcessExited` barrier an observation or fault belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReleaseSite {
@@ -1498,6 +1494,18 @@ enum ReleaseSite {
     Host,
     /// The hidden exclusive-UDF probe used by recovery, purge and scavenging.
     Probe,
+}
+
+/// Normal receipts are credited only to the expected PID. An abnormal Host
+/// receipt belongs to this environment's session even before its first bind or
+/// after an older instance has been retired; Probe keeps its exact-PID rule.
+const fn should_queue_browser_exit(
+    site: ReleaseSite,
+    expected: u32,
+    actual: u32,
+    normal: bool,
+) -> bool {
+    (site == ReleaseSite::Host && !normal) || (expected != 0 && expected == actual)
 }
 
 impl ReleaseSite {
@@ -1524,6 +1532,10 @@ enum ProfileReleaseFault {
     AbnormalExit,
     /// The observer was dropped before the event was delivered.
     ObserverDropped,
+    /// A controller exists, but its browser process identity could not be read.
+    UnidentifiedController,
+    /// A controller's browser process could not be bound to a live process handle.
+    RebindUnproven,
 }
 
 impl ProfileReleaseFault {
@@ -1553,6 +1565,18 @@ impl ProfileReleaseFault {
             }
             (Self::ObserverDropped, ReleaseSite::Probe) => {
                 "the exclusive-UDF probe BrowserProcessExited observer was dropped before the event"
+            }
+            (Self::UnidentifiedController, ReleaseSite::Host) => {
+                "a host WebView2 controller exists but its browser process could not be identified"
+            }
+            (Self::UnidentifiedController, ReleaseSite::Probe) => {
+                "an exclusive-UDF probe WebView2 controller exists but its browser process could not be identified"
+            }
+            (Self::RebindUnproven, ReleaseSite::Host) => {
+                "the host browser instance could not be bound to a watched process handle"
+            }
+            (Self::RebindUnproven, ReleaseSite::Probe) => {
+                "the exclusive-UDF probe browser instance could not be bound to a watched process handle"
             }
         }
     }
@@ -1586,7 +1610,7 @@ fn observe_profile_browser_exit(
         if media_acceptance::swallow_browser_exit(site) {
             return Ok(());
         }
-        if matching_browser_exit(expected, pid, normal) || (expected != 0 && expected == pid) {
+        if should_queue_browser_exit(site, expected, pid, normal) {
             let result = if normal {
                 Ok(())
             } else {
@@ -2395,7 +2419,9 @@ impl View {
 /// from here on: the handle stays unsignaled while the process runs and is
 /// signaled at termination, which is the liveness fact the release barrier
 /// gates on. `None` means the process could not be opened; the waiter then has
-/// no liveness proof and bounds the event by the post-exit grace alone.
+/// no liveness proof. The engine's controller-binding owner converts this to
+/// `RebindUnproven` before any controller can be closed; the grace-only mode is
+/// retained for direct barrier tests and non-controller probes.
 fn open_browser_process(pid: u32) -> Option<OwnedHandle> {
     if pid == 0 {
         return None;
@@ -2410,21 +2436,103 @@ fn open_browser_process(pid: u32) -> Option<OwnedHandle> {
     Some(unsafe { OwnedHandle::from_raw_handle(handle.0) })
 }
 
-/// Records the browser process behind the live views and opens its handle
-/// before any controller is closed.
-fn remember_browser_process_id(
-    views: &BTreeMap<u32, View>,
-    expected_browser_pid: &AtomicU32,
-) -> Result<Option<OwnedHandle>, WvError> {
-    if views.is_empty() {
-        return Ok(None);
+/// Returns whether the retained process object has signaled. A PID alone is
+/// reusable; the still-owned SYNCHRONIZE handle is the identity witness.
+fn browser_process_handle_signaled(handle: &OwnedHandle) -> Result<bool, ProfileReleaseFault> {
+    // SAFETY: `handle` is an owned process SYNCHRONIZE handle; zero timeout
+    // queries its state without waiting. Contract:
+    // https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject
+    match unsafe { WaitForSingleObject(HANDLE(handle.as_raw_handle()), 0) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(ProfileReleaseFault::RebindUnproven),
     }
-    let pid = views
-        .values()
-        .find_map(View::browser_process_id)
-        .ok_or_else(|| profile_failure(ProfileErrorKind::LifecycleUnproven))?;
-    expected_browser_pid.store(pid, Ordering::Release);
-    Ok(open_browser_process(pid))
+}
+
+/// Binds every successfully created controller before a later fallible build
+/// step can drop it. The T2 legacy path is single-binding: same PID is reusable
+/// only while the original handle is unsignaled; a different PID or a signaled
+/// same-PID handle is ambiguous and fails closed rather than overwriting the
+/// earlier process obligation.
+fn record_browser_process_binding(
+    expected_browser_pid: &AtomicU32,
+    browser_process_expected: &mut bool,
+    browser_process_handle: &mut Option<OwnedHandle>,
+    browser_process_fault: &mut Option<ProfileReleaseFault>,
+    has_observer: bool,
+    pid: Option<u32>,
+    open: impl FnOnce(u32) -> Option<OwnedHandle>,
+) -> Result<(), ProfileReleaseFault> {
+    *browser_process_expected = true;
+    if let Some(fault) = *browser_process_fault {
+        return Err(fault);
+    }
+    let Some(pid) = pid.filter(|pid| *pid != 0) else {
+        *browser_process_fault = Some(ProfileReleaseFault::UnidentifiedController);
+        return Err(ProfileReleaseFault::UnidentifiedController);
+    };
+    if !has_observer {
+        *browser_process_fault = Some(ProfileReleaseFault::ObserverDropped);
+        return Err(ProfileReleaseFault::ObserverDropped);
+    }
+    let current = expected_browser_pid.load(Ordering::Acquire);
+    match (current, browser_process_handle.as_ref()) {
+        (0, None) => {
+            expected_browser_pid.store(pid, Ordering::Release);
+            let Some(handle) = open(pid) else {
+                *browser_process_fault = Some(ProfileReleaseFault::RebindUnproven);
+                return Err(ProfileReleaseFault::RebindUnproven);
+            };
+            match browser_process_handle_signaled(&handle) {
+                Ok(false) => {
+                    *browser_process_handle = Some(handle);
+                    Ok(())
+                }
+                Ok(true) | Err(_) => {
+                    *browser_process_fault = Some(ProfileReleaseFault::RebindUnproven);
+                    Err(ProfileReleaseFault::RebindUnproven)
+                }
+            }
+        }
+        (expected, Some(handle)) if expected == pid => {
+            match browser_process_handle_signaled(handle) {
+                Ok(false) => Ok(()),
+                Ok(true) | Err(_) => {
+                    *browser_process_fault = Some(ProfileReleaseFault::RebindUnproven);
+                    Err(ProfileReleaseFault::RebindUnproven)
+                }
+            }
+        }
+        _ => {
+            *browser_process_fault = Some(ProfileReleaseFault::RebindUnproven);
+            Err(ProfileReleaseFault::RebindUnproven)
+        }
+    }
+}
+
+fn browser_release_binding_fault(
+    browser_process_expected: bool,
+    expected_pid: u32,
+    has_process_handle: bool,
+    has_observer: bool,
+    has_views: bool,
+    recorded_fault: Option<ProfileReleaseFault>,
+) -> Option<ProfileReleaseFault> {
+    recorded_fault.or_else(|| {
+        if !browser_process_expected {
+            return (expected_pid != 0 || has_process_handle || has_views)
+                .then_some(ProfileReleaseFault::UnidentifiedController);
+        }
+        if expected_pid == 0 {
+            Some(ProfileReleaseFault::UnidentifiedController)
+        } else if !has_process_handle {
+            Some(ProfileReleaseFault::RebindUnproven)
+        } else if !has_observer {
+            Some(ProfileReleaseFault::ObserverDropped)
+        } else {
+            None
+        }
+    })
 }
 
 fn commit_profile_stop(stop: Option<&PersistentStopTransition>) {
@@ -2676,48 +2784,65 @@ impl ProfileReleaseWait {
         // SAFETY: `process` is a live owned SYNCHRONIZE handle; a zero timeout
         // only queries whether it is signaled. Contract:
         // https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject
-        let state = unsafe { WaitForSingleObject(process.raw(), 0) };
-        state != WAIT_TIMEOUT
+        match unsafe { WaitForSingleObject(process.raw(), 0) } {
+            WAIT_OBJECT_0 => true,
+            WAIT_TIMEOUT => false,
+            _ => {
+                self.latch_fault(ProfileReleaseFault::RebindUnproven);
+                false
+            }
+        }
     }
 
     fn poll(&self) {
-        if self.observed.get() || self.fault.get().is_some() {
+        if self.fault.get().is_some() {
             return;
         }
         let Some(receiver) = self.receiver.as_ref() else {
-            self.observed.set(true);
-            self.normal_exit_observed_at.set(Some(Instant::now()));
+            if !self.observed.get() {
+                self.observed.set(true);
+                self.normal_exit_observed_at.set(Some(Instant::now()));
+            }
             return;
         };
         #[cfg(feature = "profile-test-hooks")]
         let withhold_release_event = self.withhold_release_event;
         #[cfg(not(feature = "profile-test-hooks"))]
         let withhold_release_event = false;
-        // The barrier observable is drained first: a queued event is proof of
-        // release whatever the process handle or the grace say.
-        match receiver.try_recv() {
-            Ok(Ok(())) if withhold_release_event => {
-                // The h9 fault fixture: the event is consumed and lost, and the
-                // exited browser is judged by the grace alone below.
-            }
-            Ok(Ok(())) => {
-                self.observed.set(true);
-                self.normal_exit_observed_at.set(Some(Instant::now()));
-                #[cfg(all(feature = "media-acceptance", test))]
-                if let Some(armed_at) = self.armed_at.get() {
-                    media_acceptance::observe_barrier_released(self.site, armed_at.elapsed());
+        // Drain the whole queue on every turn. A normal receipt credits this
+        // instance, but it must not hide an abnormal receipt queued behind it.
+        loop {
+            match receiver.try_recv() {
+                Ok(Ok(())) if withhold_release_event => {
+                    // The h9 fault fixture consumes and loses every normal
+                    // receipt, leaving the exited browser to the grace.
                 }
-                return;
+                Ok(Ok(())) => {
+                    if !self.observed.get() {
+                        self.observed.set(true);
+                        self.normal_exit_observed_at.set(Some(Instant::now()));
+                        #[cfg(all(feature = "media-acceptance", test))]
+                        if let Some(armed_at) = self.armed_at.get() {
+                            media_acceptance::observe_barrier_released(
+                                self.site,
+                                armed_at.elapsed(),
+                            );
+                        }
+                    }
+                }
+                Ok(Err(_)) => {
+                    self.latch_fault(ProfileReleaseFault::AbnormalExit);
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.latch_fault(ProfileReleaseFault::ObserverDropped);
+                    return;
+                }
+                Err(TryRecvError::Empty) => break,
             }
-            Ok(Err(_)) => {
-                self.fault.set(Some(ProfileReleaseFault::AbnormalExit));
-                return;
-            }
-            Err(TryRecvError::Disconnected) => {
-                self.fault.set(Some(ProfileReleaseFault::ObserverDropped));
-                return;
-            }
-            Err(TryRecvError::Empty) => {}
+        }
+        if self.observed.get() {
+            return;
         }
         let Some(armed_at) = self.armed_at.get() else {
             return;
@@ -2762,6 +2887,12 @@ impl ProfileReleaseWait {
         self.fault.get()
     }
 
+    fn latch_fault(&self, fault: ProfileReleaseFault) {
+        if self.fault.get().is_none() {
+            self.fault.set(Some(fault));
+        }
+    }
+
     /// The census shares the already-started post-exit grace. A normal receipt
     /// observed before terminal arming starts its release budget at that arming;
     /// an already-recorded process-exit deadline is never renewed.
@@ -2791,10 +2922,8 @@ impl ProfileReleaseWait {
         Ok(deadline)
     }
 
-    fn exit_ready(&self, expected_pid: &AtomicU32) -> bool {
-        expected_pid.load(Ordering::Acquire) == 0
-            || self.observed.get()
-            || self.fault.get().is_some()
+    fn exit_ready(&self, browser_process_expected: bool) -> bool {
+        !browser_process_expected || self.observed.get() || self.fault.get().is_some()
     }
 
     /// Schedules the loop's next wake: the post-exit grace once the handle is
@@ -2823,14 +2952,14 @@ fn wait_for_browser_exit(release: &ProfileReleaseWait) -> Result<(), WvError> {
     release.arm();
     loop {
         release.poll();
-        if release.observed.get() {
-            return Ok(());
-        }
         if let Some(fault) = release.fault() {
             return Err(profile_failure_with(
                 ProfileErrorKind::LifecycleUnproven,
                 fault.context(release.site),
             ));
+        }
+        if release.observed.get() {
+            return Ok(());
         }
         let Some(deadline) = release.next_deadline() else {
             return Err(profile_failure(ProfileErrorKind::LifecycleUnproven));
@@ -2882,20 +3011,13 @@ fn scavenge_after_release(root: Option<PathBuf>) -> Result<(), WvError> {
 fn close_requested_view(
     views: &mut BTreeMap<u32, View>,
     window_id: tao::window::WindowId,
-    expected_browser_pid: &AtomicU32,
     stop: Option<&PersistentStopTransition>,
 ) -> bool {
     let closes_last = views.len() == 1 && views.values().any(|view| view.window.id() == window_id);
     if closes_last {
         commit_profile_stop(stop);
     }
-    views.retain(|_, view| {
-        let keep = view.window.id() != window_id;
-        if !keep && let Some(pid) = view.browser_process_id() {
-            expected_browser_pid.store(pid, Ordering::Release);
-        }
-        keep
-    });
+    views.retain(|_, view| view.window.id() != window_id);
     views.is_empty()
 }
 
@@ -2925,6 +3047,15 @@ pub struct WebView2Engine {
     browser_exit_environment: Option<ICoreWebView2Environment5>,
     browser_exit_token: Option<i64>,
     expected_browser_pid: Arc<AtomicU32>,
+    /// Opened immediately after successful controller creation, before any
+    /// later fallible step can drop the controller; retained even when no View is published.
+    browser_process_handle: Option<OwnedHandle>,
+    browser_process_expected: bool,
+    /// `create_controller` failed before returning a controller. It binds no
+    /// PID; only the Host D7 census can account for a possible launched child.
+    /// Standalone/fixture runners without that census must retain the profile.
+    browser_process_census_required: bool,
+    browser_process_fault: Option<ProfileReleaseFault>,
     next_id: u32,
     pending_app_events: Option<Sender<AppWindowEvent>>,
     navigation_ready: Arc<AtomicBool>,
@@ -2936,6 +3067,20 @@ pub struct WebView2Engine {
     event_loop: Option<EventLoop<WindowsLoopEvent>>,
     /// Last field: all owned COM interfaces and windows drop before this count.
     _com: ComSta,
+}
+
+impl Drop for WebView2Engine {
+    fn drop(&mut self) {
+        let Some(stop) = PersistentStopTransition::from_profile(self.profile.as_ref()) else {
+            return;
+        };
+        stop.commit();
+        if stop.failed.load(Ordering::Acquire) {
+            eprintln!(
+                "KELD_PROFILE_STOP_COMMIT_FAILED; profile remains non-idle for next-launch recovery"
+            );
+        }
+    }
 }
 
 impl fmt::Debug for WebView2Engine {
@@ -3064,6 +3209,10 @@ impl WebView2Engine {
             browser_exit_environment: None,
             browser_exit_token: None,
             expected_browser_pid: Arc::new(AtomicU32::new(0)),
+            browser_process_handle: None,
+            browser_process_expected: false,
+            browser_process_census_required: false,
+            browser_process_fault: None,
             views: BTreeMap::new(),
             next_id: 1,
             pending_app_events: None,
@@ -3108,6 +3257,12 @@ impl WebView2Engine {
     /// Returns [`WvError::EventLoop`] if the run loop was already started, or if
     /// tao reports a non-zero `run_return` status.
     pub fn run_until_closed(mut self) -> Result<(), WvError> {
+        if self.browser_process_census_required {
+            return Err(profile_failure_with(
+                ProfileErrorKind::LifecycleUnproven,
+                "controller creation failed without a process binding; standalone loop has no Host D7 census",
+            ));
+        }
         let Some(mut event_loop) = self.event_loop.take() else {
             return Err(WvError::EventLoop(String::from(
                 "run loop already started; call run_until_closed once",
@@ -3116,19 +3271,47 @@ impl WebView2Engine {
         let scavenge_root = ephemeral_scavenge_root(self.profile.as_ref());
         let mut views = std::mem::take(&mut self.views);
         let expected_browser_pid = Arc::clone(&self.expected_browser_pid);
-        let browser = remember_browser_process_id(&views, &expected_browser_pid)?;
+        let browser_process_expected = self.browser_process_expected;
+        let browser = self.browser_process_handle.take();
+        let has_process_handle = browser.is_some();
+        let has_observer = self.browser_exit.is_some();
+        let binding_fault = browser_release_binding_fault(
+            browser_process_expected,
+            expected_browser_pid.load(Ordering::Acquire),
+            has_process_handle,
+            has_observer,
+            !views.is_empty(),
+            self.browser_process_fault,
+        );
         let stop_transition = PersistentStopTransition::from_profile(self.profile.as_ref());
         let stop_in_loop = stop_transition.clone();
-        let release = Rc::new(
-            ProfileReleaseWait::new(self.browser_exit.take(), browser, ReleaseSite::Host)
-                .with_loop_wake(event_loop.create_proxy())?,
-        );
+        let release = ProfileReleaseWait::new(self.browser_exit.take(), browser, ReleaseSite::Host);
+        if let Some(fault) = binding_fault {
+            release.latch_fault(fault);
+        }
+        let mut exit_requested = views.is_empty() || binding_fault.is_some();
+        if exit_requested {
+            commit_profile_stop(stop_transition.as_ref());
+            views.clear();
+            release.arm();
+        }
+        let release = if binding_fault.is_some() {
+            release
+        } else {
+            release.with_loop_wake(event_loop.create_proxy())?
+        };
+        let release = Rc::new(release);
         let release_in_loop = Rc::clone(&release);
-        let mut exit_requested = false;
         let code = event_loop.run_return(move |event, _, control_flow| {
             *control_flow = ControlFlow::Wait;
             release_in_loop.poll();
-            if exit_requested && release_in_loop.exit_ready(&expected_browser_pid) {
+            if release_in_loop.fault().is_some() && !exit_requested {
+                commit_profile_stop(stop_in_loop.as_ref());
+                views.clear();
+                exit_requested = true;
+                release_in_loop.arm();
+            }
+            if exit_requested && release_in_loop.exit_ready(browser_process_expected) {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
@@ -3157,12 +3340,8 @@ impl WebView2Engine {
                     // would not tear down every view; exit when the map is
                     // empty. On Windows, closing the last window quits — the
                     // platform convention, and what KEL-57 V1-10 will assert.
-                    exit_requested = close_requested_view(
-                        &mut views,
-                        window_id,
-                        &expected_browser_pid,
-                        stop_in_loop.as_ref(),
-                    );
+                    exit_requested =
+                        close_requested_view(&mut views, window_id, stop_in_loop.as_ref());
                     if exit_requested {
                         release_in_loop.arm();
                     }
@@ -3170,7 +3349,13 @@ impl WebView2Engine {
                 _ => {}
             }
             release_in_loop.poll();
-            if exit_requested && release_in_loop.exit_ready(&expected_browser_pid) {
+            if release_in_loop.fault().is_some() && !exit_requested {
+                commit_profile_stop(stop_in_loop.as_ref());
+                views.clear();
+                exit_requested = true;
+                release_in_loop.arm();
+            }
+            if exit_requested && release_in_loop.exit_ready(browser_process_expected) {
                 *control_flow = ControlFlow::Exit;
             } else {
                 release_in_loop.schedule(control_flow);
@@ -3189,7 +3374,10 @@ impl WebView2Engine {
         media_acceptance::observe_com_phase("stop-synchronized");
         self.finish_profile_release(release.observed.get())?;
         #[cfg(all(feature = "media-acceptance", test))]
-        media_acceptance::observe_com_phase("profile-release-complete");
+        {
+            media_acceptance::observe_profile_release_finalized();
+            media_acceptance::observe_com_phase("profile-release-complete");
+        }
         scavenge_after_release(scavenge_root)?;
         #[cfg(all(feature = "media-acceptance", test))]
         media_acceptance::observe_com_phase("profile-scavenge-complete");
@@ -3212,8 +3400,7 @@ impl WebView2Engine {
         release_observed: bool,
         witness: impl FnOnce() -> Result<(), WvError>,
     ) -> Result<(), WvError> {
-        let expected_pid = self.expected_browser_pid.load(Ordering::Acquire);
-        if expected_pid != 0 && !release_observed {
+        if self.browser_process_expected && !release_observed {
             return Err(profile_failure(ProfileErrorKind::LifecycleUnproven));
         }
         // No observer removal, profile take, Idle write, or deletion precedes
@@ -3350,19 +3537,43 @@ impl WebView2Engine {
         let terminal_intent_in_loop = Arc::clone(&terminal_intent);
         let mut views = std::mem::take(&mut self.views);
         let expected_browser_pid = Arc::clone(&self.expected_browser_pid);
-        let browser = remember_browser_process_id(&views, &expected_browser_pid)?;
+        let browser_process_expected = self.browser_process_expected;
+        let browser = self.browser_process_handle.take();
+        let has_process_handle = browser.is_some();
+        let has_observer = self.browser_exit.is_some();
+        let binding_fault = browser_release_binding_fault(
+            browser_process_expected,
+            expected_browser_pid.load(Ordering::Acquire),
+            has_process_handle,
+            has_observer,
+            !views.is_empty(),
+            self.browser_process_fault,
+        );
         let stop_transition = PersistentStopTransition::from_profile(self.profile.as_ref());
         let stop_in_loop = stop_transition.clone();
         let release = ProfileReleaseWait::new(self.browser_exit.take(), browser, ReleaseSite::Host);
+        if let Some(fault) = binding_fault {
+            release.latch_fault(fault);
+        }
         #[cfg(feature = "profile-test-hooks")]
         let release = if barrier_grace_expiry_requested() {
             release.withholding_release_event(TEST_BARRIER_GRACE_EXPIRY_GRACE)
         } else {
             release
         };
-        let release = Rc::new(release.with_loop_wake(event_loop.create_proxy())?);
+        let mut exit_requested = binding_fault.is_some();
+        if exit_requested {
+            commit_profile_stop(stop_transition.as_ref());
+            views.clear();
+            release.arm();
+        }
+        let release = if binding_fault.is_some() {
+            release
+        } else {
+            release.with_loop_wake(event_loop.create_proxy())?
+        };
+        let release = Rc::new(release);
         let release_in_loop = Rc::clone(&release);
-        let mut exit_requested = false;
         let mut first_loop_turn = true;
         let mut host_init_emitted = false;
         // Arm the host's external Init watch only after loop setup has succeeded.
@@ -3397,10 +3608,14 @@ impl WebView2Engine {
                 release_in_loop.arm();
             }
             release_in_loop.poll();
-            if release_in_loop.fault().is_some() {
+            if release_in_loop.fault().is_some() && !exit_requested {
+                fatal_in_loop.store(true, Ordering::Release);
+                commit_profile_stop(stop_in_loop.as_ref());
+                views.clear();
                 exit_requested = true;
+                release_in_loop.arm();
             }
-            if exit_requested && release_in_loop.exit_ready(&expected_browser_pid) {
+            if exit_requested && release_in_loop.exit_ready(browser_process_expected) {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
@@ -3489,12 +3704,8 @@ impl WebView2Engine {
                     event: WindowEvent::CloseRequested,
                     ..
                 } => {
-                    let last_window_closed = close_requested_view(
-                        &mut views,
-                        window_id,
-                        &expected_browser_pid,
-                        stop_in_loop.as_ref(),
-                    );
+                    let last_window_closed =
+                        close_requested_view(&mut views, window_id, stop_in_loop.as_ref());
                     if last_window_closed {
                         release_in_loop.arm();
                         let _ = events.send(AppWindowEvent::LastWindowClosed);
@@ -3503,7 +3714,14 @@ impl WebView2Engine {
                 _ => {}
             }
             release_in_loop.poll();
-            if exit_requested && release_in_loop.exit_ready(&expected_browser_pid) {
+            if release_in_loop.fault().is_some() && !exit_requested {
+                fatal_in_loop.store(true, Ordering::Release);
+                commit_profile_stop(stop_in_loop.as_ref());
+                views.clear();
+                exit_requested = true;
+                release_in_loop.arm();
+            }
+            if exit_requested && release_in_loop.exit_ready(browser_process_expected) {
                 *control_flow = ControlFlow::Exit;
             } else {
                 release_in_loop.schedule(control_flow);
@@ -3535,6 +3753,8 @@ impl WebView2Engine {
                 )
             })
         })?;
+        #[cfg(all(feature = "media-acceptance", test))]
+        media_acceptance::observe_profile_release_finalized();
         scavenge_after_release(scavenge_root)?;
         app_result
     }
@@ -3681,6 +3901,18 @@ impl WebEngine for WebView2Engine {
                 "run loop already started; create webviews before run_until_closed",
             )));
         };
+        if let Some(fault) = self.browser_process_fault {
+            return Err(profile_failure_with(
+                ProfileErrorKind::LifecycleUnproven,
+                fault.context(ReleaseSite::Host),
+            ));
+        }
+        if self.browser_process_census_required {
+            return Err(profile_failure_with(
+                ProfileErrorKind::LifecycleUnproven,
+                "previous controller creation failed without a process binding; Host D7 census is required before another create",
+            ));
+        }
         let window = WindowBuilder::new()
             .with_title(&spec.title)
             // Logical (DPI-independent) points. tao declares per-monitor-v2 DPI
@@ -3698,13 +3930,51 @@ impl WebEngine for WebView2Engine {
             .map_err(|e| WvError::Window(e.to_string()))?;
 
         let hwnd = HWND(window.hwnd() as _);
-        let controller = create_controller(&self.environment, hwnd, deadline)?;
+        // A successful controller creation can launch the browser process even
+        // when CoreWebView2 or saved-permission reconciliation later fails.
+        // A failed create_controller call itself binds no PID; if it could have
+        // left a browser descendant, the Host's D7 census owns that observation.
+        let controller = match create_controller(&self.environment, hwnd, deadline) {
+            Ok(controller) => {
+                self.browser_process_expected = true;
+                controller
+            }
+            Err(error) => {
+                self.browser_process_census_required = true;
+                return Err(error);
+            }
+        };
         // SAFETY: controller was created on this thread a moment ago.
-        let webview = unsafe { controller.CoreWebView2() }
-            .map_err(|err| WvError::Webview(format!("controller returned no webview: {err}")))?;
+        let webview = match unsafe { controller.CoreWebView2() } {
+            Ok(webview) => webview,
+            Err(error) => {
+                self.browser_process_fault = Some(ProfileReleaseFault::UnidentifiedController);
+                eprintln!("KELD_WEBVIEW2_CONTROLLER_WEBVIEW_FAILED {error}");
+                let _ = unsafe { controller.Close() };
+                return Err(profile_failure_with(
+                    ProfileErrorKind::LifecycleUnproven,
+                    ProfileReleaseFault::UnidentifiedController.context(ReleaseSite::Host),
+                ));
+            }
+        };
+        if let Err(fault) = record_browser_process_binding(
+            &self.expected_browser_pid,
+            &mut self.browser_process_expected,
+            &mut self.browser_process_handle,
+            &mut self.browser_process_fault,
+            self.browser_exit.is_some(),
+            webview_browser_process_id(&webview),
+            open_browser_process,
+        ) {
+            let _ = unsafe { controller.Close() };
+            return Err(profile_failure_with(
+                ProfileErrorKind::LifecycleUnproven,
+                fault.context(ReleaseSite::Host),
+            ));
+        }
         // Into a `View` before any further fallible step: its `Drop` closes the
-        // controller, so an early `?` return below cannot leak the browser-side
-        // resources behind a half-built webview.
+        // controller, while the engine already owns the browser-process handle
+        // even if reconciliation or a later build step fails.
         let view = View {
             window,
             controller,
@@ -3892,10 +4162,11 @@ mod tests {
         COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
         ExclusiveUdfRelease, PROFILE_LAUNCH_DEADLINE, PROFILE_LEASE, PROFILE_LIFECYCLE,
         PROFILE_MARKER, ProfileReleaseFault, ProfileReleaseWait, ReleaseSite, SavedPermission,
-        WebView2Engine, app_window_slot_available, dacl_has_untrusted_access,
-        initial_navigation_failure_is_fatal, initialize_com_sta, initialize_process_dpi_awareness,
-        open_browser_process, prepare_windows_profile_at, profile_failure, profile_failure_with,
-        prove_exclusive_udf_released, purge_persistent_profile_at, runtime_version,
+        WebView2Engine, app_window_slot_available, browser_release_binding_fault,
+        dacl_has_untrusted_access, initial_navigation_failure_is_fatal, initialize_com_sta,
+        initialize_process_dpi_awareness, open_browser_process, prepare_windows_profile_at,
+        profile_failure, profile_failure_with, prove_exclusive_udf_released,
+        purge_persistent_profile_at, record_browser_process_binding, runtime_version,
         saved_media_permission_needs_deny, scavenge_ephemeral_profiles,
         try_scavenge_ephemeral_profile, wait_for_browser_exit,
         wait_for_launch_with_message_pump_until, webview2_permission_state, windows_profile_plan,
@@ -4352,6 +4623,66 @@ mod tests {
         assert_eq!(plain.fault(), None);
     }
 
+    #[test]
+    fn zero_view_controller_session_requires_the_matching_browser_exit() {
+        let (sender, receiver) = release_channel();
+        let release = ProfileReleaseWait::with_bounds(
+            Some(receiver),
+            Some(alive_process_handle()),
+            ReleaseSite::Host,
+            std::time::Duration::from_hours(1),
+            std::time::Duration::from_hours(1),
+        );
+        release.arm();
+        assert!(
+            !release.exit_ready(true),
+            "an unpublished View cannot turn a created controller into a zero-process session"
+        );
+        sender.send(Ok(())).expect("queue matching browser exit");
+        release.poll();
+        assert!(release.observed.get());
+        assert!(release.exit_ready(true));
+    }
+
+    #[test]
+    fn zero_controller_session_can_exit_without_a_browser_exit() {
+        let (_sender, receiver) = release_channel();
+        let release = ProfileReleaseWait::with_bounds(
+            Some(receiver),
+            None,
+            ReleaseSite::Host,
+            std::time::Duration::from_hours(1),
+            std::time::Duration::from_hours(1),
+        );
+        release.arm();
+        assert!(release.exit_ready(false));
+    }
+
+    #[test]
+    fn engine_binding_census_rejects_missing_process_evidence() {
+        assert_eq!(
+            browser_release_binding_fault(false, 0, false, true, false, None),
+            None,
+            "a genuine zero-controller session owes no browser exit receipt"
+        );
+        assert_eq!(
+            browser_release_binding_fault(true, 0, false, true, false, None),
+            Some(ProfileReleaseFault::UnidentifiedController),
+        );
+        assert_eq!(
+            browser_release_binding_fault(true, 42, false, true, false, None),
+            Some(ProfileReleaseFault::RebindUnproven),
+        );
+        assert_eq!(
+            browser_release_binding_fault(true, 42, true, false, false, None),
+            Some(ProfileReleaseFault::ObserverDropped),
+        );
+        assert_eq!(
+            browser_release_binding_fault(false, 0, false, true, true, None),
+            Some(ProfileReleaseFault::UnidentifiedController),
+        );
+    }
+
     /// KEL-132 regression: while the expected browser process is alive no
     /// correctness bound applies. A zero grace is the smallest bound any
     /// absolute deadline could express; it must not fire. Only the shutdown
@@ -4392,8 +4723,7 @@ mod tests {
             super::ControlFlow::WaitUntil(armed_at + hang_guard),
             "the loop waits for the exit event, the process wake or the hang guard, never a correctness deadline"
         );
-        let expected = std::sync::atomic::AtomicU32::new(7);
-        assert!(!release.exit_ready(&expected));
+        assert!(!release.exit_ready(true));
     }
 
     /// The shutdown hang guard is the only bound while the browser is alive:
@@ -4426,8 +4756,7 @@ mod tests {
             None,
             "a hang-guard expiry never arms the grace"
         );
-        let expected = std::sync::atomic::AtomicU32::new(7);
-        assert!(immediate.exit_ready(&expected));
+        assert!(immediate.exit_ready(true));
         let mut control_flow = super::ControlFlow::Wait;
         immediate.schedule(&mut control_flow);
         assert_eq!(
@@ -4562,8 +4891,7 @@ mod tests {
         expired.arm();
         assert_eq!(expired.fault(), Some(ProfileReleaseFault::GraceExpired));
         assert!(!expired.observed.get());
-        let expected = std::sync::atomic::AtomicU32::new(7);
-        assert!(expired.exit_ready(&expected));
+        assert!(expired.exit_ready(true));
         let mut control_flow = super::ControlFlow::Wait;
         expired.schedule(&mut control_flow);
         assert_eq!(
@@ -4619,8 +4947,7 @@ mod tests {
         );
         dropped.arm();
         assert_eq!(dropped.fault(), Some(ProfileReleaseFault::ObserverDropped));
-        let expected = std::sync::atomic::AtomicU32::new(7);
-        assert!(dropped.exit_ready(&expected));
+        assert!(dropped.exit_ready(true));
     }
 
     /// Without a process handle there is no liveness proof, so the grace is
@@ -4652,6 +4979,8 @@ mod tests {
             ProfileReleaseFault::HangGuardExpired,
             ProfileReleaseFault::AbnormalExit,
             ProfileReleaseFault::ObserverDropped,
+            ProfileReleaseFault::UnidentifiedController,
+            ProfileReleaseFault::RebindUnproven,
         ];
         let mut contexts = std::collections::BTreeSet::new();
         for site in [ReleaseSite::Host, ReleaseSite::Probe] {
@@ -5050,3 +5379,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod profile_release_binding_tests;

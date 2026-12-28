@@ -71,9 +71,26 @@ thread_local! {
     static COM_PHASE_CLOCK: Cell<Option<Instant>> = const { Cell::new(None) };
     static COM_PUMP_COUNTS: Cell<(u64, u64, u64)> = const { Cell::new((0, 0, 0)) };
     static COM_BROWSER_LOG: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+    static PROFILE_RELEASE_FINALIZED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Flush each phase before the fixture watchdog can terminate the process.
+/// Test-only cleanup witness: unlike the run-loop result, this is set only
+/// after the engine has completed its BrowserProcessExited/profile-release
+/// finalization. It distinguishes an app-result error after safe release from
+/// an unproven release that must retain the fixture root.
+pub(super) fn reset_profile_release_finalized() {
+    PROFILE_RELEASE_FINALIZED.with(|finalized| finalized.set(false));
+}
+
+pub(super) fn observe_profile_release_finalized() {
+    PROFILE_RELEASE_FINALIZED.with(|finalized| finalized.set(true));
+}
+
+pub(super) fn profile_release_finalized() -> bool {
+    PROFILE_RELEASE_FINALIZED.with(Cell::get)
+}
+
 pub(super) fn observe_com_phase(stage: &'static str) {
     COM_LIFETIME_PHASES.with(|enabled| {
         if enabled.get() {
@@ -1072,6 +1089,7 @@ mod tests {
 
     mod first_navigation;
     mod profile_release;
+    mod profile_release_binding;
     mod saved_permission_deadline;
 
     /// The renderer-boot loop of every fixture here: Ready is the navigation milestone,
@@ -1081,6 +1099,15 @@ mod tests {
         commands: mpsc::Receiver<crate::AppWindowCommand>,
         events: mpsc::Sender<crate::AppWindowEvent>,
     ) -> Result<(), WvError> {
+        if !engine.browser_process_expected || engine.browser_process_census_required {
+            // This test runner has no Host Job census. A failed controller
+            // creation can leave an unbound browser descendant, so it cannot
+            // treat the zero-controller shortcut as release proof.
+            return Err(super::super::profile_failure_with(
+                crate::profile::ProfileErrorKind::LifecycleUnproven,
+                "media fixture has no complete controller binding or Host Job census; retain the profile evidence",
+            ));
+        }
         engine.run_app_until_quit(
             commands,
             events,

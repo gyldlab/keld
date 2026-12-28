@@ -26,37 +26,139 @@ fn with_live_profile(
     })
 }
 
+fn cleanup_profile_fixture_root(
+    root: &std::path::Path,
+    release_finalized: bool,
+) -> Result<(), WvError> {
+    if !release_finalized {
+        eprintln!("KELD_PERMISSION_DEADLINE_RETAINED {}", root.display());
+        return Ok(());
+    }
+    let cleanup = std::fs::remove_dir_all(root).map_err(failure);
+    match &cleanup {
+        Ok(()) => println!("KELD_PERMISSION_DEADLINE_CLEANED {}", root.display()),
+        Err(error) => eprintln!("KELD_PERMISSION_CLEANUP_ERROR {}: {error}", root.display()),
+    }
+    cleanup
+}
+
+fn finish_fixture_result(
+    root: &std::path::Path,
+    observed: Result<(), WvError>,
+    release: Result<(), WvError>,
+    release_finalized: bool,
+) -> Result<(), WvError> {
+    let cleanup = cleanup_profile_fixture_root(root, release_finalized);
+    let release = if release.is_ok() && !release_finalized {
+        Err(failure(
+            "renderer returned success without profile-release finalization",
+        ))
+    } else {
+        release
+    };
+    observed.and(release).and(cleanup)
+}
+
 fn with_engine(
     work: impl FnOnce(&mut WebView2Engine) -> Result<(), WvError>,
 ) -> Result<(), WvError> {
     let root = profile_fixture_root("permission-deadline");
+    with_engine_at(&root, work)
+}
+
+fn with_engine_at(
+    root: &std::path::Path,
+    work: impl FnOnce(&mut WebView2Engine) -> Result<(), WvError>,
+) -> Result<(), WvError> {
     std::fs::create_dir_all(root.parent().expect("fixture has a parent")).map_err(failure)?;
-    std::fs::create_dir(&root).map_err(failure)?;
+    std::fs::create_dir(root).map_err(failure)?;
     println!("KELD_PERMISSION_DEADLINE_ROOT {}", root.display());
-    let result = (|| {
+    (|| {
         let profile = EphemeralProfile::from_host_random([88; 32])?;
-        let mut engine =
-            profile_fixture_engine(&root, WebProfileSelection::ephemeral_dev(profile))?;
+        let mut engine = profile_fixture_engine(root, WebProfileSelection::ephemeral_dev(profile))?;
         let observed = work(&mut engine);
         let (commands, receiver) = mpsc::channel();
         commands
             .send(crate::AppWindowCommand::Quit)
             .map_err(failure)?;
+        backend::media_acceptance::reset_profile_release_finalized();
         let release = run_renderer_until_quit(engine, receiver, mpsc::channel().0);
         if let Err(error) = &release {
             eprintln!("KELD_PERMISSION_RELEASE_ERROR {error}");
         }
-        // Execute real release even for a failing oracle; never replace the
-        // original product verdict with a secondary fixture failure.
-        observed.and(release)
-    })();
-    let cleanup = std::fs::remove_dir_all(&root).map_err(failure);
-    match &cleanup {
-        Ok(()) => println!("KELD_PERMISSION_DEADLINE_CLEANED {}", root.display()),
-        Err(error) => eprintln!("KELD_PERMISSION_CLEANUP_ERROR {}: {error}", root.display()),
-    }
-    result.and(cleanup)
+        let release_finalized = backend::media_acceptance::profile_release_finalized();
+        if release.is_ok() && !release_finalized {
+            eprintln!("KELD_PERMISSION_RELEASE_FINALIZATION_MISSING");
+        }
+        // Cleanup follows the engine's actual finalization witness, not the
+        // composite run result: an app error after a proven release is safe to
+        // clean, while a zero-view shortcut or any unproven release retains it.
+        finish_fixture_result(root, observed, release, release_finalized)
+    })()
 }
+
+#[test]
+fn permission_fixture_cleanup_uses_release_finalization_and_preserves_error_precedence() {
+    let retained = profile_fixture_root("permission-deadline-cleanup-unproven");
+    std::fs::create_dir_all(retained.parent().expect("fixture parent")).expect("parent");
+    std::fs::create_dir(&retained).expect("fixture root");
+    let marker = retained.join("retained-evidence");
+    std::fs::write(&marker, b"unproven release evidence").expect("fixture marker");
+    let release_error = finish_fixture_result(
+        &retained,
+        Ok(()),
+        Err(failure("release witness unavailable")),
+        false,
+    )
+    .expect_err("unproven release must remain an error");
+    assert!(
+        release_error
+            .to_string()
+            .contains("release witness unavailable")
+    );
+    assert!(
+        marker.is_file(),
+        "unproven release deleted the profile evidence"
+    );
+    std::fs::remove_dir_all(&retained).expect("remove synthetic retained evidence");
+
+    let app_error_root = profile_fixture_root("permission-deadline-cleanup-app-error");
+    std::fs::create_dir_all(app_error_root.parent().expect("fixture parent")).expect("parent");
+    std::fs::create_dir(&app_error_root).expect("fixture root");
+    let app_error = finish_fixture_result(
+        &app_error_root,
+        Err(failure("original application assertion")),
+        Ok(()),
+        true,
+    )
+    .expect_err("the original app error remains visible after proven release");
+    assert!(
+        app_error
+            .to_string()
+            .contains("original application assertion")
+    );
+    assert!(
+        !app_error_root.exists(),
+        "a finalized profile must be cleaned even when the app result failed"
+    );
+
+    let missing_witness = profile_fixture_root("permission-deadline-cleanup-missing-witness");
+    std::fs::create_dir_all(missing_witness.parent().expect("fixture parent")).expect("parent");
+    std::fs::create_dir(&missing_witness).expect("fixture root");
+    let missing_error = finish_fixture_result(&missing_witness, Ok(()), Ok(()), false)
+        .expect_err("success without finalization must be refused");
+    assert!(
+        missing_error
+            .to_string()
+            .contains("without profile-release finalization")
+    );
+    assert!(
+        missing_witness.exists(),
+        "missing finalization must retain evidence"
+    );
+    std::fs::remove_dir_all(&missing_witness).expect("remove synthetic missing-witness evidence");
+}
+
 fn require_deadline_error<T>(result: Result<T, WvError>) -> Result<(), WvError> {
     match result {
         Err(WvError::ProfileSelection(error))
@@ -239,8 +341,12 @@ fn windows_saved_permission_write_callback_is_bounded() -> Result<(), WvError> {
 
 #[test]
 #[ignore = "real Windows construction with withheld list callback and unmodified production deadline"]
-fn windows_saved_permission_create_keeps_one_budget_and_retries() -> Result<(), WvError> {
+fn windows_saved_permission_create_keeps_one_budget_and_retries_after_release()
+-> Result<(), WvError> {
     run_with_watchdog(FIXTURE_DEADLINE, || {
+        // A failed pre-loop controller owns one browser-process binding. The
+        // legacy engine must not silently rebind to a different PID; first
+        // prove its release, then retry in a fresh engine/profile lease.
         with_engine(|engine| {
             let original_id = engine.next_id;
             let fault = Fault::arm(Some(Site::Read));
@@ -254,48 +360,187 @@ fn windows_saved_permission_create_keeps_one_budget_and_retries() -> Result<(), 
                 engine.saved_permissions_reconciled,
                 engine.views.len()
             );
-            let observed = (|| {
-                require_deadline_error(result)?;
-                let build = trace
-                    .build
-                    .ok_or_else(|| failure("no native construction budget was recorded"))?;
-                if trace.calls != vec![(Site::Read, build)]
-                    || trace.completed != vec![(Site::Read, true)]
-                {
-                    return Err(failure(
-                        "saved reconciliation did not retain the original construction deadline",
-                    ));
-                }
-                if engine.saved_permissions_reconciled
-                    || !engine.views.is_empty()
-                    || engine.next_id != original_id
-                {
-                    return Err(failure(
-                        "failed reconciliation published a successful/native-navigable view",
-                    ));
-                }
-                Ok(())
-            })();
-            // Always perform the same healthy retry after observing the failed
-            // attempt, including under a deliberately broken budget mutation.
-            let recovery = (|| {
-                let id = engine.create(&blank_spec())?;
-                if !engine.saved_permissions_reconciled
-                    || id.0 != original_id
-                    || engine.views.len() != 1
-                {
-                    return Err(failure(
-                        "healthy retry failed to perform reconciliation before first view publication",
-                    ));
-                }
-                println!("KELD_PERMISSION_CREATE_RETRY reconciled=true views=1");
-                Ok(())
-            })();
-            if let Err(error) = &recovery {
-                eprintln!("KELD_PERMISSION_RETRY_ERROR {error}");
+            require_deadline_error(result)?;
+            let build = trace
+                .build
+                .ok_or_else(|| failure("no native construction budget was recorded"))?;
+            if trace.calls != vec![(Site::Read, build)]
+                || trace.completed != vec![(Site::Read, true)]
+            {
+                return Err(failure(
+                    "saved reconciliation did not retain the original construction deadline",
+                ));
             }
-            observed.and(recovery)
+            if engine.saved_permissions_reconciled
+                || !engine.views.is_empty()
+                || engine.next_id != original_id
+            {
+                return Err(failure(
+                    "failed reconciliation published a successful/native-navigable view",
+                ));
+            }
+            if !engine.browser_process_expected
+                || engine
+                    .expected_browser_pid
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    == 0
+                || engine.browser_process_handle.is_none()
+                || engine.browser_process_fault.is_some()
+            {
+                return Err(failure(
+                    "failed create dropped the browser-process release binding before View publication",
+                ));
+            }
+            println!(
+                "KELD_PERMISSION_CREATE_FAILED_BOUND pid={} views=0 handle=retained",
+                engine
+                    .expected_browser_pid
+                    .load(std::sync::atomic::Ordering::Acquire)
+            );
+            Ok(())
+        })?;
+
+        // The first engine can be retried only after BrowserProcessExited has
+        // finalized its lease. A new engine then performs healthy reconciliation
+        // before publishing its first View.
+        with_engine(|engine| {
+            let id = engine.create(&blank_spec())?;
+            if !engine.saved_permissions_reconciled || id.0 != 1 || engine.views.len() != 1 {
+                return Err(failure(
+                    "fresh-engine retry failed to reconcile before first view publication",
+                ));
+            }
+            println!("KELD_PERMISSION_CREATE_RETRY reconciled=true views=1");
+            Ok(())
         })
+    })
+}
+
+#[test]
+#[ignore = "real Windows failed controller build must release through BrowserProcessExited without a published View"]
+fn windows_saved_permission_failed_create_still_waits_for_browser_exit() -> Result<(), WvError> {
+    run_with_watchdog(FIXTURE_DEADLINE, || {
+        with_engine(|engine| {
+            let original_id = engine.next_id;
+            let fault = Fault::arm(Some(Site::Read));
+            let result = engine.create(&blank_spec());
+            let trace = fault.finish();
+            require_deadline_error(result)?;
+            if trace.completed != vec![(Site::Read, true)] || !engine.views.is_empty() {
+                return Err(failure(
+                    "failed create did not stop after the withheld permission callback",
+                ));
+            }
+            if !engine.browser_process_expected
+                || engine
+                    .expected_browser_pid
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    == 0
+                || engine.browser_process_handle.is_none()
+                || engine.browser_process_fault.is_some()
+                || engine.next_id != original_id
+            {
+                return Err(failure(
+                    "unpublished controller lacks its pre-close browser process binding",
+                ));
+            }
+            println!(
+                "KELD_PERMISSION_FAILED_CREATE_RELEASE pid={} views=0 handle=retained",
+                engine
+                    .expected_browser_pid
+                    .load(std::sync::atomic::Ordering::Acquire)
+            );
+            Ok(())
+        })
+    })
+}
+
+fn swallowed_permission_release_retains_fixture_child() -> Result<(), WvError> {
+    let root = profile_fixture_root("permission-deadline-unproven-release");
+    let profile = EphemeralProfile::from_host_random([88; 32])?;
+    let selection = WebProfileSelection::ephemeral_dev(profile);
+    let plan = backend::windows_profile_plan(&root, selection)?;
+    let result = with_engine_at(&root, |engine| {
+        engine.create(&blank_spec())?;
+        Ok(())
+    });
+    let Err(error) = result else {
+        return Err(failure(
+            "swallowed BrowserProcessExited incorrectly finalized fixture cleanup",
+        ));
+    };
+    if !error
+        .to_string()
+        .contains("host browser process exited without raising")
+        || !root.exists()
+        || !plan.control_dir.exists()
+        || !plan.user_data_dir.exists()
+    {
+        return Err(failure(format!(
+            "unproven release did not retain the exact profile evidence: {error}"
+        )));
+    }
+    println!(
+        "KELD_PERMISSION_RELEASE_RETAINED root={} control={} udf={}",
+        root.display(),
+        plan.control_dir.display(),
+        plan.user_data_dir.display()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "real Windows saved-permission fixture must retain its profile when BrowserProcessExited is unproven"]
+fn windows_saved_permission_unproven_release_retains_fixture_root_subprocess() -> Result<(), WvError>
+{
+    if std::env::var_os(super::super::SWALLOW_BROWSER_EXIT_ENV).is_some() {
+        return run_with_watchdog(
+            super::super::SWALLOWED_EXIT_FIXTURE_DEADLINE,
+            swallowed_permission_release_retains_fixture_child,
+        );
+    }
+    let output = super::spawn_browser_exit_fault_child(
+        "saved_permission_deadline::windows_saved_permission_unproven_release_retains_fixture_root_subprocess",
+        "host",
+    )?;
+    super::require_child_markers(
+        &output,
+        "permission-deadline-unproven-release",
+        &[
+            "KELD_PROFILE_FAULT swallowed-browser-exit site=host",
+            "KELD_PERMISSION_DEADLINE_RETAINED",
+            "KELD_PERMISSION_RELEASE_RETAINED",
+        ],
+    )
+}
+
+#[test]
+#[ignore = "real Windows app-result error after proven BrowserProcessExited must still clean its fixture profile"]
+fn windows_saved_permission_app_error_after_proven_release_cleans_fixture_root()
+-> Result<(), WvError> {
+    run_with_watchdog(FIXTURE_DEADLINE, || {
+        let root = profile_fixture_root("permission-deadline-app-error-after-release");
+        let result = with_engine_at(&root, |engine| {
+            engine.create(&blank_spec())?;
+            Err(failure("injected app-result error after profile release"))
+        });
+        let Err(error) = result else {
+            return Err(failure("the injected app-result error was lost"));
+        };
+        if !error
+            .to_string()
+            .contains("injected app-result error after profile release")
+            || root.exists()
+        {
+            return Err(failure(format!(
+                "app error did not retain precedence after safe fixture cleanup: {error}"
+            )));
+        }
+        println!(
+            "KELD_PERMISSION_APP_ERROR_RELEASE_CLEANED root={}",
+            root.display()
+        );
+        Ok(())
     })
 }
 
