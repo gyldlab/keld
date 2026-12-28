@@ -13,8 +13,15 @@
 //! the wait; and the watcher's own report of what ended it.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // isolated test-only own-session query for the endpoint's per-user form
-#![allow(clippy::expect_used, clippy::panic)] // process fixture invariants must abort loudly
+#![allow(
+    unsafe_code,
+    reason = "isolated test-only own-session query for the endpoint's per-user form"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "process fixture invariants must abort loudly"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::ffi::OsString;
@@ -118,8 +125,8 @@ fn held_candidate() -> (WindowsProcessJob, WindowsLaunchedProcess) {
 
 fn own_session() -> u32 {
     let mut session_id = 0_u32;
-    // SAFETY: this process's own ID names a live process; the output is writable.
     assert_ne!(
+        // SAFETY: this process's own ID names a live process; the output is writable.
         unsafe { ProcessIdToSessionId(std::process::id(), &raw mut session_id) },
         0,
         "query this process's session: {}",

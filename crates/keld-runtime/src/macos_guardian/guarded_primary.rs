@@ -97,6 +97,7 @@ impl GuardedPrimary {
         quit_ack_reader: ChildStdout,
         control: std::os::unix::net::UnixStream,
         first_record_deadline: Instant,
+        require_runtime_process_facts: bool,
         #[cfg(test)] registration_fence: Option<
             super::generation_host::GenerationRegistrationFence,
         >,
@@ -125,7 +126,8 @@ impl GuardedPrimary {
         let recovery_for_worker = Arc::clone(&recovery_decision);
         // Bind every later KGC1 SPAWNED record to this retained OS child.
         // A valid control token alone does not authorize an arbitrary PGID.
-        let admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        let mut admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        admission.require_runtime_process_facts = require_runtime_process_facts;
         let worker = match thread::Builder::new()
             .name("keld-runtime-guardian-generation-host".to_owned())
             .spawn(move || {
@@ -376,6 +378,10 @@ impl GuardedPrimary {
                     break;
                 }
                 Err(source) => {
+                    // On macOS a Child whose status was reaped elsewhere
+                    // has only a numeric PID left. ECHILD proves that this
+                    // owner cannot wait it, not that its PID is still ours.
+                    let child_authority_lost = source.raw_os_error() == Some(nix::libc::ECHILD);
                     failures.push(lifecycle_error(
                         "macOS guardian generation shutdown wait",
                         source,
@@ -383,8 +389,10 @@ impl GuardedPrimary {
                     if let Err(error) = self.fail_safe_current_group() {
                         failures.push(error);
                     }
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
+                    if !child_authority_lost {
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
+                    }
                     break;
                 }
             }
@@ -561,13 +569,13 @@ impl GuardedPrimary {
         if !guardian_reaped {
             return;
         }
-        // Keep mutex acquisition disjoint. CONTROL_CLEAR takes the
-        // generation lock before recovery; retaining a recovery temporary
-        // across the generation check would invert the lock order.
-        let acknowledged = lock_recovery(&self.recovery_decision).shutdown_acknowledged;
-        if !acknowledged || lock_generation(&self.current_generation).is_some() {
+        if !lock_recovery(&self.recovery_decision).shutdown_acknowledged {
             return;
         }
+        // A registered group may be awaiting a complete queued CLEAR. Arm
+        // the post-reap request at the original deadline even in that case;
+        // the worker checks its registration before honoring the request.
+        // Do not acquire the generation lock while holding recovery.
         while self
             .worker
             .as_ref()

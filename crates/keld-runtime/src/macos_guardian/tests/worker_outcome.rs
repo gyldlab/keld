@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use nix::unistd::Pid;
 
 use super::super::{
-    CONTROL_PREPARE, CONTROL_PREPARED, GUARDIAN_SHUTDOWN_DEADLINE, GenerationControlRecord,
-    GuardedPrimary, JoinHandle, RecoveryState, RegisteredPrimaryGeneration, RuntimeError,
+    CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REVOKE,
+    CONTROL_REVOKED, GUARDIAN_SHUTDOWN_DEADLINE, GenerationControlRecord, GuardedPrimary,
+    JoinHandle, RecoveryState, RegisteredPrimaryGeneration, RevocationCause, RuntimeError,
     lock_generation, lock_recovery, read_generation_control, run_generation_host,
     write_generation_control,
 };
@@ -380,12 +381,9 @@ fn poll_fatal_inspection_error_reaps_registered_group() {
 // The control worker remains alive while a native KGC1 peer keeps its
 // descriptor open after PREPARE. The real shutdown transaction must not wait
 // without limit for that worker once the owned Guardian has been killed.
-fn prepared_guardian_worker_fixture() -> (GuardedPrimary, UnixStream) {
-    // Independently self-retire if a future regression prevents the fallback
-    // from recovering the owning thread and its retained Child.
+fn prepared_guardian_worker_fixture(mut command: Command) -> (GuardedPrimary, UnixStream) {
     let guardian = NativeChildOwner::new(
-        Command::new("/bin/sleep")
-            .arg("8")
+        command
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -475,7 +473,11 @@ fn prepared_guardian_worker_fixture() -> (GuardedPrimary, UnixStream) {
 
 #[test]
 fn guarded_primary_shutdown_bounds_worker_join_after_guardian_kill() {
-    let (mut primary, peer) = prepared_guardian_worker_fixture();
+    // Independently self-retire if a future regression prevents the fallback
+    // from recovering the owning thread and its retained Child.
+    let mut command = Command::new("/bin/sleep");
+    command.arg("8");
+    let (mut primary, peer) = prepared_guardian_worker_fixture(command);
     let (result_tx, result_rx) = mpsc::sync_channel(1);
     let shutdown_owner = thread::spawn(move || {
         let result = primary.shutdown();
@@ -515,4 +517,119 @@ fn guarded_primary_shutdown_bounds_worker_join_after_guardian_kill() {
         met_deadline,
         "Guardian shutdown exceeded its original five-second budget while the real KGC1 control worker was held by a live native socket"
     );
+}
+
+// A retained group can await CLEAR when acknowledged shutdown has already
+// reaped the Guardian. A later valid CLEAR must not strand the worker on a
+// live native control socket after the original shutdown deadline.
+#[test]
+fn reaped_guardian_with_late_clear_still_joins_control_worker() {
+    let mut group = NativeChildOwner::new(
+        Command::new("/bin/sleep")
+            .arg("30")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("own one isolated native group"),
+    );
+    let identity = super::test_support::test_group_identity(group.id());
+    // The parent has actually reaped this one-member group. Keep the
+    // birth-attested registration stale until real CLEAR arrives.
+    group.kill().expect("retire exact owned Child");
+    group.wait().expect("reap exact owned Child");
+
+    // This Guardian stand-in exits when the production shutdown closes
+    // its liveness writer, rather than being killed at the deadline.
+    let (mut primary, mut peer) = prepared_guardian_worker_fixture(Command::new("/bin/cat"));
+    let current_generation = Arc::clone(&primary.current_generation);
+    let recovery = Arc::clone(&primary.recovery_decision);
+    *lock_generation(&current_generation) =
+        Some(RegisteredPrimaryGeneration::authenticated(1, identity));
+
+    let observation_bound =
+        Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_millis(200);
+    let (result_tx, result_rx) = mpsc::sync_channel(1);
+    let shutdown_owner = thread::spawn(move || {
+        let result = primary.shutdown();
+        result_tx
+            .send((result, primary))
+            .expect("return original Guardian owner");
+    });
+    // Process the legitimate REVOKE and withhold CLEAR until the request
+    // at the original deadline. Keep the group registered in either phase.
+    let revoked = write_generation_control(
+        &mut peer,
+        &GenerationControlRecord::new(CONTROL_REVOKE, 1).with_cause(RevocationCause::Shutdown),
+    )
+    .and_then(|()| read_generation_control(&mut peer));
+    let requested = loop {
+        if lock_recovery(&recovery)
+            .guardian_reaped_shutdown_at
+            .is_some()
+        {
+            break true;
+        }
+        if Instant::now() >= observation_bound {
+            break false;
+        }
+        thread::yield_now();
+    };
+    let still_registered = lock_generation(&current_generation).is_some();
+    let still_waiting = !shutdown_owner.is_finished();
+    // Even on the old red path, clear the attested group and close the
+    // retained peer below, so the fixture can always join and reap.
+    let cleared = write_generation_control(
+        &mut peer,
+        &GenerationControlRecord::new(CONTROL_CLEAR, 1).with_pid(identity.pid),
+    )
+    .and_then(|()| read_generation_control(&mut peer));
+    let bounded = result_rx.recv_timeout(Duration::from_millis(200)).ok();
+    let joined_with_peer_open = bounded.is_some();
+    drop(peer);
+    let (result, mut primary) = match bounded {
+        Some(value) => value,
+        None => result_rx
+            .recv_timeout(GUARDIAN_SHUTDOWN_DEADLINE)
+            .expect("socket release unblocks original owned worker"),
+    };
+    shutdown_owner
+        .join()
+        .expect("original shutdown owner joined");
+
+    assert_eq!(revoked.expect("native REVOKE reply").kind, CONTROL_REVOKED);
+    let cleared = cleared.expect("native CLEAR reply");
+    assert_eq!((cleared.kind, cleared.pid), (CONTROL_CLEARED, identity.pid));
+    assert!(
+        requested,
+        "post-reap request was lost while CLEAR was pending"
+    );
+    assert!(
+        still_registered && still_waiting,
+        "request must not discard a registered group"
+    );
+    assert!(
+        joined_with_peer_open,
+        "completed CLEAR left an idle control worker unjoined"
+    );
+    let error = result.expect_err("held native peer cannot turn teardown into clean exit");
+    assert_eq!(
+        super::super::runtime_io_kind(&error),
+        Some(std::io::ErrorKind::Interrupted)
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("original Guardian was reaped before native control peer closed"),
+        "{error}"
+    );
+    assert!(
+        primary
+            .child
+            .try_wait()
+            .expect("retained Guardian status")
+            .is_some()
+    );
+    assert!(primary.worker.is_none() && lock_generation(&current_generation).is_none());
 }

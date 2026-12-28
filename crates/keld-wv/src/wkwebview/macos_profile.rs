@@ -11,6 +11,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::panic::AssertUnwindSafe;
 use std::path::{Component, Path, PathBuf};
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 use std::sync::Arc;
@@ -30,10 +31,10 @@ use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2_app_kit::NSWindowWillBeginSheetNotification;
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol, NSString};
+use objc2_foundation::{NSNotification, NSNotificationCenter, NSObjectProtocol};
 use objc2_foundation::{
     NSProcessInfo, NSSearchPathDirectory, NSSearchPathDomainMask,
-    NSSearchPathForDirectoriesInDomains, NSUUID,
+    NSSearchPathForDirectoriesInDomains, NSString, NSUUID,
 };
 use objc2_web_kit::{WKWebViewConfiguration, WKWebsiteDataStore};
 use tao::event_loop::EventLoop;
@@ -52,7 +53,7 @@ use crate::profile::{
 };
 
 use super::WkUserEvent;
-use crate::WvError;
+use crate::{ApplicationNameForUserAgent, WvError};
 
 const METADATA_MAX_BYTES: usize = 16 * 1024;
 const METADATA_DIRECTORY_MODE: u32 = 0o700;
@@ -72,7 +73,10 @@ const ACL_LAST_ENTRY: i32 = -2;
 const ACL_EXTENDED_ALLOW: i32 = 1;
 const ACL_EXTENDED_DENY: i32 = 2;
 
-#[allow(unsafe_code)] // exact sanctioned read-only metadata/ancestor ACL C API
+#[allow(
+    unsafe_code,
+    reason = "exact sanctioned read-only metadata/ancestor ACL C API"
+)]
 unsafe extern "C" {
     fn acl_get_fd_np(fd: i32, acl_type: i32) -> *mut c_void;
     fn acl_get_entry(acl: *mut c_void, entry_id: i32, entry: *mut *mut c_void) -> i32;
@@ -80,12 +84,15 @@ unsafe extern "C" {
     fn acl_free(acl: *mut c_void) -> i32;
 }
 
-// SAFETY: These are public AVFoundation NSString constants. The framework is
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+#[allow(
+    unsafe_code,
+    reason = "public AVFoundation constants for the debug acceptance hook"
+)]
+#[link(name = "AVFoundation", kind = "framework")]
+// Linkage: these are public AVFoundation NSString constants. The framework is
 // linked only for the debug macOS acceptance hook, and each read occurs on the
 // signed host's AppKit thread while AVFoundation remains loaded.
-#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-#[allow(unsafe_code)]
-#[link(name = "AVFoundation", kind = "framework")]
 unsafe extern "C" {
     static AVMediaTypeVideo: &'static NSString;
     static AVMediaTypeAudio: &'static NSString;
@@ -120,7 +127,10 @@ impl MacMediaPromptProbe {
     /// Returns an error if this is not the main thread or `AVFoundation` is absent.
     /// The read-only authorization API is documented at
     /// <https://developer.apple.com/documentation/avfoundation/avcapturedevice/authorizationstatus(for:)>.
-    #[allow(unsafe_code)] // exact public AVFoundation status and AppKit notification calls
+    #[allow(
+        unsafe_code,
+        reason = "exact public AVFoundation status and AppKit notification calls"
+    )]
     pub(super) fn new() -> Result<Self, WvError> {
         let main_thread = MainThreadMarker::new().ok_or_else(|| {
             WvError::Webview(String::from("media probe requires the AppKit main thread"))
@@ -177,7 +187,10 @@ impl MacMediaPromptProbe {
         );
     }
 
-    #[allow(unsafe_code)] // exact public NSNotificationCenter removal on the AppKit thread
+    #[allow(
+        unsafe_code,
+        reason = "exact public NSNotificationCenter removal on the AppKit thread"
+    )]
     fn unregister(&mut self) {
         if let Some(observer) = self.observer.take() {
             let object: &AnyObject = AsRef::<AnyObject>::as_ref(&*observer);
@@ -201,6 +214,7 @@ impl Drop for MacMediaPromptProbe {
 pub(super) struct MacProfileOwner {
     store: Option<Retained<WKWebsiteDataStore>>,
     persistent: Option<PersistentProfile>,
+    application_name_for_user_agent: Option<ApplicationNameForUserAgent>,
 }
 
 struct PersistentProfile {
@@ -231,6 +245,7 @@ impl MacProfileOwner {
     pub(super) fn new(
         selection: WebProfileSelection,
         event_loop: &mut EventLoop<WkUserEvent>,
+        application_name_for_user_agent: Option<ApplicationNameForUserAgent>,
     ) -> Result<Self, WvError> {
         let main_thread = MainThreadMarker::new().ok_or_else(|| {
             WvError::EventLoop(String::from(
@@ -254,18 +269,20 @@ impl MacProfileOwner {
                 let owner = Self {
                     store: Some(store),
                     persistent: Some(persistent),
+                    application_name_for_user_agent,
                 };
                 report_store_selection("persistent", Some(identity), owner.store.as_ref());
                 Ok(owner)
             }
             WebProfileSelection::EphemeralDev(_launch) => {
-                // SAFETY: `main_thread` proves this WebKit call runs on the
+                // Threading: `main_thread` proves this WebKit call runs on the
                 // required AppKit thread. The engine retains this one object
                 // and shares it with every view configuration it creates.
                 let store = bootstrap_webkit_registry(main_thread)?;
                 let owner = Self {
                     store: Some(store),
                     persistent: None,
+                    application_name_for_user_agent,
                 };
                 report_store_selection("ephemeral-dev", None, owner.store.as_ref());
                 Ok(owner)
@@ -274,7 +291,10 @@ impl MacProfileOwner {
     }
 
     /// Creates a per-view configuration bound to the engine's selected store.
-    #[allow(unsafe_code)] // exact main-thread WKWebsiteDataStore configuration calls
+    #[allow(
+        unsafe_code,
+        reason = "exact main-thread store/configuration and GH476 application-name property calls"
+    )]
     pub(super) fn configuration_for_view(
         &self,
     ) -> Result<Retained<WKWebViewConfiguration>, WvError> {
@@ -303,11 +323,38 @@ impl MacProfileOwner {
         } else {
             verify_store(&observed, None, false)?;
         }
+        if let Some(application_name) = &self.application_name_for_user_agent {
+            // SAFETY: This new, retained configuration is on the proved AppKit
+            // thread, before WKWebView construction. The public property copies
+            // NSString; retain the existing user-agent prefix and verify readback.
+            // An Objective-C exception is a typed build failure, never success.
+            let assigned = objc2::exception::catch(AssertUnwindSafe(|| unsafe {
+                let prefix = configuration.applicationNameForUserAgent();
+                let mut combined = prefix.map(|value| value.to_string()).unwrap_or_default();
+                if !combined.is_empty() {
+                    combined.push(' ');
+                }
+                combined.push_str(application_name.as_str());
+                let requested = NSString::from_str(&combined);
+                configuration.setApplicationNameForUserAgent(Some(&requested));
+                configuration
+                    .applicationNameForUserAgent()
+                    .is_some_and(|observed| observed.to_string() == combined)
+            }));
+            if !matches!(assigned, Ok(true)) {
+                return Err(WvError::Webview(String::from(
+                    "applicationNameForUserAgent native assignment failed; use a supported macOS WebKit configuration and preserve the requested metadata",
+                )));
+            }
+        }
         Ok(configuration)
     }
 
     /// Verifies the actual `WKWebView` configuration returned by Wry.
-    #[allow(unsafe_code)] // exact main-thread WKWebView configuration read-back
+    #[allow(
+        unsafe_code,
+        reason = "exact main-thread WKWebView configuration read-back"
+    )]
     pub(super) fn verify_webview(&self, webview: &wry::WryWebView) -> Result<(), WvError> {
         // SAFETY: the handle is a live WKWebView returned by Wry and is read on
         // the same AppKit main thread that created it.
@@ -1448,7 +1495,10 @@ fn validate_metadata_file(path: &Path, uid: u32) -> Result<(), WvError> {
     validate_no_allow_acl(path, &metadata)
 }
 
-#[allow(unsafe_code)] // exact read-only ACL inspection of an opened metadata or ancestor node
+#[allow(
+    unsafe_code,
+    reason = "exact read-only ACL inspection of an opened metadata or ancestor node"
+)]
 fn validate_no_allow_acl(path: &Path, named: &fs::Metadata) -> Result<(), WvError> {
     let file = OpenOptions::new()
         .read(true)
@@ -1717,7 +1767,10 @@ fn path_exists(path: &Path) -> Result<bool, WvError> {
     }
 }
 
-#[allow(unsafe_code)] // exact WKWebsiteDataStore persistence and macOS 14 UUID getters
+#[allow(
+    unsafe_code,
+    reason = "exact WKWebsiteDataStore persistence and macOS 14 UUID getters"
+)]
 fn verify_store(
     store: &WKWebsiteDataStore,
     expected_uuid: Option<AppleStoreUuid>,
@@ -1746,7 +1799,10 @@ fn verify_store(
 }
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-#[allow(unsafe_code)] // acceptance-only WKWebsiteDataStore facts on the AppKit thread
+#[allow(
+    unsafe_code,
+    reason = "acceptance-only WKWebsiteDataStore facts on the AppKit thread"
+)]
 fn report_store_selection(
     mode: &str,
     identity: Option<ProfileIdentity>,
@@ -1796,7 +1852,10 @@ fn report_store_selection(
 ) {
 }
 
-#[allow(unsafe_code)] // exact macOS 14 identifier-addressed WKWebsiteDataStore factory
+#[allow(
+    unsafe_code,
+    reason = "exact macOS 14 identifier-addressed WKWebsiteDataStore factory"
+)]
 fn construct_identified_store(
     uuid: AppleStoreUuid,
     main_thread: MainThreadMarker,
@@ -1813,7 +1872,10 @@ fn construct_identified_store(
     Ok(store)
 }
 
-#[allow(unsafe_code)] // exact memory-only WKWebsiteDataStore factory on the AppKit thread
+#[allow(
+    unsafe_code,
+    reason = "exact memory-only WKWebsiteDataStore factory on the AppKit thread"
+)]
 fn bootstrap_webkit_registry(
     main_thread: MainThreadMarker,
 ) -> Result<Retained<WKWebsiteDataStore>, WvError> {
@@ -1849,7 +1911,10 @@ fn remove_data_store(
     .map_err(|_| profile_error(ProfileErrorKind::ProfileInUse))
 }
 
-#[allow(unsafe_code)] // read CoreFoundation's process-constant default run-loop mode
+#[allow(
+    unsafe_code,
+    reason = "read CoreFoundation's process-constant default run-loop mode"
+)]
 fn wait_for_profile_event<T>(
     start: impl FnOnce(mpsc::SyncSender<Result<T, WvError>>) -> Result<(), WvError>,
 ) -> Result<T, WvError> {
@@ -1879,7 +1944,10 @@ fn wait_for_profile_event<T>(
     }
 }
 
-#[allow(unsafe_code)] // exact kern.bootsessionuuid sysctl query for reboot-scoped recovery
+#[allow(
+    unsafe_code,
+    reason = "exact kern.bootsessionuuid sysctl query for reboot-scoped recovery"
+)]
 fn current_boot_identity() -> Result<BootIdentity, WvError> {
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     if let Some(boot_uuid) = std::env::var_os("KELD_PROFILE_TEST_BOOT_UUID") {
@@ -1918,7 +1986,10 @@ fn current_boot_identity() -> Result<BootIdentity, WvError> {
     BootIdentity::from_host_verified_bytes(bytes).map_err(WvError::from)
 }
 
-#[allow(unsafe_code)] // exact self-PID proc_bsdinfo query for crash-liveness identity
+#[allow(
+    unsafe_code,
+    reason = "exact self-PID proc_bsdinfo query for crash-liveness identity"
+)]
 fn current_process_identity() -> Result<ProfileProcessIdentity, WvError> {
     let pid = std::process::id();
     let pid_i32 =

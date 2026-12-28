@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use super::super::{GuardedPrimary, RecoveryState, lock_recovery};
+use super::super::{GuardedPrimary, RecoveryState, RuntimeError, lock_recovery};
 
 #[test]
 fn externally_reaped_guardian_does_not_authorize_control_cancellation() {
@@ -64,7 +64,16 @@ fn externally_reaped_guardian_does_not_authorize_control_cancellation() {
         .recv_timeout(Duration::from_secs(2))
         .expect("released worker joins");
     shutdown.join().expect("shutdown owner joined");
-    assert!(result.is_err(), "ECHILD cannot yield shutdown success");
+    let error = result.expect_err("ECHILD cannot yield shutdown success");
+    assert!(
+        matches!(
+            &error,
+            RuntimeError::Lifecycle { phase, source }
+                if *phase == "macOS guardian generation shutdown wait"
+                    && source.raw_os_error() == Some(nix::libc::ECHILD)
+        ),
+        "the original unowned-child wait failure must be retained: {error}"
+    );
     assert!(
         lock_recovery(&recovery)
             .guardian_reaped_shutdown_at

@@ -11,8 +11,9 @@ pub(super) struct RecoveryState {
     pub(super) expected_attempt: u32,
     pub(super) shutdown_acknowledged: bool,
     /// Only the retained Child owner can mark this after observing terminal
-    /// Guardian status. The worker may then fail closed if the native peer
-    /// stays open past the unchanged shutdown budget.
+    /// Guardian status and acknowledged shutdown. This is a request, not
+    /// group-absence proof: the idle worker honors it only after no
+    /// registered group remains.
     pub(super) guardian_reaped_shutdown_at: Option<Instant>,
 }
 

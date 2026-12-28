@@ -222,7 +222,10 @@ struct PairState {
 }
 
 #[derive(Debug)]
-#[allow(clippy::struct_excessive_bools)] // transfer, close, and disconnect are distinct AC5 states.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "transfer, close, and disconnect are distinct AC5 states"
+)]
 struct EndState {
     initial_owner: RolePrincipal,
     owner: RolePrincipal,

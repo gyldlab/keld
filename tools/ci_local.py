@@ -4,6 +4,7 @@ The justfile owns commands, inventory and scheduling. This executor owns only
 selection admission and child status propagation; direct recipes remain full checks.
 """
 
+import argparse
 import concurrent.futures
 import json
 from pathlib import Path
@@ -102,7 +103,10 @@ def execute(root: Path, recipes: dict, name: str, selected: dict[str, bool]) -> 
 
 def main() -> int:
     root = Path.cwd()
-    name = sys.argv[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("name", choices=("ci-inventory", "ci-full-inventory"))
+    options = parser.parse_args()
+    name = options.name
     recipes = inventory(root)
     gates = validate_inventory(recipes, name)
     output = subprocess.check_output(

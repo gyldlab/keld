@@ -1,35 +1,80 @@
-# Git, PR, and review playbook
-
-Load when creating/rebasing/pushing a branch, opening/updating a PR, or reviewing a
-current head. Coordination and handoff are in `.agents/coordination.md`.
+# Git, PR and review playbook
 
 ## Branch and commit contract
 
-- Long-lived branch is `main`. Maintainer feature branches are `agent/kel-<n>-<slug>` (`agent/gh-<n>-<slug>` for a
-  GitHub tracker issue) in one issue worktree. Rebase on `origin/main`; `--force-with-lease` MAY rewrite only the feature
-  branch. Use an explicit push refspec and read full push output; never force-push main.
-- PR title is the KeldBot conventional format owned by `.agents/ci.md`. Individual
-  feature commits need not match it.
-- PR body uses the six required intake headings and lists the five root review gates or
-  `none`. CI/shared/root policy files require their applicable independent gate evidence.
-- MUST NOT commit secrets or edit `.env*`. Destructive git actions need explicit user
-  approval.
+- Branch from `origin/main` as `agent/kel-<n>-<slug>` or `agent/gh-<n>-<slug>`.
+- MUST NOT force-push `main`. Use `--force-with-lease` only on your feature branch.
+- The PR title and the six body headings follow [`ci.md`](ci.md) § KeldBot.
+- Base a PR on `main`. Stack only on a parent that is green and has no open change request.
+- Above about 1,500 added lines, divide the PR or say why you cannot.
+- After the first review, put added scope in a new PR.
+- State in the Summary what you deleted or reused, and why the new code is necessary.
+- Before you delete a large part, list what the user or CI loses with it.
+- Do not add an AI co-author line to a commit.
 
 ## Current-head review
 
-- Addressed CodeRabbit threads are resolved only after the fix lands. Follow
-  `.agents/skills/autofix/github.md` § Resolve review threads; a follow-up fix also
-  resolves/comments on the original PR.
-- Zero threads, a green CodeRabbit status, or `mergeStateStatus: CLEAN` is not proof of
-  review. Confirm the review/walkthrough commit equals the PR tip. A rate-limit comment
-  or older review does not count.
-- If CodeRabbit did not review the current tip, run the isolated adversarial substitute
-  defined by `docs/agents/workflow.md` step 6 and record findings/refutations in the PR.
-- Agent-instruction changes additionally invoke `.agents/skills/instruction-review` and
-  must pass `just agent-context` with before/after context evidence.
+A review counts only for the commit that it covered. A review of every later change extends it
+to the new commit. A green status or zero threads is not proof.
 
-## Handoff
+If CodeRabbit did not review the final commit, use a reviewer with a fresh context:
 
-Before finishing, use `.agents/coordination.md` for Linear branch/OS handoff and merge
-intent. The terminal merge decision and post-merge verification are owned by
-`.agents/coordination.md` § Standing autonomous merge delegation.
+1. Give the reviewer the diff and the repository. Do not give your reasons.
+2. The reviewer runs the code when that is cheap. Otherwise the report says `read only`. A
+   comment or a PR text is not evidence.
+3. The reviewer answers these questions:
+   - **Simplicity:** What can be deleted? Which code has no present caller or failure?
+     Does Bun, Cargo or existing code already do it?
+   - **Correctness:** Which input or state breaks it? Do the tests fail without the change?
+   - **Boundaries:** Does it touch a review gate, a permission or another crate's rule? Try
+     to pass each new refusal with another spelling, letter case, link, worktree or caller.
+4. The reviewer first lists every possible finding, then tries to disprove each one. The
+   report has at most 500 words.
+5. Give each remaining finding one result:
+   - **Fixed**, with the smallest change. If the fix needs a new guard, script or layer, look
+     for a simpler cause first.
+   - **Declined**, because the code costs more than the risk. State the risk in one line. An
+     agent may decline only a simplicity finding. For a proved bug, fix it or ask the user.
+   - **Wrong**, with the proof.
+
+## Write a review
+
+- Read the full diff before the first verdict. Put every blocking finding in that review. If
+  you did not read a file, name it. If the PR is too large to read, ask for smaller PRs.
+- Request changes only for a finding that occurs on the current code. A simplicity finding
+  counts like a bug. A possible future problem gets one line and no code.
+- These are not findings: a CI failure that the PR did not cause, a missing approval,
+  another PR, and wording that does not change the meaning. Comment instead.
+- Post one change request for each commit. Add later findings to it.
+- Search for the same cause elsewhere. List every place in one thread.
+- After a full review, review only the later changes. Together they cover the final commit.
+  A new finding on old code says "missed before".
+- If a finding is about a checker, first try to delete or narrow it. A checker catches an
+  ordinary mistake. It does not stop a determined author.
+
+```text
+**Blocks: <what goes wrong, in plain words>**
+- When: <input or state>. Proof: ran it | read only, <link>
+- Fix: <smallest change, or Delete>. Same cause: <other places>
+- Done when: <observable result>
+```
+
+The verdict is one line and a table of finding, fix and proof. End with `Waiting:` for
+everything that is not a finding.
+
+## Fix a review
+
+1. Collect all findings before you edit. Fix a defect of this PR in this PR. Do not open a
+   new issue for it.
+2. Fix the cause in every place where it occurs, not only in the reported example.
+3. Read your fix as a reviewer. Prove its test ([`testing.md`](testing.md)).
+4. Push one time. Then reply with one word and one line: **Fixed** in `<commit>`,
+   **Declined** with the risk, or **Wrong** with the proof.
+5. Resolve a thread after the fix is pushed or the finding is declined or disproved. For a
+   blocking finding, the reviewer confirms **Wrong** first.
+
+If a third review still finds a new blocking defect, stop patching. Simplify the design,
+divide the PR or ask the user.
+
+Do not wait for CodeRabbit when it is rate-limited. Watch the review threads as well as the
+checks.
