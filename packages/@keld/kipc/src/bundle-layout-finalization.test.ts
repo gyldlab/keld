@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import { join } from "node:path";
 import { withIoDeadline } from "./transport.ts";
+
+const fixturePath = Bun.fileURLToPath(
+  new URL("../test/layout-source-finalization.fixture.ts", import.meta.url),
+);
 
 // Risky resource lifetimes run in isolated children, with exact success output
 // and exit status. Every fixture also keeps separate emergency cleanup.
@@ -19,14 +22,10 @@ for (const mode of [
 ]) {
   test(`layout source finalization: ${mode}`, async () => {
     const deadlineAt = performance.now() + 15_000;
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        join(import.meta.dir, "../test/layout-source-finalization.fixture.ts"),
-        mode,
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    );
+    const child = Bun.spawn([process.execPath, fixturePath, mode], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const observations = [
       child.exited,
       new Response(child.stdout).text(),

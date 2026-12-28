@@ -5,7 +5,6 @@ import {
   fstatSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -29,6 +28,20 @@ async function rejected(action: Promise<unknown>): Promise<unknown> {
   );
 }
 
+/** Recover the owner only after the original operation settles. */
+async function retainedOwnerAfter(
+  operation: ReturnType<typeof runLayout> | undefined,
+  deadlineMs: number,
+): Promise<RetainedLayout | undefined> {
+  if (operation === undefined) return;
+  const error = await withIoDeadline(rejected(operation), deadlineMs);
+  if (
+    error instanceof LayoutCleanupError ||
+    error instanceof LayoutDisposalError
+  )
+    return error.retainedLayout;
+}
+
 /** Join the original runner even when an outer assertion deadline wins.
  * A deadline is not cancellation: preserve its promise and retained owner if
  * joining or disposal cannot finish. */
@@ -48,25 +61,10 @@ async function finishLayoutTestOperation(
       ),
       { layoutOperation: operation, retainedLayout: owned },
     );
-  if (operation !== undefined) {
-    let settled: { kind: "fulfilled" } | { kind: "rejected"; error: unknown };
-    try {
-      settled = await withIoDeadline(
-        operation.then(
-          () => ({ kind: "fulfilled" as const }),
-          (error: unknown) => ({ kind: "rejected" as const, error }),
-        ),
-        joinDeadlineMs,
-      );
-    } catch (error) {
-      throw incomplete(error);
-    }
-    if (
-      settled.kind === "rejected" &&
-      (settled.error instanceof LayoutCleanupError ||
-        settled.error instanceof LayoutDisposalError)
-    )
-      owned = settled.error.retainedLayout ?? owned;
+  try {
+    owned = (await retainedOwnerAfter(operation, joinDeadlineMs)) ?? owned;
+  } catch (error) {
+    throw incomplete(error);
   }
   if (owned !== undefined && !owned.disposed) {
     try {
@@ -131,7 +129,7 @@ function retained(error: unknown): RetainedFailure {
 
 /** A known test child must no longer be an OS-visible live process. */
 function expectExited(pid: number): void {
-  let alive = true;
+  let alive: boolean;
   try {
     // Bun may return false for an exited Windows process instead of ESRCH.
     // Both signals mean the diagnostic PID is no longer live.
@@ -153,11 +151,11 @@ async function observeNativeWriter(
 ): Promise<
   { kind: "writer"; result: string } | { kind: "reaped"; pid: number }
 > {
-  const pid = Number(readFileSync(readyPath, "utf8"));
+  const pid = Number(await Bun.file(readyPath).text());
   expect(Number.isSafeInteger(pid) && pid > 0).toBe(true);
   for (let i = 0; i < maxChecks; i++) {
     if (existsSync(outcomePath))
-      return { kind: "writer", result: readFileSync(outcomePath, "utf8") };
+      return { kind: "writer", result: await Bun.file(outcomePath).text() };
     if (process.platform === "win32") {
       try {
         const alive = process.kill(pid, 0);
@@ -166,7 +164,7 @@ async function observeNativeWriter(
           if (existsSync(outcomePath))
             return {
               kind: "writer",
-              result: readFileSync(outcomePath, "utf8"),
+              result: await Bun.file(outcomePath).text(),
             };
           return { kind: "reaped", pid };
         }
@@ -175,7 +173,7 @@ async function observeNativeWriter(
           if (existsSync(outcomePath))
             return {
               kind: "writer",
-              result: readFileSync(outcomePath, "utf8"),
+              result: await Bun.file(outcomePath).text(),
             };
           return { kind: "reaped", pid };
         }
@@ -232,26 +230,11 @@ async function cleanupNativeWriterProbe(
     unfinishedWriter = existsSync(readyPath);
   }
   try {
-    if (operation !== undefined) {
-      // Distinguish a still-pending operation from one that settled with an
-      // expected primary error. A deadline race must not discard its owner.
-      const settled = await withIoDeadline(
-        operation.then(
-          () => ({ kind: "fulfilled" as const }),
-          (error: unknown) => ({ kind: "rejected" as const, error }),
-        ),
-        joinDeadlineMs,
-      );
-      if (
-        settled.kind === "rejected" &&
-        (settled.error instanceof LayoutCleanupError ||
-          settled.error instanceof LayoutDisposalError) &&
-        settled.error.retainedLayout !== undefined &&
-        !settled.error.retainedLayout.disposed
-      ) {
-        retainedOwner = settled.error.retainedLayout;
-        await withIoDeadline(retainedOwner.dispose(), 5_000);
-      }
+    // Recover the original owner before touching its audit.
+    const owner = await retainedOwnerAfter(operation, joinDeadlineMs);
+    if (owner !== undefined && !owner.disposed) {
+      retainedOwner = owner;
+      await withIoDeadline(retainedOwner.dispose(), 5_000);
     }
   } catch (error) {
     cleanupErrors.push(error);
@@ -394,173 +377,118 @@ describe("layout resource ownership on failure", () => {
     }
   });
 
-  test("a live unobserved writer retains its audit after the layout settles", async () => {
-    const audit = mkdtempSync(join(tmpdir(), "keld-writer-audit-retained-"));
-    const ready = join(audit, "writer-ready");
-    const gate = join(audit, "writer-gate");
-    const outcome = join(audit, "writer-outcome");
-    const settled = Promise.resolve(
-      {} as Awaited<ReturnType<typeof runLayout>>,
+  for (const duringJoin of [false, true] as const) {
+    test(
+      duringJoin
+        ? "writer readiness appearing during operation join still retains its audit"
+        : "a live unobserved writer retains its audit after the layout settles",
+      async () => {
+        const audit = mkdtempSync(
+          join(tmpdir(), "keld-writer-audit-retained-"),
+        );
+        const ready = join(audit, "writer-ready");
+        const gate = join(audit, "writer-gate");
+        const outcome = join(audit, "writer-outcome");
+        const settled = Promise.resolve(
+          {} as Awaited<ReturnType<typeof runLayout>>,
+        );
+        let publishedDuringJoin = false;
+        // The current PID is always a known-live read-only observation.
+        if (duringJoin) {
+          const nativeThen = settled.then.bind(settled);
+          // Publish readiness after the helper's initial readiness check.
+          void Object.defineProperty(settled, "then", {
+            value: (
+              onFulfilled: (
+                value: Awaited<ReturnType<typeof runLayout>>,
+              ) => unknown,
+              onRejected: (reason: unknown) => unknown,
+            ) => {
+              writeFileSync(ready, String(process.pid));
+              publishedDuringJoin = true;
+              return nativeThen(onFulfilled, onRejected);
+            },
+          });
+        } else
+          await Bun.write(ready, String(process.pid), { createPath: false });
+        try {
+          const error = await rejected(
+            cleanupNativeWriterProbe(
+              audit,
+              ready,
+              gate,
+              outcome,
+              settled,
+              undefined,
+              duringJoin ? 100 : 20,
+              2,
+            ),
+          );
+          if (duringJoin) expect(publishedDuringJoin).toBe(true);
+          expect(error).toBeInstanceOf(AggregateError);
+          expect(error).toHaveProperty("layoutOperation", settled);
+          expect(error).toHaveProperty("retainedAudit", audit);
+          expect(error).toHaveProperty("unfinishedWriter", true);
+          expect(existsSync(audit)).toBe(true);
+        } finally {
+          rmSync(audit, { recursive: true, force: true });
+        }
+      },
     );
-    // The current process is a known-live observation only. The test does
-    // not signal it and has no child process to clean up.
-    writeFileSync(ready, String(process.pid));
-    try {
-      const error = await rejected(
-        cleanupNativeWriterProbe(
-          audit,
-          ready,
-          gate,
-          outcome,
-          settled,
-          undefined,
-          20,
-          2,
-        ),
-      );
-      expect(error).toBeInstanceOf(AggregateError);
-      expect(error).toHaveProperty("layoutOperation", settled);
-      expect(error).toHaveProperty("retainedAudit", audit);
-      expect(error).toHaveProperty("unfinishedWriter", true);
-      expect(existsSync(audit)).toBe(true);
-    } finally {
-      rmSync(audit, { recursive: true, force: true });
-    }
-  });
+  }
 
-  test("writer readiness appearing during operation join still retains its audit", async () => {
-    const audit = mkdtempSync(join(tmpdir(), "keld-late-writer-ready-"));
-    const ready = join(audit, "writer-ready");
-    const gate = join(audit, "writer-gate");
-    const outcome = join(audit, "writer-outcome");
-    const settled = Promise.resolve(
-      {} as Awaited<ReturnType<typeof runLayout>>,
-    );
-    const nativeThen = settled.then.bind(settled);
-    let publishedDuringJoin = false;
-    // Publish readiness at the exact Promise join, after the helper's first
-    // readiness check. The current process is a live read-only PID probe.
-    Object.defineProperty(settled, "then", {
-      value: (
-        onFulfilled: (value: Awaited<ReturnType<typeof runLayout>>) => unknown,
-        onRejected: (reason: unknown) => unknown,
-      ) => {
-        writeFileSync(ready, String(process.pid));
-        publishedDuringJoin = true;
-        return nativeThen(onFulfilled, onRejected);
-      },
-    });
-    try {
-      const error = await rejected(
-        cleanupNativeWriterProbe(
-          audit,
-          ready,
-          gate,
-          outcome,
-          settled,
-          undefined,
-          100,
-          2,
-        ),
-      );
-      expect(publishedDuringJoin).toBe(true);
-      expect(error).toBeInstanceOf(AggregateError);
-      expect(error).toHaveProperty("layoutOperation", settled);
-      expect(error).toHaveProperty("retainedAudit", audit);
-      expect(error).toHaveProperty("unfinishedWriter", true);
-      expect(existsSync(audit)).toBe(true);
-    } finally {
-      rmSync(audit, { recursive: true, force: true });
-    }
-  });
-
-  test("early readiness cancels its still-open real stream before releasing ownership", async () => {
-    let cancellations = 0;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode("ready"));
-      },
-      cancel() {
-        cancellations += 1;
-      },
-    });
-    const reader = stream.getReader();
-    try {
-      const output = await withLayoutOutput(
-        reader,
-        { ready: (text) => text === "ready", deadlineMs: 100 },
-        (text) => text,
-        async () => {},
-      );
-      expect(output).toBe("ready");
-      expect(cancellations).toBe(1);
-      expect(stream.locked).toBe(false);
-    } finally {
-      if (!stream.locked) await stream.cancel();
-    }
-  });
-
-  test("a throwing readiness predicate preserves its error and cancels the source", async () => {
-    const original = new Error("intentional readiness predicate failure");
-    let cancellations = 0;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode("ready"));
-      },
-      cancel() {
-        cancellations += 1;
-      },
-    });
-    try {
-      const error = await rejected(
-        withLayoutOutput(
+  for (const [mode, title] of [
+    [
+      "ready",
+      "early readiness cancels its still-open real stream before releasing ownership",
+    ],
+    [
+      "throw",
+      "a throwing readiness predicate preserves its error and cancels the source",
+    ],
+    [
+      "eof",
+      "natural EOF releases the reader without cancelling an already-closed source",
+    ],
+  ] as const) {
+    test(title, async () => {
+      const original = new Error("intentional readiness predicate failure");
+      const output = mode === "eof" ? "complete" : "ready";
+      let cancellations = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(output));
+          if (mode === "eof") controller.close();
+        },
+        cancel() {
+          cancellations += 1;
+        },
+      });
+      try {
+        const operation = withLayoutOutput(
           stream.getReader(),
           {
-            ready: () => {
-              throw original;
+            ready: (text) => {
+              if (mode === "throw") throw original;
+              return mode === "ready" && text === "ready";
             },
             deadlineMs: 100,
           },
           (text) => text,
           async () => {},
-        ),
-      );
-      expect(error).toBe(original);
-      expect(cancellations).toBe(1);
-      expect(stream.locked).toBe(false);
-    } finally {
-      if (!stream.locked) await stream.cancel();
-    }
-  });
-
-  test("natural EOF releases the reader without cancelling an already-closed source", async () => {
-    let cancellations = 0;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode("complete"));
-        controller.close();
-      },
-      cancel() {
-        cancellations += 1;
-      },
+        );
+        if (mode === "throw") expect(await rejected(operation)).toBe(original);
+        else expect(await operation).toBe(output);
+        expect(cancellations).toBe(mode === "eof" ? 0 : 1);
+        expect(stream.locked).toBe(false);
+      } finally {
+        if (!stream.locked) await stream.cancel();
+      }
     });
-    expect(
-      await withLayoutOutput(
-        stream.getReader(),
-        { ready: () => false, deadlineMs: 100 },
-        (text) => text,
-        async () => {},
-      ),
-    ).toBe("complete");
-    expect(cancellations).toBe(0);
-    expect(stream.locked).toBe(false);
-  });
+  }
 
   test("exit and stream cleanup share one attempt deadline", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const primary = new Error("intentional use failure");
     const stream = new ReadableStream<Uint8Array>({
       cancel: () => gate,
@@ -749,7 +677,7 @@ describe("layout resource ownership on failure", () => {
         }
         expect(existsSync(pidPath)).toBe(true);
         // Audit PIDs are observations only, never cleanup authority.
-        expectExited(Number(readFileSync(pidPath, "utf8")));
+        expectExited(Number(await Bun.file(pidPath).text()));
       } catch (error) {
         primary = error;
         throw error;
@@ -799,7 +727,9 @@ describe("layout resource ownership on failure", () => {
         process.execPath,
         "test",
         "--preload",
-        join(import.meta.dir, "../test/layout-cleanup-signal-guard.ts"),
+        Bun.fileURLToPath(
+          new URL("../test/layout-cleanup-signal-guard.ts", import.meta.url),
+        ),
         import.meta.path,
         "--test-name-pattern",
         "a silent live child retains safe cleanup ownership",
@@ -977,10 +907,7 @@ describe("layout resource ownership on failure", () => {
   });
 
   test("stderr cancellation completion is required even after its reader reaches EOF", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     let cancelEntered = false;
     let root = "";
     let owner: RetainedLayout | undefined;
@@ -1049,183 +976,110 @@ describe("layout resource ownership on failure", () => {
     }
   }, 20_000);
 
-  test("pending stderr cancellation is released by its owned source finalizer", async () => {
-    const audit = mkdtempSync(join(tmpdir(), "keld-pending-stderr-owner-"));
-    const fd = openSync(join(audit, "source"), "w+");
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let root = "";
-    let cancellationEntered = false;
-    let finalizations = 0;
-    let finalized = false;
-    let owner: RetainedLayout | undefined;
-    let operation: ReturnType<typeof runLayout> | undefined;
-    let testFailure: unknown;
-    try {
-      const error = await rejected(
-        withIoDeadline(
-          (operation = runLayout(
-            {
-              deadlineMs: 800,
-              ready: (stdout) => stdout.includes("ready"),
-              async write(dir) {
-                root = dir;
-                await Bun.write(
-                  join(dir, "pending-stderr.ts"),
-                  'console.log("ready"); setInterval(() => {}, 60_000);',
-                );
-                return "pending-stderr.ts";
-              },
-            },
-            {
-              stderrOwner(stream) {
-                const reader = stream.getReader();
-                type ReadResult = Awaited<ReturnType<typeof reader.read>>;
-                let finishRead!: (chunk: ReadResult) => void;
-                const read = new Promise<ReadResult>((resolve) => {
-                  finishRead = resolve;
-                });
-                return {
-                  reader: {
-                    read: () => read,
-                    async cancel() {
-                      cancellationEntered = true;
-                      // The read settles before the native source finalization.
-                      finishRead({ done: true, value: undefined });
-                      await gate;
-                      await stream.cancel();
-                    },
-                    releaseLock: () => reader.releaseLock(),
+  for (const syntheticEof of [true, false] as const) {
+    test(
+      syntheticEof
+        ? "pending stderr cancellation is released by its owned source finalizer"
+        : "a locked pending stderr read is released before the source finalizer",
+      async () => {
+        const heldSource = syntheticEof
+          ? undefined
+          : new ReadableStream<Uint8Array>();
+        const audit = mkdtempSync(join(tmpdir(), "keld-pending-stderr-owner-"));
+        const fd = openSync(join(audit, "owned-source"), "w+");
+        const { promise: gate, resolve: release } =
+          Promise.withResolvers<void>();
+        let root = "";
+        let cancellationEntered = false;
+        let finalized = false;
+        let finalizationCalls = 0;
+        let owner: RetainedLayout | undefined;
+        let operation: ReturnType<typeof runLayout> | undefined;
+        let testFailure: unknown;
+        try {
+          const error = await rejected(
+            withIoDeadline(
+              (operation = runLayout(
+                {
+                  deadlineMs: 800,
+                  ready: (stdout) => stdout.includes("ready"),
+                  async write(dir) {
+                    root = dir;
+                    await Bun.write(
+                      join(dir, "pending-stderr.ts"),
+                      'console.log("ready"); setInterval(() => {}, 60_000);',
+                    );
+                    return "pending-stderr.ts";
                   },
-                  async finalizeSource() {
-                    finalizations++;
-                    await stream.cancel();
-                    closeSync(fd);
-                    finalized = true;
-                    release();
+                },
+                {
+                  stderrOwner(stream) {
+                    const reader = (heldSource ?? stream).getReader();
+                    type ReadResult = Awaited<ReturnType<typeof reader.read>>;
+                    const { promise: pendingRead, resolve: finishRead } =
+                      Promise.withResolvers<ReadResult>();
+                    return {
+                      reader: {
+                        read: () =>
+                          syntheticEof ? pendingRead : reader.read(),
+                        async cancel() {
+                          cancellationEntered = true;
+                          // Synthetic EOF settles the read before native source
+                          // closure; otherwise the real read retains its lock.
+                          if (syntheticEof)
+                            finishRead({ done: true, value: undefined });
+                          await gate;
+                          if (syntheticEof) await stream.cancel();
+                        },
+                        releaseLock: () => reader.releaseLock(),
+                      },
+                      async finalizeSource() {
+                        finalizationCalls++;
+                        if (heldSource !== undefined) {
+                          expect(heldSource.locked).toBe(false);
+                          await heldSource.cancel();
+                        }
+                        await stream.cancel();
+                        closeSync(fd);
+                        finalized = true;
+                        release();
+                      },
+                    };
                   },
-                };
-              },
-            },
-          )),
-          10_000,
-        ),
-      );
-      expect(error).toBeInstanceOf(LayoutCleanupError);
-      if (!(error instanceof LayoutCleanupError))
-        throw new Error("missing retained stderr cancellation outcome");
-      owner = error.retainedLayout;
-      expect(cancellationEntered).toBe(true);
-      expect(finalizations).toBe(1);
-      expect(finalized).toBe(true);
-      expect(() => fstatSync(fd)).toThrow();
-      // Fully disposed runners can return the primary cleanup error without
-      // transferring a retained owner. If returned, that owner is disposed.
-      expect(owner === undefined || owner.disposed).toBe(true);
-      expect(existsSync(root)).toBe(false);
-      await owner?.dispose();
-      expect(finalizations).toBe(1);
-    } catch (error) {
-      testFailure = error;
-      throw error;
-    } finally {
-      release();
-      // The outer deadline does not cancel a pending runLayout operation.
-      // Join it before closing the file descriptor or removing its audit root.
-      await finishLayoutTestOperation(operation, owner, testFailure);
-      if (!finalized) closeSync(fd);
-      rmSync(audit, { recursive: true, force: true });
-    }
-  }, 20_000);
-
-  test("a locked pending stderr read is released before the source finalizer", async () => {
-    const heldSource = new ReadableStream<Uint8Array>();
-    const audit = mkdtempSync(join(tmpdir(), "keld-stderr-locked-"));
-    const fd = openSync(join(audit, "owned-source"), "w+");
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let root = "";
-    let cancellationEntered = false;
-    let finalized = false;
-    let finalizationCalls = 0;
-    let owner: RetainedLayout | undefined;
-    let operation: ReturnType<typeof runLayout> | undefined;
-    let testFailure: unknown;
-    try {
-      const error = await rejected(
-        withIoDeadline(
-          (operation = runLayout(
-            {
-              deadlineMs: 800,
-              ready: (stdout) => stdout.includes("ready"),
-              async write(dir) {
-                root = dir;
-                await Bun.write(
-                  join(dir, "locked-stderr.ts"),
-                  'console.log("ready"); setInterval(() => {}, 60_000);',
-                );
-                return "locked-stderr.ts";
-              },
-            },
-            {
-              stderrOwner(stream) {
-                const reader = heldSource.getReader();
-                return {
-                  reader: {
-                    read: () => reader.read(),
-                    async cancel() {
-                      cancellationEntered = true;
-                      // Do not close the pending reader. The source finalizer
-                      // must first acquire the stream after releaseLock().
-                      await gate;
-                    },
-                    releaseLock: () => reader.releaseLock(),
-                  },
-                  async finalizeSource() {
-                    finalizationCalls++;
-                    expect(heldSource.locked).toBe(false);
-                    await heldSource.cancel();
-                    await stream.cancel();
-                    closeSync(fd);
-                    finalized = true;
-                    release();
-                  },
-                };
-              },
-            },
-          )),
-          10_000,
-        ),
-      );
-      expect(error).toBeInstanceOf(LayoutCleanupError);
-      if (!(error instanceof LayoutCleanupError))
-        throw new Error("missing pending stderr cleanup error");
-      owner = error.retainedLayout;
-      expect(cancellationEntered).toBe(true);
-      expect(finalizationCalls).toBe(1);
-      expect(finalized).toBe(true);
-      expect(heldSource.locked).toBe(false);
-      expect(() => fstatSync(fd)).toThrow();
-      expect(owner === undefined || owner.disposed).toBe(true);
-      expect(existsSync(root)).toBe(false);
-      await owner?.dispose();
-      expect(finalizationCalls).toBe(1);
-    } catch (error) {
-      testFailure = error;
-      throw error;
-    } finally {
-      release();
-      // The outer deadline does not cancel a pending runLayout operation.
-      // Join it before closing the file descriptor or removing its audit root.
-      await finishLayoutTestOperation(operation, owner, testFailure);
-      if (!finalized) closeSync(fd);
-      rmSync(audit, { recursive: true, force: true });
-    }
-  }, 20_000);
+                },
+              )),
+              10_000,
+            ),
+          );
+          expect(error).toBeInstanceOf(LayoutCleanupError);
+          if (!(error instanceof LayoutCleanupError))
+            throw new Error("missing pending stderr cleanup error");
+          owner = error.retainedLayout;
+          expect(cancellationEntered).toBe(true);
+          expect(finalizationCalls).toBe(1);
+          expect(finalized).toBe(true);
+          if (heldSource !== undefined) expect(heldSource.locked).toBe(false);
+          expect(() => fstatSync(fd)).toThrow();
+          // Fully disposed runners can report the cleanup error without an owner.
+          expect(owner === undefined || owner.disposed).toBe(true);
+          expect(existsSync(root)).toBe(false);
+          await owner?.dispose();
+          expect(finalizationCalls).toBe(1);
+        } catch (error) {
+          testFailure = error;
+          throw error;
+        } finally {
+          release();
+          // Outer deadlines don't cancel the original runner. Join it before
+          // closing the file descriptor or removing its audit root.
+          await finishLayoutTestOperation(operation, owner, testFailure);
+          if (!finalized) closeSync(fd);
+          rmSync(audit, { recursive: true, force: true });
+        }
+      },
+      20_000,
+    );
+  }
 
   for (const eofBeforeReject of [true, false] as const) {
     test(`rejected stderr cancellation recovers after owned source finalization (synthetic EOF: ${eofBeforeReject})`, async () => {
@@ -1424,121 +1278,6 @@ describe("layout resource ownership on failure", () => {
     }
   }, 20_000);
 
-  test("a stderr read failure closes the inherited native stderr pipe", async () => {
-    const audit = mkdtempSync(join(tmpdir(), "keld-layout-native-stderr-"));
-    const readyPath = join(audit, "ready");
-    const gatePath = join(audit, "writer-gate");
-    const outcomePath = join(audit, "writer-result");
-    const readError = new Error(
-      "intentional native stderr read-wrapper failure",
-    );
-    let root = "";
-    const grandchild = [
-      'import { existsSync, writeFileSync, writeSync, renameSync } from "node:fs";',
-      "writeFileSync(" + JSON.stringify(readyPath) + ", String(process.pid));",
-      "for (let i = 0; i < 800 && !existsSync(" +
-        JSON.stringify(gatePath) +
-        "); i++) await Bun.sleep(10);",
-      "if (!existsSync(" +
-        JSON.stringify(gatePath) +
-        ')) throw new Error("stderr writer gate not opened");',
-      'let writerOutcome = "wrote";',
-      'try { writeSync(2, "POST_PARENT_STDERR\\n"); }',
-      "catch (error) { writerOutcome = error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? error.message) : String(error); }",
-      "writeFileSync(" +
-        JSON.stringify(outcomePath + ".pending") +
-        ", writerOutcome);",
-      "renameSync(" +
-        JSON.stringify(outcomePath + ".pending") +
-        ", " +
-        JSON.stringify(outcomePath) +
-        ");",
-    ].join("\n");
-    const parent = [
-      'import { existsSync } from "node:fs";',
-      'Bun.spawn([process.execPath, "-e", ' +
-        JSON.stringify(grandchild) +
-        '], { stdin: "ignore", stdout: "ignore", stderr: "inherit" });',
-      "for (let i = 0; i < 500 && !existsSync(" +
-        JSON.stringify(readyPath) +
-        "); i++) await Bun.sleep(10);",
-      "if (!existsSync(" +
-        JSON.stringify(readyPath) +
-        ')) throw new Error("descendant did not start");',
-      "process.exit(0);",
-    ].join("\n");
-    let operation: ReturnType<typeof runLayout> | undefined;
-    let testFailure: PrimaryProbeFailure | undefined;
-    try {
-      operation = runLayout(
-        {
-          deadlineMs: 1_500,
-          waitForExit: true,
-          ready: () => false,
-          async write(dir) {
-            root = dir;
-            await Bun.write(join(dir, "failed-native-stderr.ts"), parent);
-            return "failed-native-stderr.ts";
-          },
-        },
-        {
-          stderrOwner() {
-            // The descendant must own its inherited stderr writer before the
-            // read fault causes runner disposal.
-            for (let i = 0; i < 500 && !existsSync(readyPath); i++)
-              Bun.sleepSync(10);
-            if (!existsSync(readyPath))
-              throw new Error("descendant did not start before the read fault");
-            return {
-              reader: {
-                read: () => Promise.reject(readError),
-                async cancel() {
-                  throw new Error(
-                    "reader cancellation must not replace the read failure",
-                  );
-                },
-                releaseLock() {},
-              },
-            };
-          },
-        },
-      );
-      const failure = await rejected(withIoDeadline(operation, 5_000));
-      expect(failure).toBeInstanceOf(LayoutCleanupError);
-      if (!(failure instanceof LayoutCleanupError))
-        throw new Error("lost stderr read failure");
-      expect(failure.cause).toBe(readError);
-      expect(failure.errors).toContain(readError);
-      expect(existsSync(readyPath)).toBe(true);
-      expect(root).not.toBe("");
-      expect(existsSync(root)).toBe(false);
-      if (failure.retainedLayout !== undefined)
-        expect(failure.retainedLayout.disposed).toBe(true);
-
-      // Independent OS writer proves the native stderr read end is closed.
-      await Bun.write(gatePath, "write");
-      const observation = await observeNativeWriter(readyPath, outcomePath);
-      if (observation.kind === "reaped") {
-        expect(process.platform).toBe("win32");
-        expectExited(observation.pid);
-      } else {
-        expect(observation.result).toBe("EPIPE");
-      }
-    } catch (error) {
-      testFailure = { error };
-      throw error;
-    } finally {
-      await cleanupNativeWriterProbe(
-        audit,
-        readyPath,
-        gatePath,
-        outcomePath,
-        operation,
-        testFailure,
-      );
-    }
-  }, 25_000);
-
   test("natural exit drains complete stderr before removing its layout root", async () => {
     const result = await runLayout({
       deadlineMs: 3_000,
@@ -1559,21 +1298,27 @@ describe("layout resource ownership on failure", () => {
   }, 10_000);
 
   for (const failedOwner of [
+    "stderr read",
     "stdout",
     "stderr",
     "stdout reader accessor",
     "stdout finalizer accessor",
   ] as const) {
+    const readFault = failedOwner === "stderr read";
     test(
-      "owner acquisition failure closes inherited stdout before return: " +
-        failedOwner,
+      readFault
+        ? "a stderr read failure closes the inherited native stderr pipe"
+        : "owner acquisition failure closes inherited stdout before return: " +
+            failedOwner,
       async () => {
-        const audit = mkdtempSync(join(tmpdir(), "keld-layout-orphan-stdout-"));
+        const audit = mkdtempSync(join(tmpdir(), "keld-layout-native-pipe-"));
         const readyPath = join(audit, "descendant-ready");
         const gatePath = join(audit, "write-gate");
         const outcomePath = join(audit, "writer-outcome");
         const primary = new Error(
-          "intentional " + failedOwner + " owner acquisition failure",
+          readFault
+            ? "intentional native stderr read-wrapper failure"
+            : "intentional " + failedOwner + " owner acquisition failure",
         );
         let root = "";
         let operation: ReturnType<typeof runLayout> | undefined;
@@ -1590,7 +1335,9 @@ describe("layout resource ownership on failure", () => {
             JSON.stringify(gatePath) +
             ')) throw new Error("writer gate not opened");',
           'let writerOutcome = "wrote";',
-          'try { writeSync(1, "POST_PARENT_STDOUT\\n"); }',
+          readFault
+            ? 'try { writeSync(2, "POST_PARENT_STDERR\\n"); }'
+            : 'try { writeSync(1, "POST_PARENT_STDOUT\\n"); }',
           "catch (error) { writerOutcome = error instanceof Error ? ((error as NodeJS.ErrnoException).code ?? error.message) : String(error); }",
           "writeFileSync(" +
             JSON.stringify(outcomePath + ".pending") +
@@ -1605,7 +1352,7 @@ describe("layout resource ownership on failure", () => {
           'import { existsSync } from "node:fs";',
           'Bun.spawn([process.execPath, "-e", ' +
             JSON.stringify(grandchild) +
-            '], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });',
+            `], { stdin: "ignore", stdout: "${readFault ? "ignore" : "inherit"}", stderr: "inherit" });`,
           "for (let i = 0; i < 500 && !existsSync(" +
             JSON.stringify(readyPath) +
             "); i++) await Bun.sleep(10);",
@@ -1633,6 +1380,18 @@ describe("layout resource ownership on failure", () => {
                   Bun.sleepSync(10);
                 if (!existsSync(readyPath))
                   throw new Error("descendant failed to start");
+                if (readFault)
+                  return {
+                    reader: {
+                      read: () => Promise.reject(primary),
+                      async cancel() {
+                        throw new Error(
+                          "reader cancellation must not replace the read failure",
+                        );
+                      },
+                      releaseLock() {},
+                    },
+                  };
                 if (failedOwner === "stderr") throw primary;
                 return { reader: stream.getReader() };
               },
@@ -1655,9 +1414,20 @@ describe("layout resource ownership on failure", () => {
               },
             },
           );
-          const error = await rejected(withIoDeadline(operation, 12_000));
-          expect(error).toBe(primary);
+          const error = await rejected(
+            withIoDeadline(operation, readFault ? 5_000 : 12_000),
+          );
+          if (readFault) {
+            expect(error).toBeInstanceOf(LayoutCleanupError);
+            if (!(error instanceof LayoutCleanupError))
+              throw new Error("lost stderr read failure");
+            expect(error.cause).toBe(primary);
+            expect(error.errors).toContain(primary);
+            if (error.retainedLayout !== undefined)
+              expect(error.retainedLayout.disposed).toBe(true);
+          } else expect(error).toBe(primary);
           expect(existsSync(readyPath)).toBe(true);
+          expect(root).not.toBe("");
           expect(existsSync(root)).toBe(false);
           // Write only after the runner has returned and released its root.
           await Bun.write(gatePath, "write");
@@ -1687,10 +1457,8 @@ describe("layout resource ownership on failure", () => {
   }
 
   test("a stalled callback retains its real layout until owner disposal after settlement", async () => {
-    let release!: () => void;
-    const callback = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise: callback, resolve: release } =
+      Promise.withResolvers<void>();
     let callbackEntered = false;
     let root = "";
     let owned: RetainedFailure | undefined;

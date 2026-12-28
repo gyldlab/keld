@@ -9,25 +9,26 @@
  * (a listener count, a settled call, a control word); none is a sleep.
  */
 import {
-  Worker,
   isMainThread,
   parentPort,
+  Worker,
   workerData,
 } from "node:worker_threads";
 
 import {
   ECHO_CHANNEL,
   FrameKind,
+  isCallError,
+  kipcError,
   LIFECYCLE_CHANNEL,
+  MAX_FRAME_LEN,
+  parseAppLink,
+  quitAndCloseLink,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_LINK_CONTROL,
   WORKER_LINK_TEST_WORDS,
   WORKER_LIVENESS_WINDOW_MS,
   WorkerLink,
-  isCallError,
-  kipcError,
-  parseAppLink,
-  quitAndCloseLink,
   type WorkerLinkOptions,
   type WorkerReceiveTable,
 } from "../src/transport.ts";
@@ -35,8 +36,9 @@ import {
   openWorkerLinkForTest,
   type WorkerLinkTestHooks,
 } from "../src/test-hooks.ts";
-import { attachMirror, type MirrorSource } from "../../api/src/mirror.ts";
+import { attachMirror } from "../../api/src/mirror.ts";
 import { MIRROR_FACT_MARKER, mirrorRetention } from "./mirror-retention.ts";
+import type { MirrorSource } from "../../api/src/types/link.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -210,6 +212,42 @@ function awaitWord(
 
 function nextTask(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+// Actual existing ring counters, not a consumer-supplied physical-release flag.
+async function afterRingRelease(): Promise<void> {
+  const { link, control } = await open();
+  let count = 0;
+  let resolve: () => void = () => undefined;
+  const receipt = new Promise<void>((done) => {
+    resolve = done;
+  });
+  link.onEventAfterRingRelease(LIFECYCLE_CHANNEL, () => {
+    count += 1;
+    report("ring-before-receipt", word(control, WORKER_LINK_CONTROL.R_RECS));
+    report(
+      "ring-nested",
+      decoder.decode(
+        link.callBlocking(ECHO_CHANNEL, text("ring-nested"), 30_000),
+      ),
+    );
+    return () => {
+      report("ring-after-receipt", word(control, WORKER_LINK_CONTROL.R_RECS));
+      report("ring-bytes-released", word(control, WORKER_LINK_CONTROL.R_BYTES));
+      resolve();
+    };
+  });
+  report(
+    "ring-first",
+    decoder.decode(await link.call(ECHO_CHANNEL, text("after-ring"), 30_000)),
+  );
+  await receipt;
+  report("ring-dispatch-count", count);
+  report(
+    "ring-healthy",
+    decoder.decode(await link.call(ECHO_CHANNEL, text("ring-healthy"), 30_000)),
+  );
+  link.close();
 }
 
 // Criteria 1, 2, 3 and 9: the #418 arm-B load during one park.
@@ -1084,6 +1122,31 @@ function stranded(throwing: boolean): () => Promise<void> {
 // Criterion 20: outbound frames reach the host in send order.
 async function outboundOrder(): Promise<void> {
   const { link, control } = await open({}, { holdMessagesUntilBlocking: true });
+  const oversized = new Uint8Array(MAX_FRAME_LEN + 1);
+  const diagnostic =
+    `KELD-IPC-004: frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
+    "Shrink the payload to fit one frame. App-link has no bulk transport.";
+  const sends = [
+    ["sendEvent", () => link.sendEvent(LIFECYCLE_CHANNEL, oversized)],
+    ["call", () => link.call(LIFECYCLE_CHANNEL, oversized, 1_000)],
+    [
+      "callBlocking",
+      () => link.callBlocking(LIFECYCLE_CHANNEL, oversized, 1_000),
+    ],
+  ] as const;
+  // The host still expects e1 as its first frame after HELLO.
+  for (const [name, send] of sends) {
+    let correctRefusal = false;
+    try {
+      await send();
+    } catch (error) {
+      correctRefusal =
+        isCallError(error) &&
+        error.code === "KELD-IPC-004" &&
+        error.message === diagnostic;
+    }
+    report(`oversized-${name}`, correctRefusal);
+  }
   const wBytes = word(control, WORKER_LINK_CONTROL.W_BYTES);
   const wRecs = word(control, WORKER_LINK_CONTROL.W_RECS);
   link.sendEvent(LIFECYCLE_CHANNEL, text("e1"));
@@ -1545,6 +1608,7 @@ async function wedgedKick(): Promise<void> {
 }
 
 const SCENARIOS: Record<string, () => Promise<void>> = {
+  "after-ring-release": afterRingRelease,
   "t2-blocking-call": t2BlockingCall,
   "t2-worker-dies": t2WorkerDies,
   "on-end": onEndReport,

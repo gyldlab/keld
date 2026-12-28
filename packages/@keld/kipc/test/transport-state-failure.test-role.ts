@@ -2,12 +2,12 @@
 import assert from "node:assert/strict";
 import {
   ECHO_CHANNEL,
-  LIFECYCLE_CHANNEL,
-  WorkerLink,
   isCallError,
   kipcError,
+  LIFECYCLE_CHANNEL,
   linkError,
   withIoDeadline,
+  WorkerLink,
 } from "../src/transport.ts";
 
 const mode = process.argv[2];

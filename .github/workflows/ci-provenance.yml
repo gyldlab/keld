@@ -162,29 +162,12 @@ jobs:
               }
               const p = path.toLowerCase();
               const basename = p.slice(p.lastIndexOf("/") + 1);
-              // Bun's native formatter can hide tracked sources via ignores
-              // or change accepted formatting through per-directory configs.
-              // These inputs are CI authority even when no workflow changes.
-              const formatterPolicy =
-                basename === ".gitignore" ||
-                basename === ".prettierignore" ||
-                basename === ".editorconfig" ||
-                basename === ".prettierrc" ||
-                basename.startsWith(".prettierrc.") ||
-                basename.startsWith("prettier.config.") ||
-                basename === ".oxfmtrc" ||
-                basename.startsWith(".oxfmtrc.") ||
-                basename.startsWith("oxfmt.config.") ||
-                basename === "biome.json" ||
-                basename === "biome.jsonc" ||
-                basename === "package.yaml" ||
-                basename === "package.yml";
               // Strict first rollout: scripts and config files executed by
               // CI are also authority, not merely the workflow YAML itself.
               // Require a separate trusted-base review for their changes.
               // Root workspace metadata and formatter/test configs can also
               // suppress required test discovery without changing ci.yml.
-              return formatterPolicy ||
+              return basename === ".gitignore" || // can hide a source from `bun fmt`
                 p === "cargo.toml" || p.endsWith("/cargo.toml") ||
                 p === "package.json" || p.endsWith("/package.json") ||
                 p === "packages/@keld/kipc/scripts/echo-codegen.ts" ||
@@ -269,7 +252,7 @@ jobs:
     steps:
       - name: Mint repository-scoped VeriSentry installation token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # pinned v3, 2026-10-31
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # pinned v3, 2026-10-31
         with:
           app-id: "5550363"
           private-key: ${{ secrets.VERISENTRY_APP_PRIVATE_KEY }}

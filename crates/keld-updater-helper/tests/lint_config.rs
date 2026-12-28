@@ -2,7 +2,10 @@
 //! `clippy.toml` it finds, starting in this crate, so the helper's file must restate
 //! every setting of the root file; and its `disallowed-methods` must keep naming every
 //! process start that KEL-53 criterion 17 excludes from the elevated helper.
-#![allow(clippy::panic)] // extra test crate: panic is an assertion oracle
+#![allow(
+    clippy::panic,
+    reason = "extra test crate: panic is an assertion oracle"
+)]
 
 use std::path::Path;
 

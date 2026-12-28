@@ -5,7 +5,7 @@
  * and reports stdout, the listener's connection count and an evaluation
  * counter. Each run is its own process, because a realm opens one link.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReadableStreamDefaultReader as NodeReadableStreamDefaultReader } from "node:stream/web";
@@ -93,6 +93,11 @@ function cleanupTask<T>(promise: Promise<T>): CleanupTask<T> {
     },
   );
   return task;
+}
+
+/** Start an operation on the next microtask and retain both its result and state. */
+function startCleanup<T>(action: () => T | PromiseLike<T>): CleanupTask<T> {
+  return cleanupTask(Promise.resolve().then(action));
 }
 
 export interface RetainedLayout {
@@ -206,15 +211,13 @@ export async function withLayoutOutput<T>(
     throw error;
   } finally {
     const boundCleanup = cleanupBudget(layout.deadlineMs);
-    const stop = cleanupTask(Promise.resolve().then(stopChild));
+    const stop = startCleanup(stopChild);
     const [stopped] = await Promise.allSettled([boundCleanup(stop.promise)]);
-    const cancellation = cleanupTask(
-      Promise.resolve().then(() => {
-        if (eof || readerReleased) return;
-        cancellationStarted = true;
-        return reader.cancel();
-      }),
-    );
+    const cancellation = startCleanup(() => {
+      if (eof || readerReleased) return;
+      cancellationStarted = true;
+      return reader.cancel();
+    });
     const [cancelled] = await Promise.allSettled([
       boundCleanup(cancellation.promise),
     ]);
@@ -274,7 +277,7 @@ export async function withLayoutOutput<T>(
           // Share an in-flight operation. A timeout does not license another
           // invocation; only a settled rejection allows this idempotent retry.
           if (finalization === undefined || finalization.state === "rejected") {
-            finalization = cleanupTask(Promise.resolve().then(finalizeSource));
+            finalization = startCleanup(finalizeSource);
           }
           await boundCleanup(finalization.promise);
         }
@@ -360,7 +363,7 @@ export async function runLayout(
           if (stderrTask === undefined) stderrReader?.releaseLock();
           return stderrStream!.cancel();
         });
-      stderrFinalization = cleanupTask(Promise.resolve().then(finalize));
+      stderrFinalization = startCleanup(finalize);
     }
     await boundCleanup(stderrFinalization.promise);
   };
@@ -379,12 +382,10 @@ export async function runLayout(
         await boundCleanup(stderrTask.promise, 200);
       } catch (error) {
         if (stderrTask.state !== "pending") throw error;
-        stderrCancellation ??= cleanupTask(
-          Promise.resolve().then(() => {
-            stderrCancellationStarted = true;
-            return stderrReader!.cancel();
-          }),
-        );
+        stderrCancellation ??= startCleanup(() => {
+          stderrCancellationStarted = true;
+          return stderrReader!.cancel();
+        });
       }
     }
     // A synthetic EOF can precede source cancellation settlement. If cancel
@@ -446,14 +447,12 @@ export async function runLayout(
   ) => {
     if (stdoutOwnedByOutput || stdoutStream === undefined) return;
     if (proc !== undefined) await boundCleanup(proc.exited);
-    orphanStdoutCancellation ??= cleanupTask(
-      Promise.resolve().then(() => {
-        // A later accessor can fail after the reader was acquired. Release
-        // that lock before closing the exact native stdout source.
-        orphanStdoutReader?.releaseLock();
-        return stdoutStream!.cancel();
-      }),
-    );
+    orphanStdoutCancellation ??= startCleanup(() => {
+      // A later accessor can fail after the reader was acquired. Release
+      // that lock before closing the exact native stdout source.
+      orphanStdoutReader?.releaseLock();
+      return stdoutStream!.cancel();
+    });
     await boundCleanup(orphanStdoutCancellation.promise);
   };
   const owner: RetainedLayout = {
@@ -477,12 +476,10 @@ export async function runLayout(
     if (owner.disposed) return;
     const errors: unknown[] = [];
     const boundCleanup = cleanupBudget(layout.deadlineMs);
-    const stopAttempt = cleanupTask(
-      Promise.resolve().then(() => stopChild(boundCleanup)),
-    );
+    const stopAttempt = startCleanup(() => stopChild(boundCleanup));
     // The stdout source is independent of failed stderr/child disposal.
-    const orphanStdout = cleanupTask(
-      Promise.resolve().then(() => finalizeUnownedStdout(boundCleanup)),
+    const orphanStdout = startCleanup(() =>
+      finalizeUnownedStdout(boundCleanup),
     );
     const [stopped, orphanResult] = await Promise.allSettled([
       boundCleanup(stopAttempt.promise),
@@ -597,7 +594,7 @@ export async function runLayout(
       dir,
     );
     owner.listener = listener;
-    writeTask = cleanupTask(Promise.resolve().then(() => layout.write(dir)));
+    writeTask = startCleanup(() => layout.write(dir));
     owner.write = writeTask;
     const runner = await bound(writeTask.promise);
     proc = Bun.spawn(["bun", join(dir, runner)], {
@@ -668,7 +665,7 @@ export async function runLayout(
           );
         else stdout = await bound(output);
         const counted = existsSync(evalsPath)
-          ? readFileSync(evalsPath, "utf8")
+          ? await bound(Bun.file(evalsPath).text())
           : "";
         const observed = {
           stdout,
@@ -679,9 +676,7 @@ export async function runLayout(
           root: dir,
         };
         if (layout.beforeCleanup) {
-          callbackTask = cleanupTask(
-            Promise.resolve().then(() => layout.beforeCleanup!(observed)),
-          );
+          callbackTask = startCleanup(() => layout.beforeCleanup!(observed));
           owner.callback = callbackTask;
           await bound(callbackTask.promise);
         }
@@ -744,14 +739,13 @@ export function bundleLayout(
 }
 
 export const transportPath = JSON.stringify(
-  join(import.meta.dir, "..", "src", "transport.ts"),
+  Bun.fileURLToPath(new URL("../src/transport.ts", import.meta.url)),
 );
 export const openAndReport =
-  `import { isMainThread } from "node:worker_threads";\n` +
   `import { WorkerLink, isCallError } from ${transportPath};\n` +
   "WorkerLink.open({ link: process.env.KELD_APP_LINK!, receive: { eventChannels: [3], callReceivers: [] } }).then(\n" +
-  '  () => console.log(`${isMainThread ? "main" : "worker"}-open=opened`),\n' +
-  '  (err) => console.log(`${isMainThread ? "main" : "worker"}-open=${isCallError(err) ? err.code : "untyped"}`),\n' +
+  '  () => console.log(`${Bun.isMainThread ? "main" : "worker"}-open=opened`),\n' +
+  '  (err) => console.log(`${Bun.isMainThread ? "main" : "worker"}-open=${isCallError(err) ? err.code : "untyped"}`),\n' +
   ");\n";
 // The same app code, counting each evaluation of its module in any thread.
 export const countedOpenAndReport =

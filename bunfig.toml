@@ -1,2 +1,97 @@
 [fmt]
 ignorePatterns = []
+
+# Every rule is named here on purpose: a Bun upgrade must not change the policy.
+[lint]
+denyWarnings = true
+
+# Filled in by keld-wv (diagnostic scripts) and keld-core (start file).
+[lint.globals]
+__KELD_BOOT_DIAGNOSTIC_COMMON__ = "readonly"
+__KELD_SELECTED_ENTRY__ = "readonly"
+
+[lint.categories]
+all = "off"
+
+[lint.rules]
+# Code that cannot do what it says.
+for-direction = "error"
+no-duplicate-case = "error"
+no-unreachable = "error"
+no-constant-binary-expression = "error"
+no-dupe-keys = "error"
+no-fallthrough = "error"
+no-loss-of-precision = "error"
+no-self-compare = "error"
+no-unsafe-optional-chaining = "error"
+no-useless-assignment = "error"
+use-isnan = "error"
+valid-typeof = "error"
+eqeqeq = "error"
+no-var = "error"
+no-debugger = "error"
+no-eval = "error"
+
+# Failures that disappear: a promise nobody awaits, a catch that says nothing.
+no-empty = "error"
+no-async-promise-executor = "error"
+"typescript/no-floating-promises" = "error"
+"typescript/no-misused-promises" = "error"
+
+# Ways to switch the type checker off.
+"typescript/no-explicit-any" = "error"
+"typescript/ban-ts-comment" = "error"
+
+# Module edges: types are imported as types, names are sorted, no cycles.
+"typescript/consistent-type-imports" = ["error", { disallowTypeAnnotations = false }]
+sort-imports = ["error", { ignoreCase = true, ignoreDeclarationSort = true }]
+"import/no-duplicates" = "error"
+"import/no-cycle" = "error"
+
+# A shared type has one home, so nobody has to search for it or declare it twice.
+# BrowserWindow stays beside its class, because TypeScript merges the two.
+[[lint.overrides]]
+files = ["packages/@keld/*/src/**/*.{ts,tsx}"]
+excludeFiles = [
+  "packages/@keld/*/src/types/**",
+  "**/*.generated.ts",
+  "**/*.test.ts",
+  "**/*.test-role.ts",
+  "**/*.typecheck.ts",
+  # Shipped to applications as single checked files, so their types stay inside.
+  "packages/@keld/electron/src/process-facts.ts",
+  "packages/@keld/kipc/src/launch-facts.ts",
+  "packages/@keld/kipc/src/transport.ts",
+]
+[lint.overrides.rules]
+no-restricted-syntax = ["error", { selector = ":matches(ExportNamedDeclaration, ExportDefaultDeclaration) > :matches(TSInterfaceDeclaration, TSTypeAliasDeclaration):not([id.name='BrowserWindow']), ExportNamedDeclaration[source=null][declaration=null][exportKind='type'], ExportNamedDeclaration[source=null] > ExportSpecifier[exportKind='type']", message = "Declare exported types in this package's src/types/ folder and import them from there." }]
+
+# Members are alphabetical there. wire.ts is exempt: it keeps the Rust field order.
+[[lint.overrides]]
+files = ["packages/@keld/*/src/types/**/*.ts"]
+excludeFiles = ["packages/@keld/*/src/types/wire.ts"]
+[lint.overrides.rules]
+"typescript/member-ordering" = ["error", { default = "never", interfaces = { memberTypes = "never", order = "alphabetically-case-insensitive" }, typeLiterals = { memberTypes = "never", order = "alphabetically-case-insensitive" } }]
+
+# These run workflow scripts against hand-made GitHub API payloads, which have no
+# types here. The list is closed: `any` stays an error everywhere else.
+[[lint.overrides]]
+files = [
+  "tools/ci_provenance.test.ts",
+  "tools/ci_verisentry_publisher.test.ts",
+  "tools/ci_verisentry_refresh.test.ts",
+]
+[lint.overrides.rules]
+"typescript/no-explicit-any" = "off"
+
+# Reads the TypeScript compiler's own interface, untyped here, and damaged values.
+[[lint.overrides]]
+files = ["packages/@keld/api/src/window-source-semantic-release.test-role.ts"]
+[lint.overrides.rules]
+"typescript/no-explicit-any" = "off"
+
+# Bun writes this page script with `var`.
+[[lint.overrides]]
+files = ["crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js"]
+[lint.overrides.rules]
+no-var = "off"

@@ -5,7 +5,6 @@ import {
   fstatSync,
   mkdtempSync,
   openSync,
-  readFileSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +12,7 @@ import { join } from "node:path";
 import {
   LayoutCleanupError,
   LayoutDisposalError,
+  type LayoutOutputReader,
   type RetainedLayout,
   runLayout,
   withLayoutOutput,
@@ -25,6 +25,21 @@ const rejected = (action: Promise<unknown>) =>
     () => undefined,
     (error: unknown) => error,
   );
+
+// Reject before touching the native reader's source. Only its separate
+// resource owner may prove finalization.
+function refusingCancellation(
+  reader: LayoutOutputReader,
+  error: Error,
+): LayoutOutputReader {
+  return {
+    read: () => reader.read(),
+    cancel: async () => {
+      throw error;
+    },
+    releaseLock: () => reader.releaseLock(),
+  };
+}
 
 async function fileSource(): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "keld-source-finalization-"));
@@ -41,10 +56,7 @@ async function fileSource(): Promise<void> {
   const finalizationFailure = new Error("resource close not yet available");
   let cancellations = 0;
   let finalizations = 0;
-  let release!: () => void;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  const { promise: pending, resolve: release } = Promise.withResolvers<void>();
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       if (mode !== "cancel-eof")
@@ -147,6 +159,11 @@ async function outerLayout(): Promise<void> {
   const cancellationFailure = new Error("stdout cancel wrapper failed");
   const finalizationFailure = new Error("stdout owner finalizer unavailable");
   let attempts = 0;
+  async function finalize(stream: ReadableStream<Uint8Array>): Promise<void> {
+    attempts += 1;
+    if (attempts === 1) throw finalizationFailure;
+    await stream.cancel();
+  }
   let stdout: ReadableStream<Uint8Array> | undefined;
   let failure: LayoutCleanupError | undefined;
   let root = "";
@@ -168,39 +185,25 @@ async function outerLayout(): Promise<void> {
         {
           outputOwner(stream) {
             stdout = stream;
-            const reader = stream.getReader();
-            const outputOwner = {
-              reader: {
-                read: () => reader.read(),
-                // Reject before native cancellation; the finalizer owns the first
-                // real source cancellation, not a retry of a rejected source hook.
-                cancel: async () => {
-                  throw cancellationFailure;
-                },
-                releaseLock: () => reader.releaseLock(),
-              },
-              finalizeSource:
-                mode === "outer-unowned"
-                  ? undefined
-                  : async () => {
-                      attempts += 1;
-                      if (attempts === 1) throw finalizationFailure;
-                      await stream.cancel();
-                    },
-            };
+            const reader = refusingCancellation(
+              stream.getReader(),
+              cancellationFailure,
+            );
             if (mode === "method-owner") {
               const methodOwner = {
-                ...outputOwner,
+                reader,
                 stream,
-                async finalizeSource() {
-                  attempts += 1;
-                  if (attempts === 1) throw finalizationFailure;
-                  await this.stream.cancel();
+                finalizeSource() {
+                  return finalize(this.stream);
                 },
               };
               return methodOwner;
             }
-            return outputOwner;
+            return {
+              reader,
+              finalizeSource:
+                mode === "outer-unowned" ? undefined : () => finalize(stream),
+            };
           },
         },
       ),
@@ -267,13 +270,7 @@ async function nativePipe(): Promise<void> {
   try {
     const error = await rejected(
       withLayoutOutput(
-        {
-          read: () => reader.read(),
-          cancel: async () => {
-            throw cancellationFailure;
-          },
-          releaseLock: () => reader.releaseLock(),
-        },
+        refusingCancellation(reader, cancellationFailure),
         { ready: (text) => text.includes("ready"), deadlineMs: 1000 },
         (text) => text,
         async () => {},
@@ -288,14 +285,14 @@ async function nativePipe(): Promise<void> {
     await error.cleanup.finalizeSource();
     // The independent native writer observes closing the parent's read end.
     // A helper boolean or child exit before this command cannot satisfy it.
-    child.stdin.end();
+    void child.stdin.end();
     assert.equal(await withIoDeadline(child.exited), 23);
     assert.equal(await withIoDeadline(stderr), "NATIVE_EPIPE\n");
     assert.equal(error.cleanup.sourceFinalized, true);
     assert.equal(error.cleanup.incomplete, false);
     assert(error.errors.includes(cancellationFailure));
   } finally {
-    child.stdin.end();
+    void child.stdin.end();
     child.kill();
     await withIoDeadline(child.exited);
     if (!stream.locked) await stream.cancel();
@@ -307,14 +304,10 @@ async function pendingRead(): Promise<void> {
   const cancellationFailure = new Error("wrapper refused cancellation");
   let sourceCancels = 0;
   let finalized = false;
-  let enterSource!: () => void;
-  const sourceEntered = new Promise<void>((resolve) => {
-    enterSource = resolve;
-  });
-  let releaseSource!: () => void;
-  const sourceGate = new Promise<void>((resolve) => {
-    releaseSource = resolve;
-  });
+  const { promise: sourceEntered, resolve: enterSource } =
+    Promise.withResolvers<void>();
+  const { promise: sourceGate, resolve: releaseSource } =
+    Promise.withResolvers<void>();
   const stream = new ReadableStream<Uint8Array>({
     async cancel() {
       sourceCancels += 1;
@@ -327,13 +320,7 @@ async function pendingRead(): Promise<void> {
   try {
     const error = await rejected(
       withLayoutOutput(
-        {
-          read: () => reader.read(),
-          cancel: async () => {
-            throw cancellationFailure;
-          },
-          releaseLock: () => reader.releaseLock(),
-        },
+        refusingCancellation(reader, cancellationFailure),
         { ready: () => false, deadlineMs: 1000 },
         async () => {
           throw primary;
