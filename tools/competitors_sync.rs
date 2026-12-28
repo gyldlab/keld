@@ -1241,7 +1241,7 @@ path = "{path}"
     fn linked_git_metadata_directory_is_refused() {
         let temp = isolated_temp_dir();
         let root = temp.0.join("keld");
-        let dest = root.join("competitors/target");
+        let dest = root.join("competitors").join("target");
         let unrelated_git = temp.0.join("unrelated-git");
         fs::create_dir_all(&dest).expect("checkout directory");
         fs::create_dir_all(&unrelated_git).expect("unrelated metadata directory");
