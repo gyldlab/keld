@@ -67,8 +67,8 @@ The test host, the steps and the single runs are in [#1721](https://github.com/g
 | draw.io | 246 to 248 | 210 to 212 |
 | React sample | 198 to 226 | 195 to 197 |
 
-- The table is from the test host. In a packaged application, the JSON page fell from 370 to 385 MB to
-  16 to 17 MB after a switch to another application. It stayed at 366 to 388 without the call.
+- The table is from the test host. In a packaged application, the JSON page fell from 225 to 372 MB to
+  16 to 17 MB after a switch to another application. It stayed at 337 to 383 without the call.
 - It helps a page that released much. Compiled code stays in memory. draw.io is at 246 to
   248 MB 10 seconds after start, where the table measures, and falls to 211 to 219 MB
   without the call from 20 seconds on.

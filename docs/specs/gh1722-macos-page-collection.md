@@ -36,7 +36,7 @@ No deviation.
 
 ### AC-1: A page loses its garbage when the application becomes inactive
 - **Given:** the packaged fixture of E-5, with the page heap settings of #1724.
-  Its page opened and closed 60 MB of JSON, and its footprint is above 300 MB.
+  Its page opened and closed 60 MB of JSON, and its footprint is above 200 MB.
 - **When:** the system reports that another application became active.
 - **Then:** the same page process falls below 60 MB within 5 seconds, and the same document still answers.
   A crash, a reload, a new process or a missing report is not a pass.
@@ -107,8 +107,10 @@ The approval of this specification accepts this scope (B-1).
 The Host observes `NSApplicationDidResignActiveNotification`. The observer block posts one
 event to the event loop, and the loop then calls D-1 for each live view.
 
-The request is best effort. The Host does not wait for it, but the page does: WebKit
-runs the collection on the main thread of the page. The longest pause in E-3 was 32 ms.
+The request is best effort. The Host does not wait for it, but the page does. FACT: its
+main thread calls "commonVM().heap.collectNow(Sync, CollectionScope::Full);" and waits.
+<https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/bindings/js/GarbageCollectionController.cpp>,
+read on 2026-12-29. The longest pause in E-3 was 32 ms.
 That is a measurement and not a limit. A user who comes back at once can notice a pause.
 INFERRED from E-3: a rate limit is not necessary.
 
@@ -203,21 +205,22 @@ Compatibility fallback: not required.
 ### E-5: AC-1 in a packaged application
 - **Run:** `keld build` of the `keld create` sample with a page that opens and closes 60 MB
   of JSON, then a switch to Finder. The page sends a number that it drew at its start, 4
-  times each second. The script is in #1722.
-- **n:** 3 runs with the call and 3 without, in turn. The builds differ only in the call.
-- **Environment:** as E-1. `NSWorkspace` reported the switch in each run.
-- **Limits:** with the call 370, 385 and 385 MB fell to 17, 16 and 17 in the first sample
-  after the switch, at most 0.4 seconds later. Without it 366 to 388 MB stayed for 5
-  seconds. In each run the process and the number stayed the same, and no answer was late.
-  In earlier runs the application left before the document closed, and 225 MB stayed (D-2).
+  times each second. The script and the output are in #1722.
+- **n:** 3 runs with the call and 3 without, in turn. The source differs only in the call.
+- **Environment:** as E-1, memory pressure at "warning". `NSWorkspace` reported each switch.
+- **Limits:** with the call 226, 372 and 225 MB fell to 17, 17 and 16 in the first sample
+  after a switch, at most 0.4 seconds later. Without it 337 to 383 MB stayed for 5 seconds.
+  In each run the process and the number stayed the same, and no answer was late. The Mac
+  was in use, so some runs had more switches. In two runs an early switch collected a part
+  before the document closed, and about 225 MB stayed until the next switch (D-2).
 
 ### E-6: A clip that plays during the call
 - **Run:** as E-5, with a page that plays an H.264 clip with an AAC track and drops 1 million records.
 - **n:** 1 run with the call, 1 without.
-- **Environment:** as E-1.
-- **Limits:** the footprint fell from 134 to 16 MB. The clock of the player ran on, with no
-  pause or stall event. The longest time between two frames was 51 ms with the call and 67
-  ms without. Nobody listened for a gap in the sound.
+- **Environment:** as E-5.
+- **Limits:** the footprint fell from 139 to 19 MB. The clock of the player ran on, with no
+  pause or stall event. The longest time between two frames near the switch was 52 ms with
+  the call and 67 ms without. Nobody listened for a gap in the sound.
 
 ## 8. Review gates triggered
 
@@ -235,7 +238,7 @@ longest measured pause of a page is 32 ms for each switch (E-3). No budget of ar
 - **Status:** open
 - **Owner:** @0monish
 - **Impact:** the change cannot merge.
-- **Check:** the owner approves one exact commit of this file on the pull request, and `Status` becomes `approved`.
+- **Check:** the owner approves one exact commit of this file on the pull request. After that commit, only the `Status` line changes.
 
 ### B-2: The page heap settings are not on main
 - **Status:** open

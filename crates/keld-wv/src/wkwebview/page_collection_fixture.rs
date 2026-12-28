@@ -108,18 +108,15 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
             .filter_map(|(asked, count)| (asked == round).then_some(count))
             .collect();
         let kept = left == [RELEASED, RELEASED];
+        // The window switch asks no pool, and leaving asks both.
+        let wanted = if matches!(stage, Stage::Left) { 2 } else { 0 };
         stage = match stage {
             _ if Instant::now() >= deadline => {
                 *control = ControlFlow::Exit;
                 return;
             }
-            Stage::Switched if requests != 0 => {
-                outcome = Err(failure(format!("a window switch asked {requests} pools")));
-                *control = ControlFlow::Exit;
-                return;
-            }
-            Stage::Left if requests != 2 => {
-                outcome = Err(failure(format!("leaving asked {requests} pools, not 2")));
+            Stage::Switched | Stage::Left if requests != wanted => {
+                outcome = Err(failure(format!("asked {requests} pools, not {wanted}")));
                 *control = ControlFlow::Exit;
                 return;
             }
