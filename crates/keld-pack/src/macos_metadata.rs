@@ -30,17 +30,16 @@ pub const MAX_MACOS_METADATA_BYTES: usize = 64 * 1024;
 /// On a Mac with 16 GB of memory or more, `JavaScriptCore` lets its heap grow up
 /// to four times between two collections. Startup garbage then spreads the live
 /// objects over blocks that stay partly used, which no later collection returns.
-/// The first value selects the growth rule of smaller Macs; the other two make it
-/// collect after 20% growth instead of 100% and 50%.
+/// The first value selects the growth rule of smaller Macs; the second makes it
+/// collect after 50% growth instead of 100%.
 ///
 /// macOS hands a variable with this prefix to the `WebKit` processes, which read
 /// it once at their start. Apple does not document the names; `WebKit` logs and
 /// skips a name that it does not know. Applications cannot supply entries.
 /// <https://github.com/WebKit/WebKit/blob/main/Source/JavaScriptCore/runtime/OptionsList.h>
-pub const MACOS_PAGE_ENVIRONMENT: [(&str, &str); 3] = [
+pub const MACOS_PAGE_ENVIRONMENT: [(&str, &str); 2] = [
     ("__XPC_JSC_aggressiveHeapThresholdInMB", "1000000"),
-    ("__XPC_JSC_smallHeapGrowthFactor", "1.2"),
-    ("__XPC_JSC_mediumHeapGrowthFactor", "1.2"),
+    ("__XPC_JSC_smallHeapGrowthFactor", "1.5"),
 ];
 
 /// Piece size of [`macos_bun_tree_sha256`]; part of the sealed format.
@@ -624,8 +623,7 @@ mod tests {
 <key>CFBundleVersion</key><string>0</string>
 <key>LSMinimumSystemVersion</key><string>13</string>
 <key>LSEnvironment</key><dict>
-<key>__XPC_JSC_smallHeapGrowthFactor</key><string>1.2</string>
-<key>__XPC_JSC_mediumHeapGrowthFactor</key><string>1.2</string>
+<key>__XPC_JSC_smallHeapGrowthFactor</key><string>1.5</string>
 <key>__XPC_JSC_aggressiveHeapThresholdInMB</key><string>1000000</string>
 </dict>
 <key>KELDLocalBundle</key><dict>
@@ -686,7 +684,7 @@ mod tests {
                 "<key>LSEnvironment</key><dict><key>DYLD_INSERT_LIBRARIES</key><string>/x</string>",
             ),
             (
-                "<key>__XPC_JSC_smallHeapGrowthFactor</key><string>1.2</string>",
+                "<key>__XPC_JSC_smallHeapGrowthFactor</key><string>1.5</string>",
                 "",
             ),
             ("<string>1.2.3</string>", "<string>1.2.3-beta</string>"),

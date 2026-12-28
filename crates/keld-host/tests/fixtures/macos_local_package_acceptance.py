@@ -601,8 +601,7 @@ def inspect_package(evidence: Evidence, output: pathlib.Path, project: pathlib.P
             "local boot seal metadata differs from exact closed contract")
     require(info.get("LSEnvironment") == {
                 "__XPC_JSC_aggressiveHeapThresholdInMB": "1000000",
-                "__XPC_JSC_smallHeapGrowthFactor": "1.2",
-                "__XPC_JSC_mediumHeapGrowthFactor": "1.2"},
+                "__XPC_JSC_smallHeapGrowthFactor": "1.5"},
             "page process settings differ from exact closed contract")
     host = app / "Contents/MacOS/keld-host"
     bun = app / "Contents/Helpers/bun"
