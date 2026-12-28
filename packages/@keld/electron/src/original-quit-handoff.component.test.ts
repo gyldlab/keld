@@ -9,7 +9,7 @@ import vm from "node:vm";
 const app = readFileSync(new URL("./app.ts", import.meta.url), "utf8");
 const start = app.indexOf("interface QuitAttempt {");
 const quitState = app.slice(
-  app.indexOf("let quitAfterClose"),
+  app.indexOf("interface QuitWindow {"),
   app.indexOf("function onLastWindowClosed()"),
 );
 const end = app.indexOf(
@@ -28,15 +28,9 @@ const mutation = process.env.KELD_QUIT_HANDOFF_MUTATION;
 if (mutation === "omit-handoff-resolve")
   code = code.replace("  attempt.resolve();", "");
 if (mutation === "omit-scope-check")
-  code = code.replace(
-    "  if (attempt?.handoff?.isCurrentPending(window, closeSeq)) {",
-    "  if (attempt?.handoff) {",
-  );
+  code = code.replace("asked.scope.isCurrentPending(window, closeSeq)", "true");
 if (mutation === "omit-late-fatal")
-  code = code.replace(
-    /attempt\.handoff\?\.failAfterHandoff\([\s\S]*?\);/,
-    "void error;",
-  );
+  code = code.replace(/scope\.failAfterHandoff\([\s\S]*?\);/, "void error;");
 if (mutation === "premature-detach")
   code = code.replace(
     "void terminal(attempt).then(",
@@ -72,6 +66,14 @@ const scope={window:selectedWindow,
  failAfterHandoff(error){lateErrors.push(error);trace.push('retired-original-link');reported(error);}
 };
 const reason=new Error('KELD-IPC-006: actual deferred request failure input');
+var windows=[selectedWindow], nativeFacadeBootSelected=true, terminalQuits=0;
+var getWindowSnapshots=()=>windows.map((window)=>({window,host_destroyed:false}));
+var captureOriginalWindowQuitScope=()=>scope;
+var apiApp={isReady:()=>true,quit:()=>{trace.push('quit');return Promise.resolve();}};
+var hasListeners=()=>true, ignoreIfUnawaited=()=>{}, reportNativeCallbackError=()=>{trace.push('reported');};
+scope.dispatchedPendingClose=()=>null;
+scope.requestClose=()=>rpc;
+${quitAfterCloseState}
 ${js}
 `,
     ctx,
@@ -91,22 +93,18 @@ ${js}
 
 test("pending handoff keeps exact D2 nested/concurrent Promise sharing", async () => {
   const f = setup();
-  const first = f.run(
-    "const first=requestQuitAfterBeforeEvent(attempt=>{attempt.handoff=scope;return rpc;}); first",
-  );
+  const first = f.run("const first=quit(); first");
   expect(f.run("requestQuitAfterBeforeEvent(()=>Promise.resolve())")).toBe(
     first,
   );
   expect(f.read("beforeCalls")).toBe(1);
-  f.run("finishRpc()");
+  f.run("finishRpc({variant:'CloseRequested'})");
   await first;
 });
 
 test("witnessed handoff settles before callback while RPC reply is still pending", async () => {
   const f = setup();
-  const first = f.run(
-    "const first=requestQuitAfterBeforeEvent(attempt=>{attempt.handoff=scope;return rpc;}); first",
-  );
+  const first = f.run("const first=quit(); first");
   expect(f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)")).toBe(true);
   const second = f.run(
     "const second=requestQuitAfterBeforeEvent(()=>Promise.resolve()); second",
@@ -114,24 +112,20 @@ test("witnessed handoff settles before callback while RPC reply is still pending
   expect(second).not.toBe(first);
   await first;
   expect(f.read("beforeCalls")).toBe(2);
-  f.run("finishRpc()");
+  f.run("finishRpc({variant:'CloseRequested'})");
   await second;
 });
 
-for (const [variant, quits] of [
-  ["AlreadyClosing", true],
-  ["CloseRequested", false],
-] as const)
-  test(`a quit answered ${variant} ${quits ? "ends" : "does not yet end"} the app with its window`, async () => {
+for (const variant of ["AlreadyClosing", "CloseRequested", "Merged"])
+  test(`a quit answered ${variant} ends the app with its window, not before`, async () => {
     const f = setup();
-    f.run(`var quitAfterClose=false, nativeFacadeBootSelected=true;
-      var apiApp={isReady:()=>true};
-      var getWindowSnapshots=()=>[{window:selectedWindow,host_destroyed:false}];
-      scope.dispatchedPendingClose=()=>null;
-      scope.requestClose=()=>Promise.resolve({variant:"${variant}"});
-      var captureOriginalWindowQuitScope=()=>scope;`);
+    f.run(`${lastWindowClosed}
+      emit=(name)=>{trace.push(name);return false;};
+      scope.requestClose=()=>Promise.resolve({variant:"${variant}"});`);
     await f.run("quit()");
-    expect(f.read("quitAfterClose")).toBe(quits);
+    expect(f.read("trace")).toEqual(["before-quit"]);
+    f.run("windows=[]; onLastWindowClosed()");
+    expect(f.read("trace")).toEqual(["before-quit", "quit"]);
   });
 
 for (const [order, replaced] of [
@@ -143,13 +137,8 @@ for (const [order, replaced] of [
     const f = setup();
     f.run(`${lastWindowClosed}
       emit=(name)=>{trace.push(name);return false;};
-      var quitAfterClose=false, nativeFacadeBootSelected=true, windows=[selectedWindow], answer;
-      var apiApp={isReady:()=>true,quit:()=>{trace.push('quit');return Promise.resolve();}};
-      var hasListeners=()=>true, ignoreIfUnawaited=()=>{};
-      var getWindowSnapshots=()=>windows.map((window)=>({window,host_destroyed:false}));
-      scope.dispatchedPendingClose=()=>null;
-      scope.requestClose=()=>new Promise((resolve)=>{answer=resolve;});
-      var captureOriginalWindowQuitScope=()=>scope;`);
+      var answer;
+      scope.requestClose=()=>new Promise((resolve)=>{answer=resolve;});`);
     const quitting = f.run("quit()");
     const close = () =>
       f.run(
@@ -165,7 +154,7 @@ for (const [order, replaced] of [
     expect(f.read("trace")).toEqual(
       replaced ? ["before-quit"] : ["before-quit", "quit"],
     );
-    expect(f.read("quitAfterClose")).toBe(false);
+    expect(f.run("quitAfterClose")).toBeUndefined();
   });
 
 // After a main process restart the window's close can arrive before Ready. It is
@@ -173,15 +162,9 @@ for (const [order, replaced] of [
 for (const vetoed of [false, true])
   test(`a held close that joins its quit twice ${vetoed ? "and is refused keeps the app" : "ends the app"}`, async () => {
     const f = setup();
-    f.run(`${quitAfterCloseState}
-      ${lastWindowClosed}
+    f.run(`${lastWindowClosed}
       emit=(name)=>{trace.push(name);return false;};
-      var nativeFacadeBootSelected=true, windows=[selectedWindow];
-      var apiApp={isReady:()=>true,quit:()=>{trace.push('quit');return Promise.resolve();}};
-      var hasListeners=()=>true, ignoreIfUnawaited=()=>{};
-      var getWindowSnapshots=()=>windows.map((window)=>({window,host_destroyed:false}));
-      scope.dispatchedPendingClose=()=>3n;
-      var captureOriginalWindowQuitScope=()=>scope;`);
+      scope.dispatchedPendingClose=()=>3n;`);
     await f.run("quit()");
     f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)");
     if (vetoed) f.run("cancelQuitAfterClose()");
@@ -195,10 +178,7 @@ for (const vetoed of [false, true])
 test("a later close of the window or of another one does not inherit a joined quit", async () => {
   for (const other of ["selectedWindow,4n", "{id:8,incarnation:258n},3n"]) {
     const f = setup();
-    f.run(quitAfterCloseState);
-    void f.run(
-      "requestQuitAfterBeforeEvent(attempt=>{attempt.handoff=scope;return rpc;})",
-    );
+    void f.run("quit()");
     expect(f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)")).toBe(true);
     expect(f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)")).toBe(true);
     expect(f.run(`joinOriginalQuitBeforeClose(${other})`)).toBe(false);
@@ -206,11 +186,74 @@ test("a later close of the window or of another one does not inherit a joined qu
   }
 });
 
+/** Two windows, 7 and 8, each with its own answer and close number 3. */
+function setupTwo() {
+  const f = setup();
+  f.run(`${lastWindowClosed}
+    emit=(name)=>{trace.push(name);return false;};
+    windows=[selectedWindow,{id:8,incarnation:259n}];
+    var answers={}, captureOriginalWindowQuitScope=(window)=>({window,
+      isCurrentPending:(ref,seq)=>ref.id===window.id&&seq===3n,
+      dispatchedPendingClose:()=>null,
+      requestClose:()=>{trace.push('ask '+window.id);return new Promise((resolve,reject)=>{answers[window.id]={resolve,reject};});},
+      failAfterHandoff:()=>{trace.push('retired '+window.id);}});
+    var closing=(id)=>joinOriginalQuitBeforeClose(windows.find((window)=>window.id===id),3n);
+    var closed=(id)=>{windows=windows.filter((window)=>window.id!==id);if(!windows.length)onLastWindowClosed();};`);
+  return f;
+}
+
+test("a quit asks every window, newest first, and ends the app after the last one", async () => {
+  const f = setupTwo();
+  const quitting = f.run("quit()");
+  expect(f.read("trace")).toEqual(["before-quit", "ask 8", "ask 7"]);
+  expect(f.run("closing(8)")).toBe(true);
+  await quitting;
+  f.run("closed(8)");
+  expect(f.run("closing(7)")).toBe(true);
+  expect(f.read("trace.length")).toBe(3);
+  f.run("closed(7)");
+  expect(f.read("trace")).toEqual(["before-quit", "ask 8", "ask 7", "quit"]);
+});
+
+for (const refusing of [8, 7])
+  test(`window ${refusing} of two that refuses keeps the app after both close later`, async () => {
+    const f = setupTwo();
+    const quitting = f.run("quit()");
+    for (const id of [8, 7]) {
+      f.run(`closing(${id})`);
+      f.run(id === refusing ? "cancelQuitAfterClose()" : `closed(${id})`);
+    }
+    await quitting;
+    f.run(`closing(${refusing}); closed(${refusing})`);
+    expect(f.read("trace.slice(3)")).toEqual(["window-all-closed"]);
+  });
+
+for (const gone of [true, false])
+  test(`a window that cannot be asked ${gone ? "because it is gone does not stop the quit" : "drops the quit and keeps the main process"}`, async () => {
+    const f = setupTwo();
+    const quitting = f.run("quit()");
+    f.run("closing(8); closed(8)");
+    await quitting;
+    if (gone) f.run("windows=[]");
+    f.run("answers[7].reject(reason)");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    f.run("windows=[]; onLastWindowClosed()");
+    expect(f.read("trace.slice(3)")).toEqual(
+      gone ? ["quit"] : ["reported", "window-all-closed"],
+    );
+  });
+
+test("a window whose page is not ready keeps every window open", async () => {
+  const f = setupTwo();
+  f.run(`var ready=captureOriginalWindowQuitScope;
+    captureOriginalWindowQuitScope=(window)=>window.id===7?undefined:ready(window);`);
+  await expect(f.run("quit()")).rejects.toThrow("KELD-COMPAT-012");
+  expect(f.read("trace")).toEqual(["before-quit"]);
+});
+
 test("unrelated WindowRef, incarnation or close sequence cannot settle an attempt", async () => {
   const f = setup();
-  const first = f.run(
-    "const first=requestQuitAfterBeforeEvent(attempt=>{attempt.handoff=scope;return rpc;}); first",
-  );
+  const first = f.run("const first=quit(); first");
   expect(f.run("joinOriginalQuitBeforeClose({id:8,incarnation:258n},3n)")).toBe(
     false,
   );
@@ -221,20 +264,18 @@ test("unrelated WindowRef, incarnation or close sequence cannot settle an attemp
   expect(f.run("requestQuitAfterBeforeEvent(()=>Promise.resolve())")).toBe(
     first,
   );
-  f.run("finishRpc()");
+  f.run("finishRpc({variant:'CloseRequested'})");
   await first;
 });
 
 test("retired scope input and absent handoff scope cannot settle", async () => {
   const f = setup();
-  const first = f.run(
-    "const first=requestQuitAfterBeforeEvent(attempt=>{attempt.handoff=scope;return rpc;}); live=false; first",
-  );
+  const first = f.run("const first=quit(); live=false; first");
   expect(f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)")).toBe(false);
   expect(f.run("requestQuitAfterBeforeEvent(()=>Promise.resolve())")).toBe(
     first,
   );
-  f.run("finishRpc()");
+  f.run("finishRpc({variant:'CloseRequested'})");
   await first;
   const second = f.run(
     "const second=requestQuitAfterBeforeEvent(()=>rpc); second",
@@ -245,9 +286,7 @@ test("retired scope input and absent handoff scope cannot settle", async () => {
 
 test("actual deferred rejection before handoff rejects with the same error and permits fresh attempt", async () => {
   const f = setup();
-  const first = f.run(
-    "const first=requestQuitAfterBeforeEvent(attempt=>{attempt.handoff=scope;return rpc;}); first",
-  );
+  const first = f.run("const first=quit(); first");
   f.run("failRpc(reason)");
   await expect(first).rejects.toBe(f.run("reason"));
   expect(f.read("lateErrors.length")).toBe(0);
@@ -258,9 +297,7 @@ test("actual deferred rejection before handoff rejects with the same error and p
 
 test("actual deferred ERR after handoff reaches fatal owner with identical cause and cannot clear a new attempt", async () => {
   const f = setup();
-  const first = f.run(
-    "const first=requestQuitAfterBeforeEvent(attempt=>{attempt.handoff=scope;return rpc;}); first",
-  );
+  const first = f.run("const first=quit(); first");
   f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)");
   await first;
   const next = f.run(
