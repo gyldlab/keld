@@ -62,8 +62,8 @@ file API's 8 MiB content ceiling is in architecture 05.
   type that Electron carries and Keld does not, such as a `Buffer`. A value that
   Electron cannot carry either is reported and not thrown, as Electron 44's own
   `WebFrameMain.send` does. A page call
-  before the page is connected ends the same way: a request in its error callback, any
-  other call with a throw.
+  before the page is connected waits, in order and within the page's own call limit,
+  because Electron's bridge works from the first page script on.
 - **Negative control:**
   - **Single fault:** remove the page-side bound.
   - **At-risk precondition:** the text is above the page limit.

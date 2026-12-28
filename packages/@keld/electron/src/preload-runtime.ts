@@ -48,7 +48,6 @@ interface RuntimeWindow extends Window {
     localBeforeEnqueue?: true;
     disposition: { status: string; code?: string; message?: string };
   }) => number | undefined;
-  __keldPageReady?: (ready: boolean) => void;
 }
 interface NativeCall {
   document: string;
@@ -210,11 +209,11 @@ export function installPage(facts: PreloadFacts): void {
     serial = 0,
     callbackSerial = 0,
     ready = false;
-  w.__keldPageReady = (value) => {
-    ready = value === true;
-  };
+  // Electron's bridge works from the first page script on. Here the Host connects a
+  // document in a round trip that a page script can win, so its calls wait, in order.
   dom.addEventListener(READY_EVENT, () => {
     ready = true;
+    sendWaiting();
   });
   const releasePageCall = (call: number) => {
     const released = calls.get(call);
@@ -236,7 +235,7 @@ export function installPage(facts: PreloadFacts): void {
   };
   // Posting can end a call at once, which comes back here: one loop sends them all.
   const sendWaiting = (): void => {
-    if (sendingWaiting) return;
+    if (sendingWaiting || !ready) return;
     sendingWaiting = true;
     try {
       for (const [call, text] of waiting) {
@@ -439,26 +438,14 @@ export function installPage(facts: PreloadFacts): void {
     define(pageApi, name, {
       enumerable: true,
       value: freeze((...args: unknown[]): void => {
-        if (ready && args.length > MAX_LOCAL_ARGUMENTS)
+        if (args.length > MAX_LOCAL_ARGUMENTS)
           refuse("local crossing argument count exceeded");
         if (serial === 0xffffffff) refuse("local call sequence exhausted");
         const call = ++serial;
-        // Early calls create no persistent Function slots or owned argument queue.
         const failed =
           name === "request" && typeof args[2] === "function"
             ? (args[2] as Listener)
             : undefined;
-        if (!ready) {
-          post(stringify({ v: 1, kind: "call", call, method: name, args: [] }));
-          const error = new Error(
-            "KELD-COMPAT-103: the page is not connected yet, so " +
-              name +
-              " did nothing; call it again after the page has loaded",
-          );
-          if (!failed) throw error;
-          fail(failed, error);
-          return;
-        }
         let text: string;
         try {
           text = snapshot(args, call, name);
@@ -977,8 +964,16 @@ export function installApp(
       args: data.args,
     });
   });
+  // The page may call once the Host has this document's registration and an app
+  // process serves it. The Host cancels an earlier send, which has no receiver.
+  let connected = false;
+  const connect = () => {
+    if (connected || !nativeRegistered || !ready) return;
+    connected = true;
+    dom.dispatchEvent(new CustomEvent(READY_EVENT));
+  };
   dom.addEventListener(READY_QUERY, () => {
-    if (nativeRegistered) dom.dispatchEvent(new CustomEvent(READY_EVENT));
+    if (connected) dom.dispatchEvent(new CustomEvent(READY_EVENT));
   });
   w.__keldAppNativeRefusal = (document, call) => {
     if (document !== credential) return;
@@ -991,7 +986,7 @@ export function installApp(
   w.__keldAppNativeRegistered = (document) => {
     if (document === credential && credential && registry && processPublished) {
       nativeRegistered = true;
-      dom.dispatchEvent(new CustomEvent(READY_EVENT));
+      connect();
     }
   };
   w.__keldAppTryBind = () => post({ v: 2, kind: "bind" });
@@ -1015,6 +1010,7 @@ export function installApp(
     ready = value === true;
     // Not "!ready": at the first start the Host serves calls before it says so here.
     processEnded = !ready;
+    connect();
     if (!ready) {
       // First, so that no place given up below sends one of them.
       dom.dispatchEvent(new CustomEvent(PAGE_PROCESS_ENDED_EVENT));
