@@ -489,7 +489,7 @@ def violations(repo, base, head):
         if not is_owner_test(path):
             continue
         content = git(repo, "show", head + ":" + path).decode("utf-8")
-        diff = git(repo, "diff", "--no-ext-diff", "--no-color", "--no-renames", "-U0",
+        diff = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "-U0",
                    "--inter-hunk-context=0",
                    f"{base}...{head}", "--", path).decode("utf-8")
         prior = git(repo, "show", merge_base + ":" + path).decode("utf-8") if status == "M" else ""
