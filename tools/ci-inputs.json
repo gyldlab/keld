@@ -542,7 +542,7 @@
     "keld-wv": ["wv_link"]
   },
   "reuse_review": {
-    "commit": "40b2493f3f9f079701b81b36dd32035f9008b2b1",
+    "commit": "33de7e287a33df9b918f337e0293c58fc11b1770",
     "inputs": [
       "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", ".config",
       "crates/keld-guard", "crates/keld-ipc/src", "crates/keld-ipc/Cargo.toml",
