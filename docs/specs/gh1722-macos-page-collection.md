@@ -19,8 +19,8 @@ Non-goals:
 - A lower peak while a document opens.
 - Garbage that a page releases while another application is already active (D-2).
 - Garbage of a Web Worker. FACT: a worker has its own heap, and the call reaches only the
-  heap of the page. <https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/workers/WorkerGlobalScope.cpp>
-  creates that heap.
+  heap of the page. <https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/workers/WorkerGlobalScope.cpp>,
+  read on 2026-12-29: "JSC::VM::create(JSC::HeapType::Medium)".
 - A claim about draw.io or about Electron. This change does little for a page without
   garbage (E-2).
 - Windows and Linux.
@@ -117,8 +117,9 @@ There is no setting for the application. The call needs no data and changes no p
 behavior except the time of a collection, which JavaScript cannot rely on.
 
 ### D-4: The larger cleanup stays out
-`_processWillSuspendForTesting:` also drops compiled code. FACT: it hides the content, pauses media buffering and tells accessibility that the
-page is suspended. VoiceOver, input methods, drag and drop and open dialogs are not tested.
+`_processWillSuspendForTesting:` also drops compiled code. FACT, from the source file of
+D-1: it hides the content, pauses media buffering and tells accessibility that the page is
+suspended. VoiceOver, input methods, drag and drop and open dialogs are not tested.
 
 ### Options evaluated
 
@@ -148,7 +149,8 @@ Compatibility fallback: not required.
 ## 7. Test plan & evidence
 
 - AC-2, AC-3: one native test with two real pages. It has its own observer and loop, so it
-  does not prove the connection in the Host loop. Only E-5 proves that.
+  does not prove the connection in the Host loop. Only E-5 proves that. A collection by
+  WebKit itself starts a new round, so a rare collection at a window switch can pass.
 - AC-4: a unit test with an object that does not implement the method.
 - AC-1: E-5, with the real Host on a real Mac.
 - CI cannot switch applications. The native test posts the two system notifications.
@@ -164,7 +166,7 @@ Compatibility fallback: not required.
 - **n:** 3 runs for each page.
 - **Environment:** as E-1.
 - **Limits:** draw.io went from 246 to 248 down to 210 to 212 MB. A sample React page went
-  from 198 to 226 down to 195 to 197 MB. draw.io reaches about 219 MB without the call.
+  from 198 to 226 down to 195 to 197 MB. draw.io reaches 211 to 219 MB without the call.
 
 ### E-3: Pause in the page
 - **Run:** same host, time until the page answers after the call, 5 calls for each page.
@@ -183,8 +185,9 @@ Compatibility fallback: not required.
   of JSON. The application was in front, then Finder. `footprint` ran each second.
 - **n:** 2 runs with the call, 2 without.
 - **Environment:** as E-1, memory pressure at "normal" or "warning".
-- **Limits:** with the call 385 to 16 MB and 384 to 18 MB, in the first second after the
-  switch. Without it 384 to 386 MB in both runs, for 5 seconds. In two more runs without
+- **Limits:** with the call 384 to 18 MB in the first second after the switch to Finder. In
+  the other run an unidentified application came to the front first, and 385 MB fell to 16
+  at that moment. Without it 384 to 386 MB in both runs, for 5 seconds. In two more runs without
   the call the application was never in front, so they do not count. In early runs with
   `keld dev` the application left before the document closed, and 225 MB stayed, as D-2 says.
 

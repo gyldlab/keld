@@ -62,7 +62,7 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
     let release = format!(
         "globalThis.released = Array.from({{ length: {RELEASED} }}, () => new WeakRef({{}})); 0"
     );
-    let count = "globalThis.released?.filter((item) => item.deref()).length ?? 0";
+    let count = "globalThis.released?.filter((item) => item.deref()).length";
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut outcome = Err(failure("the pages gave no steady count"));
     let mut stage = Stage::Release;
@@ -89,7 +89,8 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
                 let send = send.clone();
                 // Wry drops this reply for a script that it queues before the load.
                 let _ = webview.evaluate_script_with_callback(count, move |count| {
-                    let _ = send.send((round, count.parse().unwrap_or(0)));
+                    // No number means no page to count, which must not look collected.
+                    let _ = send.send((round, count.parse().unwrap_or(usize::MAX)));
                 });
             }
             return;
