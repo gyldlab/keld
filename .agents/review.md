@@ -14,8 +14,8 @@
 
 ## Current-head review
 
-A review counts only for the exact commit that it covered. A green status, zero threads or
-an older review is not proof.
+A review counts only for the commit that it covered. A review of every later change extends it
+to the new commit. A green status or zero threads is not proof.
 
 If CodeRabbit did not review the final commit, use a reviewer with a fresh context:
 
@@ -33,8 +33,9 @@ If CodeRabbit did not review the final commit, use a reviewer with a fresh conte
 5. Give each remaining finding one result:
    - **Fixed**, with the smallest change. If the fix needs a new guard, script or layer, look
      for a simpler cause first.
-   - **Declined**, because the code costs more than the risk. State the risk in one line. A
-     security, data-loss or permission finding cannot be declined by an agent.
+   - **Declined**, because the code costs more than the risk. State the risk in one line. An
+     agent may decline only a simplicity finding. For a proved bug, fix it or ask the user.
+   - **Wrong**, with the proof.
 
 ## Write a review
 
@@ -70,7 +71,7 @@ everything that is not a finding.
 4. Push one time. Then reply with one word and one line: **Fixed** in `<commit>`,
    **Declined** with the risk, or **Wrong** with the proof.
 5. Resolve a thread after the fix is pushed or the finding is declined or disproved. For a
-   security, data-loss or permission finding, the reviewer confirms **Wrong** first.
+   blocking finding, the reviewer confirms **Wrong** first.
 
 If a third review still finds a new blocking defect, stop patching. Simplify the design,
 divide the PR or ask the user.

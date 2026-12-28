@@ -42,6 +42,15 @@ report.
 
 ## Ground truth
 
+- An assumption is not evidence. This includes your memory, a code comment, an old issue and
+  another agent's report. Before you build on a claim, open its primary source:
+  - Keld behavior: the current code, and a test or a run.
+  - A tool, an OS or an API: its official documentation or source code, at the version that
+    Keld uses.
+  - A method or a number: the original paper, the standard, or your own measurement.
+- Try to disprove the claim before you use it. MUST NOT present an unproved claim as fact:
+  write `unknown` and name the check that decides it.
+  [`.agents/research.md`](.agents/research.md) has the steps.
 - Specs are `docs/architecture/01..07-*.md`. If code and spec disagree, one has a bug. Fix
   both in the same PR, or name the blocker.
 - [`product-status.tsv`](docs/engineering/product-status.tsv) owns what works today.
@@ -71,12 +80,13 @@ These rules apply to every PR, issue, review and chat text. The reader is a pers
 decide.
 
 - Start with the result or the question, in plain words.
-- Use a table to compare two or more things. Use a Mermaid diagram only for a branch or a
-  changed structure.
+- Use a table to compare two or more things. Use one small Mermaid diagram when order,
+  branches, states or structure are hard to follow in text. Select its type from
+  [`.agents/docs.md`](.agents/docs.md). One sentence needs no diagram.
 - Link the evidence one time. Leave out logs, hashes, old status and what the diff or the
   checks tab shows. A verdict, a fix or a handoff names its commit.
 - Update your last status comment. Do not post a new one.
-- Aim for these limits in words: PR body 200, finding 90, reply 50, other comment 100. MUST
+- Aim for these limits in words: PR or issue body 200, finding 90, reply 50, other comment 100. MUST
   NOT drop a finding, a blocker or a check that you did not run to meet a limit.
 - Separate facts from inference. MUST NOT claim a check, OS or path that you did not run.
 - For a blocker, say what failed, the evidence, who can act, and the next step.

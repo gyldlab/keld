@@ -16,10 +16,32 @@
 
 ## Diagram selection and meaning
 
-- Use a diagram for steps with branches, message order or states. Use text or a table for
-  everything else.
-- Use `flowchart` for decisions, `sequenceDiagram` for messages, `stateDiagram-v2` for
-  states and `erDiagram` for data.
+These rules apply to documents, issues, PRs and comments.
+
+- Use a diagram only when it is faster to understand than a sentence or a table. Use one
+  diagram for one question, with about 12 nodes or less.
+- Select the type by the question of the reader. Do not use `flowchart` for everything.
+
+| Question | Type |
+|---|---|
+| Which path is taken? | `flowchart` |
+| Who sends what, and in which order? | `sequenceDiagram` |
+| Which states exist, and what changes them? | `stateDiagram-v2` |
+| How are types or modules related? | `classDiagram` |
+| How are data records related? | `erDiagram` |
+| Which bytes are where in a message? | `packet` |
+| How does a measured value change? | `xychart` |
+| What part of the total does each cause have? | `pie` |
+| Which option is best on two axes? | `quadrantChart` |
+| Which branch merges where? | `gitGraph` |
+| Which task runs when? | `gantt` |
+
+- Before you write a diagram, open the page of that type in the official
+  [Mermaid documentation](https://mermaid.js.org/intro/). Do not write the syntax from memory.
+- Use only these types. Many others refuse `accTitle` or show no picture. For a new type, first
+  change `tools/mermaid_docs.rs` and render it.
+- Each number and arrow comes from evidence that the text links. Otherwise its label says
+  `inference`, `proposed` or `unknown`.
 - Give each diagram an `accTitle` and an `accDescr`. Put the words `current` or `target` in
   the labels when both appear. Do not use color alone.
 
@@ -38,3 +60,7 @@ For a changed diagram, run `just mermaid-test`, `just mermaid-check` and
 `just mermaid-render-check`. The last one needs Docker and uses a pinned renderer. Look at
 the picture one time: a valid diagram can still show a wrong relation. Write the result in
 the PR. If the renderer cannot run, say so. Do not commit the pictures.
+
+These recipes read only Markdown files in the checkout. For a diagram in an issue, a PR or a
+comment, put the block in a temporary `.md` file, run `just mermaid-render-check`, and delete
+the file. GitHub has its own Mermaid version: if it shows an error, use a table.
