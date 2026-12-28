@@ -599,6 +599,11 @@ def inspect_package(evidence: Evidence, output: pathlib.Path, project: pathlib.P
                 "bunTreeSha256": bun_tree_hash(app / "Contents/Helpers/bun"),
                 "bootSha256": file_hash(app / "Contents/Resources/app/keld.boot.json")},
             "local boot seal metadata differs from exact closed contract")
+    require(info.get("LSEnvironment") == {
+                "__XPC_JSC_aggressiveHeapThresholdInMB": "1000000",
+                "__XPC_JSC_smallHeapGrowthFactor": "1.2",
+                "__XPC_JSC_mediumHeapGrowthFactor": "1.2"},
+            "page process settings differ from exact closed contract")
     host = app / "Contents/MacOS/keld-host"
     bun = app / "Contents/Helpers/bun"
     require(host.is_file() and bun.is_file(), "installed binaries are missing")

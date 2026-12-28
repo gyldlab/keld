@@ -177,6 +177,30 @@ record supplies the local-origin discriminator and starts the digest chain below
 is not a second boot, permission or application-metadata language. The fixed Bun path stays
 code-owned, not manifest-controlled. No final Host self-hash is stored in the bundle.
 
+`Info.plist` also contains one closed `LSEnvironment` dictionary with the three
+JavaScriptCore settings of `MACOS_PAGE_ENVIRONMENT`. The producer writes exactly these
+names and values, and the Host refuses a bundle with any other content there, so an
+application cannot send its own variables to the page process. `keld dev` passes the
+same constant to the Host that it starts.
+
+On a Mac with 16 GB of memory or more, JavaScriptCore lets its heap grow up to four
+times between two collections. Startup garbage then spreads the live objects over blocks
+that stay partly used, and no later collection returns those. One setting selects the
+growth rule of smaller Macs. The other two make JavaScriptCore collect after 20% growth
+instead of 100% and 50%.
+
+The settings have to be in the environment when the Host starts. On macOS 26.7.3 a value
+that the Host set itself, before its first page, had no effect. They therefore do not
+apply when the Host executable is run directly, which costs memory and nothing else. An
+installed application starts Bun and the Guardian with a cleared environment. Under
+`keld dev` both inherit the variables; JavaScriptCore reads only names that start with
+`JSC_`, so the prefixed names change nothing there.
+
+Apple documents neither the names nor the prefix. WebKit logs and skips a name that it
+does not know, so a macOS release that drops one brings back the higher memory use.
+Work that allocates much while several hundred thousand objects are alive gets slower;
+the pull request that added the settings has the measurements.
+
 The shipping Host is the native launcher and event-loop owner. Extend the existing
 opaque `ValidatedBootSelection` with a macOS-private origin, conceptually:
 
