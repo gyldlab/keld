@@ -7,14 +7,16 @@
 ## The one-paragraph version
 
 Keld is a desktop application framework built by [GYLDLAB](https://github.com/gyldlab)
-to replace Electron **without asking anyone to rewrite their app**. A prebuilt, signed
-Rust host owns every OS resource (windows, webviews, native APIs, keys, updater); the
-developer's JS/TS "main process" runs on **Bun as a supervised, unprivileged child
-process**; the UI runs in **system webviews** (WKWebView / WebView2 / WebKitGTK) with a
-per-platform engine policy; the two sides talk over **kipc**, a typed binary IPC plane;
-and every privileged call is checked against a **default-deny capability manifest** that
-tooling generates from your code. Electron compatibility is delivered as a shim
-(`@keld/electron`) plus a mechanical `keld migrate`, not as a porting guide.
+to replace Electron **without asking anyone to rewrite their app**. In the target
+design, a prebuilt, signed Rust host owns every OS resource (windows, webviews, native
+APIs, keys, updater); the developer's JS/TS "main process" runs on **Bun as a supervised,
+unprivileged child process**; the UI runs in **system webviews** (WKWebView / WebView2 /
+WebKitGTK) with a per-platform engine policy; the two sides talk over **kipc**, a typed
+binary IPC plane; and every privileged call is checked against a **default-deny
+capability manifest** that tooling generates from your code. The target migration path
+pairs the Electron shim (`@keld/electron`) with a mechanical `keld migrate`.
+
+Today, build the preview from source. `keld migrate` is not implemented yet.
 Sources: [`README.md`](../../README.md), [`docs/architecture/01-overview.md`](../architecture/01-overview.md) §1.
 
 **Read this next, before you believe any of it:** [Current state](#current-state--what-exists-vs-what-is-specified).
@@ -121,8 +123,9 @@ flowchart TB
     class update target
 ```
 
-- **keld-host** owns every OS resource. App developers never compile it — they download a
-  prebuilt binary, and the host in a shipped app is signed. Target behaviour on Windows
+- **keld-host** owns every OS resource. The target is for app developers to download a
+  prebuilt host instead of compiling it, and for the host in a shipped app to be signed.
+  Target behaviour on Windows
   (KEL-19 T3, blocked on an authenticated Keld release channel): the packaging-input
   host is distributed unsigned, and `keld build` verifies its digest from that channel
   and embeds the app identity before the app publisher applies the only signature

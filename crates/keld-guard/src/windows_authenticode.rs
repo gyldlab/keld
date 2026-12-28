@@ -178,7 +178,11 @@ fn open_windows_trust_image(executable: &Path) -> Result<File, WindowsAuthentico
     Ok(image)
 }
 
-#[allow(unsafe_code, clippy::too_many_lines)] // one linear VERIFY/extract/CLOSE state owner avoids a leaked trust handle
+#[allow(
+    unsafe_code,
+    clippy::too_many_lines,
+    reason = "one linear VERIFY/extract/CLOSE state owner avoids a leaked trust handle"
+)]
 fn verified_windows_identity_from_image(
     executable: &Path,
     image: &File,
@@ -335,7 +339,10 @@ fn windows_trust_close_error(status: i32) -> WindowsAuthenticodeError {
     )
 }
 
-#[allow(unsafe_code)] // read-only walk of provider memory retained by the live WinTrust state
+#[allow(
+    unsafe_code,
+    reason = "read-only walk of provider memory retained by the live WinTrust state"
+)]
 fn windows_identity_from_verified_trust_state(
     trust_data: &WINTRUST_DATA,
 ) -> Result<WindowsAuthenticodeIdentity, WindowsAuthenticodeError> {
@@ -377,7 +384,10 @@ fn windows_identity_from_verified_trust_state(
     })
 }
 
-#[allow(unsafe_code)] // bounded read and DER encoding of the live WinTrust leaf certificate
+#[allow(
+    unsafe_code,
+    reason = "bounded read and DER encoding of the live WinTrust leaf certificate"
+)]
 fn windows_publisher_scope_from_signer(
     signer: *mut CRYPT_PROVIDER_SGNR,
 ) -> Result<[u8; 32], WindowsAuthenticodeError> {
@@ -468,7 +478,10 @@ fn windows_publisher_scope_from_signer(
     Ok(publisher_scope)
 }
 
-#[allow(unsafe_code)] // bounded decode of the authenticated signer-description attribute
+#[allow(
+    unsafe_code,
+    reason = "bounded decode of the authenticated signer-description attribute"
+)]
 fn windows_signed_program_name_from_signer(
     signer: *mut CRYPT_PROVIDER_SGNR,
 ) -> Result<String, WindowsAuthenticodeError> {
@@ -530,7 +543,10 @@ fn windows_signed_program_name_from_signer(
     decode_windows_opus_program_name(opus_blob)
 }
 
-#[allow(unsafe_code)] // bounded Crypt32 decode; source blob remains owned by the live signer
+#[allow(
+    unsafe_code,
+    reason = "bounded Crypt32 decode; source blob remains owned by the live signer"
+)]
 fn decode_windows_opus_program_name(
     opus_blob: CRYPT_INTEGER_BLOB,
 ) -> Result<String, WindowsAuthenticodeError> {

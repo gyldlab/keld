@@ -39,12 +39,12 @@ fn terminal_tail_failure_wakes_the_ui_fatal_path() {
     .expect("primary router");
 
     assert!(shutdown.claim_cli_lease_lost());
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("terminal tail Fatal wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     let error = router
         .shutdown()
         .expect_err("terminal attribution failure must remain visible");
@@ -135,8 +135,11 @@ fn link_shutdown_accepts_already_closed_but_propagates_other_io_errors() {
     assert!(error.to_string().contains("permission denied"), "{error}");
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn assert_echo_call(client: &mut std::os::unix::net::UnixStream, correlation: u32, message: &str) {
+/// One echo round trip on a router link. `BootstrapStream` is the Unix
+/// socket on macOS and Linux and the KEL-101 named pipe on Windows, so the
+/// cross-OS guarded router cases (#528 T5) share this helper.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn assert_echo_call(client: &mut BootstrapStream, correlation: u32, message: &str) {
     use keld_ipc::codec::{decode, encode};
     use keld_ipc::echo::{EchoRequest, EchoResponse};
     use keld_ipc::link::read_frame;
@@ -191,12 +194,12 @@ fn windows_lease_tail_failure_wakes_the_window_fatally() {
         &error_tx,
         &window_tx,
     );
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("lease failure Fatal wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     assert!(
         error_rx
             .recv_timeout(Duration::from_secs(1))
@@ -218,15 +221,18 @@ fn windows_lease_tail_failure_wakes_the_window_fatally() {
 
 #[test]
 #[cfg(windows)]
-#[allow(unsafe_code)] // test owns the live tempfile handle for every Win32 flag query/mutation
+#[allow(
+    unsafe_code,
+    reason = "test owns the live tempfile handle for every Win32 flag query/mutation"
+)]
 fn windows_lease_handle_inheritance_is_cleared_before_bun_spawn() {
     use std::os::windows::io::AsRawHandle as _;
 
     let file = tempfile::tempfile().expect("temporary handle");
     let handle = file.as_raw_handle().cast();
-    // SAFETY: `handle` is borrowed from `file`, which remains live through
-    // every call. The test changes and reads only HANDLE_FLAG_INHERIT.
     assert_ne!(
+        // SAFETY: `handle` is borrowed from `file`, which remains live through
+        // every call. The test changes and reads only HANDLE_FLAG_INHERIT.
         unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) },
         0,
         "mark test handle inheritable: {}",
@@ -245,7 +251,10 @@ fn windows_lease_handle_inheritance_is_cleared_before_bun_spawn() {
 
 #[test]
 #[cfg(windows)]
-#[allow(unsafe_code)] // test owns and closes both anonymous-pipe handles
+#[allow(
+    unsafe_code,
+    reason = "test owns and closes both anonymous-pipe handles"
+)]
 fn windows_preflight_rejects_a_lease_pipe_with_no_writer() {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -259,9 +268,9 @@ fn windows_preflight_rejects_a_lease_pipe_with_no_writer() {
         lpSecurityDescriptor: std::ptr::null_mut(),
         bInheritHandle: 0,
     };
-    // SAFETY: both output pointers and the attributes value remain live;
-    // successful handles are closed below exactly once.
     assert_ne!(
+        // SAFETY: both output pointers and the attributes value remain live;
+        // successful handles are closed below exactly once.
         unsafe { CreatePipe(&raw mut reader, &raw mut writer, &raw const attributes, 0) },
         0
     );
@@ -286,12 +295,12 @@ fn windows_shutdown_claim_blocks_late_ui_startup() {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn assert_lifecycle_event(client: &mut std::os::unix::net::UnixStream, expected: LifecycleEvent) {
+fn assert_lifecycle_event(client: &mut std::os::unix::net::UnixStream, expected: &LifecycleEvent) {
     let (header, payload) = keld_ipc::link::read_frame(client).expect("lifecycle Event");
     assert_eq!(header.kind, FrameKind::Event);
     assert_eq!(header.channel, LIFECYCLE_CHANNEL);
     assert_eq!(
-        keld_ipc::codec::decode::<LifecycleEvent>(&payload).expect("lifecycle payload"),
+        &keld_ipc::codec::decode::<LifecycleEvent>(&payload).expect("lifecycle payload"),
         expected
     );
 }

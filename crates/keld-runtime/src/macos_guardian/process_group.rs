@@ -69,6 +69,7 @@ impl LocalGroupWitness {
 #[cfg(test)]
 thread_local! {
     static AMBIGUOUS_GROUP_PROBE_RECEIPT: RefCell<Option<(u32, mpsc::Sender<()>)>> = const { RefCell::new(None) };
+    static POST_SIGNAL_LIVE_GROUP_PROBE_RECEIPT: RefCell<Option<(u32, mpsc::Sender<()>)>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -78,6 +79,7 @@ pub(super) struct TestAmbiguousProbeReceipt;
 impl Drop for TestAmbiguousProbeReceipt {
     fn drop(&mut self) {
         AMBIGUOUS_GROUP_PROBE_RECEIPT.with(|slot| *slot.borrow_mut() = None);
+        POST_SIGNAL_LIVE_GROUP_PROBE_RECEIPT.with(|slot| *slot.borrow_mut() = None);
     }
 }
 
@@ -90,6 +92,21 @@ pub(super) fn install_test_ambiguous_probe_receipt(
         assert!(
             slot.borrow().is_none(),
             "only one native probe receipt owner"
+        );
+        *slot.borrow_mut() = Some((group, sender));
+    });
+    TestAmbiguousProbeReceipt
+}
+
+#[cfg(test)]
+pub(super) fn install_test_post_signal_live_group_probe_receipt(
+    group: u32,
+    sender: mpsc::Sender<()>,
+) -> TestAmbiguousProbeReceipt {
+    POST_SIGNAL_LIVE_GROUP_PROBE_RECEIPT.with(|slot| {
+        assert!(
+            slot.borrow().is_none(),
+            "only one post-signal live-group probe receipt owner"
         );
         *slot.borrow_mut() = Some((group, sender));
     });
@@ -110,6 +127,20 @@ fn report_test_ambiguous_probe(group: u32) {
     });
 }
 
+#[cfg(test)]
+fn report_test_post_signal_live_group_probe(group: u32) {
+    POST_SIGNAL_LIVE_GROUP_PROBE_RECEIPT.with(|slot| {
+        let mut receipt = slot.borrow_mut();
+        if receipt
+            .as_ref()
+            .is_some_and(|(expected, _)| *expected == group)
+            && let Some((_, sender)) = receipt.take()
+        {
+            let _ = sender.send(());
+        }
+    });
+}
+
 // Exact native fault points for the GH-824 group-signal race. They run on
 // the calling test thread around the ONE group signal of a call, so a test
 // can let the last live member finish exiting just before it, or make the
@@ -118,8 +149,13 @@ fn report_test_ambiguous_probe(group: u32) {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TestGroupSignalPoint {
-    /// After the kernel authorized the one signal, before `killpg`.
+    /// Inside [`terminate_registered_group`], just before its `killpg`: every
+    /// group signal the Guardian product sends passes here, whichever call
+    /// site (attested arm, own-child decision or a direct call) reached it.
     BeforeSignal,
+    /// After the real group SIGKILL succeeds, before any absence observation.
+    /// A test parent can reap its retained Child at this exact boundary.
+    AfterDelivery,
     /// After that one signal was denied (zombie-only EPERM), before the next
     /// read-only probe.
     AfterDeniedSignal,
@@ -231,7 +267,10 @@ pub(super) fn validate_group_leader(group: u32) -> Result<i32, RuntimeError> {
 /// KGR1 is authenticated, but its PID field is still untrusted input. Before
 /// returning a retention ACK, verify that the *actual* process-group leader
 /// is the retained Guardian's direct child rather than an unrelated group.
-#[allow(unsafe_code)] // read-only, exact-size macOS PROC_PIDTBSDINFO observation
+#[allow(
+    unsafe_code,
+    reason = "read-only, exact-size macOS PROC_PIDTBSDINFO observation"
+)]
 fn observe_group_leader_bsdinfo(group_pid: u32) -> Result<libc::proc_bsdinfo, RuntimeError> {
     let pid = validate_group_pid(group_pid)?;
     // SAFETY: proc_bsdinfo is an integer/fixed-array C output structure.
@@ -351,6 +390,10 @@ pub(super) fn terminate_attested_group(group: GroupIdentity) -> Result<(), Runti
                         // one ambiguous observation only ESRCH may succeed;
                         // never start a new killpg from a delayed probe.
                         saw_ambiguous_group = true;
+                        #[allow(
+                            clippy::disallowed_methods,
+                            reason = "bounded poll: every pass checks an explicit deadline"
+                        )]
                         std::thread::sleep(GENERATION_CONTROL_POLL);
                     }
                     _ => {
@@ -383,8 +426,6 @@ fn signal_attested_group_once(
     group: GroupIdentity,
     reap_deadline: Instant,
 ) -> Result<(), RuntimeError> {
-    #[cfg(test)]
-    run_test_group_signal_hook(group.pid, TestGroupSignalPoint::BeforeSignal);
     terminate_registered_group(group.pid)
         .or_else(|denied| reconcile_denied_signal_after_reap(group, denied, reap_deadline))
 }
@@ -452,6 +493,10 @@ pub(super) fn require_attested_group_absence(
         match (leader, whole_group) {
             (Err(Errno::ESRCH), Err(Errno::ESRCH)) if Instant::now() < deadline => return Ok(()),
             (Err(Errno::ESRCH), Err(Errno::EPERM)) if Instant::now() < deadline => {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 std::thread::sleep(GENERATION_CONTROL_POLL);
             }
             observed => {
@@ -460,6 +505,46 @@ pub(super) fn require_attested_group_absence(
                     io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         format!("original group absence is unproven: {observed:?}"),
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+/// Read-only post-signal retirement proof. The Guardian has already delivered
+/// the one authorized group signal and reaped its direct Bun child before
+/// sending CLEAR. A same-group descendant may still be executing its SIGKILL
+/// exit path for a short interval, so `leader == ESRCH && group == Ok(())` is
+/// pending here, not a new signal opportunity and not absence. Poll only the
+/// existing kernel state until the caller's already-bounded deadline.
+pub(super) fn require_attested_group_absence_after_signal(
+    group: GroupIdentity,
+    deadline: Instant,
+) -> Result<(), RuntimeError> {
+    let raw = validate_group_pid(group.pid)?;
+    loop {
+        let leader = getpgid(Some(Pid::from_raw(raw)));
+        let whole_group = kill(Pid::from_raw(-raw), None);
+        #[cfg(test)]
+        if matches!((&leader, &whole_group), (Err(Errno::ESRCH), Ok(()))) {
+            report_test_post_signal_live_group_probe(group.pid);
+        }
+        match (leader, whole_group) {
+            (Err(Errno::ESRCH), Err(Errno::ESRCH)) if Instant::now() < deadline => return Ok(()),
+            (Err(Errno::ESRCH), Ok(()) | Err(Errno::EPERM)) if Instant::now() < deadline => {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
+                std::thread::sleep(GENERATION_CONTROL_POLL);
+            }
+            observed => {
+                return Err(lifecycle_error(
+                    "macOS guardian post-signal group absence",
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!("post-signal group absence is unproven: {observed:?}"),
                     ),
                 ));
             }
@@ -504,13 +589,9 @@ pub(super) fn retire_own_child_group(
             ),
         ])
     };
-    let signal_once = || {
-        #[cfg(test)]
-        run_test_group_signal_hook(group.pid, TestGroupSignalPoint::BeforeSignal);
-        match terminate_registered_group(group.pid) {
-            Err(denied) if is_denied_group_signal(&denied) => Decision::Denied(denied),
-            result => Decision::Done(result),
-        }
+    let signal_once = || match terminate_registered_group(group.pid) {
+        Err(denied) if is_denied_group_signal(&denied) => Decision::Denied(denied),
+        result => Decision::Done(result),
     };
     let decision = match observe_group_identity(group.pid) {
         Ok(current) if current == group => signal_once(),
@@ -556,9 +637,15 @@ pub(super) fn retire_own_child_group(
 const GROUP_SIGNAL_PHASE: &str = "macOS guardian process-group signal";
 
 pub(super) fn terminate_registered_group(group: u32) -> Result<(), RuntimeError> {
-    let group = validate_group_pid(group)?;
-    let result = killpg(Pid::from_raw(group), Signal::SIGKILL);
-    finish_group_termination(result, || kill(Pid::from_raw(-group), None))
+    let raw = validate_group_pid(group)?;
+    #[cfg(test)]
+    run_test_group_signal_hook(group, TestGroupSignalPoint::BeforeSignal);
+    let result = killpg(Pid::from_raw(raw), Signal::SIGKILL);
+    #[cfg(test)]
+    if result.is_ok() {
+        run_test_group_signal_hook(group, TestGroupSignalPoint::AfterDelivery);
+    }
+    finish_group_termination(result, || kill(Pid::from_raw(-raw), None))
 }
 
 // A reaped process-group *leader* does not prove that its descendants left

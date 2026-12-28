@@ -6,7 +6,10 @@
 //! child-process test proves the `keld-runtime` primitive itself. This pin fails when
 //! the call moves after other work, when it is removed, or when its failure no longer
 //! returns the refusal.
-#![allow(clippy::expect_used)] // extra test crate: expect is an assertion oracle
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is an assertion oracle"
+)]
 
 use std::path::Path;
 

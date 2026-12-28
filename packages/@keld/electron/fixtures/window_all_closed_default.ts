@@ -107,7 +107,7 @@ app.removeListener("window-all-closed", thrower);
 app.removeListener("window-all-closed", second);
 lastHandlers.onLastWindowClosed();
 await flush();
-if (quitCalls !== 2) {
+if ((quitCalls as number) !== 2) {
   writeSync(2, `KEL72_DEFAULT_QUIT_AFTER_REMOVE_MISSING calls=${quitCalls}\n`);
   process.exit(1);
 }
@@ -126,7 +126,7 @@ app.on("window-all-closed", remaining);
 app.off("window-all-closed", dropped);
 lastHandlers.onLastWindowClosed();
 await flush();
-if (quitCalls !== 2) {
+if ((quitCalls as number) !== 2) {
   writeSync(2, `KEL72_AUTOQUIT_WITH_REMAINING calls=${quitCalls}\n`);
   process.exit(1);
 }

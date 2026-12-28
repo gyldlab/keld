@@ -97,6 +97,7 @@ impl GuardedPrimary {
         quit_ack_reader: ChildStdout,
         control: std::os::unix::net::UnixStream,
         first_record_deadline: Instant,
+        require_runtime_process_facts: bool,
         #[cfg(test)] registration_fence: Option<
             super::generation_host::GenerationRegistrationFence,
         >,
@@ -125,7 +126,8 @@ impl GuardedPrimary {
         let recovery_for_worker = Arc::clone(&recovery_decision);
         // Bind every later KGC1 SPAWNED record to this retained OS child.
         // A valid control token alone does not authorize an arbitrary PGID.
-        let admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        let mut admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        admission.require_runtime_process_facts = require_runtime_process_facts;
         let worker = match thread::Builder::new()
             .name("keld-runtime-guardian-generation-host".to_owned())
             .spawn(move || {
@@ -528,14 +530,16 @@ impl GuardedPrimary {
         // PREPARE after the Guardian's idle probe, or an in-flight SPAWNED
         // refused after S. Each needs zero registered group and its private
         // typed result; the refusal type exists only after the attested group
-        // was signalled and the lease revoked, and only an orderly S (KSA, not
-        // an accepted Quit's KQA) may retire it. The Guardian's own exit
-        // status still proves its local retirement. Never downgrade another
-        // worker failure.
+        // was signalled and the lease revoked. Only an orderly S (KSA, not an
+        // accepted Quit's KQA) may retire either one (architecture 06: the
+        // first-PREPARE denial is accepted only after verified KSA). The
+        // Guardian's own exit status still proves its local retirement.
+        // Never downgrade another worker failure.
         let reconciled = |error: &RuntimeError| {
             shutdown_won
+                && orderly_acknowledged
                 && ((denied_before_initial_ready && is_initial_recovery_denied(error))
-                    || (orderly_acknowledged && denied && is_post_shutdown_spawn_refused(error)))
+                    || (denied && is_post_shutdown_spawn_refused(error)))
         };
         if let Err(error) = worker_result
             && !reconciled(&error)

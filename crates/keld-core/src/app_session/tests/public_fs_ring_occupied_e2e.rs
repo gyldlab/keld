@@ -91,7 +91,9 @@ fn public_fs_native_read_exact_fit_overflows_occupied_ring_then_fresh_session_wo
     let target = allowed.join("public-ring-occupied.bin");
     let unused = allowed.join("public-ring-occupied-unused.bin");
     let seeded = vec![0xa7; content_length];
-    let digest = format!("{:x}", Sha256::digest(&seeded));
+    let digest = Sha256::digest(&seeded)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     fs::write(&target, seeded).expect("seed exact-fit native occupied-ring input");
     let mut control = role.supply_public_fs_targets_retained(&target, &unused);
     let (written_tx, written) = mpsc::sync_channel(1);

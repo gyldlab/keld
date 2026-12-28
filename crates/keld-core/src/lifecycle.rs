@@ -124,7 +124,7 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         if self.ready {
             return Ok(());
         }
-        self.write_event(LifecycleEvent::Ready)?;
+        self.write_event(&LifecycleEvent::Ready)?;
         self.ready = true;
         Ok(())
     }
@@ -146,7 +146,7 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         }
         self.windows -= 1;
         if self.windows == 0 {
-            self.write_event(LifecycleEvent::LastWindowClosed)?;
+            self.write_event(&LifecycleEvent::LastWindowClosed)?;
         }
         Ok(())
     }
@@ -171,8 +171,8 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         }
     }
 
-    fn write_event(&self, event: LifecycleEvent) -> Result<(), IpcError> {
-        let payload = encode(&event)?;
+    fn write_event(&self, event: &LifecycleEvent) -> Result<(), IpcError> {
+        let payload = encode(event)?;
         let mut guard = self.writer.lock().map_err(|_| IpcError::Protocol {
             detail: "lifecycle writer lock poisoned",
         })?;
@@ -227,22 +227,33 @@ where
         match header.kind() {
             FrameKind::Call => {
                 let req: LifecycleRequest = decode(&payload)?;
-                match req {
-                    LifecycleRequest::Quit => {
-                        let bytes = encode(&LifecycleResponse::Quit)?;
-                        let mut guard = writer.lock().map_err(|_| IpcError::Protocol {
-                            detail: "lifecycle writer lock poisoned",
-                        })?;
-                        write_frame(
-                            &mut *guard,
-                            FrameKind::Reply,
-                            0,
-                            LIFECYCLE_CHANNEL,
-                            header.corr(),
-                            &bytes,
-                        )?;
-                        return Ok(());
+                let response = match req {
+                    LifecycleRequest::Init { .. } => {
+                        return Err(IpcError::Protocol {
+                            detail: "runtime Init is accepted only by authenticated role admission",
+                        });
                     }
+                    LifecycleRequest::Quit => LifecycleResponse::Quit,
+                    // This standalone service owns no event source or subscription
+                    // state; the registry-backed primary router is the owner.
+                    LifecycleRequest::Subscribe { .. } => LifecycleResponse::SubscribeRefused {
+                        reason: keld_ipc::SubscribeRefusal::NotSubscribable,
+                    },
+                };
+                let bytes = encode(&response)?;
+                let mut guard = writer.lock().map_err(|_| IpcError::Protocol {
+                    detail: "lifecycle writer lock poisoned",
+                })?;
+                write_frame(
+                    &mut *guard,
+                    FrameKind::Reply,
+                    0,
+                    LIFECYCLE_CHANNEL,
+                    header.corr(),
+                    &bytes,
+                )?;
+                if matches!(req, LifecycleRequest::Quit) {
+                    return Ok(());
                 }
             }
             FrameKind::Ping => {
@@ -290,13 +301,19 @@ mod tests {
     type Stream = std::net::TcpStream;
 
     #[cfg(unix)]
-    #[allow(clippy::expect_used)] // test helper: pair() failing is a fixture bug
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: pair() failing is a fixture bug"
+    )]
     fn connected_pair() -> (Stream, Stream) {
         std::os::unix::net::UnixStream::pair().expect("unix pair")
     }
 
     #[cfg(windows)]
-    #[allow(clippy::expect_used)] // test helper: loopback bind/accept is the fixture
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: loopback bind/accept is the fixture"
+    )]
     fn connected_pair() -> (Stream, Stream) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -306,7 +323,10 @@ mod tests {
         (client, server)
     }
 
-    #[allow(clippy::expect_used)] // test helper: handshake failure is a fixture bug
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: handshake failure is a fixture bug"
+    )]
     fn begin_session(server: Stream) -> LifecycleSession<Stream> {
         let writer = server.try_clone().expect("clone");
         LifecycleSession::handshake(server, writer, &test_token()).expect("handshake")
@@ -396,6 +416,88 @@ mod tests {
 
         host.wait_for_quit()
             .expect("session must end after Quit reply");
+    }
+
+    #[test]
+    fn standalone_late_runtime_init_has_no_acknowledgement_or_quit_effect() {
+        let request = LifecycleRequest::Init {
+            runtime_process_facts: keld_ipc::lifecycle::RuntimeProcessFacts {
+                versions: [(String::from("bun"), String::from("1.4.4"))].into(),
+            },
+        };
+        let mut incoming = Vec::new();
+        write_frame(
+            &mut incoming,
+            FrameKind::Call,
+            0,
+            LIFECYCLE_CHANNEL,
+            CorrelationId(1),
+            &encode(&request).expect("valid runtime facts payload"),
+        )
+        .expect("one late Init frame");
+        let outgoing = Mutex::new(Vec::new());
+        let result = read_until_quit(
+            std::io::Cursor::new(incoming),
+            &outgoing,
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(result, Err(IpcError::Protocol { .. })));
+        assert_eq!(outgoing.into_inner().expect("owned output"), [] as [u8; 0]);
+    }
+
+    #[test]
+    fn standalone_subscription_refuses_without_claiming_an_event_source_or_ending_link() {
+        let (mut client, server) = connected_pair();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("bounded read");
+        client
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .expect("bounded write");
+        let host_thread = std::thread::spawn(move || begin_session(server));
+        handshake_client(&mut client, &test_token()).expect("client hello");
+        let _host = host_thread.join().expect("host thread");
+        for (index, channel) in [keld_ipc::channel_table::WINDOW.wire_id(), 1, u16::MAX]
+            .into_iter()
+            .enumerate()
+        {
+            let corr = CorrelationId(u32::try_from(index).expect("bounded index") + 1);
+            let payload = encode(&LifecycleRequest::Subscribe { channel }).expect("encode request");
+            write_frame(
+                &mut client,
+                FrameKind::Call,
+                0,
+                LIFECYCLE_CHANNEL,
+                corr,
+                &payload,
+            )
+            .expect("send Subscribe");
+            let (header, payload) = read_frame(&mut client).expect("typed refusal");
+            assert_eq!(header.kind, FrameKind::Reply);
+            assert_eq!(header.corr, corr);
+            assert_eq!(
+                decode::<LifecycleResponse>(&payload).expect("decode refusal"),
+                LifecycleResponse::SubscribeRefused {
+                    reason: keld_ipc::SubscribeRefusal::NotSubscribable
+                }
+            );
+        }
+        let payload = encode(&LifecycleRequest::Quit).expect("encode Quit");
+        write_frame(
+            &mut client,
+            FrameKind::Call,
+            0,
+            LIFECYCLE_CHANNEL,
+            CorrelationId(4),
+            &payload,
+        )
+        .expect("send healthy Quit");
+        let (header, payload) = read_frame(&mut client).expect("healthy terminal reply");
+        assert_eq!(header.corr, CorrelationId(4));
+        assert_eq!(
+            decode::<LifecycleResponse>(&payload).expect("decode Quit"),
+            LifecycleResponse::Quit
+        );
     }
 
     #[test]

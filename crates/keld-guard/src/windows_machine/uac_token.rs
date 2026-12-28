@@ -4,7 +4,10 @@
 
 // SAFETY policy: all raw Windows token FFI is confined to this module, whose callers
 // receive only a fail-closed admission result and never access its handles or buffers.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "reviewed Windows token boundary described in the module proof above"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::io;
@@ -402,9 +405,9 @@ fn validate_administrators_group(storage: &[usize], returned: usize) -> io::Resu
             "token-groups returned size is outside its allocation",
         ));
     }
+    let groups = storage.as_ptr().cast::<TOKEN_GROUPS>();
     // SAFETY: GetTokenInformation populated a TOKEN_GROUPS structure in the aligned
     // buffer; validate every flexible-array access and SID pointer before reading it.
-    let groups = storage.as_ptr().cast::<TOKEN_GROUPS>();
     let count = unsafe { addr_of!((*groups).GroupCount).read_unaligned() } as usize;
     let groups_offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
     let group_size = size_of::<SID_AND_ATTRIBUTES>();
@@ -638,8 +641,8 @@ pub(super) mod test_support {
         let mut raw = null_mut();
         // SAFETY: the pseudo-handle names this thread; `raw` is writable output storage.
         if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &raw mut raw) } == 0 {
-            // SAFETY: GetLastError has no pointer or lifetime requirements.
             assert_eq!(
+                // SAFETY: GetLastError has no pointer or lifetime requirements.
                 unsafe { GetLastError() },
                 ERROR_NO_TOKEN,
                 "thread-token query"
@@ -1134,9 +1137,9 @@ mod tests {
 
     impl Drop for RevertThreadToken {
         fn drop(&mut self) {
-            // SAFETY: this test guard is created only after ImpersonateSelf succeeds;
-            // RevertToSelf applies to the current test thread and owns no pointers.
             assert_ne!(
+                // SAFETY: this test guard is created only after ImpersonateSelf succeeds;
+                // RevertToSelf applies to the current test thread and owns no pointers.
                 unsafe { RevertToSelf() },
                 0,
                 "restore the test thread token"
@@ -1146,9 +1149,9 @@ mod tests {
 
     #[test]
     fn production_thread_check_rejects_a_live_self_impersonation_token() {
-        // SAFETY: ImpersonateSelf operates on the current test thread and does not
-        // transfer or retain caller pointers. The drop guard always reverts it.
         assert_ne!(
+            // SAFETY: ImpersonateSelf operates on the current test thread and does not
+            // transfer or retain caller pointers. The drop guard always reverts it.
             unsafe { ImpersonateSelf(SecurityImpersonation) },
             0,
             "create an actual thread impersonation token"

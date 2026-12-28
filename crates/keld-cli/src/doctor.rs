@@ -1,9 +1,15 @@
 //! `keld doctor` — environment checks (KEL-29 / KEL-42 `--json`).
 
-use std::path::{Component, Path, PathBuf};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Component, Path};
 use std::process::Command;
 
-use keld_core::{DEFAULT_RENDERER, read_config_renderer};
+use keld_core::{
+    DEFAULT_ENTRY, DEFAULT_RENDERER, initial_window_from_config_ts, read_config_entry,
+    read_config_renderer,
+};
+use keld_runtime::primary::strip_verbatim_prefix;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -24,6 +30,25 @@ pub const RENDERER_LOAD_CODE: &str = "KELD-CLI-035";
 /// Registry `fix` for [`RENDERER_LOAD_CODE`] (also `keld dev` `DevError::Renderer`).
 pub const RENDERER_LOAD_FIX: &str = "Set `renderer` in keld.config.ts to a project-relative HTML file \
      (no `..` or absolute paths) and create it.";
+
+const BOOT_CONFIG_CODE: &str = "KELD-CLI-047";
+const BOOT_CONFIG_FIX: &str = "Use a literal exported root with initialWindow: 'none' and no renderer or auth, or remove initialWindow for renderer boots.";
+
+/// The same Core static selector used by the boot compiler. No TS executes.
+/// Missing config remains a project-layout finding rather than a new mode.
+pub(crate) fn facade_mode_for_project(root: &Path) -> Result<bool, String> {
+    let config = match fs::read_to_string(root.join("keld.config.ts")) {
+        Ok(config) => config,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) => {
+            return Err(format!(
+                "{BOOT_CONFIG_CODE}: cannot read project config — {error}. {BOOT_CONFIG_FIX}"
+            ));
+        }
+    };
+    initial_window_from_config_ts(&config)
+        .map_err(|error| format!("{BOOT_CONFIG_CODE}: {error} {BOOT_CONFIG_FIX}"))
+}
 
 /// One doctor check result (human-oriented CLI form).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,26 +121,9 @@ pub fn renderer_path_problem(renderer: &str) -> Option<&'static str> {
     }
 }
 
-/// Strips a Windows verbatim prefix so displayed paths match `current_dir`.
-///
-/// `fs::canonicalize` on Windows yields `\\?\C:\...` (and `\\?\UNC\server\share`
-/// for UNC). MCP may pass that as `project_root`; CLI `doctor --json` from cwd
+/// MCP may pass a verbatim `project_root` (`\\?\C:\...`); CLI `doctor --json` from cwd
 /// does not. Doctor JSON is a human/`current_dir` path (`C:\...`), not the NT
 /// namespace prefix.
-#[must_use]
-fn strip_verbatim_prefix(path: &Path) -> PathBuf {
-    let Some(s) = path.to_str() else {
-        return path.to_path_buf();
-    };
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path.to_path_buf()
-    }
-}
-
 #[must_use]
 fn display_project_path(path: &Path) -> String {
     strip_verbatim_prefix(path).display().to_string()
@@ -127,12 +135,73 @@ pub fn run_checks(project_root: Option<&Path>) -> Vec<Check> {
     let mut checks = vec![check_bun(), check_project_layout(project_root)];
     if let Some(root) = project_root {
         checks.push(check_renderer(root));
+        checks.push(check_security_profile(root));
     }
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     {
         checks.push(check_webview_hello());
     }
     checks
+}
+
+fn check_security_profile(root: &Path) -> Check {
+    use keld_guard::{DeclaredProfile, ManifestError};
+
+    let path = root.join("keld.permissions.jsonc");
+    let manifest = match keld_guard::load_manifest(&path) {
+        Ok(manifest) => manifest,
+        Err(ManifestError::NotFound { .. }) => keld_guard::PermissionsManifest::default(),
+        Err(source) => {
+            // Normalize only the displayed path, not the path read by the
+            // shared loader. CLI and MCP must expose the same finding on Windows.
+            let detail = source
+                .to_string()
+                .replace(&path.display().to_string(), &display_project_path(&path));
+            return Check {
+                label: "security_profile",
+                ok: false,
+                error: Some(KeldErrorObject::new(
+                    source.code(),
+                    &detail,
+                    "Correct the bounded permissions JSONC; root /profile accepts only strict or legacy, with no duplicate or misplaced declarations. Under /windows, channels accepts only exact el: names without wildcards, and web.csp accepts only original-editor-offline or original-editor-offline-empty-style.",
+                )),
+                detail,
+            };
+        }
+    };
+    let (ok, detail, error) = match manifest.declared_profile() {
+        None => (
+            true,
+            "no profile selected; a default run would be unverified; runtime admission not performed".to_owned(),
+            None,
+        ),
+        Some(DeclaredProfile::Legacy) => (
+            true,
+            format!(
+                "declared legacy (configuration valid only); {}; runtime admission not performed; explicit primary launch currently targets macOS only",
+                keld_guard::LEGACY_PROFILE_FORFEIT
+            ),
+            None,
+        ),
+        Some(DeclaredProfile::Strict) => {
+            let detail = "requested strict; no exact artifact/profile proof was supplied; runtime admission not performed";
+            (
+                false,
+                detail.to_owned(),
+                Some(KeldErrorObject::new(
+                    "KELD-GUARD011",
+                    detail,
+                    "Supply the existing qualified artifact/platform/profile proof through the host admission path; configuration alone cannot verify Strict.",
+                )),
+            )
+        }
+    };
+    Check {
+        label: "security_profile",
+        ok,
+        detail,
+        error,
+    }
 }
 
 /// Same checks as [`run_checks`], as JSON-serializable findings.
@@ -157,6 +226,17 @@ pub fn findings_json(project_root: Option<&Path>) -> Result<String, serde_json::
 #[must_use]
 pub fn all_ok(checks: &[Check]) -> bool {
     checks.iter().all(|c| c.ok)
+}
+
+/// Static absence of a Strict proof is not invalid configuration. Only the
+/// actual host admission owns that decision; every other failed check blocks.
+pub(crate) fn launch_check_ok(check: &Check) -> bool {
+    check.ok
+        || (check.label == "security_profile"
+            && check
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code == "KELD-GUARD011"))
 }
 
 /// Returns true when every finding passed.
@@ -200,7 +280,10 @@ fn check_project_layout(project_root: Option<&Path>) -> Check {
         };
     };
     let has_config = root.join("keld.config.ts").is_file();
-    let has_main = root.join("src/main.ts").is_file();
+    // Match the boot compiler's entry resolver, not a hard-coded template
+    // location. Real facade apps often have no src/main.ts or index.html.
+    let entry = read_config_entry(root).unwrap_or_else(|| DEFAULT_ENTRY.to_owned());
+    let has_main = renderer_path_problem(&entry).is_none() && root.join(&entry).is_file();
     let shown = display_project_path(root);
     if has_config && has_main {
         Check {
@@ -210,11 +293,11 @@ fn check_project_layout(project_root: Option<&Path>) -> Check {
             error: None,
         }
     } else {
-        let fix = "missing keld.config.ts or src/main.ts — run `keld create <name>` first";
+        let fix = format!("missing keld.config.ts or {entry} — run `keld create <name>` first");
         Check {
             label: "project",
             ok: false,
-            detail: fix.to_owned(),
+            detail: fix.clone(),
             error: Some(
                 KeldErrorObject::new(
                     PROJECT_LAYOUT_CODE,
@@ -228,6 +311,52 @@ fn check_project_layout(project_root: Option<&Path>) -> Check {
 }
 
 fn check_renderer(root: &Path) -> Check {
+    match facade_mode_for_project(root) {
+        Ok(true) => {
+            #[cfg(not(any(target_os = "macos", windows)))]
+            {
+                let detail = String::from(
+                    "KELD-CLI-047: initialWindow: 'none' requires macOS or Windows facade boot support. Remove initialWindow for renderer boots on this platform.",
+                );
+                return Check {
+                    label: "renderer",
+                    ok: false,
+                    detail: detail.clone(),
+                    error: Some(
+                        KeldErrorObject::new(
+                            BOOT_CONFIG_CODE,
+                            "facade boot is unsupported on this platform",
+                            "Remove initialWindow from keld.config.ts to use renderer boot.",
+                        )
+                        .with_cause(detail),
+                    ),
+                };
+            }
+            #[cfg(any(target_os = "macos", windows))]
+            return Check {
+                label: "renderer",
+                ok: true,
+                detail: String::from("facade boot: no initial renderer required"),
+                error: None,
+            };
+        }
+        Ok(false) => {}
+        Err(detail) => {
+            return Check {
+                label: "renderer",
+                ok: false,
+                error: Some(
+                    KeldErrorObject::new(
+                        BOOT_CONFIG_CODE,
+                        "invalid project boot configuration",
+                        BOOT_CONFIG_FIX,
+                    )
+                    .with_cause(detail.clone()),
+                ),
+                detail,
+            };
+        }
+    }
     let renderer = read_config_renderer(root).unwrap_or_else(|| DEFAULT_RENDERER.to_owned());
     let rel = renderer.trim();
     let reason = renderer_path_problem(&renderer).or_else(|| {
@@ -285,6 +414,31 @@ fn check_webview_hello() -> Check {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launch_defers_only_the_static_profile_proof_finding() {
+        let check = |label, code| Check {
+            label,
+            ok: false,
+            detail: "not an admission receipt".to_owned(),
+            error: Some(KeldErrorObject::new(
+                code,
+                "not observed",
+                "run the owning check",
+            )),
+        };
+        assert!(launch_check_ok(&check("security_profile", "KELD-GUARD011")));
+        assert!(!launch_check_ok(&check(
+            "security_profile",
+            "KELD-GUARD005"
+        )));
+        assert!(!launch_check_ok(&check(
+            "security_profile",
+            "KELD-GUARD008"
+        )));
+        assert!(!launch_check_ok(&check("renderer", "KELD-GUARD011")));
+        assert!(!all_ok(&[check("security_profile", "KELD-GUARD011")]));
+    }
+
     use super::*;
     use std::fs;
 
@@ -444,6 +598,85 @@ mod tests {
     }
 
     #[test]
+    fn facade_root_does_not_require_renderer_and_invalid_root_fails_preflight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src")).expect("src");
+        fs::write(dir.path().join("src/main.ts"), "export {};\n").expect("main");
+        fs::write(
+            dir.path().join("keld.config.ts"),
+            "export default { initialWindow: 'none', entry: 'src/main.ts' } as const;",
+        )
+        .expect("facade config");
+        let facade = renderer_check(dir.path());
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            assert!(
+                facade.ok,
+                "valid facade with no index.html must pass: {facade:?}"
+            );
+            assert!(facade.detail.contains("no initial renderer"), "{facade:?}");
+            let renderer = run_findings(Some(dir.path()))
+                .into_iter()
+                .find(|finding| finding.label == "renderer")
+                .expect("serialized renderer finding");
+            assert!(renderer.ok, "{renderer:?}");
+            assert!(renderer.error.is_none());
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
+        {
+            assert!(
+                !facade.ok,
+                "unsupported facade target must fail: {facade:?}"
+            );
+            assert!(facade.detail.contains("macOS"), "{facade:?}");
+            assert_eq!(
+                facade.error.as_ref().map(|error| error.code.as_str()),
+                Some(BOOT_CONFIG_CODE)
+            );
+        }
+        fs::write(
+            dir.path().join("keld.config.ts"),
+            "export default { initialWindow: 'none', ...{ renderer: 'index.html' } } as const;",
+        )
+        .expect("ambiguous config");
+        let ambiguous = renderer_check(dir.path());
+        assert!(
+            !ambiguous.ok,
+            "ambiguous facade root must fail doctor: {ambiguous:?}"
+        );
+        assert!(ambiguous.detail.contains("initialWindow"), "{ambiguous:?}");
+        assert_eq!(
+            ambiguous.error.as_ref().map(|error| error.code.as_str()),
+            Some(BOOT_CONFIG_CODE)
+        );
+        assert!(!ambiguous.detail.contains("file is missing"));
+    }
+
+    #[test]
+    fn facade_custom_entry_passes_layout_without_template_main_or_renderer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("keld.config.ts"),
+            "export default {\n  initialWindow: 'none',\n  entry: \"app/main.ts\",\n} as const;",
+        )
+        .expect("facade config");
+        fs::create_dir_all(dir.path().join("app")).expect("app");
+        fs::write(dir.path().join("app/main.ts"), "export {};\n").expect("entry");
+        assert!(!dir.path().join("src/main.ts").exists());
+        assert!(!dir.path().join("index.html").exists());
+        let project = project_check(Some(dir.path()));
+        assert!(project.ok, "{project:?}");
+        let renderer = renderer_check(dir.path());
+        #[cfg(any(target_os = "macos", windows))]
+        assert!(renderer.ok, "{renderer:?}");
+        #[cfg(not(any(target_os = "macos", windows)))]
+        assert!(
+            !renderer.ok,
+            "facade unsupported on this platform: {renderer:?}"
+        );
+    }
+
+    #[test]
     fn renderer_follows_config_path_and_rejects_traversal() {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::write(
@@ -491,22 +724,33 @@ mod tests {
         );
     }
 
+    /// The prefix rules themselves are tested beside their owner, keld-runtime
+    /// `strip_verbatim_prefix`; this cell pins doctor's display of a verbatim root.
     #[test]
-    fn strip_verbatim_prefix_disk_and_unc() {
-        assert_eq!(
-            strip_verbatim_prefix(Path::new(r"\\?\C:\foo")),
-            PathBuf::from(r"C:\foo")
-        );
-        assert_eq!(
-            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share")),
-            PathBuf::from(r"\\server\share")
-        );
-        let ordinary = Path::new("/var/tmp/app");
-        assert_eq!(strip_verbatim_prefix(ordinary), ordinary);
+    fn display_project_path_drops_the_verbatim_prefix() {
         assert_eq!(
             display_project_path(Path::new(r"\\?\C:\Users\runneradmin\app")),
             r"C:\Users\runneradmin\app"
         );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_facade_doctor_accepts_no_renderer_after_t2_release_integration() {
+        let dir = tempfile::tempdir().expect("doctor fixture");
+        fs::write(
+            dir.path().join("keld.config.ts"),
+            "export default { initialWindow: 'none', entry: 'main.ts' } as const;\n",
+        )
+        .expect("facade config");
+        fs::write(dir.path().join("main.ts"), "export {};\n").expect("entry");
+        assert!(!dir.path().join("index.html").exists());
+        let result = renderer_check(dir.path());
+        assert!(
+            result.ok,
+            "T2 Windows facade must not require a renderer: {result:?}"
+        );
+        assert!(result.error.is_none());
     }
 
     #[test]

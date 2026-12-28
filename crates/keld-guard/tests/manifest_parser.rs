@@ -1,6 +1,10 @@
 //! Hostile-input contracts for the single permissions-manifest parser.
 
-#![allow(clippy::expect_used, clippy::panic)] // test setup/cleanup failures are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test setup/cleanup failures are assertion oracles"
+)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
