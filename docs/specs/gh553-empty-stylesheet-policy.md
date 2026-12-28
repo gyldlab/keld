@@ -3,7 +3,7 @@
 - Status: implementing
 - Tracker: GH-553
 - Owner: Guard catalog and original-source composition
-- Updated: 2026-11-15
+- Updated: 2026-12-28
 - Pin: 3a514aa3cdbeb0b2fd22bd6311dbf89372a60fe5
 
 ## 1. Goal & non-goals
@@ -13,9 +13,10 @@ through CSSOM (the browser's stylesheet object API). Preserve the existing stric
 `original-editor-offline` policy byte-for-byte. Add an explicit, separately named
 choice; never silently relax a previously selected policy.
 
-Do not allow `unsafe-inline`, `unsafe-eval`, arbitrary policy text, remote origins,
-nonempty inline style text, inline style attributes, inline scripts or a new native
-principal. Do not patch draw.io or its spinner. This is not proof of complete editor
+Admit inline style attributes, because the unchanged editor places every label with
+one. Do not allow `unsafe-inline` for scripts or style elements, `unsafe-eval`,
+arbitrary policy text, remote origins, nonempty inline style text, inline scripts or a
+new native principal. Do not patch draw.io or its spinner. This is not proof of complete editor
 styling, iframe/print behavior, public release readiness or another platform.
 
 ## 2. Spec refs
@@ -38,6 +39,10 @@ foreign stylesheet loading remained refused. Same-origin external CSSOM rule
 insertion was already possible under the old policy. This is measured macOS
 26.5.1 / WebKit 21624.2.5.11.4 behavior, not a universal CSSOM promise.
 
+Style attributes were refused until 28 December 2026. Every label of an opened draw.io
+diagram then lost its position, and draw.io zoomed to 30% to fit the misplaced text.
+With `style-src-attr 'unsafe-inline'` the same file opened as it does in Electron.
+
 Receipt: `finish-20261106-1847/native-css-control-v2/result.json`, native run
 `a81ee8b5f0fa4f9d8680800b25cea2f8`. The v1 compile failure is preserved. The corrected
 executed source is `native-css-control-v2/main.swift`; a provenance correction
@@ -59,9 +64,9 @@ identifies its exact path separately from the original worker source.
 5. Real native three-arm tests distinguish H2, H2E and an unsafe-inline diagnostic
    comparator. H2E admits the actual original empty spinner sheet and arbitrary
    rules inserted by already admitted external JS; it does not hash those rules.
-6. Nonempty inline text, text appended after empty admission, inline attributes,
-   inline scripts, remote script, foreign stylesheet links, foreign CSSOM imports
-   and CSSOM remote-image requests remain denied. Exercise the newly admitted
+6. Style attributes apply, both parsed and set by script. Nonempty inline text, text
+   appended after empty admission, inline event handlers, inline scripts, remote script, foreign stylesheet links, foreign CSSOM imports
+   and remote-image requests from CSSOM or a style attribute remain denied. Exercise the newly admitted
    empty sheet in the H2E arm. Require a browser violation and zero forbidden
    requests/native-handler calls, with healthy same-origin controls.
 7. Rebuild the exact Host, providers and signed app with the new explicit manifest.
@@ -84,11 +89,14 @@ The sole Guard catalog adds `OriginalEditorOfflineEmptyStyle`, serialized as
 `original-editor-offline-empty-style`. Its exact header H2E is:
 
 ```text
-default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'
+default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; style-src-attr 'unsafe-inline'; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'
 ```
 
 Use the measured `style-src` form, not an untested `style-src-elem` substitution.
-There is no `unsafe-hashes` token, so the hash does not authorize style attributes.
+`style-src-attr` covers style attributes only; elements stay under `style-src`. Such an
+attribute styles its own element, holds no selector and no `@import`, and its `url()`
+values stay under `img-src` and `font-src`, so it cannot reach another origin. Page
+content can change how its own part of the page looks, as it can in Electron.
 
 This explicitly expands which stylesheet objects can be created. The empty hash
 constrains their initial text, **not subsequent CSSOM rule text**. Existing admitted
@@ -106,7 +114,7 @@ constructor. Installed facts derive the selector from that resolved value; both
 Guardian expectation and canonical JS structural validation retain the selected
 value. No new boot version, KIPC field, trust service or resource parser is needed.
 
-Rejected: unsafe-inline (admits arbitrary text); changing old H2 in place (changes
+Rejected: `unsafe-inline` in `style-src` (admits arbitrary stylesheet text); changing old H2 in place (changes
 existing selected semantics); editing the original app/spinner (not framework
 compatibility); intercepting DOM constructors (another implicit policy owner);
 loosening source hashes or native resource checks (unrelated authority bypass).
@@ -138,7 +146,7 @@ Retain the AC-1 acceptance oracle and its negative control.
 ## 7. Test plan & evidence
 
 Keep old exact-header assertions. New selector must reject before implementation.
-Its selected header must differ from H2 by exactly one hash token. Mutating that
+Its selected header must differ from H2 by the hash token and `style-src-attr` only. Mutating that
 token must fail spinner admission; replacing the empty hash with unsafe-inline
 must fail the nonempty negative. Test zero, old-only, new-only, two-old, two-new and mixed mappings. A valid
 signature cannot substitute for manifest provenance or actual resource denial.
