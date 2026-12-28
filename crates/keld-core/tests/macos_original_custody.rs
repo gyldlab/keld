@@ -84,7 +84,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("running {} tests", cases.len());
     if let ([case], true) = (cases.as_slice(), exact) {
-        // These hold a real file read open, so they take commands as they go.
         return if *case == "page-collection" {
             println!(
                 "{}",
@@ -94,6 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else if case.starts_with("preload-") || std::env::var_os(DRIVEN).is_some() {
             run(case)
         } else {
+            // These hold a real file read open, so they take commands as they go.
             drive(case)
         };
     }

@@ -67,10 +67,12 @@ The test host, the steps and the single runs are in [#1721](https://github.com/g
 | draw.io | 246 to 248 | 210 to 212 |
 | React sample | 198 to 226 | 195 to 197 |
 
-- The table is from the test host. With the real Host, the JSON page fell from 387 to 16 MB
-  within one second after a switch to another application, and stayed at 383 without the call.
-- It helps a page that released much. draw.io reaches about 219 MB without it, and
-  compiled code stays in memory.
+- The table is from the test host. In a packaged application, the JSON page fell from 385 to 16 to 18 MB
+  within one second after a switch to another application, and stayed at 384 without the call.
+- It helps a page that released much. Compiled code stays in memory. draw.io is at 246 to
+  248 MB 10 seconds after start, where the table measures, and falls to 211 to 219 MB
+  without the call from 20 seconds on.
+- It does not reach the heap of a Web Worker.
 - A page that releases its data while another application is already active keeps it until
   the next switch away. An application that never becomes active gets no collection.
 - The page does not answer for 6 to 32 ms. The user looks at another application then.

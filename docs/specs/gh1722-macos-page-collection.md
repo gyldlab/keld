@@ -18,6 +18,9 @@ Non-goals:
 - The larger WebKit cleanup that also drops compiled code (D-4).
 - A lower peak while a document opens.
 - Garbage that a page releases while another application is already active (D-2).
+- Garbage of a Web Worker. FACT: a worker has its own heap, and the call reaches only the
+  heap of the page. <https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/workers/WorkerGlobalScope.cpp>
+  creates that heap.
 - A claim about draw.io or about Electron. This change does little for a page without
   garbage (E-2).
 - Windows and Linux.
@@ -32,13 +35,13 @@ No deviation.
 ## 3. Acceptance criteria
 
 ### AC-1: A page loses its garbage when the application becomes inactive
-- **Given:** a window with a page that dropped a large object graph, and an active application.
+- **Given:** a packaged application, a window with a page that dropped a large object graph, and an active application.
 - **When:** another application becomes active.
 - **Then:** the page process footprint falls below 60 MB within 5 seconds.
 - **Negative control:**
   - **Single fault:** remove the collection call.
   - **At-risk precondition:** WebKit starts no collection of its own for this page.
-  - **Expected RED:** the footprint stays above 250 MB.
+  - **Expected RED:** the footprint does not fall below 60 MB within 5 seconds.
 
 ### AC-2: A window switch inside the application collects nothing
 - **Given:** two windows of one active application.
@@ -74,12 +77,13 @@ or principal gets a new owner.
 
 ### D-1: Call
 The Host sends `_garbageCollectJavaScriptObjectsForTesting` to the process pool of each
-view. FACT: WebKit then runs one full collection in every page process of that pool, and
-frees unused allocator pages. Source at the tag of macOS 26.7.3, read on 2026-12-29:
+view. FACT: WebKit then runs one full collection of the page heap in every page process of
+that pool. Source at the tag of macOS 26.7.3, read on 2026-12-29:
 <https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/WebProcess/WebProcess.cpp>
 "GarbageCollectionController::singleton().garbageCollectNow();".
 
 The method is private. FACT: the header marks it "WK_API_AVAILABLE(macos(11.0), ios(14.0))".
+<https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebKit/UIProcess/API/Cocoa/WKProcessPoolPrivate.h>, read on 2026-12-29.
 Apple does not promise it. The Host checks the selector before each call, as
 `crates/keld-wv/src/wkwebview/macos_bridge.rs:4663` does for another private call.
 
@@ -113,8 +117,7 @@ There is no setting for the application. The call needs no data and changes no p
 behavior except the time of a collection, which JavaScript cannot rely on.
 
 ### D-4: The larger cleanup stays out
-`_processWillSuspendForTesting:` also drops compiled code and saved about 50 MB in
-draw.io. It hides the content, pauses media buffering and tells accessibility that the
+`_processWillSuspendForTesting:` also drops compiled code. FACT: it hides the content, pauses media buffering and tells accessibility that the
 page is suspended. VoiceOver, input methods, drag and drop and open dialogs are not tested.
 
 ### Options evaluated
@@ -130,8 +133,8 @@ Compatibility fallback: not required.
 
 ## 5. Boundaries
 
-- Implement in: crates/keld-wv/src/wkwebview, crates/keld-wv/AGENTS.md,
-  docs/engineering/macos-page-memory.md.
+- Implement in: crates/keld-wv (src/wkwebview, Cargo.toml, AGENTS.md),
+  crates/keld-core/tests/macos_original_custody.rs, docs/engineering/macos-page-memory.md.
 - Must not touch: keld-ipc, keld-guard, packages, the Windows and Linux backends.
 
 ## 6. Tasks
@@ -139,12 +142,14 @@ Compatibility fallback: not required.
 ### T-1: Collect on switch away, with native tests for AC-2, AC-3 and AC-4
 - **Blocked by:** none
 
-### T-2: Run AC-1 in a real application, with its negative control
+### T-2: Run AC-1 in a packaged application, with its negative control
 - **Blocked by:** T-1
 
 ## 7. Test plan & evidence
 
-- AC-2, AC-3, AC-4: native tests in the existing webview fixture, on a real WKWebView.
+- AC-2, AC-3: one native test with two real pages. It has its own observer and loop, so it
+  does not prove the connection in the Host loop. Only E-5 proves that.
+- AC-4: a unit test with an object that does not implement the method.
 - AC-1: E-5, with the real Host on a real Mac.
 - CI cannot switch applications. The native test posts the two system notifications.
 
@@ -173,14 +178,15 @@ Compatibility fallback: not required.
 - **Environment:** as E-1.
 - **Limits:** one was still active. The print is not in the code.
 
-### E-5: AC-1 with the real Host
-- **Run:** `keld dev`. The page opens and closes 60 MB of JSON. Another application then
-  becomes active. `footprint` runs each second.
-- **n:** 1 run with the call, 1 without.
-- **Environment:** as E-1, memory pressure at "warning".
-- **Limits:** 387 to 16 MB with the call within 1 second. 383 to 384 MB without it for 7 seconds. A second
-  pair lost the focus before the document closed, so 225 MB stayed, as D-2 describes. No
-  packaged application ran.
+### E-5: AC-1 in a packaged application
+- **Run:** `keld build` of the `keld create` sample with a page that opens and closes 60 MB
+  of JSON. The application was in front, then Finder. `footprint` ran each second.
+- **n:** 2 runs with the call, 2 without.
+- **Environment:** as E-1, memory pressure at "normal" or "warning".
+- **Limits:** with the call 385 to 16 MB and 384 to 18 MB, in the first second after the
+  switch. Without it 384 to 386 MB in both runs, for 5 seconds. In two more runs without
+  the call the application was never in front, so they do not count. In early runs with
+  `keld dev` the application left before the document closed, and 225 MB stayed, as D-2 says.
 
 ## 8. Review gates triggered
 

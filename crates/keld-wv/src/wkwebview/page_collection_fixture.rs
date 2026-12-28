@@ -64,11 +64,12 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
     );
     let count = "globalThis.released?.filter((item) => item.deref()).length ?? 0";
     let deadline = Instant::now() + Duration::from_secs(20);
-    let mut outcome = Err(failure("the pages did not load"));
+    let mut outcome = Err(failure("the pages gave no steady count"));
     let mut stage = Stage::Release;
     let mut next = Instant::now();
     let mut ask = false;
-    let (send, counts) = mpsc::channel::<usize>();
+    let mut round = 0_u32;
+    let (send, counts) = mpsc::channel::<(u32, usize)>();
     event_loop.run_return(|event, _, control| {
         *control = ControlFlow::WaitUntil(next);
         if matches!(event, Event::UserEvent(WkUserEvent::ApplicationLeft)) {
@@ -83,22 +84,28 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
         // Count one turn after the last step, when the loop has delivered its event.
         ask = !ask;
         if ask {
+            round += 1;
             for webview in webviews() {
                 let send = send.clone();
                 // Wry drops this reply for a script that it queues before the load.
                 let _ = webview.evaluate_script_with_callback(count, move |count| {
-                    let _ = send.send(count.parse().unwrap_or(0));
+                    let _ = send.send((round, count.parse().unwrap_or(0)));
                 });
             }
             return;
         }
-        let left: Vec<usize> = counts.try_iter().collect();
+        let left: Vec<usize> = counts
+            .try_iter()
+            .filter_map(|(asked, count)| (asked == round).then_some(count))
+            .collect();
         let kept = left == [RELEASED, RELEASED];
         stage = match stage {
             _ if Instant::now() >= deadline => {
                 *control = ControlFlow::Exit;
                 return;
             }
+            // A loaded machine answers late. Only two replies to this round are a result.
+            Stage::Switched | Stage::Left if left.len() != 2 => Stage::Release,
             Stage::Released if kept => {
                 post("NSWindowDidResignKeyNotification");
                 Stage::Switched
@@ -109,7 +116,7 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
             }
             Stage::Left => {
                 // The collector reads the stack conservatively, so a few can stay.
-                outcome = if left.len() == 2 && left.iter().all(|left| *left < RELEASED / 10) {
+                outcome = if left.iter().all(|left| *left < RELEASED / 10) {
                     Ok(json!({"schema": "gh1722-page-collection.v1", "left": left}))
                 } else {
                     Err(failure(format!("a page kept its garbage: {left:?} left")))
