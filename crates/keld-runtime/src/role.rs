@@ -1901,7 +1901,11 @@ mod debug_attempt_witness_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic)] // unit-test fixture failures are assertion oracles
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "unit-test fixture failures are assertion oracles"
+)]
 mod staged_launch_tests {
     use super::{admit_staged_transport_sidecar, staged_bun_launch_args, strip_verbatim_prefix};
     use std::ffi::OsString;
@@ -2337,6 +2341,10 @@ mod lifecycle_tests {
                     }
                 }
                 assert!(Instant::now() < deadline, "Init stream was not retained");
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert!(matches!(

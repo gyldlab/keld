@@ -15,7 +15,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
-  type AppSessionFact,
   AppSessionFactError,
   ELECTRON_PATH_NAMES,
   NAME_ASSIGNMENT_REFUSED,
@@ -24,6 +23,7 @@ import {
 } from "./app-session-facts.ts";
 import { app } from "./index";
 import { isCallError } from "./link";
+import type { AppSessionFact } from "./types/app-session-facts.ts";
 
 const fixtures = join(import.meta.dir, "..", "fixtures");
 

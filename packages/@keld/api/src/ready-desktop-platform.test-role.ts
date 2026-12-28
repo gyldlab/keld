@@ -12,7 +12,7 @@ import { mock } from "bun:test";
 import { hostLaunchFacts, nativeFacadeBootSelected } from "@keld/kipc";
 import { encodeWindowEvent } from "./window-codec.ts";
 import { WindowSource } from "./window-source.ts";
-import type { LifecycleHandler } from "./link.ts";
+import type { LifecycleHandler } from "./types/link.ts";
 
 const mode = process.argv[2];
 const electronSourceRoot = process.argv[3];
@@ -72,7 +72,7 @@ const session = {
   },
 };
 
-mock.module("./link.ts", () => ({
+await mock.module("./link.ts", () => ({
   LifecycleLink: {
     connect: async (_address: string, handlers: LifecycleHandler) => {
       callbacks = handlers;

@@ -4,19 +4,19 @@ import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  decodeHeader,
   DEFAULT_RING_BYTES,
   DrainSignal,
   ECHO_CHANNEL,
-  FS_CHANNEL,
-  FrameKind,
-  FrameReader,
-  HEADER_LEN,
-  LIFECYCLE_CHANNEL,
-  WriteQueue,
-  decodeHeader,
   encodePostcardString,
   encodeVarint,
+  FrameKind,
+  FrameReader,
+  FS_CHANNEL,
+  HEADER_LEN,
+  LIFECYCLE_CHANNEL,
   withIoDeadline,
+  WriteQueue,
 } from "@keld/kipc";
 import {
   freshWin32AppLinkPipe,
@@ -215,8 +215,8 @@ async function start(scenario: string): Promise<Host> {
       close: () => socket.end(),
       awaitClose: () => withIoDeadline(closed),
       releasePark: () => {
-        role.stdin.write(new Uint8Array([1]));
-        role.stdin.flush();
+        void role.stdin.write(new Uint8Array([1]));
+        void role.stdin.flush();
       },
       async dispose() {
         if (role.exitCode === null) role.kill();

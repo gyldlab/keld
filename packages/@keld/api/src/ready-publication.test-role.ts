@@ -1,12 +1,13 @@
 /** Independent actual app.ts Ready-publication sequence (only socket is mocked). */
 import assert from "node:assert/strict";
 import { mock } from "bun:test";
-import { encodeWindowEvent, type WindowEvent } from "./window-codec.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
 import { WindowSource } from "./window-source.ts";
+import type { WindowEvent } from "./types/wire.ts";
 
 type Hooks = { onReady(): void; onWindowFact?(fact: WindowEvent): void };
 let hooks: Hooks | undefined;
-mock.module("./link.ts", () => ({
+await mock.module("./link.ts", () => ({
   LifecycleLink: {
     connect: async (_address: string, handlers: Hooks) => {
       hooks = handlers;

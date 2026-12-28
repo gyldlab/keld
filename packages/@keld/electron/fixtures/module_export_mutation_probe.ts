@@ -1,8 +1,8 @@
 /** One-fault control: remove a real named export from a disposable Keld copy. */
 import {
   cpSync,
-  mkdtempSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,

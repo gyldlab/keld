@@ -1,6 +1,9 @@
 //! Dev session integration: Bun main + kipc echo (no window).
 
-#![allow(clippy::expect_used)] // extra test crate: expect is the assertion oracle
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is the assertion oracle"
+)]
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;

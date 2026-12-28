@@ -1,26 +1,11 @@
 /** GH481 S1: synchronous read of the admitted, already applied desktop mirror. */
 import {
+  type DesktopSnapshot,
   getDesktopSnapshot,
   isDesktopS1Selected,
-  type DesktopSnapshot,
 } from "@keld/api/internal/app";
 import { method, refuse, unsupportedSurface } from "./unsupported.ts";
-
-/** Electron's documented logical rectangle; isolated from Host mirror storage. */
-export interface DisplayRectangle {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-/** The three properties required by original draw.io first-window placement. */
-export interface Display {
-  id: number;
-  bounds: DisplayRectangle;
-  workArea: DisplayRectangle;
-  scaleFactor: number;
-}
+import type { Display } from "./types/screen.ts";
 
 function copyDisplay(display: DesktopSnapshot["displays"][number]): Display {
   return {

@@ -10,8 +10,8 @@ import { expect, test } from "bun:test";
 
 import electronUpdater, {
   AppUpdater,
-  NoOpLogger,
   autoUpdater,
+  NoOpLogger,
 } from "./index.ts";
 
 // Negative control: remove `export default`; the destructured value is undefined.

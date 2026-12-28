@@ -1,6 +1,9 @@
 //! Native builder controls. The small compiled binaries exercise packaging only;
 //! installed Host/Guardian behavior has independent acceptance owners.
-#![allow(clippy::expect_used)] // Test fixtures and OS tool oracles must fail loudly on setup faults.
+#![allow(
+    clippy::expect_used,
+    reason = "Test fixtures and OS tool oracles must fail loudly on setup faults"
+)]
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -765,6 +768,10 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
                 if held.is_none() && device(&working).is_some_and(|own| Some(own) != system) {
                     held = File::open(&working).ok();
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: it ends when the image build does"
+                )]
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             held.is_some()

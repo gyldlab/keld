@@ -154,6 +154,10 @@ fn reap_bun_before_deadline(leader: &mut NativeChildOwner) -> std::process::Exit
             Instant::now() < deadline,
             "exact Bun did not exit before the CLEAR test deadline"
         );
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
         std::thread::sleep(Duration::from_millis(10));
     }
 }

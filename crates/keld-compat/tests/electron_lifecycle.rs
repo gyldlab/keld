@@ -18,7 +18,11 @@
 //! *before* `signal_ready`. A `has()` that only inspects the accumulator
 //! (leaving READY on `rx`) is not a valid negative control.
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are assertion oracles"
+)]
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};

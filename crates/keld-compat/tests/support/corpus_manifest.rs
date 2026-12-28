@@ -12,11 +12,16 @@
 //! (`corpus_citation.rs`), and record runs with `FailSplit` (`corpus_runs.rs`). Every
 //! check returns a typed [`CorpusError`], so a negative control asserts the exact
 //! rejection.
-// Each including target uses a different subset of this module (keld-ipc precedent).
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each including target uses a different subset of this module"
+)]
 // Cold test-time checks: typed rejections carry their evidence fields so a negative
 // control asserts the exact variant; boxing them would buy nothing on this path.
-#![allow(clippy::result_large_err)]
+#![allow(
+    clippy::result_large_err,
+    reason = "cold test-time checks assert the exact typed rejection"
+)]
 
 use std::fmt;
 use std::fs;
@@ -430,12 +435,17 @@ mod error;
 pub use error::CorpusError;
 #[path = "corpus_citation.rs"]
 mod citation;
-// The child modules' public items; each including target uses a different subset.
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "each including target uses a different subset of the child modules' items"
+)]
 pub use citation::{DocCitation, SnapshotReader, check_checkout_attributes, check_normalisation};
 #[path = "corpus_runs.rs"]
 mod runs;
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "each including target uses a different subset of the child modules' items"
+)]
 pub use runs::{FailSplit, ProductReceipt, ProfileState, Run, validate_committed_runs};
 
 /// The frozen v0 manifest shape, moved unchanged from `lifecycle_corpus.rs`.

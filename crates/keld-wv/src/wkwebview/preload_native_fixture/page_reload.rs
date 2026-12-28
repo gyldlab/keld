@@ -122,7 +122,7 @@ impl PreloadFixture<'_> {
     /// The page reports by moving to a fragment, which keeps its document.
     fn page_url(&self, id: WebviewId) -> Result<String, WvError> {
         let view = self.platform.view(id)?.webview.webview();
-        #[allow(unsafe_code)]
+        #[allow(unsafe_code, reason = "one getter of a live view")]
         // SAFETY: a getter on this window's live view, on the UI thread.
         let url = unsafe { view.URL() }.and_then(|url| url.absoluteString());
         Ok(url.map(|url| url.to_string()).unwrap_or_default())

@@ -1,7 +1,12 @@
 //! Real Linux project-owner boundary proof (KEL-167).
 
 #![cfg(unix)]
-#![allow(clippy::expect_used, clippy::panic, clippy::too_many_lines)] // fixture/setup failures are test assertions; one test keeps account cleanup and product oracles contiguous
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    reason = "fixture/setup failures are test assertions; one test keeps account cleanup and product oracles contiguous"
+)]
 
 use std::fs;
 use std::io::Read as _;

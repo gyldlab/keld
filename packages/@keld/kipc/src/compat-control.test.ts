@@ -1,9 +1,9 @@
 /** Independent postcard literals; fixture identities grant no native authority. */
 import { expect, test } from "bun:test";
 import {
+  type CompatControlEvent,
   decodeCompatControlEvent,
   encodeCompatControlEvent,
-  type CompatControlEvent,
 } from "./compat-control.generated.ts";
 import { encodePostcardString, encodeVarint } from "./transport.ts";
 

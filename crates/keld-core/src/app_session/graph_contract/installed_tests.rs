@@ -314,6 +314,10 @@ fn racing_same_uid_preload_writer_never_returns_unpinned_bytes() {
             if index == 0 {
                 ready_tx.send(()).expect("release native race reader");
             }
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "spreads the writes over the race; not synchronization"
+            )]
             std::thread::sleep(Duration::from_micros(100));
         }
         held.seek(SeekFrom::Start(0)).expect("restore seek");

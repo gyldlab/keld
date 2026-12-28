@@ -5,11 +5,9 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { WindowSource } from "../../api/src/window-source.ts";
 import { CompatSource } from "../../api/src/compat-source.ts";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-} from "../../api/src/window-codec.ts";
+import { encodeWindowEvent } from "../../api/src/window-codec.ts";
 import vm from "node:vm";
+import type { WindowEvent } from "../../api/src/types/wire.ts";
 
 export const tree = resolve(import.meta.dir, "../../../..");
 export const sourceRoot = process.env.KELD_RECOVERY_SOURCE_ROOT ?? tree;

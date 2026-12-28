@@ -3,24 +3,24 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   openSync,
-  rmSync,
   readFileSync,
+  rmSync,
   writeFileSync,
-  mkdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  COMPAT_CONTROL_CHANNEL,
+  DrainSignal,
   FrameKind,
   FrameReader,
-  WriteQueue,
-  DrainSignal,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
-  COMPAT_CONTROL_CHANNEL,
   withIoDeadline,
+  WriteQueue,
 } from "@keld/kipc";
 import { decodeRuntimeProcessInit } from "@keld/kipc/runtime-process-facts";
 

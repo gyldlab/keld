@@ -10,9 +10,9 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import {
-  TRANSPORT_STAMP_PREFIX,
   isCallError,
   stampTransport,
+  TRANSPORT_STAMP_PREFIX,
   verifyTransportStamp,
 } from "./transport.ts";
 import {

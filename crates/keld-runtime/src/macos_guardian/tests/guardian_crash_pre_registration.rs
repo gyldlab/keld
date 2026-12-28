@@ -147,6 +147,10 @@ fn group_and_child_gone(group: i32, descendant: Option<i32>) {
             Instant::now() < deadline,
             "Bun group or descendant survived Guardian SIGKILL"
         );
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
         thread::sleep(Duration::from_millis(3));
     }
 }

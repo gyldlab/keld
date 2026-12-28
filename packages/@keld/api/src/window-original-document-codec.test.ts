@@ -2,13 +2,13 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
-  encodeWindowRequest,
   decodeWindowRequest,
-  encodeWindowResponse,
   decodeWindowResponse,
-  type WindowRequest,
+  encodeWindowRequest,
+  encodeWindowResponse,
 } from "./window-codec.ts";
 import { renderWindowCodecBinding } from "../../kipc/scripts/echo-codegen.ts";
+import type { WindowRequest } from "./types/wire.ts";
 const window = { id: 7, incarnation: 258n };
 function original(document_generation: number, close_seq = 3n): WindowRequest {
   return {

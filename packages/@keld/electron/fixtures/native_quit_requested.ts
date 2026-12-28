@@ -1,8 +1,9 @@
 // Actual API/Electron owners with controlled Source/transport inputs only.
 // No authenticated Host/native/menu/original-editor milestone is fabricated.
 import assert from "node:assert/strict";
-import { LifecycleLink, type LifecycleHandler } from "../../api/src/link.ts";
-import type { WindowRef, WindowRequest } from "../../api/src/window-codec.ts";
+import { LifecycleLink } from "../../api/src/link.ts";
+import type { LifecycleHandler } from "../../api/src/types/link.ts";
+import type { WindowRef, WindowRequest } from "../../api/src/types/wire.ts";
 const mode = process.argv[2];
 const requestFailure = new Error(
   "KELD-IPC-006: controlled original RequestClose failure",

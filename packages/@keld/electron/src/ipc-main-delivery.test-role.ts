@@ -1,22 +1,22 @@
 /** Local dispatch semantics only; no native/Host provenance or grants are proved. */
 import { expect, test } from "bun:test";
 import {
-  encodeEndpointValue,
   decodeEndpointValue,
+  encodeEndpointValue,
 } from "@keld/kipc/endpoint-value-codec";
 import type {
   CompatControlEvent,
   CompatControlRequest,
 } from "@keld/kipc/compat-control";
 import {
-  ipcMain,
-  installIpcMainDelivery,
-  destroyOriginalIpcDocument,
   awaitOriginalIpcCloseVeto,
+  destroyOriginalIpcDocument,
+  installIpcMainDelivery,
+  ipcMain,
   isCurrentOriginalIpcDocument,
-  type IpcMainEvent,
 } from "./ipc-main.ts";
-import type { WebContents } from "./browser-window.ts";
+import type { WebContents } from "./types/browser-window.ts";
+import type { IpcMainEvent } from "./types/ipc-main.ts";
 
 let consume:
   ((event: CompatControlEvent, current: () => boolean) => unknown) | undefined;
@@ -167,10 +167,10 @@ test("wrong pair and stale original perform zero callback/send; async callback r
   sent.length = 0;
   live = true;
   let calls = 0;
-  ipcMain.on("rendererReq", async () => {
+  ipcMain.on("rendererReq", (async () => {
     calls += 1;
     return true;
-  });
+  }) as () => unknown);
   pair = { id: 7, incarnation: 259n };
   expect(consume!(message(), () => live)).toEqual({ variant: "NoListener" });
   pair = { id: 7, incarnation: 258n };
@@ -207,10 +207,12 @@ test("reply after an actual async listener continuation cannot target a retired 
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  ipcMain.once("rendererReq", async (event) => {
+  ipcMain.once("rendererReq", (async (event) => {
     await held;
     event.reply("mainResp", { reqId: 73 });
-  });
+  }) satisfies (event: IpcMainEvent) => unknown as (
+    event: IpcMainEvent,
+  ) => unknown);
   consume!(message(), () => live);
   live = false;
   release();

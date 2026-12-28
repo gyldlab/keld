@@ -1,6 +1,9 @@
 //! One Windows test oracle for the current process's live executive handles.
 
-#![allow(unsafe_code)] // Test-only GetCurrentProcess/GetProcessHandleCount with live local output.
+#![allow(
+    unsafe_code,
+    reason = "Test-only GetCurrentProcess/GetProcessHandleCount with live local output"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};

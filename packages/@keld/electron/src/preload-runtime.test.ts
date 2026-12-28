@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { installApp, installPage, type PreloadFacts } from "./preload-runtime";
+import { installApp, installPage } from "./preload-runtime";
 import {
-  encodeEndpointArguments,
   decodeEndpointArguments,
+  encodeEndpointArguments,
 } from "@keld/kipc/endpoint-value-codec";
+import type { PreloadFacts } from "./types/preload-runtime.ts";
 
 // Pure runtime/copy observations. This fake native port cannot prove WK realm,
 // Host identity, grants, credits, physical retirement or product acceptance.

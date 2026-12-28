@@ -1,5 +1,8 @@
 //! Native PID/start-time census, exit observation and identity-checked fault injection.
-#![allow(unsafe_code)] // only the existing identity-checked SIGKILL controller
+#![allow(
+    unsafe_code,
+    reason = "only the existing identity-checked SIGKILL controller"
+)]
 
 use std::{
     collections::{BTreeMap, BTreeSet},

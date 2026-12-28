@@ -2,13 +2,13 @@
 // Source: crates/keld-native/src/auth/mod.rs. Do not edit by hand.
 
 import {
-  MAX_FRAME_LEN,
-  decodeVarint,
-  decodeU64Varint,
-  encodeVarint,
-  encodePostcardString,
   decodePostcardStringAt,
+  decodeU64Varint,
+  decodeVarint,
+  encodePostcardString,
+  encodeVarint,
   kipcError,
+  MAX_FRAME_LEN,
 } from "@keld/kipc";
 
 export type AuthRequest =

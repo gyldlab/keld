@@ -9,26 +9,26 @@
  * (a listener count, a settled call, a control word); none is a sleep.
  */
 import {
-  Worker,
   isMainThread,
   parentPort,
+  Worker,
   workerData,
 } from "node:worker_threads";
 
 import {
   ECHO_CHANNEL,
   FrameKind,
+  isCallError,
+  kipcError,
   LIFECYCLE_CHANNEL,
   MAX_FRAME_LEN,
+  parseAppLink,
+  quitAndCloseLink,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_LINK_CONTROL,
   WORKER_LINK_TEST_WORDS,
   WORKER_LIVENESS_WINDOW_MS,
   WorkerLink,
-  isCallError,
-  kipcError,
-  parseAppLink,
-  quitAndCloseLink,
   type WorkerLinkOptions,
   type WorkerReceiveTable,
 } from "../src/transport.ts";
@@ -36,8 +36,9 @@ import {
   openWorkerLinkForTest,
   type WorkerLinkTestHooks,
 } from "../src/test-hooks.ts";
-import { attachMirror, type MirrorSource } from "../../api/src/mirror.ts";
+import { attachMirror } from "../../api/src/mirror.ts";
 import { MIRROR_FACT_MARKER, mirrorRetention } from "./mirror-retention.ts";
+import type { MirrorSource } from "../../api/src/types/link.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

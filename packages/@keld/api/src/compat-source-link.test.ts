@@ -6,13 +6,13 @@ import { join } from "node:path";
 import {
   COMPAT_CONTROL_CHANNEL,
   DrainSignal,
+  encodeCallError,
   FrameKind,
   FrameReader,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
-  WriteQueue,
-  encodeCallError,
   withIoDeadline,
+  WriteQueue,
 } from "@keld/kipc";
 import { freshWin32AppLinkPipe } from "../../kipc/test/app-link-host.ts";
 import { encodeWindowEvent } from "./window-codec.ts";

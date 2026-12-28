@@ -1,13 +1,14 @@
 /** Real API/facade/receipt path; only the authenticated Host CALL seam is controlled. */
 import assert from "node:assert/strict";
-import { LifecycleLink, type LifecycleHandler } from "../../api/src/link.ts";
+import { LifecycleLink } from "../../api/src/link.ts";
 import { WindowSource } from "../../api/src/window-source.ts";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-  type WindowRequest,
-  type WindowResponse,
-} from "../../api/src/window-codec.ts";
+import { encodeWindowEvent } from "../../api/src/window-codec.ts";
+import type { LifecycleHandler } from "../../api/src/types/link.ts";
+import type {
+  WindowEvent,
+  WindowRequest,
+  WindowResponse,
+} from "../../api/src/types/wire.ts";
 
 const mode = process.argv[2];
 const boot = process.env.KELD_NATIVE_WINDOW_FACADE === "1";

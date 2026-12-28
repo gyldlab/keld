@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import {
-  MENU_ROLES,
   decodeMenuInstallReceipt,
   encodeMenuRequest,
+  MENU_ROLES,
   type MenuNodeV1,
 } from "./menu.generated.ts";
 import { encodeCallError, errorFromErrFrame, linkError } from "@keld/kipc";

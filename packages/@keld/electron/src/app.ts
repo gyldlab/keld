@@ -10,15 +10,15 @@
 import {
   app as apiApp,
   captureOriginalWindowQuitScope,
-  type OriginalWindowQuitScope,
   getWindowSnapshots,
   hasObservedHostReady,
   onNativeQuitRequested,
+  type OriginalWindowQuitScope,
 } from "@keld/api/internal/app";
 
 import {
-  nativeFacadeBootSelected,
   linkError,
+  nativeFacadeBootSelected,
   stateMap,
   stateMapDelete,
   stateMapGet,
@@ -27,9 +27,9 @@ import {
 
 import {
   defineSessionFactAccessors,
-  readSingleInstanceVerdict,
   readSessionFact,
   readSessionPath,
+  readSingleInstanceVerdict,
 } from "./app-session-facts.ts";
 
 import { reportNativeCallbackError } from "./callback-error.ts";

@@ -420,9 +420,15 @@ pub(super) fn run(source: Arc<AdmittedWebAppSource>, case: &str) -> Result<Value
     if let Err(error) = outcome {
         // Dedicated child failure only: retain unproved actual owners through
         // process exit, even if the parent has stopped reading diagnostics.
-        std::mem::forget(engine);
-        std::mem::forget(probe);
-        std::mem::forget(source);
+        #[allow(
+            clippy::mem_forget,
+            reason = "a failed test child keeps its native owners until it exits"
+        )]
+        {
+            std::mem::forget(engine);
+            std::mem::forget(probe);
+            std::mem::forget(source);
+        }
         let _ = emit(
             &json!({"phase":"failed","case":case,"error":error.to_string(),"retains_main_custody":retains}),
         );
