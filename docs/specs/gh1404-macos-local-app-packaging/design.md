@@ -108,8 +108,8 @@ installed paths are derived afresh from the verified bundle after relocation.
 A project-relative source `assets/icons/a.svg` is always installed as
 `Contents/Resources/app/assets/icons/a.svg`; selecting `assets` does not flatten
 its children. Reject duplicate or ancestor/descendant overlaps among explicit
-resource roots. A selected `node_modules` loses its declarations and source maps, but
-`@keld` stays whole. An implicit entry/renderer covered by a declared root is included once. The existing qualified producer owns provider and generated leaves;
+resource roots. A selected `node_modules` loses its declarations and source maps, except
+`@keld`, `electron` and `typescript`. An implicit entry/renderer covered by a declared root is included once. The existing qualified producer owns provider and generated leaves;
 user resources cannot overwrite its boot, exact policy, graph or canonical preload
 destinations. Reject different sources mapping to one destination, including
 case-equivalent names on the output filesystem, before copying. The existing graph
