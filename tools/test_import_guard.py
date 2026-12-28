@@ -249,6 +249,7 @@ def block_scopes(masked, content, literal_spans, items):
     at_item = dict.fromkeys(item.offset for item in items)
     headers = Counter()
     blocks = []
+    brackets = []
     start = 0
     line = 1
     for offset, ch in enumerate(masked):
@@ -266,7 +267,12 @@ def block_scopes(masked, content, literal_spans, items):
             if blocks:
                 blocks.pop()
             start = offset + 1
-        elif ch == ";":
+        elif ch == "[":
+            brackets.append(len(blocks))
+        elif ch == "]" and brackets:
+            brackets.pop()
+        elif ch == ";" and (not brackets or brackets[-1] != len(blocks)):
+            # Array-type semicolons are not statement boundaries.
             start = offset + 1
     return scopes, at_item, headers
 

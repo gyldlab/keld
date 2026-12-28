@@ -383,6 +383,19 @@ class TestDiffGuard(unittest.TestCase):
         head = self.commit()
         self.assertEqual([(EXISTING, 4)], guard.violations(self.repo, base, head))
 
+        # A semicolon in an array type does not end the enclosing header.
+        def array_owner(name, comment):
+            return f"fn {name}(_: [u8; 4]) {{\n    use super::*; // {comment}\n}}\n"
+
+        self.put(EXISTING, array_owner("old", "before"))
+        base = self.commit()
+        self.put(EXISTING, array_owner("old", "after"))
+        control = self.commit()
+        self.assertEqual([], guard.violations(self.repo, base, control))
+        self.put(EXISTING, array_owner("new", "after"))
+        head = self.commit()
+        self.assertEqual([(EXISTING, 2)], guard.violations(self.repo, base, head))
+
     def test_scope_header_comments_and_helper_rename_keep_legacy_glob(self):
         self.put(EXISTING, (
             "pub mod items { pub fn f() {} }\n"
