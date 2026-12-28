@@ -2,6 +2,21 @@
 
 ## 1. keld-runtime: Bun as a supervised component
 
+**Explicit-profile implementation (KEL-78 / GH #586 and #588):**
+the [profile amendment](../specs/kel78-explicit-legacy-profile/design.md#44-boot-version-compatibility-and-downgrade-prevention)
+R1 correction separates renderer/profile schema 3 from facade/profile schema 4,
+preserving current schema 1 and GH #446's no-profile facade schema 2. This
+correction has a separate delegated design approval on #1120/KEL-78. The compiler
+and guarded macOS primary reader enforce window mode, exact version and verified declaration together before
+application execution, including alternate diagnostic entries. Unsupported
+combinations refuse; there is no schema downgrade or implicit legacy fallback.
+The descriptor carries no second profile value. Public kipc and role bootstrap
+remain unchanged. Renderer/profile and facade/profile launch are implemented for
+the macOS primary role; other roles/platforms refuse unsupported explicit profiles.
+This source implementation does not qualify Strict OS containment, trusted product
+receipts, original-app workflows or released/installed artifacts. Availability requires
+a matching compiler/host pair from an integrated revision.
+
 - **Contract, not embedding.** Bun has no stable embedding C API (oven-sh/bun#12017 /
   #14252 remain unshipped; bun:ffi is explicitly experimental). Keld therefore treats
   the runtime as a *versioned process contract*. The live bootstrap contract is exactly
@@ -34,17 +49,27 @@
   send `Ready` again and continue echo/lifecycle dispatch. Status-zero
   self-termination remains terminal; a status-zero exit after an accepted
   correlated Quit is host-authorized and is not added to that ledger. Shipping
-  `keld dev` now compiles the same
-  owner-private stage, launches that host with no Keld argument, directly
-  forwards its stdout/stderr, places it in a process group separate from the
-  terminal-facing CLI, and retains only the host process handle plus the write
-  end of a private stdin-v1 liveness pipe. The host makes its reader
+  `keld dev` stages the app and launches that host with no Keld argument in
+  a separate process group. The host inherits the CLI's stdout and stderr
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`). On macOS, the guardian
+  forwards captured Bun output at shutdown, not as a live stream. If
+  supervision returns no report, forwarding is skipped. If cleanup alone
+  fails, the guardian forwards the captured output before returning the error
+  (`crates/keld-host/src/main.rs`: `run_supervised_guardian`). The CLI retains
+  the host process handle and the write end of a private stdin-v1 liveness
+  pipe. The host makes its reader
   non-inheritable before guardian/Bun spawn. CLI death yields EOF and enters
   the host's existing accepted-shutdown attribution, quiesce, link-close,
-  guardian-reap and UI-exit tail without a fabricated lifecycle reply. The
-  dev-leased host removes its own validated `.keld/dev/<nonce>` root on every
-  ordered return, including CLI loss; an uncatchable host `SIGKILL` can retain
-  that owner-private stage for a future bounded GC policy.
+  guardian-reap and UI-exit tail without a fabricated lifecycle reply.
+  On ordinary return the host attempts cleanup of its validated
+  `.keld/dev/<nonce>` unless it retains main custody. The guardian also
+  attempts cleanup after supervision unless the facade host owns that stage
+  (`crates/keld-host/src/main.rs`: `main`, `run_supervised_guardian`;
+  `crates/keld-core/src/app_session.rs`: `KELD_HOST_OWNS_FACADE_STAGE_CLEANUP`).
+  The [CLI lease-loss test](../../crates/keld-host/tests/no_flag/macos/dev_lifecycle.rs)
+  checks the stage count. The [host `SIGKILL` test](../../crates/keld-host/tests/no_flag/macos/support/recovery_cycle.rs)
+  checks process-group cleanup, not stage deletion. Stage retention after
+  host `SIGKILL` is therefore an open test question (KEL-96).
 - **Windows no-flag primary (KEL-96/T4 Windows slice):** `keld dev` creates a
   fresh protected-current-user stage and an unnamed, non-inheritable,
   kill-on-close outer attempt Job, then launches `keld-host.exe` with no Keld
@@ -134,7 +159,8 @@
   only that guardian's fixed `KGR1` group record on the generic one-child API;
   callers cannot inject a numeric process-group id. KEL-96/T3 keeps the same
   authenticated stream open for fixed, bounded `KGC1` generation-control
-  records. Each generation registers its exact Bun group, waits for host link
+  records. The Guardian of a signed application starts before its Host has chosen
+  the launch; there one bounded `KGL1` launch hand-over comes first (GH-1404). Each generation registers its exact Bun group, waits for host link
   revocation, clears the retired group, and only then prepares its successor.
   The guardian validates both inherited bootstraps
   before child creation, prevents the liveness reader from reaching Bun, runs a
@@ -349,8 +375,8 @@ roles follow only after those slices and their shipping integration gates.
 | Verb | Contract |
 |---|---|
 | `keld create` / `create-keld` | templates: vanilla-ts, react, vue, svelte, solid, electron-migration; first window < 60 s from cold |
-| `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI owns logs, the host handle and a liveness writer but no window, app link, token or Bun supervisor. Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
-| `keld build` | app bundle via the app's bundler → `keld-pack` → signed installers + update artifacts; `--frozen-permissions` gate |
+| `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI passes through host output and holds the host handle and liveness writer, but owns no window, app link, token or Bun supervisor. On Windows it also owns the outer attempt Job, startup directory pins and cleanup release (§1; `crates/keld-cli/src/dev.rs`: `finish_windows_dev_host`, `WindowsStageCleanupSentinel::wait`; `crates/keld-cli/src/boot.rs`: `DevBootStage`). Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
+| `keld build` | **Today:** a local macOS arm64 app and disk image through `keld-pack`, with an ad-hoc signature. **Destination:** app bundle via the app's bundler → `keld-pack` → signed installers + update artifacts; `--frozen-permissions` gate |
 | `keld migrate` | Electron analyzer + config generator + compat report (see 04-electron-compat) |
 | `keld doctor` | env checks, native-module DB scan, permission diffs, web-baseline scan (`--web-compat`), Linux GPU matrix probe |
 | `keld gen` | schema → TS/Rust codegen (also runs inside dev/build) |
@@ -494,8 +520,8 @@ lifecycle adapter import it, and both open the role's link through its GH-527
 transport Worker (#528 T3). That Worker's entry is the transport file itself
 (`new Worker(new URL(import.meta.url))`), so the transport MUST stay its own staged
 file and MUST NOT be bundled into `src/main.ts`; `WorkerLink.open` refuses to run from
-any other file name. A release build of the transport (the future `keld build`,
-KEL-19) MUST build it as that separate file with `KELD_KIPC_RELEASE` defined as `true`
+any other file name. A release build of the transport (the bundled `keld build`
+destination, KEL-19) MUST build it as that separate file with `KELD_KIPC_RELEASE` defined as `true`
 and syntax minification, which removes every test-hook code path
 (`packages/@keld/kipc/src/release-build.test.ts`). `keld create` already writes every
 app's `src/kipc-transport.ts` with that constant defined
@@ -510,8 +536,8 @@ call from inside a transport Worker. A name is not identity, so it also refuses 
 whose line-1 transport stamp is not the SHA-256 of the bytes after it (#653,
 `TRANSPORT_STAMP_PREFIX`). It checks this before the Worker exists, so a bundle named
 `transport.js` is never evaluated by a transport Worker. `bun run echo:generate`
-restamps the canonical file and `keld create` restamps the copy it writes; the future
-`keld build` MUST stamp the transport file it stages.
+restamps the canonical file and `keld create` restamps the copy it writes; `keld build`
+MUST stamp any transport file it generates.
 The non-release boot compiler copies that sidecar
 into the owner-private stage when present so `keld dev` Bun can resolve it.
 Linux strict remaps the entry to `/code/main.ts` and, when the sidecar exists,
@@ -535,6 +561,19 @@ use the [source-build quick-start](../onboarding/README.md#run-the-current-demo)
 the [product-status ledger](../engineering/product-status.md#packages) owns package maturity.
 
 ## 3. keld-pack: packaging & cross-compilation
+
+**Current versus proposed:** `keld-pack` implements the separately scoped Windows
+update/container primitives; format names alone do not implement installers.
+[GH-1404's approved local macOS successor](../specs/gh1404-macos-local-app-packaging/index.md)
+is being implemented using native Apple `codesign` and `hdiutil` for a local ad-hoc
+`.app`/DMG, with executable-derived installed-bundle admission. The candidate build
+command supports only native arm64 macOS and explicit Legacy; original draw.io
+integration, installed workflow and final-artifact qualification remain separate
+open gates. Local ad-hoc consistency never grants publisher, Strict or updater
+authority. The formats and cross-host signing below remain longer-term targets;
+the future Windows/Linux packaging records [GH-1405](https://github.com/gyldlab/keld/issues/1405)
+and [GH-1406](https://github.com/gyldlab/keld/issues/1406) are design-only and defer
+their implementation and final installer-format choices.
 
 - Formats: macOS `.app`/`.dmg` (+ notarization via rcodesign — pure Rust, no Xcode
   needed for CI), Windows NSIS + MSI (WiX-free Rust authoring, Deno proved viability),
@@ -1456,6 +1495,8 @@ attempt. Delta never changes provenance, journal, health, trust-floor, LKG or ro
 - Unified logs: host (tracing, JSON), app process (stdout), renderer (console capture)
   interleaved in one stream with principal tags; `keld dev --inspect-ipc` is **planned**
   (decoded kipc JSON dump). Today the flag is `KELD-CLI-044` (not live).
-- DevTools: system engines expose what they have (CDP on WebView2, Safari inspector on
-  macOS, WebKitGTK inspector); `keld dev` prints exact attach instructions per OS —
-  no pretending parity exists where it doesn't.
+- **DevTools target:** print engine-specific attach instructions (CDP on
+  WebView2, Safari inspector on macOS, WebKitGTK inspector). These are not
+  part of today's `keld dev` output; `--devtools` is rejected
+  (`crates/keld-cli/src/dev.rs`: `run_dev_host`;
+  `crates/keld-cli/src/flags.rs`: `dev_watch_and_inspect_are_044`).

@@ -7,7 +7,10 @@
 //! modules.
 
 #![deny(unsafe_op_in_unsafe_fn)]
-#![allow(unsafe_code)] // KEL-101-sanctioned Win32 pipe/overlapped ABI owner
+#![allow(
+    unsafe_code,
+    reason = "KEL-101-sanctioned Win32 pipe/overlapped ABI owner"
+)]
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -627,10 +630,10 @@ impl WindowsNamedPipeServer {
         // lock; no later accept can set connected after a terminal close.
         self.inner.consumed.store(true, Ordering::Release);
         self.cancel_pending_io()?;
-        // SAFETY: a pending operation independently pins the same HANDLE
-        // allocation until its completion is observed. Disconnect cannot
-        // free the source HANDLE while a stream still owns that pin.
         if self.inner.connected.swap(false, Ordering::AcqRel)
+            // SAFETY: a pending operation independently pins the same HANDLE
+            // allocation until its completion is observed. Disconnect cannot
+            // free the source HANDLE while a stream still owns that pin.
             && unsafe { DisconnectNamedPipe(self.raw_pipe()?) } == 0
         {
             let error = io::Error::last_os_error();
@@ -863,12 +866,12 @@ impl WindowsNamedPipeServer {
         if self.inner.force_cancel_error.load(Ordering::Acquire) {
             return Err(io::Error::from_raw_os_error(5));
         }
-        // SAFETY: null OVERLAPPED cancels all operations issued by this
-        // process on the owned pipe. Each operation owner subsequently waits
-        // for and observes its own completion before freeing state.
         let Ok(pipe) = self.raw_pipe() else {
             return Ok(());
         };
+        // SAFETY: null OVERLAPPED cancels all operations issued by this
+        // process on the owned pipe. Each operation owner subsequently waits
+        // for and observes its own completion before freeing state.
         if unsafe { CancelIoEx(pipe, ptr::null()) } == 0 {
             let error = io::Error::last_os_error();
             // ERROR_NOT_FOUND means no matching operation remained pending.
@@ -2289,9 +2292,9 @@ mod cancellation_tests {
             .inspect_owned_pipe(|owned| Ok(owned.as_raw_handle()))
             .expect("native handle pinned before terminal close");
         let mut flags = 0_u32;
-        // SAFETY: borrowed HANDLE belongs to a retained server pipe and the
-        // output variable is live and writable during this synchronous query.
         assert_ne!(
+            // SAFETY: borrowed HANDLE belongs to a retained server pipe and the
+            // output variable is live and writable during this synchronous query.
             unsafe { GetHandleInformation(raw.cast(), &raw mut flags) },
             0,
             "borrowed native pipe handle starts valid"

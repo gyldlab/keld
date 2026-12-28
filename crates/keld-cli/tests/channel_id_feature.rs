@@ -13,7 +13,11 @@
 //! `tools/ci-inputs.json` routes any `crates/*` change to this package, so a
 //! manifest that starts enabling the feature is checked on the PR that adds it.
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles"
+)]
 
 use std::path::Path;
 use std::process::Command;

@@ -629,6 +629,12 @@ pub(crate) enum RevocationCause {
 
 /// Host-owned authority that is invalidated with one prepared child attempt.
 pub(crate) trait GenerationLease: Send + 'static {
+    /// Binds the retained process before `Spawned`, admission, or capture publication.
+    /// An error uses this supervisor's existing revoke/kill/reap path.
+    fn bind_child(&mut self, _child: &Child) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     /// Records that the prepared child became observable to the supervisor.
     fn child_spawned(&mut self, _pid: u32, _attempt: u32) -> Result<(), RuntimeError> {
         Ok(())
@@ -1325,8 +1331,14 @@ fn cleanup_error_by_priority(
     revocation_error.or(capture_error).or(primary_error)
 }
 
-#[allow(clippy::too_many_arguments)] // internal worker; grouping into a struct would not reduce coupling
-#[allow(clippy::too_many_lines)] // one lifecycle state machine keeps lease/child ownership transitions contiguous
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal worker; grouping into a struct would not reduce coupling"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one lifecycle state machine keeps lease/child ownership transitions contiguous"
+)]
 fn supervise<P>(
     policy: RestartPolicy,
     mut preparer: P,
@@ -1348,7 +1360,10 @@ fn supervise<P>(
     let mut attempt: u32 = 1;
     loop {
         let pid = child.id();
-        if let Err(error) = lease.child_spawned(pid, attempt) {
+        if let Err(error) = lease
+            .bind_child(&child)
+            .and_then(|()| lease.child_spawned(pid, attempt))
+        {
             let terminal =
                 match lease.revoke_with_child(RevocationCause::AdmissionFailed, &mut child) {
                     Ok(()) => error,
@@ -1761,7 +1776,10 @@ struct CaptureStartError {
     threads: CaptureThreads,
 }
 
-#[allow(clippy::too_many_lines)] // one transaction must return every partial thread/handle/budget when the second capture spawn fails
+#[allow(
+    clippy::too_many_lines,
+    reason = "one transaction must return every partial thread/handle/budget when the second capture spawn fails"
+)]
 fn start_capture_threads(
     child: &mut Child,
     output: &Arc<Mutex<CaptureState>>,
@@ -2131,6 +2149,10 @@ where
                 if let Err(error) = lease.poll() {
                     return Ok(WaitResult::LeaseFailed(error));
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "supervisor poll: every pass rechecks child exit, stop and restart"
+                )]
                 thread::sleep(POLL_INTERVAL);
             }
             Ok(Some(status)) => return Ok(WaitResult::Exited(status)),
@@ -2166,6 +2188,10 @@ fn wait_for_self_termination(child: &mut Child) -> Option<std::process::ExitStat
                 if Instant::now() >= deadline {
                     return None;
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 thread::sleep(POLL_INTERVAL);
             }
             Err(_) => return None,
@@ -2424,7 +2450,10 @@ fn spawn_capture_thread(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only availability query on a live borrowed pipe handle
+#[allow(
+    unsafe_code,
+    reason = "read-only availability query on a live borrowed pipe handle"
+)]
 fn peek_pipe_available_handle(handle: usize) -> std::io::Result<u32> {
     let handle = std::ptr::with_exposed_provenance_mut(handle);
     let mut available = 0_u32;
@@ -2468,6 +2497,10 @@ fn wait_backoff_or_stop(
         let Some(remaining) = delay.checked_sub(elapsed) else {
             return stop_was_requested(shutdown, accepted_shutdown);
         };
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "backoff wait: every pass rechecks stop and the remaining delay"
+        )]
         thread::sleep(remaining.min(POLL_INTERVAL));
     }
 }
@@ -3661,7 +3694,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // test-only observation of an exact fixture PID
+    #[allow(unsafe_code, reason = "test-only observation of an exact fixture PID")]
     fn open_observed_process(pid: u32, description: &str) -> ObservedTestProcess {
         // SAFETY: the PID came from this test's live fixture. A non-null result
         // is one fresh owning handle, converted exactly once below.
@@ -3679,7 +3712,10 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // read-only wait on a live test-owned process handle
+    #[allow(
+        unsafe_code,
+        reason = "read-only wait on a live test-owned process handle"
+    )]
     fn process_wait_result(process: &ObservedTestProcess, timeout_ms: u32) -> u32 {
         // SAFETY: the borrowed raw handle remains live for this call.
         unsafe { WaitForSingleObject(process.handle.as_raw_handle().cast(), timeout_ms) }
@@ -3919,7 +3955,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     impl ObservedUnixProcess {
-        #[allow(unsafe_code)] // test-only EVFILT_PROC registration contains no borrowed file descriptor
+        #[allow(
+            unsafe_code,
+            reason = "test-only EVFILT_PROC registration contains no borrowed file descriptor"
+        )]
         fn new(pid: u32) -> std::io::Result<Self> {
             let raw_pid = i32::try_from(pid)
                 .map_err(|_| std::io::Error::other("descendant PID exceeds i32"))?;
@@ -3949,7 +3988,10 @@ mod tests {
             Ok(Self { queue })
         }
 
-        #[allow(unsafe_code)] // test-only wait on the owned kqueue registered in `new`
+        #[allow(
+            unsafe_code,
+            reason = "test-only wait on the owned kqueue registered in `new`"
+        )]
         fn wait_for_exit(&self) -> std::io::Result<()> {
             let mut event_storage =
                 [std::mem::MaybeUninit::<rustix::event::kqueue::Event>::uninit()];

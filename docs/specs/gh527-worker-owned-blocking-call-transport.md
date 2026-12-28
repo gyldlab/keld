@@ -494,8 +494,8 @@ two from 65,536 to `MAX_RING_BYTES`, and `ringRecords` a positive integer. Any o
 value makes `WorkerLink.open` throw `KELD-IPC-005` before the Worker spawns
 (criterion 25). A frame whose envelope
 is larger than the ring's byte capacity can never be retained, so it is an overflow
-(§4.7). A role that needs larger inline frames opens with a larger
-`ringBytes`, up to `MAX_RING_BYTES`. Bulk payloads stay on the bulk plane (arch 02 §3).
+(§4.7), except compat EVENTs over 64 KiB, whose payload is beside the
+[ring](gh545-document-sized-messages.md). Bulk stays on the bulk plane (arch 02 §3).
 INFERENCE: the defaults hold #418's 704,000-byte, 11,000-record park with headroom.
 The real event rate during a modal is UNKNOWN (#418 risk 2), so the defaults are open
 question 1.

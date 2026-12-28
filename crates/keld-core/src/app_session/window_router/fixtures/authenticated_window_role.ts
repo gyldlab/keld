@@ -2,20 +2,22 @@
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 import {
+  isCallError,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
   WorkerLink,
-  isCallError,
 } from "../../../../../../packages/@keld/kipc/src/transport.ts";
 import {
   decodeWindowEvent,
   decodeWindowResponse,
   encodeWindowRequest,
-  type WindowEvent,
-  type WindowRef,
-  type WindowRequest,
-  type WindowResponse,
 } from "../../../../../../packages/@keld/api/src/window-codec.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "../../../../../../packages/@keld/api/src/types/wire.ts";
 
 const control = createConnection({
   host: "127.0.0.1",

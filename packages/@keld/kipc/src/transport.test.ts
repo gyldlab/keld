@@ -10,37 +10,40 @@ import { describe, expect, test } from "bun:test";
 
 import {
   ALLOCATED_CHANNELS,
-  AUTH_CHANNEL,
+  type AllocatedChannel,
   APP_LINK_IO_DEADLINE_MS,
+  AUTH_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
+  connectKipcSocket,
+  decodeHeader,
+  decodePostcardStringAt,
+  decodeVarint,
+  DIALOG_CHANNEL,
   DrainSignal,
   ECHO_CHANNEL,
-  FLAG_RAW,
-  FS_CHANNEL,
-  FrameKind,
-  FrameReader,
-  HANDSHAKE_CHANNEL,
-  HEADER_LEN,
-  LIFECYCLE_CHANNEL,
-  MAX_FRAME_LEN,
-  MAX_PENDING_CHUNKS,
-  PROTOCOL_VERSION,
-  RECEIVE_POLICIES,
-  WINDOW_CHANNEL,
-  WriteQueue,
-  connectKipcSocket,
-  decodePostcardStringAt,
-  decodeHeader,
-  decodeVarint,
   echoReplyWaiter,
   encodeHeader,
   eventReceiver,
+  FLAG_RAW,
+  FrameKind,
+  FrameReader,
+  FS_CHANNEL,
+  HANDSHAKE_CHANNEL,
+  HEADER_LEN,
   isAllocatedChannel,
   kipcError,
+  LIFECYCLE_CHANNEL,
   lifecycleReplyWaiter,
+  MAX_FRAME_LEN,
+  MAX_PENDING_CHUNKS,
+  MENU_CHANNEL,
+  PROTOCOL_VERSION,
+  RECEIVE_POLICIES,
   replyWaiter,
   validateReceivedHeader,
+  WINDOW_CHANNEL,
   withIoDeadline,
-  type AllocatedChannel,
+  WriteQueue,
 } from "./transport.ts";
 
 const REPO_ROOT = join(import.meta.dir, "../../../..");
@@ -265,6 +268,9 @@ describe("GH-527 receive policy mirrors", () => {
       LIFECYCLE_CHANNEL,
       AUTH_CHANNEL,
       WINDOW_CHANNEL,
+      DIALOG_CHANNEL,
+      COMPAT_CONTROL_CHANNEL,
+      MENU_CHANNEL,
     ]);
     for (const channel of [
       ECHO_CHANNEL,
@@ -272,16 +278,19 @@ describe("GH-527 receive policy mirrors", () => {
       LIFECYCLE_CHANNEL,
       AUTH_CHANNEL,
       WINDOW_CHANNEL,
+      DIALOG_CHANNEL,
+      COMPAT_CONTROL_CHANNEL,
+      MENU_CHANNEL,
     ]) {
       expect(isAllocatedChannel(channel)).toBe(true);
     }
-    for (const unallocated of [HANDSHAKE_CHANNEL, 6, 9, 0xffff, 2.5, -1]) {
+    for (const unallocated of [HANDSHAKE_CHANNEL, 9, 0xffff, 2.5, -1]) {
       expect(isAllocatedChannel(unallocated)).toBe(false);
     }
     // Type-level negative control: if `replyWaiter` widened its parameter to
     // `number`, this directive would be unused and `bun run typecheck` fails.
-    // @ts-expect-error 6 is not an allocated channel
-    expect(() => replyWaiter(6, 7)).toThrow(
+    // @ts-expect-error 9 is not an allocated channel
+    expect(() => replyWaiter(9, 7)).toThrow(
       "KELD-IPC-005: channel is not allocated by the channel table",
     );
     for (const unallocated of [9, 0xffff]) {
@@ -953,7 +962,9 @@ describe("DrainSignal / WriteQueue", () => {
         1,
         new Uint8Array(MAX_FRAME_LEN + 1),
       ),
-    ).rejects.toThrow("KELD-IPC-004");
+    ).rejects.toThrow(
+      /KELD-IPC-004: .*Shrink the payload to fit one frame\. App-link has no bulk transport\./,
+    );
     expect(writes).toBe(0);
     await expect(
       queue.writeFrame(FrameKind.Ping, 0, 0, 2, new Uint8Array()),
@@ -1070,4 +1081,46 @@ describe("deadline leftover I/O", () => {
       Bun.connect = originalConnect;
     }
   });
+});
+
+// Limits are selected from the canonical generated channel, before any body read.
+test("compat EVENT headers cap one document and terminal headers cap4KiB", () => {
+  const event = eventReceiver(COMPAT_CONTROL_CHANNEL);
+  const reply = replyWaiter(COMPAT_CONTROL_CHANNEL, 73);
+  for (const [policy, kind, corr, limit] of [
+    [event, FrameKind.Event, 0, 8_400_896],
+    [reply, FrameKind.Reply, 73, 4096],
+    [reply, FrameKind.Err, 73, 4096],
+  ] as const) {
+    const header = {
+      kind,
+      flags: 0,
+      channel: COMPAT_CONTROL_CHANNEL,
+      corr,
+      len: limit,
+    };
+    expect(validateReceivedHeader(policy, header)).toEqual(header);
+    expect(() =>
+      validateReceivedHeader(policy, { ...header, len: limit + 1 }),
+    ).toThrow("KELD-IPC-004");
+  }
+  expect(() => eventReceiver(MENU_CHANNEL)).toThrow("KELD-IPC-005");
+});
+
+test("an ordinary compat event survives a split at the body boundary", async () => {
+  const reader = new FrameReader();
+  const retained = reader.readFrame();
+  // Ordinary DocumentRetired event with webview 1 and navigation 2.
+  const payload = Uint8Array.of(1, 1, 2);
+  const frame = encodeFrame(
+    FrameKind.Event,
+    COMPAT_CONTROL_CHANNEL,
+    0,
+    payload,
+  );
+  reader.push(frame.subarray(0, HEADER_LEN));
+  reader.push(frame.subarray(HEADER_LEN));
+  const fact = await retained;
+  expect(fact.header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+  expect(fact.payload).toEqual(payload);
 });

@@ -165,6 +165,10 @@ pub(super) fn await_spawned_gate(listener: &UnixListener) -> (UnixStream, i32, u
                     Instant::now() < deadline,
                     "Guardian never reached pre-exec gate"
                 );
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 thread::sleep(Duration::from_millis(3));
             }
             Err(source) => panic!("accept pre-exec PID: {source}"),

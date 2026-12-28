@@ -8,7 +8,10 @@
 //! (`fs.read`/`fs.write`) is KEL-71's, and MUST call `dispatch_privileged`
 //! the same way this test does, not reinvent the check.
 
-#![allow(clippy::expect_used)] // extra test crate: expect is the assertion oracle
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is the assertion oracle"
+)]
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};

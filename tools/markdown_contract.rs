@@ -85,40 +85,6 @@ pub(crate) fn code_span_at(line: &str, at: usize) -> Result<CodeSpan, usize> {
     })
 }
 
-/// CommonMark code spans of one line, left to right: a backslash escapes an opening
-/// backtick, and a run with no partner is literal.
-pub(crate) fn inline_code_spans(line: &str) -> Vec<CodeSpan> {
-    let bytes = line.as_bytes();
-    let mut spans = Vec::new();
-    let mut index = 0;
-    while index < bytes.len() {
-        match bytes[index] {
-            b'\\' => index += 2,
-            b'`' => match code_span_at(line, index) {
-                Ok(span) => {
-                    index = span.end;
-                    spans.push(span);
-                }
-                Err(end) => index = end,
-            },
-            _ => index += 1,
-        }
-    }
-    spans
-}
-
-/// Removes inline-code spans because code-shaped text is not an executable Markdown link.
-pub(crate) fn without_inline_code(line: &str) -> String {
-    let mut visible = String::with_capacity(line.len());
-    let mut kept = 0;
-    for span in inline_code_spans(line) {
-        visible.push_str(&line[kept..span.start]);
-        kept = span.end;
-    }
-    visible.push_str(&line[kept..]);
-    visible
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,37 +115,15 @@ mod tests {
     }
 
     #[test]
-    fn inline_code_requires_an_equal_width_closing_run() {
-        assert_eq!(without_inline_code("before `gone` after"), "before  after");
-        assert_eq!(
-            without_inline_code("before ``gone`` after"),
-            "before  after"
-        );
-        assert_eq!(without_inline_code("before `visible"), "before `visible");
-        assert_eq!(
-            without_inline_code("before `not-closed-by-two`` after"),
-            "before `not-closed-by-two`` after"
-        );
-        assert_eq!(
-            without_inline_code("before ``not-closed-by-one` after"),
-            "before ``not-closed-by-one` after"
-        );
-        assert_eq!(without_inline_code("a `` b `c` d"), "a `` b  d");
-        assert_eq!(without_inline_code(r"a \`b` c"), r"a \`b` c");
-        assert_eq!(without_inline_code(r"a \\`b` c"), r"a \\ c");
-    }
-
-    #[test]
-    fn code_spans_report_their_content_without_padding() {
-        let content = |line: &'static str| -> Vec<&'static str> {
-            inline_code_spans(line)
-                .into_iter()
-                .map(|span| &line[span.content])
-                .collect()
-        };
-        assert_eq!(content("`a` and ``b``"), ["a", "b"]);
-        assert_eq!(content("`` a`b ``"), ["a`b"]);
-        assert_eq!(content("`  `"), ["  "]);
-        assert_eq!(content("` a`"), [" a"]);
+    fn code_spans_need_an_equal_width_close_and_drop_padding() {
+        let content = |line: &'static str| code_span_at(line, 0).map(|span| &line[span.content]);
+        assert_eq!(content("`a` after"), Ok("a"));
+        assert_eq!(content("``b`` after"), Ok("b"));
+        assert_eq!(content("`visible"), Err(1));
+        assert_eq!(content("`not-closed-by-two`` after"), Err(1));
+        assert_eq!(content("``not-closed-by-one` after"), Err(2));
+        assert_eq!(content("`` a`b ``"), Ok("a`b"));
+        assert_eq!(content("`  `"), Ok("  "));
+        assert_eq!(content("` a`"), Ok(" a"));
     }
 }

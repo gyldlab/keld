@@ -10,8 +10,15 @@
 //! observation.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // isolated test-only process observation with local ABI proofs
-#![allow(clippy::expect_used, clippy::panic)] // fixture invariants must abort the proof loudly
+#![allow(
+    unsafe_code,
+    reason = "isolated test-only process observation with local ABI proofs"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "fixture invariants must abort the proof loudly"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::env;
@@ -239,8 +246,8 @@ fn uac_consent_starts_the_exact_image_elevated_and_retains_its_handle() {
     // SAFETY: `helper` retains `handle` for every call below.
     assert_eq!(unsafe { GetProcessId(handle) }, helper.id());
     assert_eq!(canonical(&image_path(handle)), canonical(&image));
-    // SAFETY: as above; the wait is bounded.
     assert_eq!(
+        // SAFETY: as above; the wait is bounded.
         unsafe { WaitForSingleObject(handle, 120_000) },
         WAIT_OBJECT_0
     );
@@ -301,8 +308,8 @@ fn current_process() -> HANDLE {
 
 fn process_is_elevated(process: HANDLE) -> bool {
     let mut raw_token: HANDLE = std::ptr::null_mut();
-    // SAFETY: `process` is live and `raw_token` is writable.
     assert_ne!(
+        // SAFETY: `process` is live and `raw_token` is writable.
         unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut raw_token) },
         0,
         "open the process token"
@@ -312,8 +319,8 @@ fn process_is_elevated(process: HANDLE) -> bool {
     let mut elevation = TOKEN_ELEVATION::default();
     let mut written = 0_u32;
     let size = u32::try_from(size_of::<TOKEN_ELEVATION>()).expect("TOKEN_ELEVATION size");
-    // SAFETY: `token` is live and the output buffer is a writable TOKEN_ELEVATION.
     assert_ne!(
+        // SAFETY: `token` is live and the output buffer is a writable TOKEN_ELEVATION.
         unsafe {
             GetTokenInformation(
                 token.as_raw_handle().cast(),
@@ -332,8 +339,8 @@ fn process_is_elevated(process: HANDLE) -> bool {
 fn image_path(process: HANDLE) -> PathBuf {
     let mut buffer = vec![0_u16; 32_768];
     let mut length = u32::try_from(buffer.len()).expect("buffer length");
-    // SAFETY: `process` is live and `buffer` is writable for `length` units.
     assert_ne!(
+        // SAFETY: `process` is live and `buffer` is writable for `length` units.
         unsafe {
             QueryFullProcessImageNameW(
                 process,
