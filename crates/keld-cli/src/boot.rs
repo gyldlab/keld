@@ -912,7 +912,10 @@ mod packaging_boot_tests {
 
     // Fixture construction must fail the test when an expected valid input is
     // refused; no production error path uses this assertion-only helper.
-    #[allow(clippy::expect_used)]
+    #[allow(
+        clippy::expect_used,
+        reason = "test-only helper: a failed setup must fail the test"
+    )]
     fn compile(config: &str, renderer: Option<&str>, policy: &[u8]) -> Value {
         let bytes = compile_boot_descriptor_bytes(config, "Demo", "src/main.ts", renderer, policy)
             .expect("shared compiler");
@@ -1048,7 +1051,10 @@ fn stage_dev_boot_platform(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one atomic staging transaction keeps cleanup and integrity checks contiguous
+#[allow(
+    clippy::too_many_lines,
+    reason = "one atomic staging transaction keeps cleanup and integrity checks contiguous"
+)]
 fn stage_dev_boot_platform_with_owner_check<F>(
     project_root: &Path,
     developer_host: &Path,
@@ -1628,7 +1634,10 @@ fn write_new_file(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // reviewed Windows-only atomic creation boundary; see SAFETY proof at CreateDirectoryW
+#[allow(
+    unsafe_code,
+    reason = "reviewed Windows-only atomic creation boundary; see SAFETY proof at CreateDirectoryW"
+)]
 fn create_windows_stage_root(path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
 
@@ -1657,7 +1666,10 @@ fn create_windows_stage_root(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(all(test, windows))]
-#[allow(unsafe_code)] // Test-only atomic creation of a new file in disposable scratch.
+#[allow(
+    unsafe_code,
+    reason = "Test-only atomic creation of a new file in disposable scratch"
+)]
 pub(super) fn create_owned_windows_project_fixture(root: &Path) -> io::Result<()> {
     use std::os::windows::{ffi::OsStrExt as _, io::FromRawHandle as _};
     use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
@@ -1710,7 +1722,7 @@ fn verify_windows_stage_acl(path: &Path) -> Result<(), BootCompileError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)] // rendered diagnostics are assertion oracles
+#[allow(clippy::panic, reason = "rendered diagnostics are assertion oracles")]
 mod error_tests {
     use super::*;
 
@@ -1734,7 +1746,11 @@ mod error_tests {
 }
 
 #[cfg(all(test, unix))]
-#[allow(clippy::expect_used, clippy::panic)] // unit-test fixture failures are assertion oracles
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "unit-test fixture failures are assertion oracles"
+)]
 mod tests {
     #[test]
     fn explicit_profile_staging_never_discards_the_project_request() {
@@ -2293,6 +2309,9 @@ mod tests {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-#[allow(clippy::expect_used, clippy::panic)]
-// test fixture failures are assertion oracles, as in the sibling unit-test module
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test fixture failures are assertion oracles, as in the sibling unit-test module"
+)]
 mod permissions_tests;

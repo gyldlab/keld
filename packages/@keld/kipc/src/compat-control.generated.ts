@@ -3,12 +3,12 @@
 
 import {
   decodePostcardStringAt,
-  decodeVarint,
   decodeU64Varint,
+  decodeVarint,
   encodeCallError,
   encodePostcardString,
-  encodeVarint,
   encodeU64Varint,
+  encodeVarint,
   kipcError,
   stateByteLength,
   stateIsUint8Array,

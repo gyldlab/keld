@@ -411,7 +411,10 @@ pub(super) fn plist_json(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)] // Native child OS oracle and fixture failures must fail the test.
+    #![allow(
+        clippy::expect_used,
+        reason = "Native child OS oracle and fixture failures must fail the test"
+    )]
 
     use std::fs;
     use std::os::unix::process::CommandExt as _;

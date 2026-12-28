@@ -2,8 +2,8 @@
 import { expect, test } from "bun:test";
 import { LIFECYCLE_CHANNEL } from "@keld/kipc";
 import {
-  encodeCompatControlEvent,
   type CompatControlEvent,
+  encodeCompatControlEvent,
 } from "@keld/kipc/compat-control";
 import { CompatSource } from "./compat-source.ts";
 import { WindowSource } from "./window-source.ts";

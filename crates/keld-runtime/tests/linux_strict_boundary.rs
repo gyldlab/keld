@@ -1,9 +1,19 @@
 //! Real-Linux KEL-78/T4 strict-profile acceptance.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#![allow(unsafe_code)] // hostile test invokes denied Linux syscalls directly
-#![allow(clippy::expect_used, clippy::panic)] // OS/process observations are assertion oracles
-#![allow(clippy::zombie_processes)] // host-death fixture deliberately leaves its enrolled descendant live for the external reaper
+#![allow(
+    unsafe_code,
+    reason = "hostile test invokes denied Linux syscalls directly"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "OS/process observations are assertion oracles"
+)]
+#![allow(
+    clippy::zombie_processes,
+    reason = "host-death fixture deliberately leaves its enrolled descendant live for the external reaper"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1072,9 +1082,9 @@ fn assert_namespace_escape_denied() {
     // only acceptable result is the seccomp-owned EPERM checked immediately.
     assert_eq!(unsafe { unshare(CLONE_NEWUSER) }, -1);
     assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(1));
-    // SAFETY: null clone_args with size zero and invalid setns fd are inert
-    // negative controls; seccomp must reject both before argument validation.
     assert_eq!(
+        // SAFETY: null clone_args with size zero and invalid setns fd are inert
+        // negative controls; seccomp must reject both before argument validation.
         unsafe { syscall(SYS_CLONE3, std::ptr::null::<u8>(), 0_usize) },
         -1
     );
@@ -1085,9 +1095,9 @@ fn assert_namespace_escape_denied() {
 }
 
 fn assert_scm_rights_denied() {
-    // SAFETY: invalid fd and null msghdr are inert; an EPERM result proves the
-    // seccomp layer rejected ancillary-message receive before argument use.
     assert_eq!(
+        // SAFETY: invalid fd and null msghdr are inert; an EPERM result proves the
+        // seccomp layer rejected ancillary-message receive before argument use.
         unsafe { syscall(SYS_RECVMSG, -1_i32, std::ptr::null::<u8>(), 0_i32) },
         -1
     );

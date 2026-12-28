@@ -205,7 +205,10 @@ pub struct ReceivePolicy {
 /// [`crate::token::SESSION_TOKEN_LEN`] as the wire `u32` declared length.
 // A const assert guards the narrowing so the owner constant growing past
 // `u32` fails compilation here instead of truncating silently.
-#[allow(clippy::cast_possible_truncation)] // guarded by the const assert below
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "guarded by the const assert below"
+)]
 const SESSION_TOKEN_WIRE_LEN: u32 = {
     assert!(crate::token::SESSION_TOKEN_LEN <= u32::MAX as usize);
     crate::token::SESSION_TOKEN_LEN as u32

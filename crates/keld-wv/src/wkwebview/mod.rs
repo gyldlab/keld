@@ -14,7 +14,10 @@
 // blocks appear directly in this module today; the allow sanctions the
 // transitive platform calls and future direct objc2 bindings, which must each
 // carry their own `// SAFETY:` proof.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "reviewed macOS WebKit boundary described in the module proof above"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeMap;

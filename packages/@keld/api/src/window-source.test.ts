@@ -6,18 +6,16 @@ import { dirname, join, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import {
   APP_LINK_IO_DEADLINE_MS,
-  WINDOW_CHANNEL,
   isCallError,
-  linkError,
-  withIoDeadline,
   type KeldCallError,
+  linkError,
+  WINDOW_CHANNEL,
+  withIoDeadline,
 } from "@keld/kipc";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-  type WindowRef,
-} from "./window-codec.ts";
-import { WindowSource, type WindowSnapshot } from "./window-source.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
+import { WindowSource } from "./window-source.ts";
+import type { WindowSnapshot } from "./types/window.ts";
+import type { WindowEvent, WindowRef } from "./types/wire.ts";
 
 const WINDOW: WindowRef = { id: 7, incarnation: 300n };
 const STATE = {

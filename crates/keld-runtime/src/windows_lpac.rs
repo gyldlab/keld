@@ -10,7 +10,10 @@
 //! handles explicitly, the admitted copies or null, because process creation
 //! otherwise hands the child this process's own standard handles.
 
-#![allow(unsafe_code)] // isolated Win32 security/process ABI; every call has a local proof
+#![allow(
+    unsafe_code,
+    reason = "isolated Win32 security/process ABI; every call has a local proof"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeSet;
@@ -614,6 +617,7 @@ fn create_suspended_process(
         // SAFETY: both handles are fresh, non-null owning handles returned by
         // CreateProcessW and each is converted exactly once.
         process: unsafe { OwnedHandle::from_raw_handle(process.hProcess.cast()) },
+        // SAFETY: as above, for the thread handle.
         thread: Some(unsafe { OwnedHandle::from_raw_handle(process.hThread.cast()) }),
         pid: process.dwProcessId,
         terminated: false,
@@ -1446,8 +1450,8 @@ mod tests {
         assert_eq!(status, 0, "read independently observed test-owned DACL");
         let _descriptor = super::LocalAllocation(descriptor);
         let mut sddl = std::ptr::null_mut();
-        // SAFETY: live security descriptor, writable string output.
         assert_ne!(
+            // SAFETY: live security descriptor, writable string output.
             unsafe {
                 ConvertSecurityDescriptorToStringSecurityDescriptorW(
                     descriptor,
@@ -1477,8 +1481,8 @@ mod tests {
 
     fn is_inheritable(handle: HANDLE) -> bool {
         let mut flags = 0_u32;
-        // SAFETY: the test supplies a live borrowed handle and writable flags.
         assert_ne!(
+            // SAFETY: the test supplies a live borrowed handle and writable flags.
             unsafe { GetHandleInformation(handle, &raw mut flags) },
             0,
             "query handle flags: {}",

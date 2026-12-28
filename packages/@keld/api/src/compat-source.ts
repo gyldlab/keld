@@ -1,27 +1,26 @@
 /** Native-fact observation on the existing shared link; never native authority. */
 import {
   linkError,
+  stateFreeze,
   stateMap,
+  stateMapClear,
   stateMapGet,
   stateMapSet,
-  stateMapClear,
   stateMapSize,
   stateMapValues,
-  stateFreeze,
   stateOwnData,
 } from "@keld/kipc";
 import {
-  decodeCompatControlEvent,
   type CompatControlEvent,
   type CompatControlRequest,
   type ConsumerDisposition,
+  decodeCompatControlEvent,
 } from "@keld/kipc/compat-control";
-import type { MirrorSource } from "./mirror.ts";
-import {
-  WindowSource,
-  PROPOSED_MAX_CUMULATIVE_WINDOW_IDS,
-} from "./window-source.ts";
-import type { WindowRef } from "./window-codec.ts";
+import type { WindowSource } from "./window-source.ts";
+import { PROPOSED_MAX_CUMULATIVE_WINDOW_IDS } from "./window-source.ts";
+import type { CompatConsumer, CompatFact } from "./types/compat-source.ts";
+import type { MirrorSource } from "./types/link.ts";
+import type { WindowRef } from "./types/wire.ts";
 
 type RendererMessage = Extract<
   CompatControlEvent,
@@ -36,17 +35,6 @@ type DocumentObservation = {
   /** Where the page is now, from its newest Host-qualified message. */
   url: string | undefined;
 };
-/** One bounded decoded ring fact, including its endpoint-only consumer outcome. */
-export interface CompatFact {
-  readonly event: CompatControlEvent;
-  disposition: ConsumerDisposition | undefined;
-  released: boolean;
-}
-export type CompatConsumer = (
-  event: CompatControlEvent,
-  current: () => boolean,
-) => ConsumerDisposition;
-
 /**
  * Observes only authenticated Host facts. It mints no navigation/role counter,
  * credential or grant. Final native/world/role/Guard admission stays in Host.

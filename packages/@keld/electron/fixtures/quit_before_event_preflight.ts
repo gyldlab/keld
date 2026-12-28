@@ -62,7 +62,7 @@ async function request(): Promise<Promise<void>[]> {
 
 if (scenario === "veto" || scenario === "native-pre-ready-veto") {
   app.on("before-quit", veto);
-  await request();
+  void (await request());
   assert.equal(calls, 1);
   assert.deepEqual(trace, ["before-quit", "returned"]);
   assert.deepEqual(errors, []);
@@ -91,10 +91,10 @@ if (scenario === "veto" || scenario === "native-pre-ready-veto") {
     throw failure;
   };
   app.on("before-quit", throws);
-  await request();
+  void (await request());
   app.off("before-quit", throws);
   app.on("before-quit", veto);
-  await request();
+  void (await request());
   assert.equal(calls, 2);
   assert.deepEqual(errors, []);
 } else if (scenario === "listener-snapshot") {
@@ -110,8 +110,8 @@ if (scenario === "veto" || scenario === "native-pre-ready-veto") {
     app.removeListener("before-quit", removed);
   });
   app.on("before-quit", removed);
-  await request();
-  await request();
+  void (await request());
+  void (await request());
   assert.equal(removedCalls, 1);
   assert.equal(calls, 2);
   assert.deepEqual(errors, []);
@@ -129,7 +129,7 @@ if (scenario === "veto" || scenario === "native-pre-ready-veto") {
   scenario === "missing-link-refusal"
 ) {
   app.on("before-quit", checked);
-  await request();
+  void (await request());
   assert.equal(calls, 1);
   assert.equal(errors.length, 1);
   assert.match(

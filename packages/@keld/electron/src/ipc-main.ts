@@ -8,17 +8,16 @@
 import { EventEmitter } from "node:events";
 
 import {
+  linkError,
+  stateFreeze,
   stateMap,
   stateMapDelete,
   stateMapHas,
   stateMapSet,
-  stateFreeze,
   stateWeakMap,
   stateWeakMapGet,
   stateWeakMapSet,
-  linkError,
 } from "@keld/kipc";
-import type { WebContents } from "./browser-window.ts";
 import type { WindowRef, WindowRequest } from "@keld/api/internal/window-codec";
 import type {
   CompatControlEvent,
@@ -31,66 +30,14 @@ import {
   encodeEndpointArguments,
 } from "@keld/kipc/endpoint-value-codec";
 import { refuse } from "./unsupported.ts";
-
-/**
- * The `WebFrameMain` subset GH-466 names: the host-minted `url` and `origin`
- * of the native document that admitted the message; it is null after retirement.
- */
-export interface WebFrameMain {
-  readonly url: string;
-  readonly origin: string;
-}
-
-/**
- * First-proof native-source event. senderFrame/reply retain the admitted original
- * document. processId/frameId remain typed refusals until their native owner
- * supplies actual opaque identities; view/nav/OS ids are never substituted.
- */
-export interface IpcMainEvent {
-  readonly type: "frame";
-  readonly processId: number;
-  readonly frameId: number;
-  readonly sender: WebContents;
-  readonly senderFrame: WebFrameMain | null;
-  reply(channel: string, ...args: unknown[]): void;
-}
-
-/**
- * Electron `IpcMainInvokeEvent` (`docs/api/structures/ipc-main-invoke-event.md`
- * at the pin); a type only, minted by GH-547.
- */
-export interface IpcMainInvokeEvent {
-  readonly type: "frame";
-  readonly processId: number;
-  readonly frameId: number;
-  readonly sender: WebContents;
-  readonly senderFrame: WebFrameMain | null;
-}
-
-/**
- * A main-process message listener. Message arguments stay `unknown` until the
- * GH-544 endpoint codec names the supported value domain.
- */
-export type IpcMainListener = (event: IpcMainEvent, ...args: unknown[]) => void;
-
-/** An invoke handler. Its return value becomes a reply only once GH-547 dispatches invokes. */
-export type IpcMainInvokeHandler = (
-  event: IpcMainInvokeEvent,
-  ...args: unknown[]
-) => unknown;
-
-/** The public `ipcMain` surface (`docs/api/ipc-main.md` at the pin). */
-export interface IpcMain extends EventEmitter {
-  on(channel: string, listener: IpcMainListener): this;
-  once(channel: string, listener: IpcMainListener): this;
-  addListener(channel: string, listener: IpcMainListener): this;
-  off(channel: string, listener: IpcMainListener): this;
-  removeListener(channel: string, listener: IpcMainListener): this;
-  removeAllListeners(channel?: string): this;
-  handle(channel: string, listener: IpcMainInvokeHandler): void;
-  handleOnce(channel: string, listener: IpcMainInvokeHandler): void;
-  removeHandler(channel: string): void;
-}
+import type { WebContents } from "./types/browser-window.ts";
+import type {
+  IpcMain,
+  IpcMainDeliveryOwner,
+  IpcMainEvent,
+  IpcMainInvokeHandler,
+  WebFrameMain,
+} from "./types/ipc-main.ts";
 
 class IpcMainImpl extends EventEmitter implements IpcMain {
   /** One invoke handler per channel, separate from the listener registry. */
@@ -136,36 +83,6 @@ class IpcMainImpl extends EventEmitter implements IpcMain {
 /** The one main-process `ipcMain`, shared by the named and default `electron` exports. */
 export const ipcMain: IpcMain = new IpcMainImpl();
 
-/** Internal composition only. No method here authenticates supplied event data. */
-export interface IpcMainDeliveryOwner {
-  register(
-    consumer: (
-      event: CompatControlEvent,
-      current: () => boolean,
-    ) => ConsumerDisposition,
-  ): void;
-  findSender(ref: WindowRef): WebContents | undefined;
-  send(request: CompatControlRequest, current: () => boolean): Promise<void>;
-  /** Close owner awaits the exact Veto ReplyApplied where relevant, rechecks
-   * current before admission and resolves only after physical Destroyed ACK.
-   * A failure after admission keeps its existing unknown-effect semantics. */
-  destroyOriginalDocument(
-    request: Extract<WindowRequest, { variant: "DestroyOriginalDocument" }>,
-    current: () => boolean,
-  ): Promise<void>;
-  /** Existing exact close attempt settlement; never derives a generation from
-   * the latest mirror or infers Host acceptance from a local dialog Promise. */
-  captureCloseSeq(window: WindowRef): bigint | undefined;
-  awaitCloseVeto(
-    window: WindowRef,
-    closeSeq: bigint,
-    current: () => boolean,
-  ): Promise<void>;
-  report(
-    error: unknown,
-    source?: Readonly<{ webview: number; navigation: number; message: number }>,
-  ): void;
-}
 interface OriginalIpcDocumentOperation {
   current(): boolean;
   awaitCloseVeto(): Promise<void>;

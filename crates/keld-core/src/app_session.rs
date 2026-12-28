@@ -1684,7 +1684,10 @@ impl WindowsDevStageCleanup {
     /// Returns `KELD-CORE-037` when the root is not the canonical nonce layout,
     /// its DACL is not the approved current-user policy, the PID cannot be
     /// opened, or the live process image is not this stage's `keld-host.exe`.
-    #[allow(unsafe_code)] // isolated Win32 process-handle acquisition and image readback
+    #[allow(
+        unsafe_code,
+        reason = "isolated Win32 process-handle acquisition and image readback"
+    )]
     pub fn prepare(root: &Path, host_pid: u32) -> Result<Self, HostAppError> {
         let root = root
             .canonicalize()
@@ -1739,7 +1742,10 @@ impl WindowsDevStageCleanup {
     ///
     /// Returns `KELD-CORE-037` if waiting, final ACL validation, or deletion
     /// fails. A concurrent orderly CLI deletion is accepted as idempotent.
-    #[allow(unsafe_code)] // read-only wait on the owned staged-host process handle
+    #[allow(
+        unsafe_code,
+        reason = "read-only wait on the owned staged-host process handle"
+    )]
     pub fn wait_and_delete_after_family_exit(
         self,
         attempt_job: &keld_runtime::windows_job::WindowsProcessJob,
@@ -1824,7 +1830,10 @@ fn validate_windows_cleanup_root(root: &Path) -> Result<(), HostAppError> {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only Win32 process image query on an owned process handle
+#[allow(
+    unsafe_code,
+    reason = "read-only Win32 process image query on an owned process handle"
+)]
 fn windows_process_image(process: &OwnedHandle) -> Result<PathBuf, HostAppError> {
     use std::os::windows::io::AsRawHandle as _;
 
@@ -2614,7 +2623,10 @@ fn macos_lease_before_runtime(
 }
 
 #[cfg(target_os = "macos")]
-#[allow(clippy::too_many_lines)] // one startup/cleanup state machine keeps every owned handle transition contiguous
+#[allow(
+    clippy::too_many_lines,
+    reason = "one startup/cleanup state machine keeps every owned handle transition contiguous"
+)]
 fn run_app(
     boot: AppBootSelection,
     guard_snapshot: Option<&GuardSnapshot>,
@@ -4085,7 +4097,10 @@ fn run_app_direct(
 /// loop, then the ordered teardown. Every session of one process, the first and each
 /// one `run_app_direct` runs after it, is this same body.
 #[cfg(any(target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one shared direct-owner state machine keeps Linux/Windows lifecycle transitions identical
+#[allow(
+    clippy::too_many_lines,
+    reason = "one shared direct-owner state machine keeps Linux/Windows lifecycle transitions identical"
+)]
 fn run_direct_app_session(
     inputs: &DirectSessionInputs<'_>,
     shutdown: &SessionShutdownState,
@@ -4719,7 +4734,10 @@ fn prepare_windows_dev_lease(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only state query on the borrowed stdin pipe handle
+#[allow(
+    unsafe_code,
+    reason = "read-only state query on the borrowed stdin pipe handle"
+)]
 fn windows_lease_pipe_is_live(handle: usize) -> io::Result<bool> {
     let handle = std::ptr::with_exposed_provenance_mut(handle);
     // SAFETY: the handle value comes from the live process stdin handle, which
@@ -4759,7 +4777,10 @@ fn publish_windows_lease_observation(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // one reviewed Win32 flag mutation on a live borrowed standard-input handle
+#[allow(
+    unsafe_code,
+    reason = "one reviewed Win32 flag mutation on a live borrowed standard-input handle"
+)]
 fn clear_windows_handle_inheritance(handle: HANDLE) -> io::Result<()> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::new(
@@ -5659,7 +5680,10 @@ struct GuardianOwnerHandle {
 
 #[cfg(target_os = "macos")]
 impl GuardianOwner {
-    #[allow(clippy::too_many_lines)] // one thread serializes guardian commands, updates, lease loss and fatal observation
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one thread serializes guardian commands, updates, lease loss and fatal observation"
+    )]
     fn start(
         mut guardian: GuardedPrimary,
         window_commands: Sender<AppWindowCommand>,
@@ -6206,7 +6230,10 @@ struct DirectPrimaryOwner {
 
 #[cfg(any(target_os = "linux", windows))]
 impl DirectPrimaryOwner {
-    #[allow(clippy::too_many_lines)] // one owner loop keeps event/bound fan-in, recovery decisions, shutdown and terminal outcome causally ordered
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one owner loop keeps event/bound fan-in, recovery decisions, shutdown and terminal outcome causally ordered"
+    )]
     fn start(
         supervisor: PrimaryRoleSupervisor,
         recovery: PrimaryRecoveryGate,
@@ -7186,7 +7213,13 @@ impl PrimaryRouterHandle {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(
+            clippy::unused_self,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
+    )]
     fn pending_echo_corr_for(&self, attempt: u32) -> Option<CorrelationId> {
         #[cfg(target_os = "macos")]
         {
@@ -7348,7 +7381,11 @@ impl PrimaryRouterHandle {
     // generation owner keeps the same cleanup call sites as intentional no-ops.
     #[cfg_attr(
         not(target_os = "macos"),
-        allow(clippy::unused_self, clippy::unnecessary_wraps)
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
     )]
     fn fail_pending_echo_for_attempt(
         &self,
@@ -7368,7 +7405,11 @@ impl PrimaryRouterHandle {
 
     #[cfg_attr(
         not(target_os = "macos"),
-        allow(clippy::unused_self, clippy::unnecessary_wraps)
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
     )]
     fn fail_any_pending_echo(&self, detail: &'static str) -> Result<(), HostAppError> {
         #[cfg(target_os = "macos")]
@@ -9465,7 +9506,10 @@ fn read_primary_frames(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one reader owns the complete echo/lifecycle frame dispatch
+#[allow(
+    clippy::too_many_lines,
+    reason = "one reader owns the complete echo/lifecycle frame dispatch"
+)]
 fn dispatch_primary_frames(
     reader: &mut BootstrapStream,
     handle: &PrimaryRouterHandle,

@@ -7,17 +7,13 @@
 import {
   stateFreeze,
   stateMap,
+  stateMapDelete,
   stateMapGet,
   stateMapSet,
-  stateMapDelete,
   stateMapValues,
 } from "@keld/kipc";
-import type { WindowEvent, WindowRef } from "./window-codec.ts";
-
-export interface DeliveredWindowClose {
-  readonly window: Readonly<WindowRef>;
-  readonly closeSeq: bigint;
-}
+import type { DeliveredWindowClose } from "./types/window.ts";
+import type { WindowEvent, WindowRef } from "./types/wire.ts";
 
 interface CloseRecord {
   readonly ref: Readonly<WindowRef>;

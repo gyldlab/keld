@@ -25,7 +25,11 @@
 //! platform difference is an explicit per-OS expectation that cites its OS
 //! fact, never a skip.
 #![cfg(any(unix, windows))]
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles"
+)]
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -309,6 +313,10 @@ fn write_arm_b_load(
             let start = *paced_from.get_or_insert_with(Instant::now);
             let due = start + ARM_B_PACE * (seq - ARM_B_BURST);
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "paces frames at the rate under test"
+                )]
                 thread::sleep(wait);
             }
         }
@@ -1379,6 +1387,10 @@ fn claim_stall(reply_delay: Duration) {
     let call = read_call_named(&mut stream, "stall");
     // Artificial host delay (load shaping): the late-round-trip arm proves
     // that no assertion depends on the deadline outrunning the reply.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"stalled-reply");
     let output = role.finish();
@@ -1627,6 +1639,10 @@ fn claim_skip_publish(reply_delay: Duration) {
     long_reads(&stream);
     let call = read_call_named(&mut stream, "skip");
     // Artificial host delay (load shaping), as in `claim_stall`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"never-published");
     read_until_link_loss(&mut stream);
@@ -1666,6 +1682,10 @@ fn claim_step_throw(reply_delay: Duration) {
     long_reads(&stream);
     let call = read_call_named(&mut stream, "claim-throw");
     // Artificial host delay (load shaping), as in `claim_stall`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"claimed");
     read_until_link_loss(&mut stream);
@@ -1924,6 +1944,10 @@ fn expiry_during_park_keeps_a_retained_reply() {
     host_reply(&mut stream, early, b"early-reply");
     // Load shaping, not synchronization: keep the park longer than the async
     // call's 200 ms deadline. The role asserts that precondition itself.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "load shaping: the park must outlast the call deadline"
+    )]
     thread::sleep(Duration::from_millis(600));
     host_reply(&mut stream, park, b"park-reply");
     let output = role.finish();
@@ -1971,6 +1995,10 @@ fn expiry_after_the_link_ended_rejects_with_the_recorded_code() {
     read_call_named(&mut stream, "long-park");
     // Load shaping, not synchronization: keep the park past the async call's
     // 200 ms deadline before the host closes without answering either call.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "load shaping: the park must outlast the call deadline"
+    )]
     thread::sleep(Duration::from_millis(600));
     stream.shutdown_app_link().expect("host closes the link");
     drop(stream);

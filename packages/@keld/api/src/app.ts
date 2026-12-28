@@ -3,7 +3,7 @@
 // here, while Map and WeakMap are still the trusted runtime intrinsics. The
 // later facade import must reuse this exact module, not trust mutated globals.
 import "@keld/kipc/endpoint-value-codec";
-import type { MenuRequestV1, MenuInstallReceipt } from "./menu.generated.ts";
+import type { MenuInstallReceipt, MenuRequestV1 } from "./menu.generated.ts";
 import { isMainThread, parentPort } from "node:worker_threads";
 /**
  * Backend-independent application lifecycle over the canonical app-link.
@@ -37,25 +37,31 @@ import {
   stateMapValues,
   stateOwnData,
 } from "@keld/kipc";
-import type {
-  WindowEvent,
-  WindowRef,
-  WindowRequest,
-  WindowResponse,
-} from "./window-codec.ts";
-import type { DesktopSnapshot, WindowSnapshot } from "./window-source.ts";
-export type { DesktopSnapshot } from "./window-source.ts";
 import { WindowCloseReceipts } from "./window-close-receipts.ts";
 import {
-  encodeCompatControlRequest,
   type CompatControlRequest,
+  encodeCompatControlRequest,
 } from "@keld/kipc/compat-control";
-import type { CompatConsumer } from "./compat-source.ts";
 
 import {
   encodeRuntimeProcessInit,
   snapshotRuntimeProcessFacts,
 } from "@keld/kipc/runtime-process-facts";
+import type {
+  AppLifecycle,
+  OriginalWindowQuitScope,
+  Unsubscribe,
+} from "./types/app.ts";
+import type { CompatConsumer } from "./types/compat-source.ts";
+import type { DesktopSnapshot, WindowSnapshot } from "./types/window.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "./types/wire.ts";
+export type { DesktopSnapshot } from "./types/window.ts";
+export type { OriginalWindowQuitScope } from "./types/app.ts";
 // The Host-selected preload evaluates this module before any application code.
 // Do not consult a replaceable global when committing public Ready after the
 // remaining authenticated WorkerLink records in the current task.
@@ -184,15 +190,6 @@ const desktopS1Selected =
 /** Shared scope for the facade's first-read refusal and public Ready commit. */
 export function isDesktopS1Selected(): boolean {
   return desktopS1Selected;
-}
-
-export type Unsubscribe = () => void;
-
-export interface AppLifecycle {
-  whenReady(): Promise<void>;
-  isReady(): boolean;
-  onLastWindowClosed(listener: () => void): Unsubscribe;
-  quit(): Promise<void>;
 }
 
 type ReadyWaiter = {
@@ -812,15 +809,6 @@ export function getWindowPageUrl(
 export function getWindowSnapshots(): readonly WindowSnapshot[] {
   if (!hostReady) return [];
   return connectedLink?.windowSource?.all() ?? [];
-}
-
-/** Package-private, read-only scope for the root-approved original single-window handoff. */
-export interface OriginalWindowQuitScope {
-  readonly window: Readonly<WindowRef>;
-  isCurrentPending(window: WindowRef, closeSeq: bigint): boolean;
-  dispatchedPendingClose(): bigint | null;
-  requestClose(): Promise<WindowResponse>;
-  failAfterHandoff(error: Error): void;
 }
 
 /** Select existing original-runtime metadata plus the actual current native Source. */

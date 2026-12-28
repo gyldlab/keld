@@ -1107,7 +1107,7 @@ impl MacRendererBridge {
                 Retained::as_ptr(&controller).cast::<()>() as usize,
                 app_world.clone(),
                 HandlerRole::App,
-                Some(app_state.clone()),
+                Some(std::rc::Rc::clone(app_state)),
                 mtm,
             ));
             for (source, world) in [
@@ -1415,14 +1415,14 @@ impl MacRendererBridge {
                 view,
                 &app_world,
                 &app_bind,
-                app.clone(),
+                std::rc::Rc::clone(&app),
                 EvaluationPurpose::Control,
             );
             evaluate_owned(
                 view,
                 &trusted_world,
                 "globalThis.__keldBridgeNativeTryBind?.(); void 0;",
-                app.clone(),
+                std::rc::Rc::clone(&app),
                 EvaluationPurpose::Control,
             );
             Ok(())
@@ -1718,7 +1718,7 @@ impl MacRendererBridge {
             webview,
             world,
             &format!("globalThis.__keldAppNativeEvent({json});"),
-            app.clone(),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::Event { id: request, lease },
         );
         Ok(true)
@@ -1764,7 +1764,7 @@ impl MacRendererBridge {
                         webview,
                         world,
                         &script,
-                        app.clone(),
+                        std::rc::Rc::clone(app),
                         EvaluationPurpose::Send {
                             trace: send.trace,
                             outcome,
@@ -1814,7 +1814,7 @@ impl MacRendererBridge {
                     webview,
                     world,
                     &format!("globalThis.__keldAppRouteState({token},{ready});"),
-                    app.clone(),
+                    std::rc::Rc::clone(app),
                     EvaluationPurpose::Control,
                 );
                 Ok(())
@@ -1865,7 +1865,7 @@ impl MacRendererBridge {
                 webview,
                 &self.world,
                 &format!("globalThis.__keldBridgeV2Result({private});"),
-                app.clone(),
+                std::rc::Rc::clone(app),
                 EvaluationPurpose::Control,
             );
         } else {
@@ -2883,7 +2883,7 @@ fn handle_app_call(
                     webview,
                     &ivars.world,
                     &format!("globalThis.__keldAppNativeRefusal({token},{call_id});"),
-                    app.clone(),
+                    std::rc::Rc::clone(app),
                     EvaluationPurpose::Control,
                 );
             }
@@ -2996,7 +2996,7 @@ fn pump_original_call(
             webview,
             world,
             &prepared.source,
-            app.clone(),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::Call {
                 id: prepared.id,
                 lease: prepared.lease,
@@ -3143,7 +3143,7 @@ fn handle_app_control(
                 webview,
                 &ivars.world,
                 &format!("globalThis.__keldAppNativeRegistered({token});"),
-                app.clone(),
+                std::rc::Rc::clone(app),
                 EvaluationPurpose::Control,
             );
         }
@@ -3174,7 +3174,13 @@ fn handle_compat_envelope(
             if let Some((script, purpose)) =
                 send_compat_message(handler, app, &document, message, channel, payload, facts)?
             {
-                evaluate_owned(webview, &ivars.world, &script, app.clone(), purpose);
+                evaluate_owned(
+                    webview,
+                    &ivars.world,
+                    &script,
+                    std::rc::Rc::clone(app),
+                    purpose,
+                );
             }
         }
         WvLinkEnvelope::Consumed {
@@ -3242,7 +3248,7 @@ fn handle_compat_envelope(
                 webview,
                 &ivars.world,
                 &format!("globalThis.__keldBridgeV2Result({result});"),
-                app.clone(),
+                std::rc::Rc::clone(app),
                 EvaluationPurpose::Control,
             );
         }
@@ -3327,7 +3333,7 @@ fn bind_compat_document(
         webview,
         &ivars.world,
         &script,
-        app.clone(),
+        std::rc::Rc::clone(app),
         EvaluationPurpose::Control,
     );
     Ok(())
@@ -4798,7 +4804,7 @@ impl MacRendererBridge {
             view,
             world,
             &script,
-            app.clone(),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::FixtureBinding { index },
         );
         Ok(())
@@ -4878,7 +4884,7 @@ impl MacRendererBridge {
             view,
             world,
             "throw new Error('KELD fixture deliberate control exception'); void 0;",
-            app.clone(),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::Control,
         );
         Ok(())
@@ -4935,7 +4941,7 @@ impl MacRendererBridge {
             &format!(
                 "(()=>{{const old=JSON.parse({encoded});globalThis.__keldAppNativeCall(old);window.webkit.messageHandlers.__keld_app_world.postMessage({encoded});}})();"
             ),
-            app.clone(),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::FixtureReplay,
         );
         Ok(())
@@ -4993,7 +4999,7 @@ impl MacRendererBridge {
             view,
             world,
             &script,
-            app.clone(),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::Control,
         );
         Ok(())
@@ -5051,7 +5057,7 @@ impl NativeMessageFacts {
     }
 }
 
-#[allow(unsafe_code)] // UI-only native frame and view getters.
+#[allow(unsafe_code, reason = "UI-only native frame and view getters")]
 fn check_native_message_frame(
     frame: &WKFrameInfo,
     expected_view: &WKWebView,
@@ -5072,7 +5078,10 @@ fn check_native_message_frame(
 /// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
 /// The caller separately verifies receiving controller/content-world and live
 /// document credentials. `WKFrameInfo` is transient, never frame identity.
-#[allow(unsafe_code)] // Exact GH540 UI-only native frame/origin getters.
+#[allow(
+    unsafe_code,
+    reason = "Exact GH540 UI-only native frame/origin getters"
+)]
 pub(super) fn capture_native_message_facts(
     frame: &WKFrameInfo,
     expected_view: &WKWebView,

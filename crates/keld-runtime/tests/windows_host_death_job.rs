@@ -1,8 +1,15 @@
 //! Real Windows process-tree proof for the KEL-78/T3 host-death Job.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // isolated test-only process-handle observation with local ABI proofs
-#![allow(clippy::expect_used, clippy::panic)] // process fixture invariants must abort loudly
+#![allow(
+    unsafe_code,
+    reason = "isolated test-only process-handle observation with local ABI proofs"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "process fixture invariants must abort loudly"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::env;
@@ -172,8 +179,8 @@ fn unnamed_attempt_job_transfers_to_exact_keeper_process_without_a_name_lookup()
     let keeper_stdout = keeper.stdout.take().expect("keeper stdout");
     let mut keeper_lines = BufReader::new(keeper_stdout).lines();
     let mut keeper_session = 0_u32;
-    // SAFETY: the keeper child is live and its PID comes from Child.
     assert_ne!(
+        // SAFETY: the keeper child is live and its PID comes from Child.
         unsafe { ProcessIdToSessionId(keeper.id(), &raw mut keeper_session) },
         0
     );
@@ -185,8 +192,8 @@ fn unnamed_attempt_job_transfers_to_exact_keeper_process_without_a_name_lookup()
         .expect("duplicate only QUERY|TERMINATE into exact keeper");
 
     let mut coordinator_session = 0_u32;
-    // SAFETY: this test process is the live coordinator and the output is writable.
     assert_ne!(
+        // SAFETY: this test process is the live coordinator and the output is writable.
         unsafe { ProcessIdToSessionId(std::process::id(), &raw mut coordinator_session) },
         0
     );
@@ -257,8 +264,8 @@ fn activation_lease_retention_transfers_to_keeper_and_survives_coordinator_drop(
     let keeper_stdout = keeper.stdout.take().expect("keeper stdout");
     let mut keeper_lines = BufReader::new(keeper_stdout).lines();
     let mut keeper_session = 0_u32;
-    // SAFETY: keeper is live and the PID came from Child.
     assert_ne!(
+        // SAFETY: keeper is live and the PID came from Child.
         unsafe { ProcessIdToSessionId(keeper.id(), &raw mut keeper_session) },
         0
     );
@@ -267,9 +274,9 @@ fn activation_lease_retention_transfers_to_keeper_and_survives_coordinator_drop(
             .expect("pin exact keeper process");
 
     let mut reduced = std::ptr::null_mut();
-    // SAFETY: source is the exact share-zero activation.lock object; the local
-    // duplicate receives only FILE_READ_ATTRIBUTES and SYNCHRONIZE.
     assert_ne!(
+        // SAFETY: source is the exact share-zero activation.lock object; the local
+        // duplicate receives only FILE_READ_ATTRIBUTES and SYNCHRONIZE.
         unsafe {
             DuplicateHandle(
                 GetCurrentProcess(),
@@ -356,8 +363,8 @@ fn authenticated_one_shot_handoff_couples_attempt_job_and_writer_lease() {
         .expect("bind dedicated one-shot lifecycle endpoint");
     let endpoint = listener.endpoint().to_owned();
     let mut server_session = 0_u32;
-    // SAFETY: this live coordinator PID and writable session output are valid.
     assert_ne!(
+        // SAFETY: this live coordinator PID and writable session output are valid.
         unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
         0
     );
@@ -391,8 +398,8 @@ fn authenticated_one_shot_handoff_couples_attempt_job_and_writer_lease() {
     let keeper_stdout = keeper.stdout.take().expect("keeper stdout");
     let mut keeper_lines = BufReader::new(keeper_stdout).lines();
     let mut keeper_session = 0_u32;
-    // SAFETY: keeper is live and the session output is writable.
     assert_ne!(
+        // SAFETY: keeper is live and the session output is writable.
         unsafe { ProcessIdToSessionId(keeper.id(), &raw mut keeper_session) },
         0
     );
@@ -533,8 +540,8 @@ fn run_keeper_retirement_case(successor_acknowledged: bool) {
     let target_pid = parse_pid(&coordinator_ready, "COORDINATOR_LISTENING");
     let target = open_process_for_wait(target_pid);
     let mut coordinator_session = 0_u32;
-    // SAFETY: coordinator is live and the session output is writable.
     assert_ne!(
+        // SAFETY: coordinator is live and the session output is writable.
         unsafe { ProcessIdToSessionId(coordinator.id(), &raw mut coordinator_session) },
         0
     );
@@ -566,8 +573,8 @@ fn run_keeper_retirement_case(successor_acknowledged: bool) {
         .stderr(Stdio::piped());
     let mut keeper = keeper_command.spawn().expect("spawn exact keeper");
     let mut keeper_session = 0_u32;
-    // SAFETY: keeper is live and the session output is writable.
     assert_ne!(
+        // SAFETY: keeper is live and the session output is writable.
         unsafe { ProcessIdToSessionId(keeper.id(), &raw mut keeper_session) },
         0
     );
@@ -775,8 +782,8 @@ fn partial_authenticated_bundle_terminates_keeper_and_closes_unknown_handles() {
         .expect("bind malformed-bundle endpoint");
     let endpoint = listener.endpoint().to_owned();
     let mut server_session = 0_u32;
-    // SAFETY: this live coordinator PID and writable session output are valid.
     assert_ne!(
+        // SAFETY: this live coordinator PID and writable session output are valid.
         unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
         0
     );
@@ -808,8 +815,8 @@ fn partial_authenticated_bundle_terminates_keeper_and_closes_unknown_handles() {
         .spawn()
         .expect("spawn dedicated malformed-bundle receiver");
     let mut keeper_session = 0_u32;
-    // SAFETY: keeper is live and the session output is writable.
     assert_ne!(
+        // SAFETY: keeper is live and the session output is writable.
         unsafe { ProcessIdToSessionId(keeper.id(), &raw mut keeper_session) },
         0
     );
@@ -878,8 +885,8 @@ fn keeper_transfer_refuses_a_target_inside_the_attempt_job() {
         .assign_child(&member)
         .expect("assign process before keeper-transfer negative control");
     let mut session_id = 0_u32;
-    // SAFETY: the attempt member is live and its PID came from Child.
     assert_ne!(
+        // SAFETY: the attempt member is live and its PID came from Child.
         unsafe { ProcessIdToSessionId(member.id(), &raw mut session_id) },
         0
     );
@@ -910,8 +917,8 @@ fn lifecycle_rendezvous_pins_exact_image_token_and_nonce_peer() {
         .canonicalize()
         .expect("canonical test executable");
     let mut server_session = 0_u32;
-    // SAFETY: this live coordinator PID and writable session output are valid.
     assert_ne!(
+        // SAFETY: this live coordinator PID and writable session output are valid.
         unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
         0
     );
@@ -1087,8 +1094,8 @@ fn keeper_transfers_query_only_zero_witness_to_successor_process() {
         .expect("assign exact attempt member");
     let mut coordinator = spawn_helper("descendant");
     let mut coordinator_session = 0_u32;
-    // SAFETY: coordinator is live and its PID came from Child.
     assert_ne!(
+        // SAFETY: coordinator is live and its PID came from Child.
         unsafe { ProcessIdToSessionId(coordinator.id(), &raw mut coordinator_session) },
         0
     );
@@ -1131,8 +1138,8 @@ fn keeper_transfers_query_only_zero_witness_to_successor_process() {
     let successor_stdout = successor.stdout.take().expect("successor stdout");
     let mut successor_lines = BufReader::new(successor_stdout).lines();
     let mut successor_session = 0_u32;
-    // SAFETY: successor is live and its PID came from Child.
     assert_ne!(
+        // SAFETY: successor is live and its PID came from Child.
         unsafe { ProcessIdToSessionId(successor.id(), &raw mut successor_session) },
         0
     );
@@ -1488,8 +1495,8 @@ fn run_authenticated_attempt_coordinator_helper() {
     let listener = WindowsLifecycleRendezvousListener::bind(lifecycle_test_locator(), binding)
         .expect("bind coordinator one-shot endpoint");
     let mut server_session = 0_u32;
-    // SAFETY: this live coordinator PID and writable session output are valid.
     assert_ne!(
+        // SAFETY: this live coordinator PID and writable session output are valid.
         unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
         0
     );
@@ -1652,8 +1659,8 @@ fn run_authenticated_attempt_keeper_helper() {
                 .canonicalize()
                 .expect("canonical successor image");
             let mut keeper_session = 0_u32;
-            // SAFETY: this live keeper PID and writable session output are valid.
             assert_ne!(
+                // SAFETY: this live keeper PID and writable session output are valid.
                 unsafe { ProcessIdToSessionId(std::process::id(), &raw mut keeper_session) },
                 0
             );
@@ -1996,7 +2003,10 @@ fn run_query_witness_receiver_helper() {
     io::stdout().flush().expect("flush successor Job census");
 }
 
-#[allow(clippy::zombie_processes)] // The parent kills this fixture at the coordinator crash cut.
+#[allow(
+    clippy::zombie_processes,
+    reason = "The parent kills this fixture at the coordinator crash cut"
+)]
 fn run_lifecycle_coordinator_helper() {
     let mut attempt = WindowsProcessJob::create().expect("create unnamed attempt Job");
     let target = spawn_parked_descendant();
@@ -2017,8 +2027,8 @@ fn run_lifecycle_coordinator_helper() {
     let mut keeper_lines =
         BufReader::new(keeper.stderr.take().expect("keeper readiness pipe")).lines();
     let mut keeper_session = 0_u32;
-    // SAFETY: the keeper child is live and its PID comes from Child.
     assert_ne!(
+        // SAFETY: the keeper child is live and its PID comes from Child.
         unsafe { ProcessIdToSessionId(keeper.id(), &raw mut keeper_session) },
         0
     );
@@ -2030,8 +2040,8 @@ fn run_lifecycle_coordinator_helper() {
         .expect("transfer reduced exact Job handle to keeper");
 
     let mut coordinator_session = 0_u32;
-    // SAFETY: this helper process is the live coordinator and output is writable.
     assert_ne!(
+        // SAFETY: this helper process is the live coordinator and output is writable.
         unsafe { ProcessIdToSessionId(std::process::id(), &raw mut coordinator_session) },
         0
     );
@@ -2064,7 +2074,10 @@ fn run_lifecycle_coordinator_helper() {
     std::thread::park();
 }
 
-#[allow(clippy::zombie_processes)] // The parent kills this fixture before remote-handle delivery.
+#[allow(
+    clippy::zombie_processes,
+    reason = "The parent kills this fixture before remote-handle delivery"
+)]
 fn run_lifecycle_undelivered_coordinator_helper() {
     let mut attempt = WindowsProcessJob::create().expect("create unnamed attempt Job");
     let target = spawn_parked_descendant();
@@ -2089,8 +2102,8 @@ fn run_lifecycle_undelivered_coordinator_helper() {
         "LIFECYCLE_KEEPER_BOOT_READY"
     );
     let mut keeper_session = 0_u32;
-    // SAFETY: the keeper child is live and its PID comes from Child.
     assert_ne!(
+        // SAFETY: the keeper child is live and its PID comes from Child.
         unsafe { ProcessIdToSessionId(keeper.id(), &raw mut keeper_session) },
         0
     );

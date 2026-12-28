@@ -72,6 +72,10 @@ fn guardian_starts_exactly_the_launch_that_was_chosen_later() {
     while !child.exists() {
         primary.poll_fatal().expect("live Guardian");
         assert!(Instant::now() < deadline, "the chosen launch never started");
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(
@@ -106,6 +110,10 @@ fn waiting_guardian_ends_by_itself_when_its_host_is_gone() {
     let deadline = registration_deadline();
     while guardian.try_wait().expect("Guardian status").is_none() {
         assert!(Instant::now() < deadline, "it outlived its Host");
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_started_nothing(witness.path());

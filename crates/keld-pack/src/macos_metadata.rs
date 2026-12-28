@@ -370,7 +370,7 @@ fn parse_digest(value: &str) -> Result<[u8; 32], MacosMetadataError> {
 enum Value {
     Text(String),
     Integer(u64),
-    Dictionary(BTreeMap<String, Value>),
+    Dictionary(BTreeMap<String, Self>),
 }
 
 fn take_text(

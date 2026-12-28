@@ -18,14 +18,14 @@ import {
   APP_LINK_IO_DEADLINE_MS,
   COMPAT_CONTROL_CHANNEL,
   DrainSignal,
+  encodeVarint,
   FrameKind,
   FrameReader,
   HEADER_LEN,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
-  WriteQueue,
-  encodeVarint,
   withIoDeadline,
+  WriteQueue,
 } from "../../kipc/src/transport.ts";
 import {
   encodeWindowEvent,

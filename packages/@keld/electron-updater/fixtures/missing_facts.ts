@@ -5,8 +5,8 @@
  * AppAdapter.isPackaged getter before constructing a check Promise.
  */
 import {
-  AppUpdater,
   type AppAdapter,
+  AppUpdater,
   type UpdaterEvent,
 } from "../src/index.ts";
 

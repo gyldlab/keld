@@ -1,6 +1,10 @@
 //! Integration tests for `keld doctor --json` and `keld mcp` (KEL-42).
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are assertion oracles"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};

@@ -1,6 +1,10 @@
 //! End-to-end echo over a real app-link transport (KEL-30).
 
-#![allow(clippy::expect_used, clippy::needless_pass_by_value)] // extra test crate: expect is the assertion oracle; listen_and_serve owns PathBuf for the worker
+#![allow(
+    clippy::expect_used,
+    clippy::needless_pass_by_value,
+    reason = "extra test crate: expect is the assertion oracle; listen_and_serve owns PathBuf for the worker"
+)]
 
 use std::io::{Read, Write};
 use std::sync::mpsc;

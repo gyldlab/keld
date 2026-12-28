@@ -1,14 +1,14 @@
 /** Real api/app.ts + authenticated Host-response seam, isolated from Bun mocks. */
 import assert from "node:assert/strict";
 import { mock } from "bun:test";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-  type WindowRef,
-  type WindowRequest,
-  type WindowResponse,
-} from "./window-codec.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
 import { WindowSource } from "./window-source.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "./types/wire.ts";
 
 let dispatch: ((fact: WindowEvent) => void) | undefined;
 let onReady: (() => void) | undefined;
@@ -18,7 +18,7 @@ let nextReply: WindowResponse = { variant: "ReplyApplied" };
 const calls: WindowRequest[] = [];
 const source = new WindowSource((fact) => dispatch?.(fact));
 
-mock.module("./link.ts", () => ({
+await mock.module("./link.ts", () => ({
   LifecycleLink: {
     connect: async (
       _address: string,

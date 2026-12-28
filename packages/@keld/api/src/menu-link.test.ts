@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DrainSignal,
+  encodeCallError,
   FrameKind,
   FrameReader,
   LIFECYCLE_CHANNEL,
   MENU_CHANNEL,
-  WriteQueue,
-  encodeCallError,
   withIoDeadline,
+  WriteQueue,
 } from "@keld/kipc";
 import { freshWin32AppLinkPipe } from "../../kipc/test/app-link-host.ts";
 
@@ -108,7 +108,7 @@ async function exchange(
         ),
       );
     if (outcome === "setter") {
-      role.stdin.write(new Uint8Array([1]));
+      void role.stdin.write(new Uint8Array([1]));
       await role.stdin.flush();
     }
     const [status, stdout, stderr] = await withIoDeadline(

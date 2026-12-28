@@ -3,8 +3,8 @@
  * defines listener enrollment. This is not native Host/signature acceptance. */
 import { expect, test } from "bun:test";
 import {
-  mkdtempSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -20,8 +20,8 @@ import {
   FrameReader,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
-  WriteQueue,
   withIoDeadline,
+  WriteQueue,
 } from "@keld/kipc";
 import { decodeRuntimeProcessInit } from "@keld/kipc/runtime-process-facts";
 

@@ -217,10 +217,10 @@ apply_consumer_contract() {
     consumer_contract="${consumer_contract//$'\r'/}"
     if grep -Fxq 'input_all=true' <<<"$consumer_contract"; then
         mark_unknown
-        # Keep every Rust and Bun reader. For one verified existing Rust
-        # reader on a PR, preserve the independent source scans and workspace
-        # contracts. The latter run Python tools in disposable Git repositories.
-        # Uncertain or mixed diffs and all pushes keep the full fallback.
+        # Keep every Rust and Bun reader. PRs changing only verified existing
+        # Rust sources, including a reader, preserve the independent scans and
+        # workspace contracts. The latter run Python tools in disposable Git
+        # repositories. Other inputs and pushes keep the full fallback.
         if [[ "${KELD_CI_EVENT_NAME:-${GITHUB_EVENT_NAME:-}}" == pull_request ]] && \
             grep -Fxq 'input_verified_reader_drift_only=true' <<<"$consumer_contract"; then
             independent_scans="$TRUE"

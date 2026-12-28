@@ -1,8 +1,9 @@
 // Actual API/Electron owners with controlled Source/transport inputs only.
 // No authenticated Host/native/menu/original-editor milestone is fabricated.
 import assert from "node:assert/strict";
-import { LifecycleLink, type LifecycleHandler } from "../../api/src/link.ts";
-import type { WindowRef, WindowRequest } from "../../api/src/window-codec.ts";
+import { LifecycleLink } from "../../api/src/link.ts";
+import type { LifecycleHandler } from "../../api/src/types/link.ts";
+import type { WindowRef, WindowRequest } from "../../api/src/types/wire.ts";
 const mode = process.argv[2];
 const requestFailure = new Error(
   "KELD-IPC-006: controlled original RequestClose failure",
@@ -251,7 +252,7 @@ if (mode !== "pre-ready") await ready;
 assert.ok(handlers);
 if (mode === "same-drain-intents-late-listener") {
   assert.deepEqual(
-    sameDrainEffects,
+    [...sameDrainEffects],
     [],
     "delivery precedes Ready continuations",
   );
@@ -268,11 +269,14 @@ if (mode !== "pre-ready")
 if (mode === "listener-enroll-during-flush") {
   await new Promise<void>((resolve) => setImmediate(resolve));
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(sameDrainEffects, [
-    ["activate"],
-    ["open-file", "/private/tmp/reentrant-first.drawio"],
-    ["open-file", "/private/tmp/reentrant-second.drawio"],
-  ]);
+  assert.deepEqual(
+    [...sameDrainEffects],
+    [
+      ["activate"],
+      ["open-file", "/private/tmp/reentrant-first.drawio"],
+      ["open-file", "/private/tmp/reentrant-second.drawio"],
+    ],
+  );
 }
 if (
   mode === "listener-reenroll-during-flush" ||
@@ -282,7 +286,7 @@ if (
   const first = ["open-file", "/private/tmp/reentrant-first.drawio"];
   const second = ["open-file", "/private/tmp/reentrant-second.drawio"];
   assert.deepEqual(
-    sameDrainEffects,
+    [...sameDrainEffects],
     mode === "listener-reenroll-during-flush"
       ? [["activate", 1], ["activate", 2], first, second]
       : [["activate", 1], first, ["activate", 2], second],
@@ -322,7 +326,7 @@ if (mode === "full-data-quit-before-live-activate") {
   await nested;
 }
 if (mode === "same-drain-intents-quit-veto") {
-  assert.deepEqual(sameDrainEffects, []);
+  assert.deepEqual([...sameDrainEffects], []);
   handlers.onQuitRequested?.(session as unknown as LifecycleLink);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(before, 1, "missing optional listener must not withhold Quit");
@@ -348,7 +352,7 @@ if (mode?.startsWith("same-drain-intents-will-finish-launching")) {
   ]);
 }
 if (mode === "same-drain-intents-overflow") {
-  assert.deepEqual(sameDrainEffects, []);
+  assert.deepEqual([...sameDrainEffects], []);
   const path = "/" + "a".repeat(4095);
   const consoleError = console.error;
   let reported = 0;
@@ -404,7 +408,7 @@ if (
   handlers.onReopenRequested?.(session as unknown as LifecycleLink);
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.deepEqual(
-    sameDrainEffects,
+    [...sameDrainEffects],
     [
       ["activate", false],
       ["activate", false],
@@ -449,10 +453,13 @@ if (
     "/private/tmp/second-only-file.drawio",
   );
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(sameDrainEffects, [
-    ["open-file", "/private/tmp/first-only-file.drawio"],
-    ["open-file", "/private/tmp/second-only-file.drawio"],
-  ]);
+  assert.deepEqual(
+    [...sameDrainEffects],
+    [
+      ["open-file", "/private/tmp/first-only-file.drawio"],
+      ["open-file", "/private/tmp/second-only-file.drawio"],
+    ],
+  );
   app.on("activate", (_event: unknown, visible: unknown) =>
     sameDrainEffects.push(["activate", visible]),
   );
@@ -508,7 +515,7 @@ if (
     ["open-file", "/private/tmp/second.drawio"],
   ];
   assert.deepEqual(
-    sameDrainEffects,
+    [...sameDrainEffects],
     mode === "same-drain-intents" || mode === "same-drain-intents-quit-veto"
       ? baseEffects
       : mode === "same-drain-intents-replay-gap"

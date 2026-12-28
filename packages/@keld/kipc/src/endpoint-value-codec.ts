@@ -39,7 +39,7 @@ export const ENDPOINT_VALUE_NODES = 256;
  */
 const ENDPOINT_VALUE_PROBES = ENDPOINT_VALUE_NODES * 4;
 
-export type CompatCodecErrorKind =
+type CompatCodecErrorKind =
   "UnsupportedValue" | "MalformedValue" | "CodecLimit";
 
 const CODE: Record<CompatCodecErrorKind, string> = {

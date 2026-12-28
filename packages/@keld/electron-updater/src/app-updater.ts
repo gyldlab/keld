@@ -20,7 +20,7 @@ import type {
   FeedOptions,
   Logger,
   UpdateCheckResult,
-} from "./types.ts";
+} from "./types/updater.ts";
 
 /** Upstream's `NoOpLogger` (`:720-733`): installed when `logger` is set to `null`. */
 export class NoOpLogger implements Logger {
@@ -67,7 +67,7 @@ export class AppUpdater extends EventEmitter<AppUpdaterEventMap> {
       this._logger.error(`Error: ${error.stack || error.message}`);
     });
     this.app = app;
-    if (options != null) {
+    if (options !== null && options !== undefined) {
       this.setFeedURL(options);
     }
   }
@@ -79,7 +79,7 @@ export class AppUpdater extends EventEmitter<AppUpdaterEventMap> {
 
   /** `null` installs a `NoOpLogger` (`:65-67`). */
   set logger(value: Logger | null) {
-    this._logger = value == null ? new NoOpLogger() : value;
+    this._logger = value ?? new NoOpLogger();
   }
 
   /** Upstream's deprecated literal (`:227-229`). */

@@ -129,7 +129,7 @@ impl NativeQuitBridge {
     }
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "one class lookup of the running NSApplication")]
 fn native_scope(_: MainThreadMarker) -> Result<(usize, usize), WvError> {
     // SAFETY: Tao has already constructed NSApplication on this proven main thread
     // for the surrounding EventLoop. Both getters use their exact signatures.
@@ -151,7 +151,10 @@ fn native_scope(_: MainThreadMarker) -> Result<(usize, usize), WvError> {
 /// `-[NSApplication terminate:]`: returns void and takes one object, the sender.
 const TERMINATE_TYPES: &CStr = c"v@:@";
 
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "typed function pointer to an untyped method pointer"
+)]
 fn callback_imp() -> Imp {
     // SAFETY: The runtime stores an erased IMP, never called directly here.
     // class_addMethod receives the exact self/_cmd/sender -> void encoding of
@@ -163,7 +166,7 @@ fn callback_imp() -> Imp {
     }
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "one class_addMethod on the application class")]
 fn install_method(class: usize) -> Result<usize, &'static str> {
     // SAFETY: class comes only from native_scope on the main thread. The
     // registered class outlives this process. class_addMethod overrides the
@@ -184,7 +187,7 @@ fn install_method(class: usize) -> Result<usize, &'static str> {
     Ok(class)
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "read back of the method installed above")]
 fn verify_method(class: usize) -> Result<(), &'static str> {
     // SAFETY: The exact process-lifetime class was obtained on the UI thread.
     // Runtime method metadata is read only; the erased implementation is compared,
@@ -206,9 +209,12 @@ fn verify_method(class: usize) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "AppKit calls this with the application as its receiver"
+)]
 unsafe extern "C-unwind" fn request_quit(application: *mut AnyObject, _: Sel, _: *mut AnyObject) {
-    // SAFETY: The opaque receiver is compared only, never dereferenced. No AppKit
+    // The opaque receiver is compared only, never dereferenced. No AppKit
     // API is called. Fallible TLS/borrow/weak operations keep the C callback
     // non-panicking and ignore absent or retired owners.
     let owner = OWNER
@@ -232,7 +238,7 @@ unsafe extern "C-unwind" fn request_quit(application: *mut AnyObject, _: Sel, _:
     // No super call: only the existing application Quit owner ends the process.
 }
 
-#[allow(unsafe_code)]
+#[allow(unsafe_code, reason = "one performClose: on a live window")]
 fn request_close(window: &objc2_app_kit::NSWindow, _: MainThreadMarker) {
     // SAFETY: This retained, currently owned NSWindow is used on the UI thread.
     // performClose: takes a nullable object sender and returns void. Apple's

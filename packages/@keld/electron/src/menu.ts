@@ -2,33 +2,22 @@
 import { invokeMenuInstall } from "@keld/api/internal/app";
 import { stateWeakMap } from "@keld/kipc";
 import {
-  MENU_ROLES,
-  MENU_FAULTS,
   encodeMenuRequest,
-  type MenuRoleName,
+  MENU_FAULTS,
+  MENU_ROLES,
   type MenuNodeV1,
   type MenuRequestV1,
+  type MenuRoleName,
 } from "@keld/api/internal/menu-codec";
 import { readSessionFact } from "./app-session-facts.ts";
 import { optionName, refuse } from "./unsupported.ts";
 import type { BrowserWindow } from "./browser-window.ts";
+import type {
+  MenuItemClick,
+  MenuItemConstructorOptions,
+  MenuItemType,
+} from "./types/menu.ts";
 
-export type MenuItemType = "normal" | "separator" | "submenu" | "checkbox";
-export type MenuItemClick = (
-  item: MenuItem,
-  window: BrowserWindow | undefined,
-  event: unknown,
-) => void;
-/** The deliberately bounded macOS first-proof construction grammar. */
-export interface MenuItemConstructorOptions {
-  readonly type?: MenuItemType;
-  readonly label?: string;
-  readonly role?: string;
-  readonly enabled?: boolean;
-  readonly checked?: boolean;
-  readonly click?: MenuItemClick;
-  readonly submenu?: readonly (MenuItemConstructorOptions | MenuItem)[] | Menu;
-}
 interface ItemState {
   type: MenuItemType;
   label: string;

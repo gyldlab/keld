@@ -83,7 +83,14 @@ try {
   const commands: unknown[] = [];
   let sequence = 0;
 
-  function json(path: string): any {
+  interface PackageManifest {
+    dependencies: Record<string, string | undefined>;
+    exports: Record<string, string>;
+    name: string;
+    version: string;
+  }
+
+  function json(path: string): PackageManifest {
     return JSON.parse(readFileSync(path, "utf8"));
   }
   function writeJson(path: string, value: unknown): void {

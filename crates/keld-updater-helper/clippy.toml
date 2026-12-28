@@ -12,6 +12,7 @@ allow-dbg-in-tests = true
 # every std::process::Command method that starts a process directly. Only the test
 # crates that run the built helper or cargo allow the std methods, each with a reason.
 disallowed-methods = [
+    { path = "std::thread::sleep", reason = "wait on the event with a deadline, not on elapsed time" },
     { path = "std::process::Command::spawn", reason = "starts a process; the elevated helper starts no Bun, app role or shell (KEL-53 criterion 17)" },
     { path = "std::process::Command::output", reason = "starts a process; the elevated helper starts no Bun, app role or shell (KEL-53 criterion 17)" },
     { path = "std::process::Command::status", reason = "starts a process; the elevated helper starts no Bun, app role or shell (KEL-53 criterion 17)" },
