@@ -35,31 +35,35 @@ No deviation.
 ## 3. Acceptance criteria
 
 ### AC-1: A page loses its garbage when the application becomes inactive
-- **Given:** a packaged application, a window with a page that dropped a large object graph, and an active application.
-- **When:** another application becomes active.
-- **Then:** the page process footprint falls below 60 MB within 5 seconds.
+- **Given:** the packaged fixture of E-5, with the page heap settings of #1724.
+  Its page opened and closed 60 MB of JSON, and its footprint is above 300 MB.
+- **When:** the system reports that another application became active.
+- **Then:** the same page process falls below 60 MB within 5 seconds, and the same document still answers.
+  A crash, a reload, a new process or a missing report is not a pass.
 - **Negative control:**
-  - **Single fault:** remove the collection call.
+  - **Single fault:** remove only the collection call from the same build.
   - **At-risk precondition:** WebKit starts no collection of its own for this page.
-  - **Expected RED:** the footprint does not fall below 60 MB within 5 seconds.
+  - **Expected RED:** the footprint stays above 60 MB for 5 seconds.
 
-### AC-2: A window switch inside the application collects nothing
+The limit of 60 MB is for this fixture. A page with more live data keeps more (E-2).
+
+### AC-2: A window switch inside the application asks for no collection
 - **Given:** two windows of one active application.
 - **When:** the user makes the other window the key window.
-- **Then:** both pages keep their released objects.
+- **Then:** the Host sends no collection request.
 - **Negative control:**
   - **Single fault:** observe the key window instead of the application.
   - **At-risk precondition:** the system reports that the first window is not the key window.
-  - **Expected RED:** the released objects disappear.
+  - **Expected RED:** the Host sends two requests.
 
-### AC-3: Every window gets its collection
+### AC-3: Every window gets one request
 - **Given:** two windows, and each page dropped a large object graph.
 - **When:** another application becomes active.
-- **Then:** both page processes lose their garbage.
+- **Then:** the Host sends one request to the process pool of each window, and both pages lose their garbage.
 - **Negative control:**
   - **Single fault:** collect only for the first view.
   - **At-risk precondition:** each window has its own page process.
-  - **Expected RED:** the other page keeps its garbage.
+  - **Expected RED:** the Host sends one request, not two.
 
 ### AC-4: A missing WebKit call changes nothing
 - **Given:** a process pool that does not answer the selector.
@@ -87,11 +91,25 @@ The method is private. FACT: the header marks it "WK_API_AVAILABLE(macos(11.0), 
 Apple does not promise it. The Host checks the selector before each call, as
 `crates/keld-wv/src/wkwebview/macos_bridge.rs:4663` does for another private call.
 
+Distribution scope:
+
+- In scope: applications that their owner distributes outside the Mac App Store.
+- Out of scope: the Mac App Store. FACT: guideline 2.5.1 says "Apps may only use public
+  APIs". <https://developer.apple.com/app-store/review/guidelines/#software-requirements>,
+  read on 2026-12-29. The selector check does not change that. The Host already has the
+  other private call, so this specification does not create the limit.
+- Unknown: notarization of an application with this call, and other macOS versions.
+- A macOS version without the method: the page keeps its garbage, and nothing else changes.
+
+The approval of this specification accepts this scope (B-1).
+
 ### D-2: Trigger
 The Host observes `NSApplicationDidResignActiveNotification`. The observer block posts one
 event to the event loop, and the loop then calls D-1 for each live view.
 
-The user looks at another application at that moment, so a short pause does not show.
+The request is best effort. The Host does not wait for it, but the page does: WebKit
+runs the collection on the main thread of the page. The longest pause in E-3 was 32 ms.
+That is a measurement and not a limit. A user who comes back at once can notice a pause.
 INFERRED from E-3: a rate limit is not necessary.
 
 FACT: tao reports only the focus of a window, at
@@ -107,7 +125,7 @@ focus report therefore cannot decide it.
 | Window closes | nothing | collection for the views that remain | nothing |
 | Event loop ended | nothing | the event is dropped | nothing |
 
-The call returns at once and has no reply. The Host adds no timer, queue or retry.
+The call has no reply. The Host adds no timer, queue or retry.
 
 A page can release its data while another application is already active. The next switch
 away then collects it. An application that never becomes active gets no collection.
@@ -141,16 +159,18 @@ Compatibility fallback: not required.
 ## 6. Tasks
 
 ### T-1: Collect on switch away, with native tests for AC-2, AC-3 and AC-4
-- **Blocked by:** none
+- **Blocked by:** B-1, B-2
 
 ### T-2: Run AC-1 in a packaged application, with its negative control
 - **Blocked by:** T-1
 
 ## 7. Test plan & evidence
 
-- AC-2, AC-3: one native test with two real pages. It has its own observer and loop, so it
-  does not prove the connection in the Host loop. Only E-5 proves that. A collection by
-  WebKit itself starts a new round, so a rare collection at a window switch can pass.
+- AC-2, AC-3: one native test with two real pages. It counts the requests of the Host: none
+  after the window switch, two after the application switch. The released objects are a
+  second, separate check, because WebKit also collects by itself.
+- That test has its own loop, so it does not prove the connection in the Host loop. Only
+  E-5 proves that.
 - AC-4: a unit test with an object that does not implement the method.
 - AC-1: E-5, with the real Host on a real Mac.
 - CI cannot switch applications. The native test posts the two system notifications.
@@ -182,14 +202,22 @@ Compatibility fallback: not required.
 
 ### E-5: AC-1 in a packaged application
 - **Run:** `keld build` of the `keld create` sample with a page that opens and closes 60 MB
-  of JSON. The application was in front, then Finder. `footprint` ran each second.
-- **n:** 2 runs with the call, 2 without.
-- **Environment:** as E-1, memory pressure at "normal" or "warning".
-- **Limits:** with the call 384 to 18 MB in the first second after the switch to Finder. In
-  the other run an unidentified application came to the front first, and 385 MB fell to 16
-  at that moment. Without it 384 to 386 MB in both runs, for 5 seconds. In two more runs without
-  the call the application was never in front, so they do not count. In early runs with
-  `keld dev` the application left before the document closed, and 225 MB stayed, as D-2 says.
+  of JSON, then a switch to Finder. The page sends a number that it drew at its start, 4
+  times each second. The script is in #1722.
+- **n:** 3 runs with the call and 3 without, in turn. The builds differ only in the call.
+- **Environment:** as E-1. `NSWorkspace` reported the switch in each run.
+- **Limits:** with the call 370, 385 and 385 MB fell to 17, 16 and 17 in the first sample
+  after the switch, at most 0.4 seconds later. Without it 366 to 388 MB stayed for 5
+  seconds. In each run the process and the number stayed the same, and no answer was late.
+  In earlier runs the application left before the document closed, and 225 MB stayed (D-2).
+
+### E-6: A clip that plays during the call
+- **Run:** as E-5, with a page that plays an H.264 clip with an AAC track and drops 1 million records.
+- **n:** 1 run with the call, 1 without.
+- **Environment:** as E-1.
+- **Limits:** the footprint fell from 134 to 16 MB. The clock of the player ran on, with no
+  pause or stall event. The longest time between two frames was 51 ms with the call and 67
+  ms without. Nobody listened for a gap in the sound.
 
 ## 8. Review gates triggered
 
@@ -197,10 +225,24 @@ unsafe
 
 ## 9. Perf impact
 
-Idle memory of a page can only fall. A collection costs up to about 32 ms of page time
-for each switch (E-3). No budget of architecture 01 §5 moves.
+The memory of a page falls by the garbage that it holds. Live data, compiled code and
+native memory stay, so the footprint of another page can stay the same or grow. The
+longest measured pause of a page is 32 ms for each switch (E-3). No budget of architecture 01 §5 moves.
 
 ## 10. Open questions, blockers & unknowns
 
-### U-1: Playing audio and video
-Nobody measured a playing page during the call. A page that plays media while the user switches away decides it.
+### B-1: The owner did not approve this specification
+- **Status:** open
+- **Owner:** @0monish
+- **Impact:** the change cannot merge.
+- **Check:** the owner approves one exact commit of this file on the pull request, and `Status` becomes `approved`.
+
+### B-2: The page heap settings are not on main
+- **Status:** open
+- **Owner:** @0monish
+- **Impact:** AC-1 needs those settings.
+- **Check:** #1724 is merged.
+
+### U-1: Other media
+E-6 is one local clip. A call, protected content and a live stream are not measured. A page
+with one of them decides it.

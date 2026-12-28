@@ -59,9 +59,11 @@ impl Drop for ApplicationLeftObserver {
     }
 }
 
-/// Ask `WebKit` for one collection in the page process of each view.
+/// Ask `WebKit` for one collection in the page process of each view, and return how
+/// many pools got the message. `WebKit` reports no result of the collection itself.
 #[allow(unsafe_code, reason = "two public getters of a live view")]
-pub(super) fn collect_garbage<'a>(webviews: impl Iterator<Item = &'a wry::WebView>) {
+pub(super) fn collect_garbage<'a>(webviews: impl Iterator<Item = &'a wry::WebView>) -> usize {
+    let mut asked = 0;
     for webview in webviews {
         // SAFETY: a live WKWebView on the AppKit thread. Both getters are public
         // and return a non-null object. Each view has a process pool of its own.
@@ -69,8 +71,9 @@ pub(super) fn collect_garbage<'a>(webviews: impl Iterator<Item = &'a wry::WebVie
             let configuration = webview.webview().configuration();
             msg_send![&*configuration, processPool]
         };
-        request_collection(&pool);
+        asked += usize::from(request_collection(&pool));
     }
+    asked
 }
 
 /// Whether the object knows the private call; without it nothing is sent.

@@ -67,18 +67,20 @@ The test host, the steps and the single runs are in [#1721](https://github.com/g
 | draw.io | 246 to 248 | 210 to 212 |
 | React sample | 198 to 226 | 195 to 197 |
 
-- The table is from the test host. In a packaged application, the JSON page fell from 385 to 16 to 18 MB
-  within one second after a switch to another application, and stayed at 384 without the call.
+- The table is from the test host. In a packaged application, the JSON page fell from 370 to 385 MB to
+  16 to 17 MB after a switch to another application. It stayed at 366 to 388 without the call.
 - It helps a page that released much. Compiled code stays in memory. draw.io is at 246 to
   248 MB 10 seconds after start, where the table measures, and falls to 211 to 219 MB
   without the call from 20 seconds on.
 - It does not reach the heap of a Web Worker.
 - A page that releases its data while another application is already active keeps it until
   the next switch away. An application that never becomes active gets no collection.
-- The page does not answer for 6 to 32 ms. The user looks at another application then.
+- The page did not answer for 6 to 32 ms. The user mostly looks at another application then,
+  but one who comes back at once can notice it.
 - Apple made the method for tests. App Review can reject an application that calls it. If
   a macOS update removes it, the page keeps its garbage and nothing else changes.
-- Playing video and audio during the call are **not tested**.
+- One playing clip ran on without a stop. Calls, protected content and live streams are
+  **not tested**, and nobody listened for a gap in the sound.
 - The [specification](../specs/gh1722-macos-page-collection.md) has the trigger and the evidence.
 
 ### Cleanup of a visible page when idle
