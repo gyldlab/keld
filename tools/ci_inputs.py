@@ -295,13 +295,24 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
             matches(path, consumer["inputs"] + consumer.get("test_inputs", [])
                     + consumer.get("documentation_inputs", [])) for path in changed)
             for consumer in contract["consumers"])
-        selected["input_verified_reader_drift_only"] = bool(
-            base and not paths_only and not uncertain and not census_changed
+        reader_drift = any(matches(path, rust_readers) for path in changed)
+        verified_rust_sources = bool(
+            base and not paths_only and not uncertain and (census_changed or reader_drift)
             and not direct_all and not mermaid_relevant
-            and any(matches(path, rust_readers) for path in changed)
             and all(path.startswith("crates/") and path.endswith(".rs") for path in changed)
-            and all(regular_file_at_revision(root, base, path)
-                    and regular_file_at_revision(root, "HEAD", path) for path in changed))
+            and all(regular_file_at_revision(root, "HEAD", path) for path in changed))
+        selected["input_verified_reader_drift_only"] = bool(
+            verified_rust_sources and reader_drift and not census_changed
+            and all(regular_file_at_revision(root, base, path) for path in changed))
+        # An added Rust source may introduce a new reader, so package and test
+        # coverage remains broad. Prove that every path is either an addition
+        # or an existing regular file; replacing a prior symlink is different.
+        selected["input_verified_rust_addition_only"] = False
+        if verified_rust_sources and census_changed and not reader_drift:
+            before = tree_paths(root, base)
+            selected["input_verified_rust_addition_only"] = all(
+                path not in before or regular_file_at_revision(root, base, path)
+                for path in changed)
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"input contract unavailable: {error}") from error
     return selected

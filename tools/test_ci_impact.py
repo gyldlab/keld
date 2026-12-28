@@ -299,6 +299,131 @@ class IncrementalTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
                          "real Cargo and Bash route requires Unix tooling")
+    def test_verified_rust_addition_keeps_independent_scans_scoped(self):
+        root = Path(__file__).resolve().parents[1]
+        snapshot = self.root / "source-addition"
+        tracked_snapshot(root, snapshot)
+        self.root = snapshot
+        base = self.git("rev-parse", "HEAD")
+        added = "crates/keld-wv/tests/verified_reader_addition.rs"
+        companion = "crates/keld-wv/src/profile.rs"
+        reader = "crates/keld-cli/tests/bun_echo.rs"
+        core = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
+        # This new source can introduce a cross-language runtime reader. Its
+        # full Rust and Bun coverage is mandatory, even though the independent
+        # Python workspace suite and unchanged language/doc scans are unaffected.
+        new_source = (
+            '#[test]\nfn reads_external_bun_input() {\n'
+            '    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))\n'
+            '        .join("../../packages/@keld/api/src/index.ts");\n'
+            '    assert!(!std::fs::read(path).expect("Bun input").is_empty());\n}\n'
+        )
+        independent = ("workspace", "mermaid", "codeql_javascript_typescript", "codeql_actions")
+        broad = ("rust", "rustfmt", "ts", "docs", "hygiene", "gui", "msrv", "deny",
+                 "webkitgtk", "codeql_rust")
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=snapshot))
+        workspace_members = set(metadata["workspace_members"])
+        all_packages = {package["name"] for package in metadata["packages"]
+                        if package["id"] in workspace_members}
+        self.assertEqual(len(all_packages), 12)
+
+        def route(current, *, event="pull_request", bad_preview=False):
+            tested = self.git("commit-tree", current + "^{tree}", "-p", base,
+                              "-p", current, "-m", "preview") if event == "pull_request" else current
+            self.git("checkout", "-q", "--detach", tested)
+            env = os.environ | {
+                "KELD_CI_EVENT_NAME": event, "KELD_CI_BASE_SHA": base,
+                "KELD_CI_HEAD_SHA": current, "KELD_CI_BEFORE_SHA": base,
+                "KELD_CI_PR": "", "GITHUB_SHA": "0" * 40 if bad_preview else tested,
+                "GITHUB_OUTPUT": "", "KELD_CI_LOOKUP_TOKEN": "",
+            }
+            output = subprocess.check_output(["bash", "tools/ci_changes.sh", "github"],
+                                             cwd=snapshot, text=True, env=env)
+            return dict(line.split("=", 1) for line in output.splitlines())
+
+        def assert_routes(output, independent_expected):
+            for gate in broad:
+                self.assertEqual(output[gate], "true", gate)
+            self.assertEqual(set(output["packages"].split()), all_packages)
+            self.assertEqual(set(output["ubuntu_packages"].split()), all_packages)
+            self.assertCountEqual(json.loads(output["check_os"]),
+                                  ["ubuntu-latest", "macos-latest", "windows-latest"])
+            self.assertNotIn("test_focus", output)
+            for gate in independent:
+                self.assertEqual(output[gate], independent_expected, gate)
+
+        current = self.commit({added: new_source,
+                               companion: (snapshot / companion).read_text() + "\n// addition control\n"})
+        self.assertEqual(self.git("ls-tree", base, "--", added), "")
+        self.assertTrue(self.git("ls-tree", current, "--", added).startswith("100644 blob "))
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=snapshot))
+        owner = next(package for package in metadata["packages"] if package["name"] == "keld-wv")
+        self.assertIn(("verified_reader_addition", ("test",), snapshot / added),
+                      [(target["name"], tuple(target["kind"]), Path(target["src_path"]))
+                       for target in owner["targets"]])
+        positive = current
+        assert_routes(route(current), "false")
+        assert_routes(route(positive, event="push"), "true")
+        assert_routes(route(positive, bad_preview=True), "true")
+
+        for label, additional in {
+            "reader drift": {reader: (snapshot / reader).read_text() + "\n// reader drift\n"},
+            "unverified Core": {core: "// Core fallback\n"},
+            "actual JS input": {"packages/@keld/api/src/index.ts": "// JS input\n"},
+            "root lock": {"Cargo.lock": "# root lock\n"},
+            "Markdown": {"README.md": "```mermaid\ninvalid\n```\n"},
+            "unknown path": {"unknown-input.bin": "unknown\n"},
+            "unknown crate": {"crates/future-crate/new.rs": "// unknown owner\n"},
+        }.items():
+            with self.subTest(label=label):
+                self.git("checkout", "-q", "--detach", base)
+                current = self.commit({added: new_source, **additional})
+                assert_routes(route(current), "true")
+
+        self.git("checkout", "-q", "--detach", base)
+        current = self.commit({"crates/not-a-workspace-crate/new.rs": new_source,
+                               companion: (snapshot / companion).read_text() + "\n// known owner\n"})
+        assert_routes(route(current), "true")
+
+        self.git("checkout", "-q", "--detach", base)
+        (snapshot / companion).unlink()
+        current = self.commit({added: new_source})
+        assert_routes(route(current), "true")
+
+        self.git("checkout", "-q", "--detach", base)
+        (snapshot / added).symlink_to("wv_link.rs")
+        self.git("-c", "core.symlinks=true", "add", added)
+        self.git("commit", "-qm", "added symlink")
+        current = self.git("rev-parse", "HEAD")
+        self.assertTrue(self.git("ls-tree", current, "--", added).startswith("120000 blob "))
+        assert_routes(route(current), "true")
+        self.git("config", "core.symlinks", "false")
+        (snapshot / added).unlink()
+        self.git("checkout-index", "--", added)
+        self.assertTrue((snapshot / added).is_file())
+        self.assertFalse((snapshot / added).is_symlink())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        assert_routes(route(current), "true")
+
+        (snapshot / added).unlink()
+        (snapshot / added).symlink_to("wv_link.rs")
+        self.git("config", "core.symlinks", "true")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.git("checkout", "-q", "--detach", base)
+        (snapshot / companion).unlink()
+        (snapshot / companion).symlink_to("identity.rs")
+        self.git("add", companion)
+        self.git("commit", "-qm", "base symlink")
+        base = self.git("rev-parse", "HEAD")
+        self.assertTrue(self.git("ls-tree", base, "--", companion).startswith("120000 blob "))
+        (snapshot / companion).unlink()
+        current = self.commit({added: new_source, companion: "// replacement of prior symlink\n"})
+        assert_routes(route(current), "true")
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
+                         "real Cargo and Bash route requires Unix tooling")
     def test_workflow_keeps_native_discovery_and_security_on_followup(self):
         router = Path(__file__).with_name("ci_changes.sh").resolve()
         fixture = self.root / ".git"
@@ -360,16 +485,18 @@ esac
         snapshot = self.root / "guard-runtime-fixture"
         tracked_snapshot(repo, snapshot)
         self.root = snapshot
-        base = self.git("rev-parse", "HEAD")
         echo = "crates/keld-ipc/tests/echo_unicode.rs"
         fixture = "crates/keld-guard/tests/fixtures/empty.jsonc"
         # The actual ACL test opens this fixture at runtime. Its contents can
         # invalidate a passing case without changing the binary or inventory.
+        # Add a test-owned numeric marker instead of depending on a particular
+        # production Echo test vector. The previous commit changes only its value.
         echo_source = (snapshot / echo).read_text(encoding="utf-8")
-        self.assertIn("0x01, 0xff, 0x00", echo_source)
-        previous = self.commit({
-            echo: echo_source.replace("0x01, 0xff, 0x00", "0x01, 0xfe, 0x00", 1),
-        })
+        marker = "\n// TIA fixture numeric marker: "
+        base = self.commit({echo: echo_source + marker + "1\n"})
+        previous = self.commit({echo: echo_source + marker + "2\n"})
+        self.assertEqual(impact.changed(snapshot, base, previous), [echo])
+        self.assertEqual(impact.plan(snapshot, base, previous, previous, {}), ({}, "echo"))
         current = self.commit({fixture: "invalid JSON fixture\n"})
         self.assertEqual(impact.changed(snapshot, previous, current), [fixture])
         tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")

@@ -1541,7 +1541,8 @@ class ProductionConsumerTests(unittest.TestCase):
             self.assertFalse(unknown["test_only_registry"])
             narrowing = {key: value for key, value in unknown.items()
                          if key.startswith("documentation_only_") or key in (
-                             "test_only_registry", "input_verified_reader_drift_only")}
+                             "test_only_registry", "input_verified_reader_drift_only",
+                             "input_verified_rust_addition_only")}
             self.assertTrue(narrowing, "the production contract declares documentation-only edges")
             self.assertTrue(all(value for key, value in unknown.items() if key not in narrowing),
                             "new unbound membership must never omit a consumer")
