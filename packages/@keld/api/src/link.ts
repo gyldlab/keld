@@ -283,15 +283,28 @@ export class LifecycleLink {
       const event = decodeEvent(payload);
       if (event === "ready") {
         rawReady = true;
+        handlers.onRawReady?.(session);
         maybePublishReady();
       } else if (event === "quit-requested") {
         // A buffered old/terminal event cannot become a successor's app effect.
         // The API owner additionally selects the exact original composition.
         if (!rawReady || !session.windowAdmissionOpen) return;
-        if (readyPublished) handlers.onQuitRequested?.(session);
-        // Core can publish a qualified intent before the compat replay ACK.
-        // Keep at most one intent on this original link through that gap.
-        else if (facadeCompat) pendingNativeQuit = true;
+        if (readyPublished || handlers.onRawReady !== undefined) {
+          handlers.onQuitRequested?.(session);
+        } else if (facadeCompat) {
+          // Direct consumers keep the parent replay gate. The API's raw-Ready
+          // handoff instead owns Quit ordering with the other original intents.
+          pendingNativeQuit = true;
+        }
+      } else if (event === "reopen-requested") {
+        if (rawReady && session.windowAdmissionOpen)
+          handlers.onReopenRequested?.(session);
+      } else if (
+        typeof event === "object" &&
+        event.kind === "open-file-requested"
+      ) {
+        if (rawReady && session.windowAdmissionOpen)
+          handlers.onOpenFileRequested?.(session, event.path);
       } else {
         session.#dispatchedLastWindowClosed += 1;
         // A native Destroy may already have claimed this Host milestone

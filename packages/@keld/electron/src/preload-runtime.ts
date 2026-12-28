@@ -46,7 +46,7 @@ interface RuntimeWindow extends Window {
     message: number;
     localBeforeEnqueue?: true;
     disposition: { status: string; code?: string; message?: string };
-  }) => void;
+  }) => number | undefined;
   __keldPageReady?: (ready: boolean) => void;
 }
 interface NativeCall {
@@ -447,19 +447,21 @@ export function installApp(
     releaseCall(call);
   }
   /** No response can reach this request any more, so its call's callbacks and
-   * bytes go back to the page. The original preload's own maps stay untouched. */
-  function retireRequest(id: number): void {
+   * bytes go back to the page. Returns the call once nothing holds it. The original preload's own maps stay untouched. */
+  function retireRequest(id: number): number | undefined {
     const request = requests.get(id);
-    if (!request) return;
+    if (!request) return undefined;
     request.active = false;
     requests.delete(id);
     charged -= request.bytes;
-    if (request.watchPath) {
+    const owned = callProxies.has(request.call);
+    if (request.watchPath !== undefined) {
       retireIdleWatchRoute(request.watchPath);
       retireUnownedWatch(request.call);
     } else {
       releaseCall(request.call);
     }
+    return owned && !callProxies.has(request.call) ? request.call : undefined;
   }
   const post = (value: unknown) => native.postMessage(stringify(value));
   function reserve(bytes: number): void {
@@ -826,13 +828,14 @@ export function installApp(
   w.__keldAppNativeTerminal = (value) => {
     if (value.document !== credential) return;
     let matchedLiveRequest = false;
+    let releasedCall: number | undefined;
     // Only the Host's route state says that no app process serves this page. A
     // late result can name a process whose successor is already connected.
     if (value.disposition.status !== "consumed") {
       for (const [id, record] of requests) {
         if (record.message !== value.message) continue;
         matchedLiveRequest = true;
-        retireRequest(id);
+        releasedCall = retireRequest(id);
         break;
       }
     }
@@ -845,6 +848,8 @@ export function installApp(
           (value.disposition.message ?? "one-way send refused"),
       );
     // A terminal one-way result never fabricates mainResp or deletes original maps.
+    // Only the private WebKit evaluation can observe this local copy's release.
+    return releasedCall;
   };
   w.__keldAppNativeCall = (call) => {
     if (

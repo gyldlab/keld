@@ -352,7 +352,6 @@ pub struct WkWebViewEngine {
     /// Set exactly once by Core after GH499 graph and GH552 policy admission.
     /// A JS call cannot choose this source or supply a second webapp root.
     original_resource: Option<Arc<AdmittedWebAppSource>>,
-    installed_original_facade_quit: bool,
     next_id: u32,
     profile: MacProfileOwner,
     profile_test_media_seed_allow: bool,
@@ -364,11 +363,17 @@ pub struct WkWebViewEngine {
 
 fn original_facade_quit_route(
     ready_trigger: AppReadyTrigger,
+    host_init_emitted: bool,
     installed_original_facade: bool,
     selected_initial_resource: bool,
 ) -> bool {
-    ready_trigger == AppReadyTrigger::HostInitialized
-        && (installed_original_facade || selected_initial_resource)
+    if installed_original_facade {
+        native_original_lifecycle_ready(ready_trigger, host_init_emitted, true)
+    } else {
+        // Preserve the existing legacy initial-resource Quit route. Reopen
+        // and OpenFile still require the explicit installed composition.
+        ready_trigger == AppReadyTrigger::HostInitialized && selected_initial_resource
+    }
 }
 
 impl fmt::Debug for WkWebViewEngine {
@@ -447,7 +452,6 @@ impl WkWebViewEngine {
             renderer_outcomes: None,
             renderer_requests: None,
             original_resource: None,
-            installed_original_facade_quit: false,
             next_id: 1,
             profile,
             profile_test_media_seed_allow,
@@ -491,13 +495,6 @@ impl WkWebViewEngine {
         }
         self.original_resource = Some(source);
         Ok(())
-    }
-
-    /// Selects the existing Core Quit-intent route for an installed original
-    /// facade. Call before the loop, only after Core admits that composition.
-    /// This does not install a source, open a window, or authorize Quit.
-    pub fn enable_installed_original_facade_quit_route(&mut self) {
-        self.installed_original_facade_quit = true;
     }
 
     /// Removes only the persistent store for one Core-verified app identity.
@@ -665,7 +662,7 @@ impl WkWebViewEngine {
             commands,
             events,
             None,
-            AppReadyTrigger::NavigationReady,
+            (AppReadyTrigger::NavigationReady, false),
             &mut |_, _, _, _, _| Ok((true, None)),
             (&mut unproved, || {}),
         )
@@ -673,6 +670,10 @@ impl WkWebViewEngine {
 
     /// Runs the same application loop with a main-owned native presentation service.
     ///
+    /// `composition` pairs the Ready trigger with Core's retained installed
+    /// original-selection admission. This is independent of the legacy initial
+    /// view resource slot; Core still validates the current subscribed owner
+    /// before publishing native lifecycle intents.
     /// `anchor` is the host-created view, never a caller-supplied selector.
     /// The resolver returns its actual `AppKit` window through wry's safe accessor.
     /// `service` receives the main-thread marker, the legacy Auth anchor,
@@ -702,7 +703,7 @@ impl WkWebViewEngine {
         commands: Receiver<AppWindowCommand>,
         events: Sender<AppWindowEvent>,
         anchor: Option<WebviewId>,
-        ready_trigger: AppReadyTrigger,
+        composition: (AppReadyTrigger, bool),
         service: &mut F,
         // Keep the main-custody result paired with the loop-entry clock handoff.
         // Neither moves its underlying AppKit/profile owner to another thread.
@@ -717,6 +718,7 @@ impl WkWebViewEngine {
             bool,
         ) -> Result<(bool, Option<Instant>), WvError>,
     {
+        let (ready_trigger, original_lifecycle_admitted) = composition;
         let (retains_main_custody, on_loop_entry) = startup;
         *retains_main_custody = false;
         let Some(main_thread) = MainThreadMarker::new() else {
@@ -768,13 +770,9 @@ impl WkWebViewEngine {
         let mut first_reader = 0;
         let mut resource_unproved = false;
         let mut host_init_emitted = false;
+        let mut early_opens = Vec::new();
         let profile = &self.profile;
         let selected_resource = self.original_resource.as_ref();
-        let route_native_quit_to_original = original_facade_quit_route(
-            ready_trigger,
-            self.installed_original_facade_quit,
-            selected_resource.is_some(),
-        );
         let next_id = &mut self.next_id;
         let media_seed_allow = self.profile_test_media_seed_allow;
         let renderer_endpoint = self.renderer_requests.clone();
@@ -853,10 +851,7 @@ impl WkWebViewEngine {
                         None
                     }
                 };
-                let observed_at = Instant::now();
-                if events.send(AppWindowEvent::DesktopObserved { facts }).is_err()
-                    || events.send(AppWindowEvent::HostInitialized { observed_at }).is_err()
-                {
+                if !send_first_init(&events, facts, &mut early_opens) {
                     fatal_in_loop.store(true, Ordering::Release);
                     terminal_requested = true;
                     destroy_renderer_bridges(&mut renderer_bridges);
@@ -1049,8 +1044,38 @@ impl WkWebViewEngine {
                             let _ = events.send(AppWindowEvent::LastWindowClosed);
                         }
                     }
+                    Event::Reopen { has_visible_windows: false, .. }
+                        if native_original_lifecycle_ready(ready_trigger, host_init_emitted, original_lifecycle_admitted) =>
+                    {
+                        if events.send(AppWindowEvent::NativeOriginalReopenRequested).is_err() {
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
+                        }
+                    }
+                    Event::Opened { urls }
+                        if native_original_open_file_selected(ready_trigger, original_lifecycle_admitted) =>
+                    {
+                        let (paths, refused) = local_open_paths(&urls);
+                        let (sent, excess) =
+                            queue_opens(&events, host_init_emitted, &mut early_opens, paths);
+                        if excess != 0 {
+                            eprintln!("KELD-WV-015: {excess} file(s) were not opened because too many were opened before the app started; open them again once the app is running");
+                        }
+                        if !sent {
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
+                        }
+                        if refused != 0 {
+                            eprintln!("KELD-WV-015: {refused} item(s) were not opened because each must be a local file with a bounded UTF-8 path");
+                        }
+                    }
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
-                        if route_native_quit_to_original {
+                        if original_facade_quit_route(
+                            ready_trigger,
+                            host_init_emitted,
+                            original_lifecycle_admitted,
+                            selected_resource.is_some(),
+                        ) {
                             native_quit.consume_intent();
                             // The existing app Quit owner decides how to close or
                             // settle; no native window receives performClose here.
@@ -1261,6 +1286,12 @@ impl WkWebViewEngine {
             .min();
             *control_flow = wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         });
+        if !early_opens.is_empty() {
+            let count = early_opens.len();
+            eprintln!(
+                "KELD-WV-015: {count} file(s) were not opened because the app did not start; open them again once the app is running"
+            );
+        }
         // Tao drops its stored callback on every return, including external
         // NSApp.run termination. The callback only borrowed these real owners.
         let mut tail_failure = main_owner_failure.or_else(|| native_quit.failure());
@@ -1634,6 +1665,93 @@ fn pending_renderer_retirement_deadline(
         .min()
 }
 
+// Installed managed-window admission is not a legacy initial-resource observation.
+fn native_original_open_file_selected(
+    ready_trigger: AppReadyTrigger,
+    original_lifecycle_admitted: bool,
+) -> bool {
+    ready_trigger == AppReadyTrigger::HostInitialized && original_lifecycle_admitted
+}
+
+/// The local files among the URLs of one open request, in order, and how many of the
+/// URLs were refused. One bad item does not stop the rest, and a path is no grant.
+fn local_open_paths(urls: &[url::Url]) -> (Vec<String>, usize) {
+    let paths: Vec<String> = urls
+        .iter()
+        .filter(|url| {
+            url.scheme() == "file"
+                && url.host_str().is_none_or(|host| host == "localhost")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+        .filter_map(|url| url.to_file_path().ok()?.to_str().map(str::to_owned))
+        .filter(|path| {
+            path.starts_with('/')
+                && path.len() <= 4096
+                && !path.contains(['\0', '\\'])
+                && !path.split('/').any(|part| part == "..")
+        })
+        .collect();
+    let refused = urls.len() - paths.len();
+    (paths, refused)
+}
+
+/// `AppKit` hands over a cold file-open before Init. Core ends the launch when anything
+/// but the Init pair is first in its queue after the Init deadline, so files wait for it.
+/// Returns whether Core still listens, and how many files were over the startup limit.
+/// Core publishes files only after genuine Ready and subscription.
+fn queue_opens(
+    events: &Sender<AppWindowEvent>,
+    host_init_emitted: bool,
+    early_opens: &mut Vec<String>,
+    mut paths: Vec<String>,
+) -> (bool, usize) {
+    if host_init_emitted {
+        return (send_opens(events, &mut paths), 0);
+    }
+    let room = crate::MAX_STARTUP_OPEN_FILES - early_opens.len();
+    let excess = paths.len().saturating_sub(room);
+    paths.truncate(room);
+    early_opens.append(&mut paths);
+    (true, excess)
+}
+
+fn send_opens(events: &Sender<AppWindowEvent>, opens: &mut Vec<String>) -> bool {
+    opens.drain(..).all(|path| {
+        events
+            .send(AppWindowEvent::NativeOriginalOpenFileRequested { path })
+            .is_ok()
+    })
+}
+
+fn send_first_init(
+    events: &Sender<AppWindowEvent>,
+    facts: Option<crate::AppDesktopFacts>,
+    early_opens: &mut Vec<String>,
+) -> bool {
+    let observed_at = Instant::now();
+    events
+        .send(AppWindowEvent::DesktopObserved { facts })
+        .is_ok()
+        && events
+            .send(AppWindowEvent::HostInitialized { observed_at })
+            .is_ok()
+        && send_opens(events, early_opens)
+}
+
+fn native_original_lifecycle_ready(
+    ready_trigger: AppReadyTrigger,
+    host_init_emitted: bool,
+    original_lifecycle_admitted: bool,
+) -> bool {
+    ready_trigger == AppReadyTrigger::HostInitialized
+        && host_init_emitted
+        && original_lifecycle_admitted
+}
+
 fn is_terminal_app_event(event: &Event<'_, WkUserEvent>) -> bool {
     matches!(
         event,
@@ -1705,12 +1823,102 @@ mod startup_tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        WkUserEvent, first_host_init_turn, page_load_trace_handler, run_app_wake_bridge,
-        wry_page_load,
+        WkUserEvent, first_host_init_turn, native_original_lifecycle_ready,
+        page_load_trace_handler, run_app_wake_bridge, wry_page_load,
     };
     use crate::AppWindowCommand;
     use crate::startup::{PageLoad, StartupPhase, StartupTrace, phase_for_page_load};
     use tao::event::{Event, StartCause};
+
+    #[test]
+    fn installed_original_lifecycle_is_independent_of_initial_view_resources() {
+        use crate::engine::AppReadyTrigger;
+        for trigger in [
+            AppReadyTrigger::HostInitialized,
+            AppReadyTrigger::NavigationReady,
+        ] {
+            for initialized in [false, true] {
+                for admitted in [false, true] {
+                    assert_eq!(
+                        native_original_lifecycle_ready(trigger, initialized, admitted),
+                        trigger == AppReadyTrigger::HostInitialized && initialized && admitted
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cold_open_file_selection_does_not_publish_ready() {
+        use super::native_original_open_file_selected;
+        use crate::engine::AppReadyTrigger;
+        assert!(native_original_open_file_selected(
+            AppReadyTrigger::HostInitialized,
+            true
+        ));
+        assert!(!native_original_open_file_selected(
+            AppReadyTrigger::HostInitialized,
+            false
+        ));
+        assert!(!native_original_open_file_selected(
+            AppReadyTrigger::NavigationReady,
+            true
+        ));
+        assert!(!native_original_lifecycle_ready(
+            AppReadyTrigger::HostInitialized,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn opening_several_files_at_once_keeps_every_good_one() {
+        let url = |text: &str| text.parse().expect("fixture URL");
+        let urls = [
+            url("file:///tmp/a.drawio"),
+            url("https://example.com/x.drawio"),
+            url("file:///tmp/b%20c.drawio"),
+            url("file:///tmp/a.drawio?query"),
+        ];
+        let expected = ["/tmp/a.drawio", "/tmp/b c.drawio"].map(str::to_owned);
+        assert_eq!(super::local_open_paths(&urls), (expected.to_vec(), 2));
+    }
+
+    #[test]
+    fn files_opened_before_init_are_bounded_and_follow_the_init_pair_in_order() {
+        use super::{queue_opens, send_first_init};
+        use crate::AppWindowEvent::{
+            DesktopObserved, HostInitialized, NativeOriginalOpenFileRequested,
+        };
+        let files = |ids: std::ops::Range<usize>| -> Vec<String> {
+            ids.map(|id| format!("/tmp/{id}.drawio")).collect()
+        };
+        let (events, queue) = std::sync::mpsc::channel();
+        let mut early = Vec::new();
+        for (batch, excess) in [(0..100, 0), (100..128, 0), (128..129, 1), (129..329, 200)] {
+            let result = queue_opens(&events, false, &mut early, files(batch));
+            assert_eq!(result, (true, excess));
+        }
+        assert!(queue.try_recv().is_err(), "nothing may precede the Init");
+        assert!(send_first_init(&events, None, &mut early));
+        assert!(early.is_empty(), "no file is delivered twice");
+        assert!(matches!(
+            queue.try_recv(),
+            Ok(DesktopObserved { facts: None })
+        ));
+        assert!(matches!(queue.try_recv(), Ok(HostInitialized { .. })));
+        // The limit is for the wait only: a running app gets every file.
+        let live = queue_opens(&events, true, &mut early, files(400..600));
+        assert_eq!(live, (true, 0));
+        let opened: Vec<String> = queue
+            .try_iter()
+            .map(|event| match event {
+                NativeOriginalOpenFileRequested { path } => path,
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect();
+        assert_eq!(opened, [files(0..128), files(400..600)].concat());
+    }
 
     #[test]
     fn facade_ready_is_only_the_first_real_tao_init_turn() {
@@ -2039,7 +2247,14 @@ mod native_quit_route_tests {
         assert!(original_facade_quit_route(
             AppReadyTrigger::HostInitialized,
             true,
+            true,
             false,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            true,
+            true,
         ));
     }
 
@@ -2048,15 +2263,18 @@ mod native_quit_route_tests {
         assert!(original_facade_quit_route(
             AppReadyTrigger::HostInitialized,
             false,
+            false,
             true,
         ));
         assert!(!original_facade_quit_route(
             AppReadyTrigger::HostInitialized,
+            true,
             false,
             false,
         ));
         assert!(!original_facade_quit_route(
             AppReadyTrigger::NavigationReady,
+            true,
             true,
             true,
         ));

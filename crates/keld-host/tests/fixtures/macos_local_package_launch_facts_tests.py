@@ -71,6 +71,18 @@ class FramedRecordTests(unittest.TestCase):
 
 
 
+class LaunchFactsFixtureInventoryTests(unittest.TestCase):
+    def test_stock_non_graph_bundle_has_only_three_generated_owner_leaves(self):
+        # stage_fixture uses smoke.stage_hello without rendererSource or graphSource.
+        # The fourth Core runtime entry belongs only to an original-graph bundle.
+        self.assertEqual(facts.BOOTSTRAP, (
+            "keld-launch-facts/kipc/src/launch-facts.ts",
+            "keld-launch-facts/electron/src/process-facts.ts",
+            "keld-launch-facts/electron/src/installed-launch-preload.ts",
+        ))
+        self.assertEqual(len(facts.BOOTSTRAP) * 2, 6)
+
+
 class ReadySnapshotTests(unittest.TestCase):
     def snapshot_while(self, name: str, action) -> dict:
         """Run `action` between the enumeration and the stat of `name`."""

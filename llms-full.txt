@@ -1624,7 +1624,11 @@ payload:= postcard-encoded schema type (structured) | raw bytes (flags.RAW)
   loop a persistent Bun child needs; it is not a 10k-call latency bench (KEL-30
   AC3 / KEL-39 remain parked).
 - **v0 host lifecycle (KEL-72):** `LIFECYCLE_CHANNEL` is `ChannelId(3)`. The host
-  sends `Event` frames (`Ready`, `LastWindowClosed`); the app process sends a
+  sends `Event` frames: `Ready` (tag 0), `LastWindowClosed` (1), and on macOS for an
+  installed original app `QuitRequested` (2), `ReopenRequested` (3) and
+  `OpenFileRequested { path }` (4). Tags are only ever appended, but an older app-side
+  SDK refuses a tag that it does not know and ends the link, so the Host and the SDK
+  must come from the same release. The app process sends a
   `Call` `Quit` and the host replies, then the serve loop returns. The GH-531
   lifecycle payload also declares `Subscribe { channel }`, with `Subscribed`
   or a closed `SubscribeRefused` reason. The standalone lifecycle server
@@ -5891,6 +5895,12 @@ match the crate that already emits the code. Do not invent a third spelling.
 - crate: keld-wv
 - message: Original preload source was refused
 - fix: Restore the independently pinned package image and create the window again; inspect the reported source-refusal detail rather than substituting another preload.
+
+## KELD-WV-015
+
+- crate: keld-wv
+- message: A file that macOS asked the app to open, or a Dock click, did not reach the app
+- fix: Open the file again once the app window is running. The app must listen for `open-file` and `activate` from its main module or `will-finish-launching`. Each item must be a local file whose path is valid UTF-8 and at most 4096 bytes; web addresses and other URL schemes are not files.
 
 ## KELD-CLI-010
 

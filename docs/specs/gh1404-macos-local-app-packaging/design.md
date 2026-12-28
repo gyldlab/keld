@@ -347,16 +347,16 @@ hand-over of this section, and an installed Guardian refuses it on its command l
 development path explicitly defines its absence. No environment authority or
 application IPC channel is added.
 
-One Core source list supplies three fixed generated files below
-`keld-launch-facts/`: the intact KIPC launch-fact codec, the intact Electron
-process-facts owner and their tiny preload composition, with their relative package
-layout preserved. Installed admission compares all three against the Host's compiled
-owner bytes, retains their file identities and repeats validation before each Bun
-generation. The existing transport generator embeds the same standalone codec into
-the stamped canonical transport, so development/template sidecar layout stays
-standalone. The installed preload invokes the process-property owner before app
-imports; a later facade import is idempotent. This slice does not provide the original
-application graph or installed draw.io workflow acceptance.
+One Core source list supplies the fixed generated files below `keld-launch-facts/`: the
+intact KIPC launch-fact codec, the intact Electron process-facts owner and their tiny
+preload composition, with their relative package layout preserved. In an original-graph
+bundle, a fourth file selects the original main module. Installed admission compares
+every one against the Host's compiled owner bytes, retains their file identities and
+repeats validation before each Bun generation. The existing transport generator embeds
+the same standalone codec into the stamped canonical transport, so development/template
+sidecar layout stays standalone. The installed preload invokes the process-property
+owner before app imports; a later facade import is idempotent. This slice does not
+provide the original application graph or installed draw.io workflow acceptance.
 
 Known existing limitations include simultaneous Host+Guardian death and detached
 descendants outside the owned process group. Qualify actual owned-family cleanup

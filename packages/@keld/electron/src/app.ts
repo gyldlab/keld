@@ -12,7 +12,9 @@ import {
   captureOriginalWindowQuitScope,
   getWindowSnapshots,
   hasObservedHostReady,
+  onNativeOpenFileRequested,
   onNativeQuitRequested,
+  onNativeReopenRequested,
   type OriginalWindowQuitScope,
 } from "@keld/api/internal/app";
 
@@ -44,6 +46,8 @@ const listeners = stateMap<string, AppListener[]>();
 // window access; this immutable hint only selects the fail-closed Quit policy.
 let readyEventEmitted = false;
 let readyObservation: Promise<void> | undefined;
+let stopNativeReopen: (() => void) | undefined;
+let stopNativeOpenFile: (() => void) | undefined;
 
 function emit(event: string, ...args: unknown[]): boolean {
   const snapshot = stateMapGet(listeners, event);
@@ -64,9 +68,12 @@ function emit(event: string, ...args: unknown[]): boolean {
 // Every event this facade emits. A listener for any other name can never run, so
 // registering one says so once instead of leaving the app waiting for it.
 const announcedEvents = new Set([
+  "will-finish-launching",
   "ready",
   "window-all-closed",
   "before-quit",
+  "activate",
+  "open-file",
   "web-contents-created",
   "browser-window-created",
 ]);
@@ -87,6 +94,9 @@ function ignoreIfUnawaited(promise: Promise<unknown>): void {
   void promise.catch(() => {});
 }
 
+/** True while `will-finish-launching` listeners run ahead of the `ready` event. */
+let readyFollowsAnnouncement = false;
+
 function observeReady(): Promise<void> {
   // Suppressing a late ready event does not settle the pending API promise.
   if (readyObservation) return readyObservation;
@@ -98,12 +108,15 @@ function observeReady(): Promise<void> {
   const ready = apiApp.whenReady();
   readyObservation = ready;
   ignoreIfUnawaited(ready);
-  if (hostWasReady) {
-    readyEventEmitted = true;
-    return ready;
-  }
+  // Electron announces the launch once, before `ready`, and apps enroll `open-file`
+  // in it. The Host may be ready before the main module runs, always so after a
+  // restart, so the first observation announces it once that module has run.
+  if (hostWasReady) readyEventEmitted = true;
   void ready.then(
     () => {
+      readyFollowsAnnouncement = !readyEventEmitted;
+      emit("will-finish-launching");
+      readyFollowsAnnouncement = false;
       if (readyEventEmitted) return;
       readyEventEmitted = true;
       emit("ready");
@@ -129,7 +142,16 @@ function removeAppListener(event: string, listener: AppListener): void {
       break;
     }
   }
-  if (list.length === 0) stateMapDelete(listeners, event);
+  if (list.length === 0) {
+    stateMapDelete(listeners, event);
+    if (event === "activate") {
+      stopNativeReopen?.();
+      stopNativeReopen = undefined;
+    } else if (event === "open-file") {
+      stopNativeOpenFile?.();
+      stopNativeOpenFile = undefined;
+    }
+  }
 }
 
 // A `window-all-closed` listener that does not quit keeps the app alive, except at a
@@ -408,6 +430,32 @@ onNativeQuitRequested(() => {
     }
   });
 });
+// Importing the facade is not application listener enrollment. Register the
+// bridge only while the actual user-facing event has a consumer. The existing
+// API owner retains startup intents until enrollment; no default file grant.
+function enrollNativeDataListener(event: string): void {
+  if (event === "activate" && stopNativeReopen === undefined) {
+    stopNativeReopen = onNativeReopenRequested(() => {
+      emit("activate", { preventDefault() {} }, false);
+    });
+  } else if (event === "open-file" && stopNativeOpenFile === undefined) {
+    stopNativeOpenFile = onNativeOpenFileRequested((path) => {
+      let prevented = false;
+      emit(
+        "open-file",
+        {
+          get defaultPrevented() {
+            return prevented;
+          },
+          preventDefault() {
+            prevented = true;
+          },
+        },
+        path,
+      );
+    });
+  }
+}
 // `name` and `isPackaged` are defined below as non-enumerable accessors, as
 // Electron defines them; literal getters would be enumerable and make a spread
 // or JSON.stringify of `app` throw.
@@ -437,13 +485,21 @@ export const app = defineSessionFactAccessors({
   on(event: string, listener: AppListener): void {
     // A late registration must not join a queued facade Ready notification
     // if the underlying API already observed the Host event. Pre-Ready
-    // listeners remain enrolled in the existing one-shot observer.
-    if (event === "ready" && hasObservedHostReady()) return;
+    // listeners remain enrolled in the existing one-shot observer, and so do
+    // those that a `will-finish-launching` listener adds.
+    if (
+      event === "ready" &&
+      hasObservedHostReady() &&
+      !readyFollowsAnnouncement
+    )
+      return;
     warnUndeliveredEvent(event);
     const list = stateMapGet(listeners, event) ?? [];
     list.push(listener);
     stateMapSet(listeners, event, list);
-    if (event === "ready") ignoreIfUnawaited(observeReady());
+    enrollNativeDataListener(event);
+    if (event === "ready" || event === "will-finish-launching")
+      ignoreIfUnawaited(observeReady());
   },
 
   removeListener: removeAppListener,

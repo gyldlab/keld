@@ -391,15 +391,23 @@ pub(super) struct CompatSession {
     reported_denials: BTreeSet<String>,
 }
 impl CompatSession {
-    /// Name a denied topic once. The page only learns that its call was refused.
-    fn report_denial(&mut self, topic: &str, reason: &DenyReason) -> bool {
+    /// The log line for a denied topic, once per topic. The page only learns
+    /// that its call was refused. The last line says that the list is full, so
+    /// a page that fills it cannot make a later denial look like none.
+    fn denial_line(&mut self, topic: &str, reason: &DenyReason) -> Option<String> {
         const MAX_REPORTED: usize = 64;
-        let report = self.reported_denials.len() < MAX_REPORTED
-            && self.reported_denials.insert(topic.to_owned());
-        if report {
-            eprintln!("a page's message on {topic:?} was refused: {reason}");
+        if self.reported_denials.len() >= MAX_REPORTED
+            || !self.reported_denials.insert(topic.to_owned())
+        {
+            return None;
         }
-        report
+        let mut line = format!("a page's message on {topic:?} was refused: {reason}");
+        if self.reported_denials.len() == MAX_REPORTED {
+            line.push_str(
+                " This is the last refused message named here; restart the application to see others.",
+            );
+        }
+        Some(line)
     }
     pub(super) fn new(verified: VerifiedManifest, outcomes: Sender<RendererBridgeOutcome>) -> Self {
         Self {
@@ -1281,8 +1289,10 @@ impl PrimaryRouterHandle {
                             query(&state, route, channel),
                         )
                     });
-                    if let Some(Err(reason)) = &decision {
-                        state.report_denial(channel, reason);
+                    if let Some(Err(reason)) = &decision
+                        && let Some(line) = state.denial_line(channel, reason)
+                    {
+                        eprintln!("{line}");
                     }
                     let accepted = matches!(decision, Some(Ok(())))
                         && route.as_ref().is_some_and(|route| {
