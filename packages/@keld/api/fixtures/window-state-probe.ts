@@ -131,7 +131,7 @@ Map.prototype.get = function (key) {
   if (applying) hooks += 1;
   return invoke(get, this, [key]);
 };
-Object.freeze = function (value) {
+Object.freeze = function <T>(value: T) {
   if (applying) hooks += 1;
   return freeze(value);
 };

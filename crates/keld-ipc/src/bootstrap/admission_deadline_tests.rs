@@ -11,7 +11,11 @@
 //! responsibilities is what makes wake starvation and deadline-renewal
 //! mutations independently falsifiable.
 
-#![allow(clippy::expect_used, clippy::panic)] // test module: expect/panic are the assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test module: expect/panic are the assertion oracles"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -687,6 +691,10 @@ fn drip_child_entry() {
             let token_chunks = frame[HEADER_LEN..].chunks(TOKEN_CHUNK_BYTES);
             assert_eq!(token_chunks.len(), 32, "token must have 32 chunks");
             for (token_index, chunk) in token_chunks.enumerate() {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "drips input more slowly than the deadline under test"
+                )]
                 std::thread::sleep(TOKEN_INTERVAL);
                 if !write_drip_chunk(&mut stream, token_index + 1, chunk) {
                     return;

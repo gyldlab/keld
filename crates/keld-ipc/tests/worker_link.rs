@@ -25,7 +25,11 @@
 //! platform difference is an explicit per-OS expectation that cites its OS
 //! fact, never a skip.
 #![cfg(any(unix, windows))]
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles"
+)]
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -185,6 +189,22 @@ impl Role {
         self.collect(status)
     }
 
+    /// Observes a role report without losing it from final diagnostics.
+    fn wait_for_report(&mut self, expected: &str, timeout: Duration) {
+        let started = Instant::now();
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(timeout.saturating_sub(started.elapsed()))
+                .unwrap_or_else(|err| panic!("waiting for {expected}: {err}; saw {:?}", self.seen));
+            let matched = line == expected;
+            self.seen.push(line);
+            if matched {
+                return;
+            }
+        }
+    }
+
     /// Writes one line to the role's stdin: the host's observable "go" for a
     /// role that must outlive a host-side observation.
     fn release(&mut self) {
@@ -293,6 +313,10 @@ fn write_arm_b_load(
             let start = *paced_from.get_or_insert_with(Instant::now);
             let due = start + ARM_B_PACE * (seq - ARM_B_BURST);
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "paces frames at the rate under test"
+                )]
                 thread::sleep(wait);
             }
         }
@@ -592,6 +616,36 @@ fn mirror_values(scenario: &str, reentrant: bool, duplicate: bool) {
             ],
         );
     }
+}
+
+/// Main consumer completion cannot impersonate physical read-counter release.
+#[test]
+fn event_receipt_follows_physical_ring_release_after_reentrant_call() {
+    let (mut stream, mut role) = start("after-ring-release");
+    long_reads(&stream);
+    let first = read_call_named(&mut stream, "after-ring");
+    host_event(&mut stream, 0, 8);
+    let nested = read_call_named(&mut stream, "ring-nested");
+    // The blocking reply uses its separate slot, not the event ring.
+    host_reply(&mut stream, nested, b"nested-reply");
+    // Keep the ordinary reply out of the ring until the EVENT has been measured.
+    role.wait_for_report("KELD_WL ring-bytes-released=24", Duration::from_secs(10));
+    host_reply(&mut stream, first, b"first-reply");
+    let healthy = read_call_named(&mut stream, "ring-healthy");
+    host_reply(&mut stream, healthy, b"healthy-reply");
+    expect_report(
+        &role.finish(),
+        &[
+            ("ring-before-receipt", "0"),
+            ("ring-after-receipt", "1"),
+            ("ring-bytes-released", "24"),
+            ("ring-dispatch-count", "1"),
+            ("ring-first", "first-reply"),
+            ("ring-nested", "nested-reply"),
+            ("ring-healthy", "healthy-reply"),
+            ("done", "true"),
+        ],
+    );
 }
 
 /// One decode per record; exact object identity and captured source receiver.
@@ -1333,6 +1387,10 @@ fn claim_stall(reply_delay: Duration) {
     let call = read_call_named(&mut stream, "stall");
     // Artificial host delay (load shaping): the late-round-trip arm proves
     // that no assertion depends on the deadline outrunning the reply.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"stalled-reply");
     let output = role.finish();
@@ -1581,6 +1639,10 @@ fn claim_skip_publish(reply_delay: Duration) {
     long_reads(&stream);
     let call = read_call_named(&mut stream, "skip");
     // Artificial host delay (load shaping), as in `claim_stall`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"never-published");
     read_until_link_loss(&mut stream);
@@ -1620,6 +1682,10 @@ fn claim_step_throw(reply_delay: Duration) {
     long_reads(&stream);
     let call = read_call_named(&mut stream, "claim-throw");
     // Artificial host delay (load shaping), as in `claim_stall`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"claimed");
     read_until_link_loss(&mut stream);
@@ -1878,6 +1944,10 @@ fn expiry_during_park_keeps_a_retained_reply() {
     host_reply(&mut stream, early, b"early-reply");
     // Load shaping, not synchronization: keep the park longer than the async
     // call's 200 ms deadline. The role asserts that precondition itself.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "load shaping: the park must outlast the call deadline"
+    )]
     thread::sleep(Duration::from_millis(600));
     host_reply(&mut stream, park, b"park-reply");
     let output = role.finish();
@@ -1925,6 +1995,10 @@ fn expiry_after_the_link_ended_rejects_with_the_recorded_code() {
     read_call_named(&mut stream, "long-park");
     // Load shaping, not synchronization: keep the park past the async call's
     // 200 ms deadline before the host closes without answering either call.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "load shaping: the park must outlast the call deadline"
+    )]
     thread::sleep(Duration::from_millis(600));
     stream.shutdown_app_link().expect("host closes the link");
     drop(stream);
@@ -2002,6 +2076,23 @@ fn source_replay(scenario: &str) -> (BootstrapStream, Role, keld_ipc::window::Wi
         subscribe,
         &encode(&LifecycleResponse::Subscribed).expect("Subscribed codec"),
     );
+    // Only the macOS Host supports the additional compat subscription.
+    #[cfg(target_os = "macos")]
+    {
+        let (compat_subscribe, bytes) = read_call(&mut stream);
+        assert_eq!(compat_subscribe.channel, LIFECYCLE_CHANNEL);
+        assert_eq!(
+            decode::<LifecycleRequest>(&bytes).expect("compat Subscribe codec"),
+            LifecycleRequest::Subscribe {
+                channel: keld_ipc::channel_table::COMPAT_CONTROL.wire_id()
+            }
+        );
+        host_reply(
+            &mut stream,
+            compat_subscribe,
+            &encode(&LifecycleResponse::Subscribed).expect("compat Subscribed codec"),
+        );
+    }
     (stream, role, window)
 }
 

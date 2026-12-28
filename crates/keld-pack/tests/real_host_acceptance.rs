@@ -15,7 +15,11 @@
 //! `KELD_PACK_REAL_HOST` names the release helper, and `KELD_PACK_SIGNED_HOST` names a
 //! once-signed copy of its embedded output.
 #![cfg(windows)]
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are assertion oracles"
+)]
 
 use keld_pack::{EXPECTED_APP_IDENTITY_KEY_BYTES, ExpectedAppIdentityPayload};
 use sha2::{Digest as _, Sha256};

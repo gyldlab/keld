@@ -2,7 +2,7 @@
  * Compile-only caller contract for GH565 AC7. The package typecheck includes
  * this file; no refusing member is executed by importing it.
  */
-import { Menu, nativeImage, nativeTheme, screen, shell } from "./index";
+import { Menu, nativeImage, type nativeTheme, screen, shell } from "./index";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2

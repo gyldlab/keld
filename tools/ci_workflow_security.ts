@@ -499,7 +499,7 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
     inputsMatch(
       mapping(bunSetup.with, `jobs.${jobName} Bun setup inputs`),
       {
-        "bun-version": "1.4.4",
+        "bun-version": "1.5.0",
         "no-cache":
           jobName === "macos-gui" || jobName === "macos-router"
             ? "true"
@@ -592,7 +592,7 @@ function checkGH502NodeOracle(
     fail(`${label} must run its complete reviewed three-platform matrix.`);
   }
   const reviewedBunTestStepsSha256 =
-    "29aec1a983d657b877625a1ba8b4f3159dffe6953ba517c39d23b8894afeb66b";
+    "499ceb55a2173e3f74a6f547f01ea5e7f592a8bc73788699d88b67be7596bdb8";
   const bunSteps = stepsByJob.get("bun-test");
   if (
     !bunSteps ||
@@ -986,7 +986,7 @@ const rustToolchainInstallerJobs = new Set([
 ]);
 
 // The required-result command consumes these bindings in the documented
-// 35-argument order. Keep the environment and complete shell script bound to
+// 36-argument order. Keep the environment and complete shell script bound to
 // one reviewed contract: injected BASH_ENV/PATH or a prepended exit 0 must fail.
 const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHANGES: "${{ needs.changes.result }}",
@@ -1028,6 +1028,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_ROUTE_MEDIA:
     "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
   KELD_RESULT_ROUTER_CONTRACTS: "${{ needs['router-contracts'].result }}",
+  KELD_ROUTE_RUSTFMT: "${{ needs.changes.outputs.rustfmt }}",
 };
 
 const reviewedRequiredResultNames = Object.keys(reviewedRequiredResultBindings);
@@ -1438,6 +1439,7 @@ export function checkWorkflowSecurity(source: string): void {
     "test_focus",
     "test_proofs",
     "rust",
+    "rustfmt",
     "docs",
     "mermaid",
     "hygiene",
@@ -1951,7 +1953,7 @@ export function checkWorkflowSecurity(source: string): void {
   if (!fmt) fail("rustfmt job must exist.");
   const fmtJob = mapping(jobs.fmt, "jobs.fmt");
   if (
-    fmtJob.if !== "needs.changes.outputs.rust == 'true'" ||
+    fmtJob.if !== "needs.changes.outputs.rustfmt == 'true'" ||
     Object.hasOwn(fmtJob, "continue-on-error")
   ) {
     fail(
@@ -2006,15 +2008,18 @@ export function checkWorkflowSecurity(source: string): void {
   // Perform the B3 cache-owner/write-policy pass after the formatter-specific
   // negative controls, preserving their established fail-closed diagnostics.
   checkB3RustCacheWritePolicy(stepsByJob);
-  // Freeze the routed runner eligibility, matrix count and complete executable
-  // order for both jobs that now own required macOS work.
+  // The hygiene step owns the only Ubuntu workspace run.
+  const hygieneJob = mapping(jobs.hygiene, "jobs.hygiene");
+  if (hygieneJob["runs-on"] !== "ubuntu-latest" || "strategy" in hygieneJob)
+    fail("Ubuntu workspace contracts require a single Ubuntu hygiene job.");
+  // Freeze the routed runner eligibility, matrix count and executable order.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "262e27fcf47cdada204489eccfaeb015b85a165d5d9ad18a9ea1f963816eb614",
+      "8472adb580a5feef4810f651887bf185022b4a68a861c6b81e91212c9787e255",
     "macos-router":
-      "e4c8c911c58d6a4e1fdb2f0442bd1c509aebaa2ac9acbb9552fe5dcacda07862",
+      "35d37c96da3e673e511473c5c1a1b613733a4f6d80ecf22904658f16eb2f33cf",
     "workspace-contracts":
-      "ecd357b2ad1c23b8a7eaf3dd4fe59e03168c54831bb6a85758d1d6744bed279d",
+      "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {
     if (
       !jobs[name] ||
@@ -2237,7 +2242,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
       "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
-    check: "bee639e5376bde211b2f5732f2c25ddbffd3825872d25693310e387243faa6f7",
+    check: "b5906f81c19d1ee27abfa5a921143388f1f9ec387d4f792034664cf3d8c65629",
     "codeql-rust":
       "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":

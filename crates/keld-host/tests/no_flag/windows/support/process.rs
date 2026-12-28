@@ -93,8 +93,8 @@ pub(crate) fn open_process_for_wait(pid: u32, terminate: bool) -> OwnedHandle {
 }
 
 pub(crate) fn terminate_test_process(process: &OwnedHandle) {
-    // SAFETY: this is the live test-owned host handle opened with terminate access.
     assert_ne!(
+        // SAFETY: this is the live test-owned host handle opened with terminate access.
         unsafe { TerminateProcess(process.as_raw_handle().cast(), 1) },
         0,
         "terminate only the no-flag host: {}",

@@ -2,13 +2,13 @@
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 import {
-  WorkerLink,
   ECHO_CHANNEL,
   LIFECYCLE_CHANNEL,
+  WorkerLink,
 } from "../../../../../../packages/@keld/kipc/src/transport.ts";
 import {
-  encodeEchoRequest,
   decodeEchoResponse,
+  encodeEchoRequest,
 } from "../../../../../keld-cli/templates/hello/src/kipc.ts";
 
 const control = createConnection({

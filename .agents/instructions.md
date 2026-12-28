@@ -1,56 +1,37 @@
-# Agent-instruction authoring protocol
+# Writing agent instructions
 
-Load for protocol failure or changes to AGENTS, playbooks, workflow/templates, skills,
-harness assembly, instruction inventory/checkers or CI enforcement.
+Load before you change `AGENTS.md`, a playbook, a skill or the workflow.
 
-## Load classes and ownership
+## When to change a rule
 
-- `always`: automatic AGENTS; universal/path-local invariants only.
-- `AGENTS.override.md` is forbidden; fix the canonical root/nested owner.
-- `routed`: one exact router trigger or skill description; conditional procedures here.
-- `evidence`: query/slice history; never require a full read.
-- One normative owner; consumers link owner + section and add only path operations.
-  Moves update owner, consumers, route and tests in one PR.
+1. Name the failure that you saw. Without a real failure, do not add a rule.
+2. If a tool can enforce the rule, use the tool and do not add text.
+3. Find the owner of the topic. Change that text. Do not add a second copy.
+4. Remove a rule that is old, unused or already enforced by a tool.
 
-## Required change record
+## How to write
 
-Before editing, record:
+Use the ASD-STE100 rules in [`specs.md`](specs.md) § Writing. In short:
 
-1. owner, consumers, load class, exact trigger, inputs/outputs and failure;
-2. before/after bytes, pinned tokenizer/encoding tokens and automatic chain size;
-3. reused owner and duplicated/rejected alternatives;
-4. representative evals; a negative control failing if rule/route disappears;
-5. rollback, retirement condition and any requested budget waiver.
+- One instruction in each sentence, at most 20 words. A description has at most 25.
+- Use active voice, common words and one term for each thing.
+- Say what to do. Say when to stop.
+- Use MUST only for a hard rule: security, data loss, secrets, false claims or merge.
+- Use a list for steps. For a diagram, use [`docs.md`](docs.md) § Diagram selection.
 
-MUST NOT raise an `always` budget to make a check green. Budget changes require named
-Linear scope, measured semantic benefit, before/after eval and independent instruction
-review. Caching does not prevent truncation. Harness config is assembly: justify
-each server/tool, eager/routed status and prompt/tool trace; bytes are not schema tokens.
+## Limits
 
-## Feedback and repair
+`tools/agents_md.sh` enforces these limits and checks that the index links each playbook.
 
-At affected milestones, session closeout and after protocol changes, audit exercised
-rules against observed outcomes. On failure or recurring omission, capture a
-counterexample; search/reuse the current owner before adding a rule.
-Within authorized scope, agents MUST make the smallest Linear-scoped repair without
-repeat approval: prove a failing control before editing, independently review/evaluate
-with all applicable gates, then adopt or roll back against acceptance.
-Retire ineffective/duplicate rules through the same reviewed process; update consumers.
-No authority expansion, weakened gates or unbounded rules. New protocols
-need the change record above. Report unexercised clients; background audits
-require a configured available scheduler; this policy does not schedule them.
+| File | Limit |
+|---|---|
+| Root `AGENTS.md` | 8 KiB |
+| Crate `AGENTS.md` | 4 KiB |
+| Playbook or workflow | 8 KiB |
 
-## Budgets and enforcement
+If a file is full, remove text. Do not raise the limit and do not compress the grammar.
 
-`.agents/instruction-budget.tsv` owns inventory and per-file caps. `tools/agent_context.rs`
-checks bytes, unknown files, routes/classes/owners: root <=16 KiB, nested <=4 KiB,
-root/nested chain <=24 KiB, router <=4 KiB. Manifest caps still apply; growth needs review evidence. `just agent-context` tests checker and checkout; hygiene
-and `CI required` block merge on failure.
+## Review
 
-## Representative review
-
-Invoke `.agents/skills/instruction-review` for every instruction diff. Trace root and
-every nested AGENTS directory with `codex debug prompt-input`; seed security/path, CI,
-docs, research, PR review and ordinary implementation tasks. Compare success/omissions,
-loaded files/tokens, unnecessary reads/questions, tool calls, latency and cost.
-Lower tokens count only when contract outcomes still pass.
+Ask a reviewer without your context to compare the old and new text. The reviewer lists
+each hard rule that is lost, changed or ambiguous. Fix or explain each one in the PR.

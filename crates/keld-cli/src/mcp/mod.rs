@@ -55,9 +55,11 @@ where
     use discovery_eof::{DiscoveryEof, ObservedRead, ObservedTransport};
 
     let observation = Arc::new(DiscoveryEof::default());
-    let input = ObservedRead::new(input, observation.clone());
-    let transport =
-        ObservedTransport::new(AsyncRwTransport::new(input, output), observation.clone());
+    let input = ObservedRead::new(input, Arc::clone(&observation));
+    let transport = ObservedTransport::new(
+        AsyncRwTransport::new(input, output),
+        Arc::clone(&observation),
+    );
     let server = KeldMcpServer::new(project_root);
     let running = match server.serve(transport).await {
         Ok(running) => running,

@@ -24,7 +24,7 @@ SCHEMA = "keld.ci-inputs/v2"
 NATIVE_PLATFORMS = {"linux": "ubuntu-latest", "darwin": "macos-latest",
                     "win32": "windows-latest"}
 RETIRED_DIGEST_KEYS = ("sha256", "membership_sha256")
-MANDATORY = {"agent-context", "audit-docs", "product-status-check", "deny"}
+MANDATORY = {"audit-docs", "product-status-check", "deny"}
 IGNORED_READER_ROOTS = ("crates", "packages", "tools", "docs", ".agents", ".github", ".config", ".cargo")
 
 
@@ -104,6 +104,14 @@ def load(root: Path) -> dict:
         if retired:
             raise ValueError(f"rust_source_census still records {', '.join(retired)}; CI-INPUTS-V1-RETIRED: "
                              "membership is compared against the base tree, delete the entry (GH-1275)")
+    for consumer in data["consumers"]:
+        if "preserve_independent_scans" in consumer:
+            paths = patterns_list(consumer.get("inputs"), "workspace source", allow_empty=False)
+            if (type(consumer["preserve_independent_scans"]) is not bool
+                    or consumer.get("outputs") != ["input_all"] or len(paths) != 1
+                    or not re.fullmatch(r"crates/[\w-]+/(?:[\w-]+/)*[\w-]+\.rs", paths[0])
+                    or "test_inputs" in consumer or "documentation_inputs" in consumer):
+                raise ValueError("invalid preserve_independent_scans contract")
     for row in [*data.get("test_targets", {}).values(), *data.get("registry_tests", [])]:
         platforms = row.get("platforms", list(NATIVE_PLATFORMS.values()))
         pins = row.get("inventory", {})
@@ -178,6 +186,19 @@ def membership_changed(root: Path, changed: list[str], patterns: list[str], base
                for path in candidates)
 
 
+def regular_file_at_revision(root: Path, revision: str, path: str) -> bool:
+    """A symlink or missing file cannot establish a regular source change."""
+    try:
+        entries = subprocess.check_output(["git", "ls-tree", "-z", revision, "--", path], cwd=root).split(b"\0")
+        if len(entries) != 2 or entries[1]:
+            return False
+        metadata, name = entries[0].split(b"\t", 1)
+        mode, kind, _ = metadata.split()
+        return name.decode("utf-8", "strict") == path and kind == b"blob" and mode in (b"100644", b"100755")
+    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError):
+        return False
+
+
 REVIEW = ("ci-inputs: reader source changed in {sets}; every consumer behind it runs fully for this change. "
           "If the reader gained a new cross-tree read, add that input edge to consumers[].inputs of "
           "tools/ci-inputs.json in the same change; routing records nothing else.")
@@ -201,7 +222,8 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         contract = load(root)
         census = files(root)
         rust_census = contract.get("rust_source_census")
-        if rust_census and membership_changed(root, changed, rust_census["patterns"], base, census):
+        census_changed = bool(rust_census and membership_changed(root, changed, rust_census["patterns"], base, census))
+        if census_changed:
             # A new crate source can be a new cross-tree reader with no edge
             # registered yet. Its package or platform exclusions are not proven.
             selected["input_all"] = True
@@ -214,6 +236,8 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
                 for path in changed)))
         if any(not matches(path, contract["known_inputs"]) for path in changed):
             uncertain = True
+        mermaid_relevant = False
+        registry_documentation: list[str] = []
         for consumer in contract["consumers"]:
             outputs = consumer["outputs"]
             allowed = {"input_rust", "input_ts", "input_all", "input_registry", "input_mermaid", "input_hygiene"}
@@ -231,9 +255,12 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
             tests = patterns_list(consumer.get("test_inputs", []), "test inputs", allow_empty=True)
             other = consumer["inputs"] + reader_set["patterns"]
             relevant = uncertain or drift or any(matches(path, other + documentation + tests) for path in changed)
+            if "input_mermaid" in outputs and relevant:
+                mermaid_relevant = True
             for output in outputs:
                 selected[output] = selected.get(output, False) or relevant
             if "input_registry" in outputs:
+                registry_documentation.extend(documentation)
                 # `other` contains the reader patterns, so a reader change in the
                 # diff is never exclusive.
                 narrowing["documentation_only_registry"] = only_matches(changed, other + tests, documentation)
@@ -270,6 +297,39 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         widened = uncertain or selected["input_all"] or "tools/ci-inputs.json" in changed
         for key, value in narrowing.items():
             selected[key] = value and not widened
+        # All Rust and Bun tests stay fresh on reader drift. Every changed
+        # source must be regular in both trees. With core.symlinks=false a
+        # symlink in the tested merge can look like a regular file on disk.
+        rust_readers = contract["reader_sets"].get("rust-readers", {}).get("patterns", [])
+        direct_all = [consumer for consumer in contract["consumers"] if "input_all" in consumer["outputs"]
+                      and any(matches(path, consumer["inputs"] + consumer.get("test_inputs", [])
+                                      + consumer.get("documentation_inputs", [])) for path in changed)]
+        reader_drift = any(matches(path, rust_readers) for path in changed)
+        verified_regular_changes = bool(
+            base and not paths_only and not uncertain and not mermaid_relevant
+            and (direct_all or census_changed or reader_drift)
+            and all(regular_file_at_revision(root, "HEAD", path) for path in changed))
+        # Direct full-workspace inputs keep all product readers. Their opt-in
+        # applies to one existing source alone, never to a mixed change.
+        selected["input_verified_workspace_source_only"] = bool(
+            verified_regular_changes and len(changed) == len(direct_all) == 1
+            and not census_changed and not reader_drift and direct_all[0].get("preserve_independent_scans") is True
+            and regular_file_at_revision(root, base, changed[0]))
+        ordinary_sources = verified_regular_changes and not direct_all
+        selected["input_verified_reader_drift_only"] = bool(
+            ordinary_sources and reader_drift and not census_changed
+            and all(path.startswith("crates/") and path.endswith(".rs")
+                    and regular_file_at_revision(root, base, path) for path in changed))
+        # An added Rust source may introduce a new reader. Keep every product
+        # reader fresh, including readers of the registry's textual documentation.
+        selected["input_verified_rust_addition_only"] = False
+        if ordinary_sources and census_changed and not reader_drift:
+            before = tree_paths(root, base)
+            selected["input_verified_rust_addition_only"] = all(
+                (path.startswith("crates/") and path.endswith(".rs")
+                 and (path not in before or regular_file_at_revision(root, base, path)))
+                or (matches(path, registry_documentation) and regular_file_at_revision(root, base, path))
+                for path in changed)
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"input contract unavailable: {error}") from error
     return selected

@@ -228,6 +228,11 @@ where
             FrameKind::Call => {
                 let req: LifecycleRequest = decode(&payload)?;
                 let response = match req {
+                    LifecycleRequest::Init { .. } => {
+                        return Err(IpcError::Protocol {
+                            detail: "runtime Init is accepted only by authenticated role admission",
+                        });
+                    }
                     LifecycleRequest::Quit => LifecycleResponse::Quit,
                     // This standalone service owns no event source or subscription
                     // state; the registry-backed primary router is the owner.
@@ -296,13 +301,19 @@ mod tests {
     type Stream = std::net::TcpStream;
 
     #[cfg(unix)]
-    #[allow(clippy::expect_used)] // test helper: pair() failing is a fixture bug
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: pair() failing is a fixture bug"
+    )]
     fn connected_pair() -> (Stream, Stream) {
         std::os::unix::net::UnixStream::pair().expect("unix pair")
     }
 
     #[cfg(windows)]
-    #[allow(clippy::expect_used)] // test helper: loopback bind/accept is the fixture
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: loopback bind/accept is the fixture"
+    )]
     fn connected_pair() -> (Stream, Stream) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -312,7 +323,10 @@ mod tests {
         (client, server)
     }
 
-    #[allow(clippy::expect_used)] // test helper: handshake failure is a fixture bug
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: handshake failure is a fixture bug"
+    )]
     fn begin_session(server: Stream) -> LifecycleSession<Stream> {
         let writer = server.try_clone().expect("clone");
         LifecycleSession::handshake(server, writer, &test_token()).expect("handshake")
@@ -402,6 +416,33 @@ mod tests {
 
         host.wait_for_quit()
             .expect("session must end after Quit reply");
+    }
+
+    #[test]
+    fn standalone_late_runtime_init_has_no_acknowledgement_or_quit_effect() {
+        let request = LifecycleRequest::Init {
+            runtime_process_facts: keld_ipc::lifecycle::RuntimeProcessFacts {
+                versions: [(String::from("bun"), String::from("1.4.4"))].into(),
+            },
+        };
+        let mut incoming = Vec::new();
+        write_frame(
+            &mut incoming,
+            FrameKind::Call,
+            0,
+            LIFECYCLE_CHANNEL,
+            CorrelationId(1),
+            &encode(&request).expect("valid runtime facts payload"),
+        )
+        .expect("one late Init frame");
+        let outgoing = Mutex::new(Vec::new());
+        let result = read_until_quit(
+            std::io::Cursor::new(incoming),
+            &outgoing,
+            &AtomicBool::new(false),
+        );
+        assert!(matches!(result, Err(IpcError::Protocol { .. })));
+        assert_eq!(outgoing.into_inner().expect("owned output"), [] as [u8; 0]);
     }
 
     #[test]

@@ -90,7 +90,9 @@ fn assert_file_oracle(path: &Path, length: usize, digest: &str) {
     let bytes = fs::read(path).expect("independent native file oracle");
     assert_eq!(bytes.len(), length, "native file length changed");
     assert_eq!(
-        format!("{:x}", Sha256::digest(&bytes)),
+        Sha256::digest(&bytes)
+            .iter()
+            .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}")),
         digest,
         "native file bytes changed"
     );
@@ -247,7 +249,9 @@ fn native_read_at_ring_boundary(one_byte_over: bool) {
     let seeded: Vec<u8> = (0..content_length)
         .map(|index| u8::try_from(index % 251).expect("bounded independent byte pattern"))
         .collect();
-    let digest = format!("{:x}", Sha256::digest(&seeded));
+    let digest = Sha256::digest(&seeded)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     fs::write(&target, &seeded).expect("seed independently known native file");
     role.supply_public_fs_targets(&target, &unused);
 

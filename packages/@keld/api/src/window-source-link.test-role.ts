@@ -1,14 +1,16 @@
 /** Real BootstrapListener/WorkerLink regressions; host half: worker_link.rs. */
 import assert from "node:assert/strict";
-import { LifecycleLink, type LifecycleHandler } from "./link.ts";
+import { LifecycleLink } from "./link.ts";
 import {
+  FrameKind,
   isCallError,
-  withIoDeadline,
   nativeFacadeBootSelected,
-} from "../../kipc/src/transport.ts";
-import { Worker, MessagePort } from "node:worker_threads";
-import { WorkerLink, FrameKind } from "../../kipc/src/transport.ts";
-import type { WindowEvent } from "./window-codec.ts";
+  withIoDeadline,
+  WorkerLink,
+} from "@keld/kipc";
+import { MessagePort, Worker } from "node:worker_threads";
+import type { LifecycleHandler } from "./types/link.ts";
+import type { WindowEvent } from "./types/wire.ts";
 
 const mode = process.argv[2];
 const ref = { id: 7, incarnation: 300n };
@@ -54,6 +56,10 @@ async function lifecycleDrain(): Promise<void> {
           throw new Error("explicit close must not notify unexpected death");
         },
         onWindowFact(fact: WindowEvent) {
+          assert.ok(
+            fact.variant !== "DesktopSnapshot",
+            "this fixture sends window facts only",
+          );
           log.push(`${fact.variant}:${fact.window.id}`);
           if (fact.variant !== "Destroyed") return;
           const source = session!.windowSource!;
