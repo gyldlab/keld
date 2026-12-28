@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { installApp, installPage } from "./preload-runtime";
+import * as current from "./preload-runtime";
 import {
   decodeEndpointArguments,
   encodeEndpointArguments,
@@ -30,11 +30,31 @@ type Message = Record<string, unknown>;
 /** Node's decoder is the independent oracle for the runtime's own base64. */
 const wireBytes = (payload: unknown) =>
   new Uint8Array(Buffer.from(payload as string, "base64"));
+/** The runtime as macOS 14 loads it: WebKit has no base64 functions for bytes there. */
+async function withoutNativeBase64(): Promise<typeof current> {
+  const natives: [object, string][] = [
+    [Uint8Array.prototype, "toBase64"],
+    [Uint8Array, "fromBase64"],
+  ];
+  const found = natives.map(([owner, name]) =>
+    Object.getOwnPropertyDescriptor(owner, name)!,
+  );
+  for (const [owner, name] of natives) Reflect.deleteProperty(owner, name);
+  try {
+    const path = "./preload-runtime.ts?without-native-base64";
+    return (await import(path)) as typeof current;
+  } finally {
+    natives.forEach(([owner, name], i) =>
+      Object.defineProperty(owner, name, found[i]!),
+    );
+  }
+}
 function fixture(
   seed?: string,
   bound = true,
   routeReady = true,
   beforePreload?: (load: (name: string) => unknown) => void,
+  { installApp, installPage } = current,
 ) {
   const dom = new EventTarget();
   const appMessages: Message[] = [];
@@ -201,7 +221,7 @@ describe("original preload runtime only", () => {
     });
     try {
       expect(() =>
-        installApp(facts, () => {
+        current.installApp(facts, () => {
           entered = true;
         }),
       ).toThrow("KELD-COMPAT-103: isolated native app port is unavailable");
@@ -816,34 +836,41 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("a document larger than draw.io ships is saved and opened whole", () => {
-    const f = fixture();
-    try {
-      // The largest bundled template is 3,436,350 bytes. Quotes, newlines and
-      // multi-byte text exercise JSON escaping and every base64 remainder.
-      const cell = '<mxCell value="é😀 &lt;b&gt;"\n\tstyle="a\\b"/>';
-      const base = cell.repeat(90_000);
-      for (const xml of [base, base + "x", base + "xy"]) {
-        const opened: unknown[] = [];
-        f.call(
-          "request",
-          { action: "saveFile", fileObject: { data: xml } },
-          (value: unknown) => opened.push(value),
-          () => {},
-        );
-        const sent = decodeEndpointArguments(
-          wireBytes(f.sends().at(-1)!.payload),
-        )[0] as { reqId: number; fileObject: { data: string } };
-        expect(sent.fileObject.data === xml).toBe(true);
-        expect(
-          f.event("mainResp", [{ reqId: sent.reqId, data: xml }]).disposition,
-        ).toEqual({ status: "consumed" });
-        expect(opened.length === 1 && opened[0] === xml).toBe(true);
+  test.each([
+    ["the current WebKit", () => current],
+    ["macOS 14", withoutNativeBase64],
+  ])(
+    "a document larger than draw.io ships is whole on %s",
+    async (_, load) => {
+      const f = fixture(undefined, true, true, undefined, await load());
+      try {
+        // The largest bundled template is 3,436,350 bytes. Quotes, newlines and
+        // multi-byte text exercise JSON escaping and every base64 remainder.
+        const cell = '<mxCell value="é😀 &lt;b&gt;"\n\tstyle="a\\b"/>';
+        const base = cell.repeat(90_000);
+        for (const xml of [base, base + "x", base + "xy"]) {
+          const opened: unknown[] = [];
+          f.call(
+            "request",
+            { action: "saveFile", fileObject: { data: xml } },
+            (value: unknown) => opened.push(value),
+            () => {},
+          );
+          const sent = decodeEndpointArguments(
+            wireBytes(f.sends().at(-1)!.payload),
+          )[0] as { reqId: number; fileObject: { data: string } };
+          expect(sent.fileObject.data === xml).toBe(true);
+          expect(
+            f.event("mainResp", [{ reqId: sent.reqId, data: xml }]).disposition,
+          ).toEqual({ status: "consumed" });
+          expect(opened.length === 1 && opened[0] === xml).toBe(true);
+        }
+      } finally {
+        f.restore();
       }
-    } finally {
-      f.restore();
-    }
-  }, 30_000);
+    },
+    30_000,
+  );
   test("an oversize save fails through its own error callback and strands nothing", async () => {
     const f = fixture();
     try {
@@ -1445,6 +1472,97 @@ describe("original preload runtime only", () => {
       for (let i = 0; i < 63 + 4_096; i++) sendMessage("burst");
       expect(() => sendMessage("burst")).toThrow("unanswered-call limit");
     } finally {
+      f.restore();
+    }
+  });
+  test("waiting requests keep their callbacks up to the same bound", async () => {
+    const f = fixture();
+    try {
+      const { request } = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const failures: string[] = [];
+      const save = () =>
+        request(
+          { action: "saveFile", data: "x" },
+          () => {},
+          (text: string) => failures.push(text),
+        );
+      for (let i = 0; i < 63 + 4_096; i++) save();
+      await Promise.resolve();
+      expect(failures).toEqual([]);
+      save();
+      await Promise.resolve();
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toContain("unanswered-call limit");
+    } finally {
+      f.restore();
+    }
+  });
+  test("listeners that wait count toward the listener limit", () => {
+    const f = fixture();
+    try {
+      const { listenOnce } = f.page.electron as {
+        listenOnce: (topic: string, listener: () => void) => void;
+      };
+      const listener = () => {};
+      for (let i = 0; i < 4_096; i++) listenOnce("export", listener);
+      expect(() => listenOnce("export", listener)).toThrow(
+        "callback-registration limit",
+      );
+    } finally {
+      f.restore();
+    }
+  });
+  test("calls that wait when the app process ends never reach the next one", async () => {
+    const f = fixture();
+    const previousError = console.error;
+    const errors: string[] = [];
+    console.error = (text: string) => errors.push(text);
+    try {
+      const page = f.page.electron as Record<
+        string,
+        (...args: unknown[]) => void
+      >;
+      const failures: string[] = [];
+      const save = () =>
+        page.request!(
+          { action: "saveFile", data: "x" },
+          () => {},
+          (text: string) => failures.push(text),
+        );
+      const start = f.pageMessages.length;
+      const run = (call: unknown) =>
+        (f.app.__keldAppNativeCall as (v: unknown) => void)(call);
+      for (let i = 0; i < 63; i++) save();
+      for (const call of f.pageMessages.slice(start)) run(call);
+      save();
+      page.sendMessage!("for the process that ends");
+      page.registerMsgListener!("topic", () => {});
+      expect(f.pageMessages).toHaveLength(start + 63);
+      const route = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      route(token, false);
+      route(token, true);
+      await Promise.resolve();
+      expect(failures).toHaveLength(64);
+      expect(
+        failures.filter((text) =>
+          text.includes("before this request was sent"),
+        ),
+      ).toHaveLength(1);
+      expect(errors.join()).toContain("before 1 waiting page messages");
+      expect(
+        f.pageMessages
+          .slice(start + 63)
+          .map((call) => (call as { method: string }).method),
+      ).toEqual(["registerMsgListener"]);
+      page.sendMessage!("for the next process");
+      expect(f.pageMessages).toHaveLength(start + 65);
+    } finally {
+      console.error = previousError;
       f.restore();
     }
   });

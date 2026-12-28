@@ -74,6 +74,7 @@ const PAGE_CALL_EVENT = "__keld_page_call_data_v1";
 const PAGE_REFUSAL_EVENT = "__keld_page_refusal_data_v1";
 const PAGE_UNANSWERED_EVENT = "__keld_page_unanswered_data_v1";
 const PAGE_KEPT_EVENT = "__keld_page_kept_data_v1";
+const PAGE_PROCESS_ENDED_EVENT = "__keld_page_process_ended_v1";
 const CALLBACK_EVENT = "__keld_app_callback_data_v1";
 const CALLBACK_RESULT = "__keld_page_callback_result_v1";
 // The page is refused, before its message leaves, before the endpoint
@@ -98,8 +99,10 @@ const MAX_OPEN_CALLS = 63;
 // Calls past that limit wait in the page, in order: a burst is backpressure, not an
 // error. The wait is bounded like the one for deliveries, and by MAX_PAGE_CALL_TEXT.
 const MAX_WAITING_CALLS = 4_096;
-// Open calls keep room for their few callbacks when every listener slot is taken.
-const MAX_CALLBACKS = MAX_LISTENERS + 8 * MAX_OPEN_CALLS;
+// Open calls keep room for their few callbacks, and waiting requests for their two,
+// when every listener slot is taken.
+const MAX_CALLBACKS =
+  MAX_LISTENERS + 8 * MAX_OPEN_CALLS + 2 * MAX_WAITING_CALLS;
 // The endpoint value nests every argument inside its argument array, which is level 1.
 const MAX_LOCAL_DEPTH = 15;
 const apply = Reflect.apply;
@@ -192,8 +195,10 @@ export function installPage(facts: PreloadFacts): void {
   const functionIds = new WeakMap<Listener, number>();
   const calls = new Map<
     number,
-    { ids: number[]; bytes: number; failed?: Listener }
+    { ids: number[]; bytes: number; registers: boolean; failed?: Listener }
   >();
+  // Listeners the page has registered or asked for.
+  let listening = 0;
   // Calls that have ended and keep their callbacks: listeners and running watches.
   const kept = new Set<number>();
   // Calls that wait for a place among the MAX_OPEN_CALLS, oldest first.
@@ -216,22 +221,26 @@ export function installPage(facts: PreloadFacts): void {
     kept.delete(call);
     waiting.delete(call);
     openText -= released.bytes;
+    if (released.registers) listening--;
     for (const id of released.ids)
       if (![...calls.values()].some((owned) => owned.ids.includes(id)))
         callbacks.delete(id);
     sendWaiting();
   };
-  const hasOpenPlace = () =>
-    calls.size - kept.size - waiting.size < MAX_OPEN_CALLS;
   // Posting can end a call at once, which comes back here: one loop sends them all.
   const sendWaiting = (): void => {
     if (sendingWaiting) return;
     sendingWaiting = true;
     try {
       for (const [call, text] of waiting) {
-        if (!hasOpenPlace()) return;
+        if (calls.size - kept.size - waiting.size >= MAX_OPEN_CALLS) return;
         waiting.delete(call);
-        post(text);
+        try {
+          post(text);
+        } catch (error) {
+          releasePageCall(call);
+          throw error;
+        }
       }
     } finally {
       sendingWaiting = false;
@@ -266,6 +275,32 @@ export function installPage(facts: PreloadFacts): void {
     );
     call.failed = undefined;
   });
+  // A waiting request or message was meant for the process that ended. The Host refuses
+  // to hand an open one to the next process, so a waiting one must not reach it either.
+  // Registrations stay: their listeners live in this document.
+  dom.addEventListener(PAGE_PROCESS_ENDED_EVENT, () => {
+    let ended = 0;
+    for (const call of [...waiting.keys()]) {
+      const { registers, failed } = calls.get(call)!;
+      if (registers) continue;
+      waiting.delete(call);
+      if (failed)
+        fail(
+          failed,
+          new Error(
+            "KELD-COMPAT-103: the app process ended before this request was sent",
+          ),
+        );
+      else ended++;
+      releasePageCall(call);
+    }
+    if (ended > 0)
+      console.error(
+        "KELD-COMPAT-103: the app process ended before " +
+          ended +
+          " waiting page messages were sent",
+      );
+  });
   dom.addEventListener(PAGE_KEPT_EVENT, (event: Event) => {
     const call = (event as CustomEvent<number>).detail;
     if (!calls.has(call)) return;
@@ -278,7 +313,7 @@ export function installPage(facts: PreloadFacts): void {
     const seen = new WeakSet<object>();
     const registers =
       method === "registerMsgListener" || method === "listenOnce";
-    if (registers && kept.size >= MAX_LISTENERS)
+    if (registers && listening >= MAX_LISTENERS)
       refuse("document callback-registration limit exhausted");
     if (waiting.size >= MAX_WAITING_CALLS)
       refuse("document unanswered-call limit exhausted");
@@ -399,7 +434,8 @@ export function installPage(facts: PreloadFacts): void {
             MAX_PAGE_CALL_TEXT +
             " bytes",
         );
-      calls.set(call, { ids: owned, bytes: size });
+      calls.set(call, { ids: owned, bytes: size, registers });
+      if (registers) listening++;
       openText += size;
       return text;
     } catch (error) {
@@ -444,20 +480,8 @@ export function installPage(facts: PreloadFacts): void {
           return;
         }
         calls.get(call)!.failed = failed;
-        // The new call is in "calls" already, so it takes the place it asks for.
-        if (
-          waiting.size > 0 ||
-          calls.size - kept.size - waiting.size > MAX_OPEN_CALLS
-        ) {
-          waiting.set(call, text);
-          return;
-        }
-        try {
-          post(text);
-        } catch (error) {
-          releasePageCall(call);
-          throw error;
-        }
+        waiting.set(call, text);
+        sendWaiting();
       }),
     });
   dom.addEventListener(PAGE_REFUSAL_EVENT, (event: Event) => {
@@ -733,7 +757,8 @@ export function installApp(
     if (
       typeof topic !== "string" ||
       typeof fn !== "function" ||
-      listenerCount() >= MAX_LISTENERS
+      // The page keeps to MAX_LISTENERS; the original preload adds its own few.
+      listenerCount() >= MAX_LISTENERS + 64
     )
       refuse("bounded renderer listener registration refused");
     const rows = listeners.get(topic) ?? [];
@@ -994,6 +1019,8 @@ export function installApp(
     if (!credential || document !== credential) return;
     ready = value === true;
     if (!ready) {
+      // First, so that no place given up below sends one of them.
+      dom.dispatchEvent(new CustomEvent(PAGE_PROCESS_ENDED_EVENT));
       activeWatches.clear();
       for (const [id, request] of [...requests]) {
         endUnanswered(request.call);
