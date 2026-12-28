@@ -459,6 +459,7 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
       "window-source-release.test-role.ts",
       "window-source-semantic-release.test-role.ts",
       "window-source-diagnostic-release.test-role.ts",
+      "window-source-poison.test-role.ts",
       "link-quit-release.test.ts",
       "link-quit-release.test-role.ts",
       "link-last-window.test.ts",

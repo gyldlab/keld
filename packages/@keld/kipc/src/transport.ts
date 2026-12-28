@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:f3ebef2b865ae69053551992118af9542c2473b89f6464b0d73de2fba915eee5
+// @keld/kipc-transport sha256:987dcdf1eed8dbb71718d0964159de11b7f75b2c74813236109425b240a98392
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -448,6 +448,7 @@ const intrinsicMapNext = Object.getPrototypeOf(
   new IntrinsicMap().values(),
 ).next;
 const intrinsicMapSize = intrinsicDescriptor(Map.prototype, "size")!.get!;
+const intrinsicArraySort = Array.prototype.sort;
 const intrinsicWeakMapGet = WeakMap.prototype.get;
 const intrinsicWeakMapSet = WeakMap.prototype.set;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
@@ -503,6 +504,13 @@ export function stateApply<A extends unknown[], R>(
 }
 /** @internal Freeze an internal own-data fact/snapshot. */
 export const stateFreeze: <T>(value: T) => Readonly<T> = intrinsicFreeze;
+/** @internal Sort a Source-owned dense array with the captured preload method. */
+export function stateArraySort<T>(
+  values: T[],
+  compare: (a: T, b: T) => number,
+): void {
+  intrinsicApply(intrinsicArraySort, values, [compare]);
+}
 /** @internal Define an own framework property without application hooks. */
 export const stateDefineProperty: typeof Object.defineProperty =
   intrinsicDefineProperty;

@@ -70,16 +70,16 @@ assert.equal(
 // package-artifact.test.ts, including its two-CWD reproducibility/provider controls.
 const expected = js
   ? [
-      "558375ee20caaf9ae11b700356998574e976969423d0f3c1a48be578016f9b5f",
+      "18de8346804f033d4cdfca186c1637fef6985070127b9de427544cfbe0831d14",
       "585470d7ff3ceee33113954dd52956b45ab2f1168c10cc0db5eb4194bdcdd402",
       "8429237e7d0f75eef35b0bc5f9739a6b5543ae11f6b02b7f8821d28574d5e454",
-      "510a8c68c29db440049706bb1ab2329cc634d3eb5b56f9524294afb970591c21",
+      "30959125691dc984f3662c36050b6b4b37aefda6f527cb04fde90eff5c597e15",
     ]
   : [
-      "4f7611c3a3410dfa00019ec9d0512d5bed45e88d6c371adc8af1394a87aec114",
+      "f2306c6d263f57c05c4d4dcdbc943df8bfc94e83b5818ea9330c625f0d2e5937",
       "74a21cefc2a4e577564db4c006a0549a1b58fcda8968daff4e99a34166a01b5f",
       "992363db1bbb935201f469915469385aaf6d38875754dac3c8307cf621e37526",
-      "7fe2dbfef5979552203f6b2e3b6d2603f576884d0e8d3dcfb9ee00203a26d58b",
+      "fda8a789b2612dc047bc42c981618dcecb12113323dbccf1c954ebc6010821f5",
     ];
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const values = [source, codecPath, mirror, transportPath].map((path) =>
@@ -164,6 +164,7 @@ try {
     assert.deepEqual(statics, []);
     assert.deepEqual(bindings, [
       "WINDOW_CHANNEL",
+      "stateArraySort",
       "stateFreeze",
       "stateDefineProperty",
       "stateOwnData",
@@ -210,8 +211,8 @@ try {
     assert.equal(
       sha(tagged),
       js
-        ? "b13ac7f32cc8d8580669da0e35e715bbe5cee1401ad29f0a4411f4f37b86debe"
-        : "0747247abc5ebf8eaab5dc14a4daea5bf2460427a780a60cd6e31b84719410c9",
+        ? "ba41d305669868a9608a96e81d0568540bfc8805d6b7d7fd694f58b096f75831"
+        : "41f80e676ba6b798d56e0db421408edf586d386661bc9de45c2a614eff680054",
     );
   } finally {
     await snap.dispose();
@@ -255,6 +256,7 @@ try {
   const actual = readModule();
   for (const name of [
     "WINDOW_CHANNEL",
+    "stateArraySort",
     "stateFreeze",
     "stateDefineProperty",
     "stateOwnData",
