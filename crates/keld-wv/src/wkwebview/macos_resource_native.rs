@@ -27,8 +27,8 @@ use objc2::{
     AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use objc2_foundation::{
-    NSData, NSError, NSHTTPURLResponse, NSMutableDictionary, NSObject, NSObjectProtocol, NSString,
-    NSURL, NSURLRequest, ns_string,
+    NSError, NSHTTPURLResponse, NSMutableDictionary, NSObject, NSObjectProtocol, NSString, NSURL,
+    NSURLRequest, ns_string,
 };
 use objc2_web_kit::{WKURLSchemeHandler, WKURLSchemeTask, WKWebView, WKWebViewConfiguration};
 use tao::event_loop::EventLoopProxy;
@@ -1120,7 +1120,7 @@ impl KeldAppSchemeHandler {
         }))
         .is_ok();
         if sent_response && self.can_deliver(ticket, pending.lease) {
-            let data = NSData::from_vec(bytes.bytes);
+            let data = bytes.bytes.into_ns_data();
             // SAFETY: the same live task; `can_deliver` just confirmed its lease.
             if objc2::exception::catch(AssertUnwindSafe(|| unsafe {
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -1160,7 +1160,7 @@ impl KeldAppSchemeHandler {
                     Some(ticket),
                     Some(current),
                     Some(bytes.bytes.len() as u64),
-                    Some(sha2::Sha256::digest(&bytes.bytes).into()),
+                    Some(sha2::Sha256::digest(bytes.bytes.as_slice()).into()),
                     Some(bytes.mime),
                 ),
                 Err(_) => Self::trace_resource(

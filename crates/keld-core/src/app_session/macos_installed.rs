@@ -355,9 +355,11 @@ fn read_installed_local_boot_files(
 
 fn verified_signing_info(seal: MacBundleSeal) -> Result<MacLocalSigningInfo, HostAppError> {
     // Apple's check reads files in small pieces past the file cache. One plain
-    // read of this small executable first keeps a start from disk fast.
-    if let Ok(executable) = std::env::current_exe() {
-        let _ = std::fs::read(executable);
+    // pass over this small executable first keeps a start from disk fast. The
+    // pass keeps nothing: a buffer the size of the file would stay charged to
+    // this process and to the Guardian after it was freed.
+    if let Ok(mut executable) = std::env::current_exe().and_then(std::fs::File::open) {
+        let _ = std::io::copy(&mut executable, &mut std::io::sink());
     }
     verified_current_local_bundle_signing_info(seal)
         .map_err(|error| admission_error("current local code signature", error))
