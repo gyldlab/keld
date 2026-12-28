@@ -607,7 +607,7 @@ export function captureOriginalWindowQuitScope(
   const source = session.windowSource;
   if (!source) return undefined;
   const ref = Object.freeze({ id: window.id, incarnation: window.incarnation });
-  const current = (): WindowSnapshot | undefined => {
+  const live = (): WindowSnapshot | undefined => {
     if (
       connectedLink !== session ||
       linkDead !== undefined ||
@@ -616,38 +616,36 @@ export function captureOriginalWindowQuitScope(
       return undefined;
     try {
       const snapshot = source.get(ref);
-      const document = stateOwnData(snapshot, "document");
-      return snapshot &&
-        !snapshot.host_destroyed &&
-        document?.current &&
-        document.finished
-        ? snapshot
-        : undefined;
+      return snapshot?.host_destroyed === false ? snapshot : undefined;
     } catch {
       return undefined;
     }
   };
-  if (!current()) return undefined;
+  // Only a new request needs the finished page. A close that was already asked for
+  // stays this window's answer while its page reloads or goes away.
+  const askable = (): boolean => {
+    const document = stateOwnData(live(), "document");
+    return document?.current === true && document.finished;
+  };
   const isCurrentPending = (candidate: WindowRef, closeSeq: bigint): boolean =>
     candidate.id === ref.id &&
     candidate.incarnation === ref.incarnation &&
-    current()?.pending_close === closeSeq;
+    live()?.pending_close === closeSeq;
+  // Mirror application alone is insufficient: this existing owner records only
+  // genuine already-dispatched Host facts and their acknowledged sequence.
+  const dispatchedPendingClose = (): bigint | null => {
+    const closeSeq = deliveredWindowCloses.open(ref);
+    return closeSeq !== null && isCurrentPending(ref, closeSeq)
+      ? closeSeq
+      : null;
+  };
+  if (!askable() && dispatchedPendingClose() === null) return undefined;
   return {
     window: ref,
     isCurrentPending,
-    dispatchedPendingClose(): bigint | null {
-      // Mirror application alone is insufficient: this existing owner records
-      // only genuine already-dispatched Host facts and their acknowledged sequence.
-      const receipts = deliveredWindowCloses.pending();
-      for (let index = 0; index < receipts.length; index++) {
-        const receipt = receipts[index]!;
-        if (isCurrentPending(receipt.window, receipt.closeSeq))
-          return receipt.closeSeq;
-      }
-      return null;
-    },
+    dispatchedPendingClose,
     requestClose(): Promise<WindowResponse> {
-      if (!current())
+      if (!askable())
         return Promise.reject(
           linkError(
             "KELD-CORE-043",
@@ -739,6 +737,8 @@ function snapshotHostCloseVerdict(request: WindowRequest): WindowRequest {
   const { id, incarnation } = request.window;
   const close_seq = request.close_seq;
   const verdict = request.verdict;
+  if (verdict === "Veto")
+    deliveredWindowCloses.refuse({ id, incarnation }, close_seq);
   return Object.freeze({
     variant: "CloseReply" as const,
     window: Object.freeze({ id, incarnation }),
