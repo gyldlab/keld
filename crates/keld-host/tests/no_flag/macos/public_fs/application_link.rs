@@ -4,8 +4,17 @@ use std::collections::BTreeSet;
 use std::io::Write as _;
 
 pub(super) fn assert_single_application_link(host: u32, bun: u32, endpoint: &str) {
-    let host_rows = unix_descriptors(host);
-    let bun_rows = unix_descriptors(bun);
+    assert_single_application_link_with(host, bun, endpoint, unix_descriptors);
+}
+
+fn assert_single_application_link_with(
+    host: u32,
+    bun: u32,
+    endpoint: &str,
+    read: impl Fn(u32) -> Vec<UnixDescriptor>,
+) {
+    let host_rows = read(host);
+    let bun_rows = read(bun);
     // Keep detailed descriptor identities in memory for the real OS check.
     // A failure log must never echo a private endpoint, PID or socket token.
     let _ = writeln!(
@@ -72,7 +81,11 @@ fn safe_socket_pair_count(pairs: usize) -> String {
 
 #[cfg(test)]
 mod log_privacy_tests {
-    use super::{safe_socket_census_counts, safe_socket_pair_count};
+    use super::{
+        UnixDescriptor, assert_single_application_link_with, safe_socket_census_counts,
+        safe_socket_pair_count,
+    };
+    use std::{env, process::Command};
 
     #[test]
     fn socket_census_uses_cardinalities_not_raw_descriptors() {
@@ -85,5 +98,74 @@ mod log_privacy_tests {
             safe_socket_pair_count(1) == "KELD_KEL140_APPLICATION_SOCKET_PAIRS matching_count=1",
             "socket pair count formatting must remain private"
         );
+    }
+
+    #[test]
+    fn socket_census_stderr_reports_counts_only() {
+        const CHILD: &str = "KELD_APPLICATION_LINK_CENSUS_STDERR_CHILD";
+        const HOST: u32 = 4_100_123_456;
+        const BUN: u32 = 4_100_654_321;
+        const HOST_SOCKET: &str = "0xA123BCA5";
+        const BUN_SOCKET: &str = "0xB987CBA5";
+        const PRIVATE_DESCRIPTOR: &str = "fixture-private-descriptor";
+        const PRIVATE_ENDPOINT: &str = "/private/fixture-census-endpoint.sock";
+
+        if env::var_os(CHILD).is_some() {
+            assert_single_application_link_with(HOST, BUN, PRIVATE_ENDPOINT, |pid| {
+                let (socket, identity) = match pid {
+                    HOST => (HOST_SOCKET, PRIVATE_ENDPOINT.to_owned()),
+                    BUN => (BUN_SOCKET, format!("->{HOST_SOCKET}")),
+                    _ => panic!("unexpected census fixture process"),
+                };
+                vec![UnixDescriptor {
+                    descriptor: PRIVATE_DESCRIPTOR.to_owned(),
+                    socket: socket.to_owned(),
+                    identity,
+                }]
+            });
+            return;
+        }
+
+        // Run this exact test once in a child to capture both real stderr writes.
+        let (_, module) = module_path!().split_once("::").expect("test module path");
+        let name = format!("{module}::socket_census_stderr_reports_counts_only");
+        let output = Command::new(env::current_exe().expect("current test executable"))
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .expect("run socket census stderr fixture");
+        assert!(
+            output.status.success(),
+            "socket census stderr fixture failed"
+        );
+        let stderr = std::str::from_utf8(&output.stderr).expect("census stderr must be UTF-8");
+        for (marker, counts) in [
+            ("KELD_KEL140_APPLICATION_SOCKET_CENSUS ", 2),
+            ("KELD_KEL140_APPLICATION_SOCKET_PAIRS ", 1),
+        ] {
+            let mut matches = stderr.lines().filter_map(|line| line.strip_prefix(marker));
+            let row = matches.next().expect("expected census diagnostic");
+            assert!(matches.next().is_none(), "duplicate census diagnostic");
+            assert!(
+                row.split_ascii_whitespace().count() == counts
+                    && row.split_ascii_whitespace().all(|field| {
+                        field.split_once('=').is_some_and(|(_, value)| value == "1")
+                    }),
+                "census diagnostic must contain only expected counts"
+            );
+        }
+        for value in [
+            HOST.to_string().as_str(),
+            BUN.to_string().as_str(),
+            HOST_SOCKET,
+            BUN_SOCKET,
+            PRIVATE_DESCRIPTOR,
+            PRIVATE_ENDPOINT,
+        ] {
+            assert!(
+                !stderr.contains(value),
+                "private value reached census stderr"
+            );
+        }
     }
 }
