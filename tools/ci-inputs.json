@@ -80,7 +80,8 @@
       "owner": "Unverified Core handover source readers",
       "outputs": ["input_all"],
       "inputs": ["crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"],
-      "contract": "A change to this file selects the entire workspace, including in a mixed diff. An unregistered runtime reader in another package can read this file without a Cargo dependency edge.",
+      "preserve_independent_scans": true,
+      "contract": "Always run the entire workspace because an unregistered runtime reader can read this file without a Cargo dependency edge. Only a verified PR editing this existing regular source alone can preserve independent workspace fixture, Mermaid and JavaScript/Actions CodeQL decisions.",
       "reader_set": "rust-readers"
     },
     {

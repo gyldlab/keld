@@ -248,15 +248,22 @@ class IncrementalTests(unittest.TestCase):
         # never qualify as an existing regular reader edit.
         core = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
         self.git("checkout", "-q", "--detach", base)
+        # Without a reviewed opt-in, even a single existing regular source
+        # must keep the independent checks. The policy is unchanged in the PR.
+        policy = impact.ci_inputs.load(snapshot)
+        owner = next(c for c in policy["consumers"] if core in c["inputs"])
+        self.assertIs(owner.pop("preserve_independent_scans"), True)
+        unverified = self.commit({"tools/ci-inputs.json": json.dumps(policy)})
         current = self.commit({core: "// direct unverified Core input\n"})
-        tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+        tested = self.git("commit-tree", current + "^{tree}", "-p", unverified, "-p", current, "-m", "preview")
         self.git("checkout", "-q", "--detach", tested)
-        env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
+        env.update(KELD_CI_BASE_SHA=unverified, KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
         output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                          cwd=snapshot, text=True, env=env)
         route = dict(line.split("=", 1) for line in output.splitlines())
         for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts", "workspace"):
             self.assertEqual(route[gate], "true", ("direct Core", gate))
+        env["KELD_CI_BASE_SHA"] = base
 
         for label in ("deleted", "symlink", "materialized reader", "materialized companion"):
             with self.subTest(label=label):

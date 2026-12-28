@@ -104,6 +104,14 @@ def load(root: Path) -> dict:
         if retired:
             raise ValueError(f"rust_source_census still records {', '.join(retired)}; CI-INPUTS-V1-RETIRED: "
                              "membership is compared against the base tree, delete the entry (GH-1275)")
+    for consumer in data["consumers"]:
+        if "preserve_independent_scans" in consumer:
+            paths = patterns_list(consumer.get("inputs"), "workspace source", allow_empty=False)
+            if (type(consumer["preserve_independent_scans"]) is not bool
+                    or consumer.get("outputs") != ["input_all"] or len(paths) != 1
+                    or not re.fullmatch(r"crates/[\w-]+/(?:[\w-]+/)*[\w-]+\.rs", paths[0])
+                    or "test_inputs" in consumer or "documentation_inputs" in consumer):
+                raise ValueError("invalid preserve_independent_scans contract")
     for row in [*data.get("test_targets", {}).values(), *data.get("registry_tests", [])]:
         platforms = row.get("platforms", list(NATIVE_PLATFORMS.values()))
         pins = row.get("inventory", {})
@@ -291,16 +299,21 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         # source must be regular in both trees. With core.symlinks=false a
         # symlink in the tested merge can look like a regular file on disk.
         rust_readers = contract["reader_sets"].get("rust-readers", {}).get("patterns", [])
-        direct_all = any("input_all" in consumer["outputs"] and any(
-            matches(path, consumer["inputs"] + consumer.get("test_inputs", [])
-                    + consumer.get("documentation_inputs", [])) for path in changed)
-            for consumer in contract["consumers"])
+        direct_all = [consumer for consumer in contract["consumers"] if "input_all" in consumer["outputs"]
+                      and any(matches(path, consumer["inputs"] + consumer.get("test_inputs", [])
+                                      + consumer.get("documentation_inputs", [])) for path in changed)]
         reader_drift = any(matches(path, rust_readers) for path in changed)
+        # Preserve the full workspace, including unregistered runtime readers.
+        # A separate full-fallback edge or any companion input defeats this opt-in.
+        workspace_source = (len(changed) == len(direct_all) == 1 and not census_changed and not reader_drift
+                            and direct_all[0].get("preserve_independent_scans") is True)
         verified_rust_sources = bool(
-            base and not paths_only and not uncertain and (census_changed or reader_drift)
-            and not direct_all and not mermaid_relevant
+            base and not paths_only and not uncertain and not mermaid_relevant
+            and (workspace_source or (not direct_all and (census_changed or reader_drift)))
             and all(path.startswith("crates/") and path.endswith(".rs") for path in changed)
             and all(regular_file_at_revision(root, "HEAD", path) for path in changed))
+        selected["input_verified_workspace_source_only"] = bool(
+            verified_rust_sources and workspace_source and regular_file_at_revision(root, base, changed[0]))
         selected["input_verified_reader_drift_only"] = bool(
             verified_rust_sources and reader_drift and not census_changed
             and all(regular_file_at_revision(root, base, path) for path in changed))

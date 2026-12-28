@@ -424,6 +424,38 @@ class InputContractTests(unittest.TestCase):
         self.assertFalse(ci_inputs.classify(self.root, [reader], base=base)
                          ["input_verified_reader_drift_only"])
 
+    def test_workspace_source_requires_one_explicit_regular_file(self):
+        source = "crates/keld-fixture/tests/input.rs"
+        self.contract["known_inputs"].append("crates/*")
+        self.write(source, "// original\n")
+        self.git("add", source)
+        self.git("commit", "-qm", "tracked source")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write(source, "// changed\n")
+        row = {"outputs": ["input_all"], "inputs": [source], "reader_set": "fixture",
+               "preserve_independent_scans": True}
+        self.contract["consumers"].append(row)
+        for invalid in ({"preserve_independent_scans": "true"}, {"preserve_independent_scans": 1},
+                        {"outputs": ["input_rust"]}, {"inputs": ["crates/*.rs"]},
+                        {"inputs": [source, "docs/input.md"]}, {"test_inputs": [source]}):
+            with self.subTest(invalid=invalid):
+                self.contract["consumers"][-1] = row | invalid
+                self.save_contract()
+                with self.assertRaisesRegex(ValueError, "preserve_independent_scans"):
+                    ci_inputs.load(self.root)
+        self.contract["consumers"][-1] = row
+        self.save_contract()
+        key = "input_verified_workspace_source_only"
+        self.assertTrue(ci_inputs.classify(self.root, [source], base=base)[key])
+        self.assertFalse(ci_inputs.classify(self.root, [source], paths_only=True)[key])
+        self.assertFalse(ci_inputs.classify(self.root, [source], base=base, comparison_unknown=True)[key])
+        # A second full-fallback edge cannot be overruled by the first.
+        self.contract["consumers"].append(row | {"preserve_independent_scans": False})
+        self.save_contract()
+        selected = ci_inputs.classify(self.root, [source], base=base)
+        self.assertTrue(selected["input_all"])
+        self.assertFalse(selected[key])
+
     def test_malformed_documentation_inputs_fail_before_selection(self):
         self.documentation_contract()
         for field, invalid in (("consumer", "docs/input.md"), ("consumer", [""]), ("consumer", [None]),
@@ -1065,12 +1097,13 @@ class ProductionConsumerTests(unittest.TestCase):
             packages = {item["name"] for item in metadata["packages"] if item["id"] in members}
             self.assertIn("keld-guard", packages)
 
-            for paths in ((handover,), (handover, echo), (echo,)):
+            for paths in ((handover,), (handover, echo), (handover, "tools/workspace.py"), (echo,)):
                 with self.subTest(paths=paths):
                     git("checkout", "-q", "--detach", base)
                     for path in paths:
                         with (root / path).open("a", encoding="utf-8") as edited:
-                            edited.write("\n// handover reader input changed\n")
+                            marker = "#" if path.endswith(".py") else "//"
+                            edited.write(f"\n{marker} handover reader input changed\n")
                     git("commit", "-qm", "candidate source edit", "--", *paths)
                     head = git("rev-parse", "HEAD")
                     tested = checkout_fixture_pr_preview(root, base, head, environment)
@@ -1082,6 +1115,14 @@ class ProductionConsumerTests(unittest.TestCase):
                     selected = dict(line.split("=", 1) for line in output.splitlines())
                     if handover in paths:
                         self.assertNotIn("test_focus", selected)
+                        self.assertNotIn("test_proofs", selected)
+                        for gate in ("rust", "rustfmt", "ts", "gui", "webkitgtk", "msrv", "doctest",
+                                     "hygiene", "docs", "deny", "codeql_rust"):
+                            self.assertEqual(selected[gate], "true", gate)
+                        self.assertEqual(set(selected["ts_packages"].split()),
+                                         {"packages/@keld/api", "packages/@keld/electron", "packages/@keld/kipc"})
+                        for gate in ("workspace", "mermaid", "codeql_javascript_typescript", "codeql_actions"):
+                            self.assertEqual(selected[gate], "false" if paths == (handover,) else "true", gate)
                         self.assertEqual(set(selected["packages"].split()), packages)
                         self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
                         self.assertEqual(json.loads(selected["check_os"]),
@@ -1542,7 +1583,7 @@ class ProductionConsumerTests(unittest.TestCase):
             narrowing = {key: value for key, value in unknown.items()
                          if key.startswith("documentation_only_") or key in (
                              "test_only_registry", "input_verified_reader_drift_only",
-                             "input_verified_rust_addition_only")}
+                             "input_verified_rust_addition_only", "input_verified_workspace_source_only")}
             self.assertTrue(narrowing, "the production contract declares documentation-only edges")
             self.assertTrue(all(value for key, value in unknown.items() if key not in narrowing),
                             "new unbound membership must never omit a consumer")
