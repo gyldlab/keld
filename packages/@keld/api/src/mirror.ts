@@ -1,19 +1,6 @@
 /** Internal decode/apply/dispatch owner; not an application export (GH-531 §4.d). */
 import { linkError, stateApply, stateSlots, type WorkerLink } from "@keld/kipc";
-
-/** Framework-owned facts; each production source requires its own heap/alias review. */
-export interface MirrorSource<Fact> {
-  /** An admitted host-event channel from the generated channel constants. */
-  readonly channel: number;
-  /** Decodes once in the state phase; unknown or malformed facts throw. */
-  decode(payload: Uint8Array): Fact;
-  /** Synchronous mirror mutation only, with no application callbacks. */
-  apply(fact: Fact): void;
-  /** Application callbacks, invoked only by the existing event dispatcher. */
-  dispatch(fact: Fact): void;
-  /** Optional physical-ring completion; does not assert native quiescence. */
-  released?(fact: Fact): void;
-}
+import type { MirrorSource } from "./types/link.ts";
 
 /**
  * Install before requesting the host subscription/replay (GH-531 criterion 20).

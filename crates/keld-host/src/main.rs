@@ -612,7 +612,10 @@ struct LocalGuardianLaunch {
 }
 
 #[cfg(target_os = "macos")]
-#[allow(clippy::too_many_arguments)] // one fixed hand-over, checked in one place
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one fixed hand-over, checked in one place"
+)]
 fn local_guardian_bun_command(
     admission: &mut Option<keld_core::app_session::MacLocalGuardianAdmission>,
     retained: &mut Option<keld_core::app_session::MacLocalGuardianFacts>,

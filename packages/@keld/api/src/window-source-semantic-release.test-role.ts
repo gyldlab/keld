@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { isProxy } from "node:util/types";
-import { readFileSync, realpathSync, writeFileSync, unlinkSync } from "node:fs";
+import { readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 const mapPrototype = Map.prototype,
   errorPrototype = Error.prototype,
   objectPrototype = Object.prototype,
@@ -70,16 +70,16 @@ assert.equal(
 // package-artifact.test.ts, including its two-CWD reproducibility/provider controls.
 const expected = js
   ? [
-      "558375ee20caaf9ae11b700356998574e976969423d0f3c1a48be578016f9b5f",
-      "585470d7ff3ceee33113954dd52956b45ab2f1168c10cc0db5eb4194bdcdd402",
+      "0e6c98a51e0f03a9f23daeaf11c10146e696d15d123eb2ae64f43a209c348f4d",
+      "88a48d0688b82983eb2c1f21f52715062fa1ab4b79fd515f96503c990dd43324",
       "8429237e7d0f75eef35b0bc5f9739a6b5543ae11f6b02b7f8821d28574d5e454",
-      "9b6a59b511c60912340bf048a4a035d4f0d32e76fe953c73b7d2d32dbb602814",
+      "70c27de6879d5cedb9e9e3b5b9643bae96901a3421bd2d3ff51e3b04a6faa28c",
     ]
   : [
-      "4f7611c3a3410dfa00019ec9d0512d5bed45e88d6c371adc8af1394a87aec114",
-      "74a21cefc2a4e577564db4c006a0549a1b58fcda8968daff4e99a34166a01b5f",
-      "992363db1bbb935201f469915469385aaf6d38875754dac3c8307cf621e37526",
-      "cd97022d10c6c5c3fbf4549764142cbd42d3cbc492d75d4b5c8a3b649d78e21c",
+      "951c56568f43d18cd23e3aabd0094fa14d178063f3333319749785f82180a594",
+      "ebc34f0333932b2e868fd1f97f7d629a0331d9a04a2339a84f67a3cf02b5c24b",
+      "daa4c971f0f4a3bbef4902bf5fb041727ffb83ca1bf1ee293fa83b49b8a7d51c",
+      "e40fa613f5500b4522f75191493b9761e4daa9d88eb823208e1f2d64c9aa5cbb",
     ];
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const values = [source, codecPath, mirror, transportPath].map((path) =>
@@ -110,7 +110,7 @@ assert.equal(
 const { API } = await import(join(compiler, "dist/api/async/api.js"));
 const { SyntaxKind } = await import(join(compiler, "dist/ast/index.js"));
 const api = new API({ cwd: sourceDir });
-let generated = "";
+let generated: string;
 try {
   const snap = await api.updateSnapshot({ openFiles: [source] });
   try {
@@ -163,18 +163,18 @@ try {
     ]);
     assert.deepEqual(statics, []);
     assert.deepEqual(bindings, [
-      "WINDOW_CHANNEL",
-      "stateFreeze",
+      "linkError",
       "stateDefineProperty",
-      "stateOwnData",
+      "stateFreeze",
       "stateMap",
+      "stateMapClear",
       "stateMapGet",
       "stateMapHas",
       "stateMapSet",
       "stateMapSize",
       "stateMapValues",
-      "stateMapClear",
-      "linkError",
+      "stateOwnData",
+      "WINDOW_CHANNEL",
       "decodeWindowEvent",
       "validateDesktopEpoch",
       "validateDesktopFacts",
@@ -210,8 +210,8 @@ try {
     assert.equal(
       sha(tagged),
       js
-        ? "b13ac7f32cc8d8580669da0e35e715bbe5cee1401ad29f0a4411f4f37b86debe"
-        : "0747247abc5ebf8eaab5dc14a4daea5bf2460427a780a60cd6e31b84719410c9",
+        ? "4a61b3153641480f7a8f2799ea533708116c2a596695cc46e02c1e2d65ac850b"
+        : "58beb5a99254f896878d317184ad7585806cd73c2e172042184f571c0a42a055",
     );
   } finally {
     await snap.dispose();
@@ -566,7 +566,6 @@ function stage() {
   const { sourcePrototype, protoSnapshots } = baselineEnvironment;
   const errors: string[] = [];
   native.setProto(errors, null);
-  let oldGraph: object[] = [];
   let currentOK = false;
   const captured = makeCaller();
   const callback = captured.callback;
@@ -750,7 +749,7 @@ function stage() {
   const external = source.get({ id: 3, incarnation: 900n });
   assert(external);
   checkedSnapshot(external, "external-before", false);
-  oldGraph = oldSnapshots.flat();
+  const oldGraph: object[] = oldSnapshots.flat();
   assert.equal(oldGraph.length, documentMode ? 160 : 128);
   assert.equal(
     new Set(oldGraph).size,

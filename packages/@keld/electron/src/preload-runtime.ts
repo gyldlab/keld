@@ -1,9 +1,10 @@
 /** GH467/GH484 original-only runtime. Native owns all document/role authority. */
 import {
-  ENDPOINT_VALUE_LIMIT,
-  encodeEndpointArguments,
   decodeEndpointArguments,
+  encodeEndpointArguments,
+  ENDPOINT_VALUE_LIMIT,
 } from "@keld/kipc/endpoint-value-codec";
+import type { PreloadFacts } from "./types/preload-runtime.ts";
 
 type Local =
   | null
@@ -60,10 +61,6 @@ interface NativeEvent {
   delivery: number;
   channel: string;
   payload: string;
-}
-export interface PreloadFacts {
-  argv: string[];
-  versions: Record<string, string>;
 }
 const METHODS: readonly Method[] = [
   "request",
@@ -214,7 +211,7 @@ export function installPage(facts: PreloadFacts): void {
     try {
       message = (thrown as Error).message;
     } catch {
-      /* Answered below. */
+      message = undefined; // Answered below.
     }
     if (typeof message !== "string") {
       message = "KELD-COMPAT-103: the request's data could not be read";
@@ -1003,9 +1000,7 @@ export function installApp(
       !method(call.method)
     )
       return;
-    let bytes = 0,
-      extra = 0,
-      reserved = 0,
+    let reserved = 0,
       entered = false;
     let attemptedWatchPath: string | undefined;
     try {
@@ -1037,7 +1032,7 @@ export function installApp(
         }
       };
       for (const value of call.args) census(value);
-      bytes = stringify(call.args).length * 2 + ids.size * 2_048 + 1_024;
+      const bytes = stringify(call.args).length * 2 + ids.size * 2_048 + 1_024;
       const local =
         call.method === "registerMsgListener" || call.method === "listenOnce";
       const first = call.args[0];
@@ -1049,7 +1044,7 @@ export function installApp(
         first.entries.some(
           ([key, value]) => key === "action" && value === "watchFile",
         );
-      extra = watch ? 1_024 : 0;
+      const extra = watch ? 1_024 : 0;
       reserve(bytes + extra);
       reserved = bytes + extra;
       if (callProxies.size >= MAX_CALLBACKS + MAX_OPEN_CALLS)

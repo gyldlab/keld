@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderRuntimeProcessBinding } from "../scripts/echo-codegen.ts";
 import {
-  encodeRuntimeProcessInit,
-  decodeRuntimeProcessInit,
-  decodeRuntimeInitialized,
-  snapshotRuntimeProcessFacts,
   decodeLifecycleEvent,
+  decodeRuntimeInitialized,
+  decodeRuntimeProcessInit,
+  encodeRuntimeProcessInit,
+  snapshotRuntimeProcessFacts,
 } from "./runtime-process.generated.ts";
-import { encodeVarint, encodePostcardString } from "./transport.ts";
+import { encodePostcardString, encodeVarint } from "./transport.ts";
 const rust = readFileSync(
   new URL("../../../../crates/keld-ipc/src/lifecycle.rs", import.meta.url),
   "utf8",

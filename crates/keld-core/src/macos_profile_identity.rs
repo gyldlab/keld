@@ -4,7 +4,10 @@
 //! validates the running code object. The profile identity is derived by the
 //! caller from these returned facts.
 
-#![allow(unsafe_code)] // Core AGENTS.md exact current-process SecCode/CF owner.
+#![allow(
+    unsafe_code,
+    reason = "Core AGENTS.md exact current-process SecCode/CF owner"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::ffi::c_void;

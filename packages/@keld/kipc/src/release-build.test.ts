@@ -12,8 +12,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-  TEST_HOOK_NAMES,
   buildReleaseTransport,
+  TEST_HOOK_NAMES,
 } from "../scripts/package-artifacts.ts";
 
 describe("a release build of the transport strips the WorkerLink test hooks", () => {

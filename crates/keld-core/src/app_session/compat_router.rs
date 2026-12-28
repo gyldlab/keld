@@ -1091,7 +1091,10 @@ impl PrimaryRouterHandle {
     }
 
     /// Operates on borrowed input while this owner retains its physical charge.
-    #[allow(clippy::too_many_lines)] // one native endpoint dispatch keeps final writer/Guard and both release witnesses visible
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one native endpoint dispatch keeps final writer/Guard and both release witnesses visible"
+    )]
     fn dispatch_named_renderer_request(
         &self,
         request: &RendererBridgeRequest,
@@ -1528,7 +1531,10 @@ impl PrimaryRouterHandle {
     }
 
     /// Called by the sole canonical primary reader after shared header admission.
-    #[allow(clippy::too_many_lines)] // sole canonical CALL dispatch keeps role fence, final Guard, and deferred terminal ownership together
+    #[allow(
+        clippy::too_many_lines,
+        reason = "sole canonical CALL dispatch keeps role fence, final Guard, and deferred terminal ownership together"
+    )]
     pub(super) fn dispatch_compat(
         &self,
         caller: &PrimaryCallerContext,

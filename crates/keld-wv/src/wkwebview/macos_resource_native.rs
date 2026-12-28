@@ -416,7 +416,10 @@ define_class!(
 impl KeldAppSchemeHandler {
     /// Install once into the SAME Host-selected `WKWebViewConfiguration` before
     /// Wry's guarded empty facade builder constructs its `WKWebView`.
-    #[allow(unsafe_code)] // Exact GH473 NSObject init + selected scheme registration.
+    #[allow(
+        unsafe_code,
+        reason = "Exact GH473 NSObject init + selected scheme registration"
+    )]
     pub(super) fn install(
         view: WebviewId,
         configuration: &WKWebViewConfiguration,
@@ -617,7 +620,10 @@ impl KeldAppSchemeHandler {
         Some(ticket)
     }
 
-    #[allow(unsafe_code)] // One exact current WKURLSchemeTask request getter.
+    #[allow(
+        unsafe_code,
+        reason = "One exact current WKURLSchemeTask request getter"
+    )]
     fn start_native(&self, view: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
         let Some(ticket) = self.admit_native_ticket(view, task) else {
             return;
@@ -1073,7 +1079,10 @@ impl KeldAppSchemeHandler {
         }
     }
 
-    #[allow(unsafe_code)] // Existing exact live task response/data/finish operations.
+    #[allow(
+        unsafe_code,
+        reason = "Existing exact live task response/data/finish operations"
+    )]
     fn send_verified_response(&self, pending: &PendingNativeTask, bytes: VerifiedBytes) {
         let ticket = pending.ticket;
         let task = &pending.retained_task;
@@ -1112,6 +1121,7 @@ impl KeldAppSchemeHandler {
         .is_ok();
         if sent_response && self.can_deliver(ticket, pending.lease) {
             let data = NSData::from_vec(bytes.bytes);
+            // SAFETY: the same live task; `can_deliver` just confirmed its lease.
             if objc2::exception::catch(AssertUnwindSafe(|| unsafe {
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                 self.record_lifecycle_callback(task);
@@ -1122,6 +1132,7 @@ impl KeldAppSchemeHandler {
             .is_ok()
                 && self.can_deliver(ticket, pending.lease)
             {
+                // SAFETY: the same live task; `can_deliver` just confirmed its lease.
                 let _ = objc2::exception::catch(AssertUnwindSafe(|| unsafe {
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                     self.record_lifecycle_callback(task);
@@ -1235,7 +1246,10 @@ impl KeldAppSchemeHandler {
         let _ = self.ivars().ledger.borrow_mut().release(ticket);
     }
 
-    #[allow(unsafe_code)] // Error construction + one live WKURLSchemeTask failure.
+    #[allow(
+        unsafe_code,
+        reason = "Error construction + one live WKURLSchemeTask failure"
+    )]
     fn send_error(
         task: &ProtocolObject<dyn WKURLSchemeTask>,
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))] owner: &Self,

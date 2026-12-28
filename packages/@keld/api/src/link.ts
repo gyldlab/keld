@@ -1,8 +1,8 @@
 import {
-  encodeMenuRequest,
   decodeMenuInstallReceipt,
-  type MenuRequestV1,
+  encodeMenuRequest,
   type MenuInstallReceipt,
+  type MenuRequestV1,
 } from "./menu.generated.ts";
 /**
  * Host-lifecycle channel adapter over the canonical kipc transport (KEL-72 / KEL-136).
@@ -40,88 +40,62 @@ export {
 } from "@keld/kipc";
 
 import {
-  decodeRuntimeInitialized,
   decodeLifecycleEvent as decodeEvent,
+  decodeRuntimeInitialized,
 } from "@keld/kipc/runtime-process-facts";
 import { resolveEchoCall } from "./echo-call.ts";
 import {
   decodeDialogReply,
-  encodeDialogRequest,
   type DialogReplyV1,
   type DialogRequestV1,
+  encodeDialogRequest,
   type MessageOptions,
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from "./dialog.generated.ts";
-import type { WindowRef } from "./window-codec.ts";
 import { attachMirror } from "./mirror.ts";
 import { WindowSource } from "./window-source.ts";
-import { CompatSource, type CompatConsumer } from "./compat-source.ts";
+import { CompatSource } from "./compat-source.ts";
 import {
-  decodeCompatControlResponse,
-  encodeCompatControlRequest,
   type CompatControlRequest,
   type CompatControlResponse,
+  decodeCompatControlResponse,
+  encodeCompatControlRequest,
 } from "@keld/kipc/compat-control";
 import { ENDPOINT_VALUE_LIMIT } from "@keld/kipc/endpoint-value-codec";
-import {
-  decodeWindowResponse,
-  encodeWindowRequest,
-  type WindowEvent,
-  type WindowRequest,
-  type WindowResponse,
-} from "./window-codec.ts";
+import { decodeWindowResponse, encodeWindowRequest } from "./window-codec.ts";
 
 import {
   APP_LINK_IO_DEADLINE_MS,
-  MAX_BLOCKING_CALL_DEADLINE_MS,
-  ECHO_CHANNEL,
-  FS_CHANNEL,
   AUTH_CHANNEL,
   COMPAT_CONTROL_CHANNEL,
   DIALOG_CHANNEL,
-  MENU_CHANNEL,
-  LIFECYCLE_CHANNEL,
-  WINDOW_CHANNEL,
-  WorkerLink,
+  ECHO_CHANNEL,
   encodeVarint,
+  FS_CHANNEL,
+  type KeldCallError,
   kipcError,
+  LIFECYCLE_CHANNEL,
   linkError,
+  MAX_BLOCKING_CALL_DEADLINE_MS,
+  MENU_CHANNEL,
   nativeFacadeBootSelected,
   quitAndCloseLink,
   stateFreeze,
-  type KeldCallError,
+  WINDOW_CHANNEL,
+  WorkerLink,
   type WorkerReceiveTable,
 } from "@keld/kipc";
+import type { CompatConsumer } from "./types/compat-source.ts";
+import type { LifecycleHandler } from "./types/link.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "./types/wire.ts";
 
 export type { LifecycleEventName } from "@keld/kipc/runtime-process-facts";
-
-export type LifecycleHandler = {
-  /** Endpoint consumer of native-stamped facts; never an authority minter. */
-  onCompatEvent?: CompatConsumer;
-  onCompatError?: (error: unknown) => void;
-  /** Authenticated raw Ready handoff. This consumer owns original-intent retention before public Ready. */
-  onRawReady?: (session: LifecycleLink) => void;
-  onReady: () => void;
-  onLastWindowClosed: () => void;
-  /** Scoped Host intent; the captured live session is rechecked by the consumer. */
-  onQuitRequested?: (session: LifecycleLink) => void;
-  onReopenRequested?: (session: LifecycleLink) => void;
-  onOpenFileRequested?: (session: LifecycleLink, path: string) => void;
-  /** The singleton belongs to @keld/api before a Ready callback may construct. */
-  onConnected?: (session: LifecycleLink) => void;
-  /** Host-owned window facts, dispatched only after the mirror applied them. */
-  onWindowFact?: (fact: WindowEvent) => void;
-  onApplicationCall?: (
-    channel: number,
-    payload: Uint8Array,
-  ) => Promise<Uint8Array>;
-  /**
-   * The link ended after HELLO without a local `close()` or `quit()`.
-   * `app.whenReady()` waiters must reject here.
-   */
-  onLinkDead: (err: Error) => void;
-};
 
 /** What the host may send this role besides replies to its own calls (GH-527 §4.7). */
 const LIFECYCLE_RECEIVE: WorkerReceiveTable = {

@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:95ed35ce81b1d95727e8e443aea1bd9015d8e4d86126b26d97d784c9abd9e7b1
+// @keld/kipc-transport sha256:0d231332fb6b10fdf13cde912d996613735c693cef92e30a367e401fa86412ae
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -18,15 +18,14 @@
  */
 
 import {
-  MessageChannel,
-  Worker,
   isMainThread,
+  MessageChannel,
+  MessagePort,
   parentPort,
   receiveMessageOnPort,
+  Worker,
   workerData,
-  MessagePort,
 } from "node:worker_threads";
-import { isProxy } from "node:util/types";
 
 /** @internal Host-selected launch mode captured by the qualified native preload. */
 export const nativeFacadeBootSelected =
@@ -430,7 +429,7 @@ const intrinsicFreeze = Object.freeze;
 const intrinsicSetPrototypeOf = Object.setPrototypeOf;
 const intrinsicDefineProperty = Object.defineProperty;
 const intrinsicDescriptor = Object.getOwnPropertyDescriptor;
-const intrinsicIsProxy = isProxy;
+const intrinsicIsProxy = isLaunchFactsProxy;
 const intrinsicInteger = Number.isInteger;
 const intrinsicBigInt = BigInt;
 const intrinsicMin = Math.min;
@@ -1417,7 +1416,6 @@ export class FrameReader {
       const avail = chunk.byteLength - this.#head;
       if (left < avail) {
         this.#head += left;
-        left = 0;
         break;
       }
       left -= avail;

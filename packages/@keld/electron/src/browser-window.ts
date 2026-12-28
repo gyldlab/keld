@@ -5,17 +5,17 @@
  */
 import { EventEmitter } from "node:events";
 import {
-  app as hostApp,
   captureOriginalWindowRecoveryDocument,
   flushAppliedLastWindowClosedAfterDestroy,
   getDispatchedPendingWindowCloses,
   getWindowPageUrl,
   getWindowSnapshot,
   getWindowSnapshots,
+  app as hostApp,
   invokeWindow,
   invokeWindowBlocking,
-  sendCurrentWindowEvent,
   onWindowFactApplied,
+  sendCurrentWindowEvent,
 } from "@keld/api/internal/app";
 import type {
   Rect,
@@ -47,79 +47,11 @@ import {
   settleUnsentMessage,
 } from "./callback-error.ts";
 import { encodeEndpointArguments } from "@keld/kipc/endpoint-value-codec";
-
-/** Known draw.io preferences; other fields are reported, never made authoritative. */
-export interface WebPreferences {
-  preload?: string;
-  additionalArguments?: readonly string[];
-  webviewTag?: boolean;
-  contextIsolation?: boolean;
-  nodeIntegration?: boolean;
-  nodeIntegrationInWorker?: boolean;
-  nodeIntegrationInSubFrames?: boolean;
-  webSecurity?: boolean;
-  allowRunningInsecureContent?: boolean;
-  disableBlinkFeatures?: string;
-  spellcheck?: boolean;
-  readonly [unknownField: string]: unknown;
-}
-
-export interface BrowserWindowOptions {
-  width?: number;
-  height?: number;
-  x?: number;
-  y?: number;
-  backgroundColor?: string;
-  icon?: string;
-  webPreferences?: WebPreferences;
-  readonly [unknownField: string]: unknown;
-}
-
-/** A cancellable Host close request; consumers may veto, never forge its state. */
-export interface CloseEvent {
-  preventDefault(): void;
-  readonly defaultPrevented: boolean;
-}
-
-/** The approved first-window event vocabulary (GH531 §4.f). */
-export interface BrowserWindowEventMap {
-  close: [event: CloseEvent];
-  closed: [];
-  move: [];
-  maximize: [];
-  unmaximize: [];
-  resize: [];
-  focus: [];
-  blur: [];
-  "enter-full-screen": [];
-  "leave-full-screen": [];
-}
-
-/** The single Host-created content view's first-window events. */
-export interface WebContentsEventMap {
-  destroyed: [];
-  "did-finish-load": [];
-}
-
-/** Public content lifetime surface; the Host alone owns native release. */
-export interface WebContents {
-  send(channel: string, ...args: unknown[]): void;
-  /** Last actual native committed URL; empty before the first committed document. */
-  getURL(): string;
-  isDestroyed(): boolean;
-  on<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-  once<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-  off<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-}
+import type {
+  BrowserWindowEventMap,
+  BrowserWindowOptions,
+  WebContents,
+} from "./types/browser-window.ts";
 
 /** Strict public listener signatures over the existing runtime EventEmitter. */
 export interface BrowserWindow {

@@ -20,14 +20,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freshWin32AppLinkPipe } from "../../kipc/test/app-link-host.ts";
 import {
+  COMPAT_CONTROL_CHANNEL,
   DrainSignal,
   FrameKind,
   FrameReader,
-  WriteQueue,
-  withIoDeadline,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
-  COMPAT_CONTROL_CHANNEL,
+  withIoDeadline,
+  WriteQueue,
 } from "@keld/kipc";
 import { decodeRuntimeProcessInit } from "@keld/kipc/runtime-process-facts";
 

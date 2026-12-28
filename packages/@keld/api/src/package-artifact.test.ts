@@ -497,7 +497,7 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
         name === "link-last-window.test-role.ts"
       ) {
         const moduleMock = [
-          'mock.module("@keld/kipc", () => ({',
+          'await mock.module("@keld/kipc", () => ({',
           "  ...transport,",
           "  WorkerLink: { open: async () => worker },",
           "}));",

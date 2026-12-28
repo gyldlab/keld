@@ -16,7 +16,7 @@
     "src/app-updater.ts",
     "src/electron-app.ts",
     "src/error.ts",
-    "src/types.ts"
+    "src/types/updater.ts"
   ],
   "devDependencies": {
     "@types/bun": "1.4.0",

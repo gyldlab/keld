@@ -7,15 +7,15 @@ import { freshWin32AppLinkPipe } from "../../kipc/test/app-link-host.ts";
 import { LifecycleLink } from "@keld/api/internal/link";
 import { encodeWindowEvent } from "@keld/api/internal/window-codec";
 import {
-  DrainSignal,
   COMPAT_CONTROL_CHANNEL,
+  DrainSignal,
   ECHO_CHANNEL,
   FrameKind,
   FrameReader,
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
-  WriteQueue,
   withIoDeadline,
+  WriteQueue,
 } from "@keld/kipc";
 
 const generation = process.argv[2];

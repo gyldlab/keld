@@ -262,7 +262,7 @@ fn valid_workflow() -> String {
             "      - name: Native JavaScript formatting",
             "        run: |",
             "          bun packages/@keld/kipc/scripts/echo-codegen.ts check",
-            "          bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
+            "          bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
             "      - name: Documentation placeholder contracts",
             "        run: |",
             "          mkdir -p target/doc-placeholders",
@@ -549,7 +549,7 @@ fn complete_fixture() -> TempDir {
                 "    {{python_command}} -B docs/audits/verify.py\n",
                 "    {{python_command}} -B docs/audits/test_verify.py\n",
                 "ci-full: audit-docs mermaid-full js-fmt-check fmt-check clippy test doc deny\n",
-                "js-fmt-check:\n    bun packages/@keld/kipc/scripts/echo-codegen.ts check\n    bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"\n",
+                "js-fmt-check:\n    bun packages/@keld/kipc/scripts/echo-codegen.ts check\n    bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"\n",
                 "mermaid-full: mermaid-test mermaid-check mermaid-render-check\n",
                 "mermaid-ci:\n",
                 "    #!/usr/bin/env bash\n",
@@ -2207,7 +2207,7 @@ fn native_js_formatting_cannot_be_removed_or_skipped() {
     let step = concat!(
         "      - name: Native JavaScript formatting\n        run: |\n",
         "          bun packages/@keld/kipc/scripts/echo-codegen.ts check\n",
-        "          bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"\n",
+        "          bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"\n",
     );
     for replacement in [
         String::new(),

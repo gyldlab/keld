@@ -4,7 +4,7 @@
  * The native corpus verdicts remain fail pending independent OS acceptance.
  */
 import { describe, expect, test } from "bun:test";
-import { ipcMain, default as electron } from "./index";
+import { default as electron, ipcMain } from "./index";
 
 describe("GH-466 source listener registry; native acceptance remains pending", () => {
   test("ipc-main.on source: persistent listener preserves event and arguments", () => {

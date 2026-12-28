@@ -34,10 +34,10 @@ import { pathToFileURL } from "node:url";
 import * as electron from "./index";
 import {
   isUnsupportedMemberError,
-  UnsupportedMemberError,
-  UNSUPPORTED_MEMBER_CODE,
   type TrackingIssue,
+  UNSUPPORTED_MEMBER_CODE,
   type UnsupportedKind,
+  UnsupportedMemberError,
 } from "./index";
 
 /** The facade entry Electron code imports, as a specifier any directory can resolve. */

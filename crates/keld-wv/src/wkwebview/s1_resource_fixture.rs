@@ -693,9 +693,15 @@ impl<'a> SourceFixture<'a> {
         if custody_retained_to_child_exit {
             // Dedicated child only: retain actual unproved owners until exit.
             // A missing reader-termination wake is reported, never bypassed.
-            std::mem::forget(self.views);
-            std::mem::forget(self.bridges);
-            std::mem::forget(engine);
+            #[allow(
+                clippy::mem_forget,
+                reason = "a failed test child keeps its native owners until it exits"
+            )]
+            {
+                std::mem::forget(self.views);
+                std::mem::forget(self.bridges);
+                std::mem::forget(engine);
+            }
         }
         if let Some(error) = self.retirement.problem {
             let released = self.retirement.released;

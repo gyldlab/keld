@@ -3,8 +3,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { isCallError, linkError } from "@keld/kipc";
-import { encodeWindowEvent, type WindowEvent } from "./window-codec.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
 import { WindowSource } from "./window-source.ts";
+import type { WindowEvent } from "./types/wire.ts";
 
 function facts(dark = false) {
   return {

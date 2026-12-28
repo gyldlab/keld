@@ -2203,8 +2203,14 @@ impl<'a> PreloadFixture<'a> {
         if !self.platform.views.is_empty() {
             engine.views = std::mem::take(&mut self.platform.views);
             engine.renderer_bridges = std::mem::take(&mut self.platform.bridges);
-            std::mem::forget(engine);
-            std::mem::forget(event_loop);
+            #[allow(
+                clippy::mem_forget,
+                reason = "a failed test child keeps its native owners until it exits"
+            )]
+            {
+                std::mem::forget(engine);
+                std::mem::forget(event_loop);
+            }
             return Err(self.ending.problem.unwrap_or_else(|| {
                 failure("native custody remains unproved; retained to child exit")
             }));

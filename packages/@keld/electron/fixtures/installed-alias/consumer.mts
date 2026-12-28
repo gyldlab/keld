@@ -1,4 +1,5 @@
-import electron, { BrowserWindow, app } from "electron";
+import type { app, BrowserWindow } from "electron";
+import type electron from "electron";
 import main from "electron/main";
 import renderer from "electron/renderer";
 import common from "electron/common";

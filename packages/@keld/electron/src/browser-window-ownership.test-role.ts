@@ -4,13 +4,13 @@ import { mock } from "bun:test";
 import { linkError } from "../../kipc/src/transport.ts";
 import { decodeEndpointArguments } from "../../kipc/src/endpoint-value-codec.ts";
 import { WindowSource } from "../../api/src/window-source.ts";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-  type WindowRef,
-  type WindowRequest,
-  type WindowResponse,
-} from "../../api/src/window-codec.ts";
+import { encodeWindowEvent } from "../../api/src/window-codec.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "../../api/src/types/wire.ts";
 
 const mode = process.argv[2];
 const defineProperty = Object.defineProperty;
@@ -60,7 +60,7 @@ function fact(event: WindowEvent, dispatch = true): void {
   source.apply(decoded);
   if (dispatch) source.dispatch(decoded);
 }
-mock.module("../../api/src/app.ts", () => ({
+await mock.module("../../api/src/app.ts", () => ({
   app: { isReady: () => true, whenReady: async () => {} },
   // These ownership cases have no admitted original-document recovery source.
   captureOriginalWindowRecoveryDocument: (_window: WindowRef): undefined =>
@@ -128,7 +128,7 @@ mock.module("../../api/src/app.ts", () => ({
     throw new Error(`unexpected CALL ${request.variant}`);
   },
 }));
-mock.module("./app.ts", () => ({
+await mock.module("./app.ts", () => ({
   // This controlled window-fact role owns no original Quit handoff attempt.
   cancelQuitAfterClose: () => {},
   joinOriginalQuitBeforeClose: () => false,

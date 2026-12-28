@@ -52,8 +52,8 @@ mod tests {
         let log = Rc::new(RefCell::new(Vec::new()));
         {
             let _value = TwoFieldStruct {
-                first: DropTag("first", log.clone()),
-                second: DropTag("second", log.clone()),
+                first: DropTag("first", Rc::clone(&log)),
+                second: DropTag("second", Rc::clone(&log)),
             };
         }
         assert_eq!(&*log.borrow(), &["first", "second"]);

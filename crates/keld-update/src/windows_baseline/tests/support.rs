@@ -1,6 +1,9 @@
 //! Fixture construction and bounded native subprocess observation, not acceptance oracles.
 
-#![allow(unsafe_code)] // Test-only process wait uses the retained child handle.
+#![allow(
+    unsafe_code,
+    reason = "Test-only process wait uses the retained child handle"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::fs::{self, File, OpenOptions};
@@ -56,9 +59,9 @@ pub(super) fn assert_user_principal_token() {
 pub(super) fn assert_ordinary_token() {
     assert_user_principal_token();
     let mut raw = std::ptr::null_mut();
-    // SAFETY: the pseudo process handle is used synchronously; the output is a
-    // writable HANDLE slot. On success ownership immediately enters RAII.
     assert_ne!(
+        // SAFETY: the pseudo process handle is used synchronously; the output is a
+        // writable HANDLE slot. On success ownership immediately enters RAII.
         unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw) },
         0
     );
@@ -68,9 +71,9 @@ pub(super) fn assert_ordinary_token() {
     let elevation_bytes = u32::try_from(std::mem::size_of::<TOKEN_ELEVATION>())
         .expect("native token layout fits a Win32 byte count");
     let mut returned = 0_u32;
-    // SAFETY: token remains live; the initialized output is exactly its advertised
-    // size, and the return-length pointer remains valid for the synchronous call.
     assert_ne!(
+        // SAFETY: token remains live; the initialized output is exactly its advertised
+        // size, and the return-length pointer remains valid for the synchronous call.
         unsafe {
             GetTokenInformation(
                 token.as_raw_handle().cast(),

@@ -15,58 +15,14 @@ import {
   normalizeSaveDialogOptions,
 } from "./file-dialog-options.ts";
 import { method, promise, unsupportedSurface } from "./unsupported.ts";
-
-/** The native button index and checkbox state reported by AppKit, not a
- * guessed `defaultId` or a fabricated Cancel selection. */
-export interface MessageBoxResult {
-  response: number;
-  checkboxChecked: boolean;
-}
-
-export type MessageBoxOptions = Readonly<{
-  message: string;
-  type?: "none" | "info" | "error" | "question" | "warning";
-  title?: string;
-  detail?: string;
-  buttons?: readonly string[];
-  defaultId?: number;
-  cancelId?: number;
-  noLink?: boolean;
-  normalizeAccessKeys?: boolean;
-  checkboxLabel?: string;
-  checkboxChecked?: boolean;
-}>;
-
-/** Only the approved first-proof Open grammar. Unsupported source keys are
- * rejected at runtime even when a JS caller supplies `undefined`. */
-export type OpenDialogOptions = Readonly<{
-  defaultPath?: string;
-  filters?: readonly Readonly<{
-    name: string;
-    extensions: readonly string[];
-  }>[];
-  properties?: readonly ("openFile" | "openDirectory" | "multiSelections")[];
-  securityScopedBookmarks?: false;
-}>;
-
-export type SaveDialogOptions = Readonly<{
-  defaultPath?: string;
-  filters?: readonly Readonly<{
-    name: string;
-    extensions: readonly string[];
-  }>[];
-  securityScopedBookmarks?: false;
-}>;
-
-export interface OpenDialogResult {
-  canceled: boolean;
-  filePaths: string[];
-}
-
-export interface SaveDialogResult {
-  canceled: boolean;
-  filePath: string;
-}
+import type {
+  MessageBoxOptions,
+  MessageBoxResult,
+  OpenDialogOptions,
+  OpenDialogResult,
+  SaveDialogOptions,
+  SaveDialogResult,
+} from "./types/dialog.ts";
 
 function submit(
   parent: WindowRef | null,
@@ -111,7 +67,7 @@ export function showMessageBox(
   // overload as absent. Every other supplied value still needs the genuine
   // private BrowserWindow brand, with no caller property reads.
   const parent =
-    withParent && parentOrOptions != null
+    withParent && parentOrOptions !== null && parentOrOptions !== undefined
       ? readDialogParentRef(parentOrOptions)
       : null;
   const options = normalizeMessageOptions(
@@ -139,7 +95,7 @@ export function showMessageBoxSync(
   }
   // Use the same private brand before inspecting any caller-supplied options.
   const parent =
-    withParent && parentOrOptions != null
+    withParent && parentOrOptions !== null && parentOrOptions !== undefined
       ? readDialogParentRef(parentOrOptions)
       : null;
   const options = normalizeMessageOptions(
@@ -155,7 +111,9 @@ export function showMessageBoxSync(
 }
 
 function fileParent(input: unknown): WindowRef | null {
-  return input == null ? null : readDialogParentRef(input);
+  return input === null || input === undefined
+    ? null
+    : readDialogParentRef(input);
 }
 
 /** Async Open returns only OS-selected paths, never a file descriptor, handle,

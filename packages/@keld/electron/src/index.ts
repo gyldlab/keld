@@ -18,19 +18,19 @@
 
 import "./entry-identity.ts";
 import { app } from "./app.ts";
-import { BrowserWindow } from "./browser-window.ts";
+import {
+  awaitOriginalIpcWindowCloseVeto,
+  BrowserWindow,
+  captureOriginalIpcWindowCloseSeq,
+  destroyOriginalIpcWindowDocument,
+  findIpcSenderContents,
+} from "./browser-window.ts";
 import { dialog } from "./dialog.ts";
 import { Menu, MenuItem } from "./menu.ts";
 import { nativeTheme } from "./native-theme.ts";
 import { screen } from "./screen.ts";
 import { session } from "./session.ts";
-import { ipcMain, installIpcMainDelivery } from "./ipc-main.ts";
-import {
-  findIpcSenderContents,
-  captureOriginalIpcWindowCloseSeq,
-  awaitOriginalIpcWindowCloseVeto,
-  destroyOriginalIpcWindowDocument,
-} from "./browser-window.ts";
+import { installIpcMainDelivery, ipcMain } from "./ipc-main.ts";
 import {
   app as hostApp,
   registerCompatMainConsumer,
@@ -85,14 +85,47 @@ process.prependListener("uncaughtException", (error, origin) => {
   if (!running) process.exit(1);
 });
 import {
-  ClipboardItem,
   clipboard,
+  ClipboardItem,
   nativeImage,
   shell,
 } from "./unsupported-bindings.ts";
 
 // One property owner is shared with the installed pre-entry bootstrap.
 import { installMainProcessFacts } from "./process-facts.ts";
+export type {
+  BrowserWindowEventMap,
+  BrowserWindowOptions,
+  CloseEvent,
+  WebContents,
+  WebContentsEventMap,
+  WebPreferences,
+} from "./types/browser-window.ts";
+export type {
+  MessageBoxOptions,
+  MessageBoxResult,
+  OpenDialogOptions,
+  OpenDialogResult,
+  SaveDialogOptions,
+  SaveDialogResult,
+} from "./types/dialog.ts";
+export type {
+  IpcMain,
+  IpcMainEvent,
+  IpcMainListener,
+  WebFrameMain,
+} from "./types/ipc-main.ts";
+export type {
+  MenuItemClick,
+  MenuItemConstructorOptions,
+  MenuItemType,
+} from "./types/menu.ts";
+export type {
+  DefaultSession,
+  WebRequestFilter,
+  WebRequestListener,
+} from "./types/session.ts";
+export type { TrackingIssue, UnsupportedKind } from "./types/unsupported.ts";
 installMainProcessFacts(
   process,
   hostLaunchFacts?.kind === "local-development"
@@ -114,36 +147,12 @@ export {
   shell,
   ipcMain,
 };
-export type {
-  IpcMainEvent,
-  IpcMainListener,
-  IpcMain,
-  WebFrameMain,
-} from "./ipc-main.ts";
-export type {
-  MessageBoxOptions,
-  MessageBoxResult,
-  OpenDialogOptions,
-  OpenDialogResult,
-  SaveDialogOptions,
-  SaveDialogResult,
-} from "./dialog.ts";
-export type {
-  BrowserWindowEventMap,
-  BrowserWindowOptions,
-  CloseEvent,
-  WebContents,
-  WebContentsEventMap,
-  WebPreferences,
-} from "./browser-window.ts";
 export { isCallError, type KeldCallError } from "@keld/kipc";
 export { ELECTRON_VERSION_SHIM } from "./process-facts.ts";
 export {
   UNSUPPORTED_MEMBER_CODE,
   UnsupportedMemberError,
   isUnsupportedMemberError,
-  type TrackingIssue,
-  type UnsupportedKind,
 } from "./unsupported.ts";
 
 const electron = {
@@ -162,15 +171,3 @@ const electron = {
   shell,
 };
 export default electron;
-
-export type {
-  MenuItemConstructorOptions,
-  MenuItemClick,
-  MenuItemType,
-} from "./menu.ts";
-
-export type {
-  DefaultSession,
-  WebRequestFilter,
-  WebRequestListener,
-} from "./session.ts";

@@ -390,7 +390,10 @@ impl KeldNavigationOwner {
     /// Wrap Wry's real installed navigation delegate after the guarded empty
     /// facade `WKWebView` exists. Original delegate remains live/retained;
     /// create exactly one wrapper per native view on the UI owner.
-    #[allow(unsafe_code)] // Read/set WK weak delegate, one MainThreadOnly init.
+    #[allow(
+        unsafe_code,
+        reason = "Read/set WK weak delegate, one MainThreadOnly init"
+    )]
     pub(super) fn install(
         view_id: WebviewId,
         view: &WKWebView,
@@ -463,7 +466,7 @@ impl KeldNavigationOwner {
     /// Only a Host load may replace the document. `WebKit` would commit a page's
     /// own reload or navigation without a Host witness, and the window would then
     /// be dead for good.
-    #[allow(unsafe_code)] // Getters of the callback's own action and view.
+    #[allow(unsafe_code, reason = "Getters of the callback's own action and view")]
     fn refuses_navigation(&self, view: &WKWebView, action: &WKNavigationAction) -> bool {
         if !self.owns(view) {
             return false;
@@ -561,7 +564,7 @@ impl KeldNavigationOwner {
 
     /// A stamped event is historical evidence only. Each native operation
     /// must perform this exact live-owner test on the UI turn that uses it.
-    #[allow(dead_code)] // GH484/GH462 native page/eval admission consumers
+    #[allow(dead_code, reason = "GH484/GH462 native page/eval admission consumers")]
     pub(super) fn still_current(&self, expected: MacNativeDocumentStamp) -> bool {
         self.ivars().document.borrow().current_stamp() == Some(expected.0)
     }
@@ -622,7 +625,10 @@ impl KeldNavigationOwner {
     /// Run one accepted Host operation on the actual UI-owned WK view.
     /// Normal refusals and native failures are correlated observations, never
     /// a fatal command error or an app-visible load-success acknowledgement.
-    #[allow(unsafe_code)] // Same actual WK loadRequest operation and retained result.
+    #[allow(
+        unsafe_code,
+        reason = "Same actual WK loadRequest operation and retained result"
+    )]
     pub(super) fn load_verified_entry(
         &self,
         view: &WKWebView,
@@ -1050,7 +1056,7 @@ impl KeldNavigationOwner {
             .and_then(|stamp| (stamp.attempt == attempt).then_some(attempt))
     }
 
-    #[allow(unsafe_code)] // Native Wry-delegate exact method forward only.
+    #[allow(unsafe_code, reason = "Native Wry-delegate exact method forward only")]
     fn forward_commit(&self, view: &WKWebView, navigation: &WKNavigation) {
         // SAFETY: Wry original implements this exact WKNavigationDelegate
         // selector and was retained from this same native WebView.
@@ -1063,7 +1069,7 @@ impl KeldNavigationOwner {
         }
     }
 
-    #[allow(unsafe_code)] // Native Wry-delegate exact method forward only.
+    #[allow(unsafe_code, reason = "Native Wry-delegate exact method forward only")]
     fn forward_finish(&self, view: &WKWebView, navigation: &WKNavigation) {
         // SAFETY: Wry original implements exact didFinishNavigation; its native
         // page-load callbacks keep their existing behavior and ordering.

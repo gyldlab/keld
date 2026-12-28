@@ -1,10 +1,11 @@
 /** Standalone lifetime regression; no link attachment or heap-byte/native claim. */
-import { WindowSource, type WindowSnapshot } from "./window-source.ts";
+import { WindowSource } from "./window-source.ts";
 import { encodeWindowEvent } from "./window-codec.ts";
 import { linkError } from "@keld/kipc";
 import { heapStats, releaseWeakRefs } from "bun:jsc";
 import * as jscDiagnostics from "bun:jsc";
 import { writeFileSync } from "node:fs";
+import type { WindowSnapshot } from "./types/window.ts";
 
 function requireFact(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);

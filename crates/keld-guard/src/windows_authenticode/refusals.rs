@@ -12,7 +12,7 @@ use std::fmt;
 pub struct WindowsAuthenticodeError {
     detail: String,
     fix: &'static str,
-    close_failure: Option<Box<WindowsAuthenticodeError>>,
+    close_failure: Option<Box<Self>>,
 }
 
 impl WindowsAuthenticodeError {
