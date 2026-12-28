@@ -1545,15 +1545,16 @@ describe("original preload runtime only", () => {
         ready: boolean,
       ) => void;
       route(token, false);
-      route(token, true);
       await Promise.resolve();
       expect(failures).toHaveLength(64);
+      // Without a process a call ends at once, so none waits for the next one.
+      for (let i = 0; i < 100; i++) save();
+      await Promise.resolve();
+      expect(failures).toHaveLength(164);
       expect(
-        failures.filter((text) =>
-          text.includes("before this request was sent"),
-        ),
-      ).toHaveLength(1);
-      expect(errors.join()).toContain("before 1 waiting page messages");
+        errors.filter((text) => text.includes("app process has ended")),
+      ).toHaveLength(102);
+      route(token, true);
       expect(
         f.pageMessages
           .slice(start + 63)

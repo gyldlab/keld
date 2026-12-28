@@ -192,6 +192,8 @@ export function installPage(facts: PreloadFacts): void {
   const post = (text: string) =>
     dom.dispatchEvent(new CustomEvent(PAGE_CALL_EVENT, { detail: text }));
   const callbacks = new Map<number, Listener>();
+  // How many calls hold each callback.
+  const callbackOwners = new Map<number, number>();
   const functionIds = new WeakMap<Listener, number>();
   const calls = new Map<
     number,
@@ -222,9 +224,14 @@ export function installPage(facts: PreloadFacts): void {
     waiting.delete(call);
     openText -= released.bytes;
     if (released.registers) listening--;
-    for (const id of released.ids)
-      if (![...calls.values()].some((owned) => owned.ids.includes(id)))
+    for (const id of released.ids) {
+      const owners = callbackOwners.get(id)! - 1;
+      if (owners > 0) callbackOwners.set(id, owners);
+      else {
+        callbackOwners.delete(id);
         callbacks.delete(id);
+      }
+    }
     sendWaiting();
   };
   // Posting can end a call at once, which comes back here: one loop sends them all.
@@ -235,12 +242,7 @@ export function installPage(facts: PreloadFacts): void {
       for (const [call, text] of waiting) {
         if (calls.size - kept.size - waiting.size >= MAX_OPEN_CALLS) return;
         waiting.delete(call);
-        try {
-          post(text);
-        } catch (error) {
-          releasePageCall(call);
-          throw error;
-        }
+        post(text);
       }
     } finally {
       sendingWaiting = false;
@@ -275,31 +277,14 @@ export function installPage(facts: PreloadFacts): void {
     );
     call.failed = undefined;
   });
-  // A waiting request or message was meant for the process that ended. The Host refuses
-  // to hand an open one to the next process, so a waiting one must not reach it either.
-  // Registrations stay: their listeners live in this document.
+  // A waiting request or message was meant for the process that ended, and the Host never
+  // hands an open one to the next process. Without a process each is refused at once.
   dom.addEventListener(PAGE_PROCESS_ENDED_EVENT, () => {
-    let ended = 0;
-    for (const call of [...waiting.keys()]) {
-      const { registers, failed } = calls.get(call)!;
-      if (registers) continue;
+    for (const [call, text] of waiting) {
+      if (calls.get(call)!.registers) continue;
       waiting.delete(call);
-      if (failed)
-        fail(
-          failed,
-          new Error(
-            "KELD-COMPAT-103: the app process ended before this request was sent",
-          ),
-        );
-      else ended++;
-      releasePageCall(call);
+      post(text);
     }
-    if (ended > 0)
-      console.error(
-        "KELD-COMPAT-103: the app process ended before " +
-          ended +
-          " waiting page messages were sent",
-      );
   });
   dom.addEventListener(PAGE_KEPT_EVENT, (event: Event) => {
     const call = (event as CustomEvent<number>).detail;
@@ -436,6 +421,8 @@ export function installPage(facts: PreloadFacts): void {
         );
       calls.set(call, { ids: owned, bytes: size, registers });
       if (registers) listening++;
+      for (const id of owned)
+        callbackOwners.set(id, (callbackOwners.get(id) ?? 0) + 1);
       openText += size;
       return text;
     } catch (error) {
@@ -547,6 +534,7 @@ export function installApp(
     refuse("isolated native app port is unavailable");
   let credential: string | undefined,
     ready = false,
+    processEnded = false,
     message = 0,
     charged = 0;
   let registry: Record<Method, Listener> | undefined;
@@ -961,9 +949,15 @@ export function installApp(
       !isArray(data.args)
     )
       return;
-    if (!credential || !registry || !processPublished || !nativeRegistered) {
+    const registers =
+      data.method === "registerMsgListener" || data.method === "listenOnce";
+    const early =
+      !credential || !registry || !processPublished || !nativeRegistered;
+    if (early || (processEnded && !registers)) {
       console.error(
-        "KELD-COMPAT-103: early page request refused without retention",
+        early
+          ? "KELD-COMPAT-103: early page request refused without retention"
+          : "KELD-COMPAT-103: page request refused because the app process has ended",
       );
       endUnanswered(data.call);
       dom.dispatchEvent(
@@ -1018,6 +1012,8 @@ export function installApp(
   w.__keldAppRouteState = (document, value) => {
     if (!credential || document !== credential) return;
     ready = value === true;
+    // Not "!ready": at the first start the Host serves calls before it says so here.
+    processEnded = !ready;
     if (!ready) {
       // First, so that no place given up below sends one of them.
       dom.dispatchEvent(new CustomEvent(PAGE_PROCESS_ENDED_EVENT));
