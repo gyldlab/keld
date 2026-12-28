@@ -341,7 +341,7 @@ expect_package_token "reader doc plus CLI source still expands to keld-host" kel
 expect_codeql "reader doc plus CLI source selects CodeQL rust" "$codeql_rust_only" "$reader_doc_with_source"
 # A non-documentation input of the same registry edge (the recursive tools
 # scan) is not a documentation read and keeps the expansion.
-reader_doc_with_tool="$(result_for_paths llms-full.txt tools/atomic_protocol.rs)"
+reader_doc_with_tool="$(result_for_paths llms-full.txt tools/ci_hygiene.rs)"
 expect_package_token "registry edge with a tools source still expands to keld-host" keld-host "$reader_doc_with_tool"
 # The package-scoped documentation edge narrows the same way.
 package_doc_pr="$(result_for_paths docs/specs/kel53-full-package-activation.md)"
@@ -534,19 +534,19 @@ expect_flags "audit prose and evidence without a checker change select only docu
 hygiene_classification="$codeowners_codeql"
 expect_flags "hygiene input runs only hygiene contract" "$hygiene_only" "$hygiene_classification"
 
-atomic_checker_classification="$(result_for_paths tools/atomic_protocol.rs)"
-expect_flags "atomic checker also feeds the CLI error registry" "$hygiene_rust" "$atomic_checker_classification"
-expect_package_token "recursive tools scan selects its CLI reader" keld-cli "$atomic_checker_classification"
+hygiene_checker_classification="$(result_for_paths tools/ci_hygiene.rs)"
+expect_flags "hygiene checker also feeds the CLI error registry" "$hygiene_rust" "$hygiene_checker_classification"
+expect_package_token "recursive tools scan selects its CLI reader" keld-cli "$hygiene_checker_classification"
 
 justfile_contract_classification="$(result_for_paths tools/justfile_contract.rs)"
 expect_flags "shared parser feeds hygiene and Rust registry" "$hygiene_rust" "$justfile_contract_classification"
 expect_mermaid_flag "shared justfile parser re-checks the Mermaid gate contract" true "$justfile_contract_classification"
 expect_package_token "shared parser selects CLI registry" keld-cli "$justfile_contract_classification"
 
-agent_context_classification="$(result_for_paths tools/agent_context.rs tools/markdown_contract.rs .agents/instruction-budget.tsv)"
-expect_flags "instruction checker feeds hygiene and registry" "$hygiene_rust" "$agent_context_classification"
+markdown_contract_classification="$(result_for_paths tools/markdown_contract.rs)"
+expect_flags "shared Markdown parser feeds hygiene and registry" "$hygiene_rust" "$markdown_contract_classification"
 
-agent_instruction_classification="$(result_for_paths AGENTS.md crates/keld-wv/AGENTS.md .agents/index.md .agents/skills/instruction-review/SKILL.md .agents/new.txt docs/agents/workflow.md)"
+agent_instruction_classification="$(result_for_paths AGENTS.md crates/keld-wv/AGENTS.md .agents/index.md .agents/skills/autofix/SKILL.md .agents/new.txt docs/agents/workflow.md)"
 expect_flags "crate documentation can also feed Rust readers" "$docs_hygiene_rust" "$agent_instruction_classification"
 
 agent_assembly_classification="$(result_for_paths .codex/config.toml)"
