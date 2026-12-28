@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -109,6 +110,22 @@ class PositiveReceiptBinding(unittest.TestCase):
 
     def test_matching_record(self):
         self.assertEqual(len(self.verify()), 3)
+
+    def test_runtime_pins_use_their_own_digest(self):
+        app_id = "dev.gyldlab.fixture"
+        raw, tree = self.artifact["finalBunSha256"], smoke.bun_tree_hash(self.app / refusal.BUN)
+        for receipt_pin, seal_pin, error in ((raw, tree, None), (tree, tree, "external pin mismatch"),
+                                             (raw, raw, "wrong sealed runtime")):
+            with self.subTest(receipt_pin=receipt_pin, seal_pin=seal_pin):
+                (self.app / refusal.INFO).write_bytes(plistlib.dumps({
+                    "CFBundleIdentifier": app_id, "CFBundleExecutable": "keld-host",
+                    "KELDLocalBundle": {"schema": 2, "bunTreeSha256": seal_pin}}))
+                receipt = {**self.artifact, "application": {"id": app_id}, "finalBunSha256": receipt_pin}
+                if error:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        refusal.signed_app_id(self.app, receipt)
+                else:
+                    self.assertEqual(refusal.signed_app_id(self.app, receipt), app_id)
 
     def test_failed_positive(self):
         self.proof["status"] = "FAIL"
