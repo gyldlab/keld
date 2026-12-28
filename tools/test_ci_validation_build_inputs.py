@@ -62,11 +62,11 @@ class BuildInputTests(unittest.TestCase):
         spec = {"package": "fixture", "path": "src/source file.rs"}
         image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
 
-        def key(observed, **settings):
+        def key(observed, platform="ubuntu-latest", **settings):
             # Hold the merge parents, toolchain and feature graph constant.
             with mock.patch.object(ci_impact, "git", return_value="base source"), \
                     mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"]):
-                return ci_impact.native_key(self.root, image | settings, spec, "ubuntu-latest",
+                return ci_impact.native_key(self.root, image | settings, spec, platform,
                                             "inventory", "version", observed)
 
         observed = self.observe()
@@ -88,6 +88,17 @@ class BuildInputTests(unittest.TestCase):
                 changed = key(observed, **{name: value})
                 self.assertRegex(changed, r"^[0-9a-f]{64}$")
                 self.assertNotEqual(changed, original)
+        windows = key(observed, "windows-latest")
+        self.assertRegex(windows, r"^[0-9a-f]{64}$")
+        self.assertEqual(key(observed, "windows-latest", LINK_TOKEN="unrelated"), windows)
+        linker_keys = {windows}
+        for name in ("LINK", "_LINK_"):
+            for value in ("", "/NOLOGO"):
+                with self.subTest(setting=name, value=value):
+                    changed = key(observed, "windows-latest", **{name: value})
+                    self.assertRegex(changed, r"^[0-9a-f]{64}$")
+                    self.assertNotIn(changed, linker_keys)
+                    linker_keys.add(changed)
         binary = bytearray(self.binary.read_bytes())
         binary[-1] ^= 1
         self.binary.write_bytes(binary)
