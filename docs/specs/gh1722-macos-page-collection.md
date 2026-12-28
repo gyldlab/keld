@@ -210,8 +210,8 @@ Compatibility fallback: not required.
 - **Environment:** as E-1, memory pressure at "warning". `NSWorkspace` reported each switch.
 - **Limits:** with the call 226, 372 and 225 MB fell to 17, 17 and 16 in the first sample
   after a switch, at most 0.4 seconds later. Without it 337 to 383 MB stayed for 5 seconds.
-  In each run the process and the number stayed the same, and no answer was late. The Mac
-  was in use, so some runs had more switches. In two runs an early switch collected a part
+  In each run the process and the number stayed the same, and no answer was late. Other
+  Keld hosts opened windows in some runs, which gave more switches. In two runs an early switch collected a part
   before the document closed, and about 225 MB stayed until the next switch (D-2).
 
 ### E-6: A clip that plays during the call
