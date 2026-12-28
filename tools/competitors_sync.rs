@@ -247,6 +247,46 @@ fn ensure_under_competitors(root: &Path, dest: &Path) -> Result<(), String> {
             dest.display()
         ));
     }
+    // Lexical containment does not constrain an existing symlink or Windows
+    // junction, and `git reset --hard` must never reach a different tree.
+    refuse_link_or_reparse(&competitors)?;
+    let mut current = competitors.clone();
+    for component in dest_norm
+        .components()
+        .skip(competitors.components().count())
+    {
+        current.push(component);
+        refuse_link_or_reparse(&current)?;
+    }
+    // A linked `.git` redirects Git even when the checkout directory is real.
+    refuse_link_or_reparse(&dest_norm.join(".git"))
+}
+
+fn refuse_link_or_reparse(path: &Path) -> Result<(), String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(format!(
+                "cannot inspect `{}`: {error}. Fix the checkout path before syncing.",
+                path.display()
+            ));
+        }
+    };
+    let is_link = metadata.file_type().is_symlink();
+    #[cfg(windows)]
+    let is_link = {
+        use std::os::windows::fs::MetadataExt;
+        // Junctions and other reparse points are not all Rust symlinks.
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        is_link || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    if is_link {
+        return Err(format!(
+            "checkout path `{}` is a symlink or reparse point. Use a real directory under competitors/.",
+            path.display()
+        ));
+    }
     Ok(())
 }
 
@@ -1126,6 +1166,85 @@ path = "{path}"
         repo.sha = Some(initial.clone());
         sync_one(&repo, &pinned, false).expect("clone pinned commit");
         assert_eq!(git(&pinned, &["rev-parse", "HEAD"]).trim(), initial);
+    }
+
+    /// A directory symlink on Unix, a junction on Windows.
+    #[cfg(any(unix, windows))]
+    fn link_directory(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("directory symlink");
+        #[cfg(windows)]
+        {
+            let output = Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([link, target])
+                .output()
+                .expect("mklink");
+            assert!(output.status.success(), "mklink: {output:?}");
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn linked_checkout_cannot_reset_an_unrelated_clean_repository() {
+        let temp = isolated_temp_dir();
+        let origin = temp.0.join("origin");
+        let victim = temp.0.join("unrelated-clean-checkout");
+        let root = temp.0.join("keld");
+        let competitors = root.join("competitors");
+        for dir in [&origin, &victim, &competitors] {
+            fs::create_dir_all(dir).expect("fixture directory");
+        }
+        for (dir, message) in [(&origin, "origin"), (&victim, "unrelated")] {
+            git(dir, &["init", "--initial-branch=main"]);
+            git(dir, &["config", "maintenance.auto", "false"]);
+            git(dir, &["config", "--local", "commit.gpgSign", "false"]);
+            git(
+                dir,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "-m",
+                    message,
+                ],
+            );
+        }
+        let victim_sha = git(&victim, &["rev-parse", "HEAD"]);
+        let origin_url = origin.to_str().expect("origin UTF-8").replace('\\', "/");
+        git(&victim, &["remote", "add", "origin", &origin_url]);
+        git(
+            &victim,
+            &["config", "--local", "protocol.file.allow", "always"],
+        );
+        link_directory(&victim, &competitors.join("target"));
+        let lockfile = format!(
+            "[[repo]]\nname = \"target\"\nkind = \"competitor\"\nurl = \"{origin_url}\"\nbranch = \"main\"\n"
+        );
+        fs::write(root.join("competitors.lock.toml"), lockfile).expect("lockfile");
+
+        let error = run(&root, false, false).expect_err("must not follow the checkout link");
+        assert!(error.contains("symlink or reparse point"), "{error}");
+        assert_eq!(git(&victim, &["rev-parse", "HEAD"]), victim_sha);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn linked_git_metadata_directory_is_refused() {
+        let temp = isolated_temp_dir();
+        let root = temp.0.join("keld");
+        let dest = root.join("competitors/target");
+        let unrelated_git = temp.0.join("unrelated-git");
+        fs::create_dir_all(&dest).expect("checkout directory");
+        fs::create_dir_all(&unrelated_git).expect("unrelated metadata directory");
+        link_directory(&unrelated_git, &dest.join(".git"));
+        let mut repo = sample_repos().remove(0);
+        repo.name = "target".into();
+        let error = resolve_path(&root, &repo).expect_err("linked git directory must be denied");
+        assert!(error.contains("symlink or reparse point"), "{error}");
     }
 
     fn sample_repos() -> Vec<Repo> {
