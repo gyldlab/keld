@@ -30,6 +30,8 @@ type Message = Record<string, unknown>;
 /** Node's decoder is the independent oracle for the runtime's own base64. */
 const wireBytes = (payload: unknown) =>
   new Uint8Array(Buffer.from(payload as string, "base64"));
+/** The page's error callbacks run in a task of their own. */
+const nextTask = () => new Promise((done) => setTimeout(done, 0));
 /** The runtime as macOS 14 loads it: WebKit has no base64 functions for bytes there. */
 async function withoutNativeBase64(): Promise<typeof current> {
   const natives: [object, string][] = [
@@ -885,7 +887,7 @@ describe("original preload runtime only", () => {
         (...values: unknown[]) => failures.push(values),
       );
       expect(failures).toEqual([]);
-      await Promise.resolve();
+      await nextTask();
       expect(failures).toHaveLength(1);
       expect(failures[0]![0]).toContain("exceeds 8323072 bytes");
       expect(failures[0]![1]).toBeInstanceOf(Error);
@@ -932,7 +934,7 @@ describe("original preload runtime only", () => {
           (...values: unknown[]) => failures.push(values),
         );
         expect(failures).toEqual([]);
-        await Promise.resolve();
+        await nextTask();
         expect(failures).toHaveLength(1);
         expect(failures[0]![0]).toContain("KELD-COMPAT-103");
         expect(failures[0]![1]).toBeInstanceOf(Error);
@@ -971,7 +973,7 @@ describe("original preload runtime only", () => {
       ) => void;
       const endedOnce = async () => {
         expect(outcomes).toEqual([]);
-        await Promise.resolve();
+        await nextTask();
         expect(outcomes).toHaveLength(1);
         expect(outcomes.pop()).toContain("may or may not have run");
       };
@@ -1008,7 +1010,7 @@ describe("original preload runtime only", () => {
       ) as [{ reqId: number }];
       f.event("mainResp", [{ reqId: request.reqId, data: true }]);
       setRoute(token, false);
-      await Promise.resolve();
+      await nextTask();
       expect(outcomes).toEqual(["saved"]);
     } finally {
       console.error = previousError;
@@ -1027,7 +1029,7 @@ describe("original preload runtime only", () => {
         page.request({ action: "saveFile", data }, none, (text: unknown) =>
           failures.push(text),
         );
-        await Promise.resolve();
+        await nextTask();
         expect(failures).toHaveLength(1);
         return failures[0];
       };
@@ -1489,10 +1491,10 @@ describe("original preload runtime only", () => {
           (text: string) => failures.push(text),
         );
       for (let i = 0; i < 63 + 4_096; i++) save();
-      await Promise.resolve();
+      await nextTask();
       expect(failures).toEqual([]);
       save();
-      await Promise.resolve();
+      await nextTask();
       expect(failures).toHaveLength(1);
       expect(failures[0]).toContain("unanswered-call limit");
     } finally {
@@ -1545,11 +1547,11 @@ describe("original preload runtime only", () => {
         ready: boolean,
       ) => void;
       route(token, false);
-      await Promise.resolve();
+      await nextTask();
       expect(failures).toHaveLength(64);
       // Without a process a call ends at once, so none waits for the next one.
       for (let i = 0; i < 100; i++) save();
-      await Promise.resolve();
+      await nextTask();
       expect(failures).toHaveLength(164);
       expect(
         errors.filter((text) => text.includes("app process has ended")),
@@ -1562,6 +1564,36 @@ describe("original preload runtime only", () => {
       ).toEqual(["registerMsgListener"]);
       page.sendMessage!("for the next process");
       expect(f.pageMessages).toHaveLength(start + 65);
+    } finally {
+      console.error = previousError;
+      f.restore();
+    }
+  });
+  test("a page that asks again at once still hears of the next app process", async () => {
+    const f = fixture();
+    const previousError = console.error;
+    console.error = () => {};
+    try {
+      const { request } = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const route = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      let tries = 0;
+      const ask = () => {
+        if (++tries < 1_000)
+          request({ action: "saveFile", data: "x" }, () => {}, ask);
+      };
+      route(token, false);
+      const start = f.pageMessages.length;
+      ask();
+      await nextTask();
+      route(token, true);
+      await nextTask();
+      expect(tries).toBeLessThan(10);
+      expect(f.pageMessages).toHaveLength(start + 1);
     } finally {
       console.error = previousError;
       f.restore();

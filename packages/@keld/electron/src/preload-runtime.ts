@@ -125,7 +125,7 @@ const decodeText = TextDecoder.prototype.decode;
 function refuse(detail: string): never {
   throw new Error("KELD-COMPAT-103: " + detail);
 }
-const later = queueMicrotask;
+const later = setTimeout;
 const toBase64 = btoa;
 const fromBase64 = atob;
 const charCodeAt = String.prototype.charCodeAt;
@@ -250,7 +250,8 @@ export function installPage(facts: PreloadFacts): void {
   };
   // A request ends in one of its callbacks. draw.io, for example, holds a save lock
   // that only they release, so a silent end or a throw would stop saving for good.
-  // It runs after the page's own call returns.
+  // It runs in a task of its own. A callback that asks again at once would otherwise
+  // keep the page from hearing that the next app process is ready.
   // The page's own data can throw anything, even a value that cannot be read.
   const fail = (failed: Listener, thrown: unknown): void => {
     let error = thrown;
@@ -264,7 +265,7 @@ export function installPage(facts: PreloadFacts): void {
       message = "KELD-COMPAT-103: the request's data could not be read";
       error = new Error(message as string);
     }
-    later(() => apply(failed, undefined, [message, error]));
+    later(() => apply(failed, undefined, [message, error]), 0);
   };
   dom.addEventListener(PAGE_UNANSWERED_EVENT, (event: Event) => {
     const call = calls.get((event as CustomEvent<number>).detail);
