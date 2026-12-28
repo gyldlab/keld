@@ -394,19 +394,37 @@ fn normalize_generated_file_mode(path: &Path) -> Result<(), MacosPackError> {
 ///
 /// Another process, such as Spotlight or a malware scan, can hold that volume for
 /// longer than `hdiutil` waits to detach it. That "Resource busy" is not about the
-/// input and leaves no image, so the whole step runs again, three times at most.
+/// input, so the whole step runs again, three times at most.
 pub(super) fn create_image(
     source: &Path,
     volume: &str,
     members: &[FileReceipt],
     image: &Path,
 ) -> Result<ToolOutput, DmgCopyFailure> {
+    retry_busy_creation(image, || create_image_once(source, volume, members, image))
+}
+
+pub(super) fn retry_busy_creation(
+    image: &Path,
+    mut create: impl FnMut() -> Result<ToolOutput, DmgCopyFailure>,
+) -> Result<ToolOutput, DmgCopyFailure> {
+    // Only a file that these attempts wrote may be removed.
+    let ours = !image.exists();
     let mut attempt = 1;
     loop {
-        match create_image_once(source, volume, members, image) {
+        match create() {
             Err(DmgCopyFailure::Clean(mut error))
-                if error.detail.ends_with("Resource busy") && !image.exists() =>
+                if ours && error.detail.ends_with("Resource busy") =>
             {
+                // Some `hdiutil` versions leave the unfinished image behind, and
+                // the next attempt refuses a path that exists.
+                if let Err(cause) = fs::remove_file(image)
+                    && cause.kind() != std::io::ErrorKind::NotFound
+                {
+                    let note = format!("; the unfinished image stays: {cause}");
+                    error.detail.push_str(&note);
+                    return Err(DmgCopyFailure::Clean(error));
+                }
                 if attempt == 3 {
                     error.detail.push_str(" on each of 3 attempts");
                     return Err(DmgCopyFailure::Clean(error));
