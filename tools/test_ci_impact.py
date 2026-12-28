@@ -379,10 +379,11 @@ class IncrementalTests(unittest.TestCase):
         # Documentation inputs belong to the existing registry consumer. They
         # are still tested with every product reader and the actual docs lanes.
         registry_doc = "docs/engineering/keld-error-codes.md"
+        security_doc = "docs/architecture/03-security.md"
         corpus = "llms-full.txt"
         # The updater's error-code provenance test reads the registry directly.
         # The generated corpus alone remains a Rust documentation input.
-        for document in (registry_doc, corpus):
+        for document in (registry_doc, corpus, security_doc):
             with self.subTest(document=document):
                 self.git("checkout", "-q", "--detach", base)
                 current = self.commit({document: (snapshot / document).read_text() + "\n# reader control\n"})
@@ -394,9 +395,22 @@ class IncrementalTests(unittest.TestCase):
                                       BUN_SUITES if document == registry_doc else [])
                 if document == registry_doc:
                     self.assertIn("packages/@keld/electron-updater", selected["ts_packages"].split())
-                self.assertEqual(selected["packages"], "keld-cli")
+                packages = "keld-cli keld-guard" if document == security_doc else "keld-cli"
+                self.assertEqual(selected["packages"], packages)
+                self.assertEqual(json.loads(selected["check_os"]), ["windows-latest"])
+                self.assertEqual(selected["rust_documentation_only"], "true")
                 self.assertEqual(selected["docs"], "true")
                 self.assertEqual(selected["workspace"], "false")
+        # The manifest example is embedded by a Guard test. An actual Guard
+        # library edit still requires reverse dependents and all native OSes.
+        self.git("checkout", "-q", "--detach", base)
+        guard = "crates/keld-guard/src/lib.rs"
+        current = self.commit({security_doc: (snapshot / security_doc).read_text() + "\n# reader control\n",
+                               guard: (snapshot / guard).read_text() + "\n// source control\n"})
+        mixed = route(current)
+        self.assertTrue({"keld-guard", "keld-host"} <= set(mixed["packages"].split()))
+        self.assertCountEqual(json.loads(mixed["check_os"]), ["ubuntu-latest", "macos-latest", "windows-latest"])
+        self.assertEqual(mixed["rust_documentation_only"], "false")
         self.git("checkout", "-q", "--detach", base)
         current = self.commit({
             added: new_source,

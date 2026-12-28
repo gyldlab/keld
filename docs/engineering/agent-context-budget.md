@@ -1,5 +1,8 @@
 # Agent instruction context budget
 
+> Historical evidence (KEL-147). GH-1217 replaced the checker and the budget file that this
+> report describes. Current limits: `.agents/instructions.md` § Limits.
+
 Status: KEL-147 implementation evidence. This report measures repository-owned agent
 instructions; it does not claim that plain-text tokens equal full API billing tokens.
 

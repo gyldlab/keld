@@ -282,23 +282,9 @@ fn valid_workflow() -> String {
             "      - name: Hello command contract",
             "        run: |",
             "          python3 -B tools/test_hello_command.py",
-            "      - name: Atomic problem-solving protocol contract",
+            "      - name: Session closeout contracts",
             "        run: |",
-            "          mkdir -p target/atomic-protocol",
-            "          rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test",
-            "          target/atomic-protocol/atomic-protocol-test",
-            "          rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol",
-            "          target/atomic-protocol/atomic-protocol check .",
-            "      - name: Agent instruction context budget",
-            "        run: |",
-            "          mkdir -p target/agent-context",
-            "          rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test",
-            "          target/agent-context/agent-context-test",
-            "          rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context",
-            "          target/agent-context/agent-context check .",
             "          python3 -B tools/test_session_closeout.py",
-            "          python3 -B tools/test_session_closeout_hook.py",
-            "          python3 -B tools/workspace.py check",
             "      - name: Native Ubuntu workspace path and process contracts",
             "        if: needs.changes.outputs.workspace == 'true'",
             "        timeout-minutes: 10",
@@ -522,9 +508,7 @@ fn valid_codeowners() -> &'static str {
 }
 
 fn valid_pr() -> &'static str {
-    "## Summary\n## Spec refs\nNo boundary change\n## Review gates\n\
-         ## Tests\nRun cargo fmt, clippy, nextest, and mermaid-render-check.\n\
-         ## Platforms\n## Perf impact\nagent/kel-\n"
+    "## Summary\n## Spec refs\n## Review gates\n## Tests\n## Platforms\n## Perf impact\n"
 }
 
 fn complete_fixture() -> TempDir {
@@ -539,8 +523,6 @@ fn complete_fixture() -> TempDir {
     temp.write(WORKFLOW, &valid_workflow());
     temp.write(KELDBOT_WORKFLOW, &valid_keldbot_workflow());
     temp.write(CI_REQUIRED_EVALUATOR, "#!/usr/bin/env bash\nexit 0\n");
-    temp.write(ATOMIC_PROTOCOL_CHECKER, "fn main() {}\n");
-    temp.write(AGENT_CONTEXT_CHECKER, "fn main() {}\n");
     temp.write(
             JUSTFILE,
             concat!(
@@ -1016,39 +998,28 @@ fn agents_md_runs_unconditionally_in_the_router_job() {
 }
 
 #[test]
-fn atomic_protocol_step_is_mandatory_and_failure_preserving() {
+fn session_closeout_step_is_mandatory_and_failure_preserving() {
     let temp = complete_fixture();
     temp.write(
         WORKFLOW,
         &valid_workflow().replacen(
-            "      - name: Atomic problem-solving protocol contract\n",
-            "      - name: Removed atomic step\n",
+            "      - name: Session closeout contracts\n",
+            "      - name: Removed closeout step\n",
             1,
         ),
     );
-    let error = check(temp.path()).expect_err("missing atomic step must fail");
-    assert!(error.contains("Atomic problem-solving"), "{error}");
+    let error = check(temp.path()).expect_err("missing closeout step must fail");
+    assert!(error.contains("Session closeout contracts"), "{error}");
 
     temp.write(
         WORKFLOW,
         &valid_workflow().replacen(
-            "          target/atomic-protocol/atomic-protocol check .",
-            "          echo target/atomic-protocol/atomic-protocol check .",
+            "      - name: Session closeout contracts\n        run:",
+            "      - name: Session closeout contracts\n        if: ${{ false }}\n        run:",
             1,
         ),
     );
-    let error = check(temp.path()).expect_err("echoed atomic check must fail");
-    assert!(error.contains("without wrappers"), "{error}");
-
-    temp.write(
-            WORKFLOW,
-            &valid_workflow().replacen(
-                "      - name: Atomic problem-solving protocol contract\n        run:",
-                "      - name: Atomic problem-solving protocol contract\n        if: ${{ false }}\n        run:",
-                1,
-            ),
-        );
-    let error = check(temp.path()).expect_err("skipped atomic step must fail");
+    let error = check(temp.path()).expect_err("skipped closeout step must fail");
     assert!(error.contains("may contain only"), "{error}");
 
     temp.write(
@@ -1059,7 +1030,7 @@ fn atomic_protocol_step_is_mandatory_and_failure_preserving() {
                 1,
             ),
         );
-    let error = check(temp.path()).expect_err("docs-only atomic skip must fail");
+    let error = check(temp.path()).expect_err("docs-only closeout skip must fail");
     assert!(error.contains("both hygiene and docs"), "{error}");
 
     temp.write(
@@ -1102,25 +1073,17 @@ fn atomic_protocol_step_is_mandatory_and_failure_preserving() {
     }
 
     let real_step = concat!(
-        "      - name: Atomic problem-solving protocol contract\n",
+        "      - name: Session closeout contracts\n",
         "        run: |\n",
-        "          mkdir -p target/atomic-protocol\n",
-        "          rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test\n",
-        "          target/atomic-protocol/atomic-protocol-test\n",
-        "          rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol\n",
-        "          target/atomic-protocol/atomic-protocol check .\n",
+        "          python3 -B tools/test_session_closeout.py\n",
     );
     let decoy_step = concat!(
         "      - name: Disabled decoy\n",
         "        if: ${{ false }}\n",
         "        run: |\n",
-        "          - name: Atomic problem-solving protocol contract\n",
+        "          - name: Session closeout contracts\n",
         "            run: |\n",
-        "              mkdir -p target/atomic-protocol\n",
-        "              rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test\n",
-        "              target/atomic-protocol/atomic-protocol-test\n",
-        "              rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol\n",
-        "              target/atomic-protocol/atomic-protocol check .\n",
+        "              python3 -B tools/test_session_closeout.py\n",
     );
     temp.write(
         WORKFLOW,
@@ -1131,45 +1094,9 @@ fn atomic_protocol_step_is_mandatory_and_failure_preserving() {
 }
 
 #[test]
-fn agent_context_step_is_mandatory_and_failure_preserving() {
-    let temp = complete_fixture();
-    let context_step = concat!(
-        "      - name: Agent instruction context budget\n",
-        "        run: |\n",
-        "          mkdir -p target/agent-context\n",
-        "          rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test\n",
-        "          target/agent-context/agent-context-test\n",
-        "          rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context\n",
-        "          target/agent-context/agent-context check .\n",
-        "          python3 -B tools/test_session_closeout.py\n",
-        "          python3 -B tools/test_session_closeout_hook.py\n",
-        "          python3 -B tools/workspace.py check\n",
-    );
-    temp.write(WORKFLOW, &valid_workflow().replacen(context_step, "", 1));
-    let error = check(temp.path()).expect_err("missing context gate must fail");
-    assert!(
-        error.contains("Agent instruction context budget"),
-        "{error}"
-    );
-
-    temp.write(
-        WORKFLOW,
-        &valid_workflow().replacen(
-            "          target/agent-context/agent-context check .",
-            "          echo target/agent-context/agent-context check .",
-            1,
-        ),
-    );
-    let error = check(temp.path()).expect_err("echoed context gate must fail");
-    assert!(error.contains("without wrappers"), "{error}");
-}
-
-#[test]
 fn hosted_closeout_suites_cannot_be_omitted_or_echoed() {
     for command in [
         "python3 -B tools/test_session_closeout.py",
-        "python3 -B tools/test_session_closeout_hook.py",
-        "python3 -B tools/workspace.py check",
         "python3 -B tools/test_workspace.py",
     ] {
         for replacement in [

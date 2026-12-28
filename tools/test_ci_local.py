@@ -102,7 +102,7 @@ class InputContractTests(unittest.TestCase):
         self.assertFalse(self.route()["local_probe"])
         self.write("README.md", "unrelated edit\n")
         self.assertFalse(self.route()["local_probe"])
-        for gate in ("agent-context", "audit-docs", "product-status-check", "deny"):
+        for gate in ("audit-docs", "product-status-check", "deny"):
             self.assertTrue(self.route()["local_" + gate])
 
     def test_malformed_package_input_mapping_cannot_omit_its_reader(self):
@@ -1574,7 +1574,7 @@ class ProductionConsumerTests(unittest.TestCase):
             for gate in ("fmt-check", "clippy", "test", "doc"):
                 self.assertTrue(result["local_" + gate], gate)
             for gate in ("typescript", "llms-check", "llms-test", "doc-placeholders-check", "spec-structure",
-                         "agent-context-test", "audit-docs-test", "product-status-test", "ci-router-test"):
+                         "work-test", "audit-docs-test", "product-status-test", "ci-router-test"):
                 self.assertFalse(result["local_" + gate], gate)
             # A new cross-tree read in an existing source also declares its
             # reader/input edge in that same change. Membership alone cannot
@@ -1664,8 +1664,8 @@ class ProductionConsumerTests(unittest.TestCase):
             "crates/keld-ipc/src/echo.rs": ("input_ts",),
             "crates/keld-ipc/src/lifecycle.rs": ("input_ts",),
             "crates/keld-cli/templates/hello/src/main-body.ts": ("input_ts", "input_rust"),
-            "tools/atomic_protocol.rs": ("input_registry", "input_rust"),
-            "docs/architecture/03-security.md": ("input_rust", "local_llms-check", "local_test"),
+            "tools/ci_hygiene.rs": ("input_registry", "input_rust"),
+            "docs/architecture/03-security.md": ("input_rust", "input_package_keld-guard", "local_llms-check", "local_test"),
             "docs/engineering/keld-error-codes.md": ("input_rust", "local_llms-check", "input_ts", "local_typescript"),
             "crates/keld-compat/fixtures/lifecycle-corpus/report.md": ("input_rust", "local_test"),
             "docs/specs/kel53-full-package-activation.md": (
@@ -1680,13 +1680,17 @@ class ProductionConsumerTests(unittest.TestCase):
             self.assertFalse(result["input_all"], f"{path}: positive example must not hide behind fallback")
             for output in outputs:
                 self.assertTrue(result[output], f"{path} must select {output}")
+        guard_reader = "crates/keld-guard/tests/documented_manifest.rs"
+        self.assertTrue((root / guard_reader).is_file())
+        self.assertTrue(ci_inputs.classify(root, [guard_reader], paths_only=True)["input_all"])
         # #624: documentation-only reads narrow; a non-documentation input of
         # the same edge (the recursive tools scan) never does.
         narrowing = {
             "llms-full.txt": ("documentation_only_registry", True),
             "docs/architecture/02-ipc.md": ("documentation_only_registry", True),
+            "docs/architecture/03-security.md": ("documentation_only_package_keld-guard", True),
             "docs/engineering/keld-error-codes.md": ("documentation_only_registry", True),
-            "tools/atomic_protocol.rs": ("documentation_only_registry", False),
+            "tools/ci_hygiene.rs": ("documentation_only_registry", False),
             "crates/keld-cli/src/lib.rs": ("documentation_only_registry", False),
             "docs/specs/kel53-full-package-activation.md": ("documentation_only_package_keld-update", True),
             "crates/keld-pack/tests/fixtures/windows-v0-content.tar": ("documentation_only_package_keld-update", False),
@@ -1708,7 +1712,7 @@ class ProductionConsumerTests(unittest.TestCase):
             for gate in ("fmt-check", "clippy", "test", "typescript"):
                 self.assertFalse(unrelated["local_" + gate], (path, gate))
         unrelated = ci_inputs.classify(root, ["README.md"], paths_only=True)
-        for gate in ("agent-context-test", "ci-router-test", "doc", "hooks-test", "product-status-test"):
+        for gate in ("work-test", "ci-router-test", "doc", "hooks-test", "product-status-test"):
             self.assertFalse(unrelated["local_" + gate], gate)
         duplicate = "docs/example/receiver-semantics-v0.tsv"
         path = root / duplicate

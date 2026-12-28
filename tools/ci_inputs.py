@@ -24,7 +24,7 @@ SCHEMA = "keld.ci-inputs/v2"
 NATIVE_PLATFORMS = {"linux": "ubuntu-latest", "darwin": "macos-latest",
                     "win32": "windows-latest"}
 RETIRED_DIGEST_KEYS = ("sha256", "membership_sha256")
-MANDATORY = {"agent-context", "audit-docs", "product-status-check", "deny"}
+MANDATORY = {"audit-docs", "product-status-check", "deny"}
 IGNORED_READER_ROOTS = ("crates", "packages", "tools", "docs", ".agents", ".github", ".config", ".cargo")
 
 
