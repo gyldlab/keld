@@ -660,10 +660,9 @@ fn exact_package_grant_preserves_bun_hello_and_rejects_wrong_token() {
         .map(|directory| directory.join("bun.exe"))
         .find(|candidate| candidate.is_file())
         .expect("Bun on PATH");
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(fs::read(&bun_source).expect("Bun artifact bytes"))
-    );
+    let digest = Sha256::digest(fs::read(&bun_source).expect("Bun artifact bytes"))
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     for repetition in 0..2 {
         observe_bun_hello(&bun_source, &digest, repetition);
     }
@@ -678,10 +677,9 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
     let bun = runtime.join("bun.exe");
     fs::copy(bun_source, &bun).expect("copy actual Bun image");
     assert_eq!(
-        format!(
-            "{:x}",
-            Sha256::digest(fs::read(&bun).expect("copied Bun bytes"))
-        ),
+        Sha256::digest(fs::read(&bun).expect("copied Bun bytes"))
+            .iter()
+            .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}")),
         digest,
         "executed copy must match the recorded Bun artifact"
     );

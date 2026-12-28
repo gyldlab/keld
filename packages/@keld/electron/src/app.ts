@@ -2,22 +2,39 @@
  * Electron app compatibility facade over @keld/api (KEL-72 / KEL-142).
  *
  * Generic lifecycle/session ownership lives in @keld/api. This file owns only
- * Electron event names, listener behavior, and the default quit on
- * window-all-closed when no user listener is registered.
+ * Electron event names, listener behavior, the default quit on
+ * window-all-closed when no user listener is registered, and the Electron
+ * member names of the GH-452 session facts (`./app-session-facts.ts` owns their
+ * fail-closed contract).
  */
 import {
   app as apiApp,
+  captureOriginalWindowQuitScope,
   getWindowSnapshots,
   hasObservedHostReady,
-} from "../../api/src/app.ts";
+  onNativeQuitRequested,
+  type OriginalWindowQuitScope,
+} from "@keld/api/internal/app";
 
 import {
+  linkError,
   nativeFacadeBootSelected,
   stateMap,
   stateMapDelete,
   stateMapGet,
   stateMapSet,
-} from "../../kipc/src/transport.ts";
+} from "@keld/kipc";
+
+import {
+  defineSessionFactAccessors,
+  readSessionFact,
+  readSessionPath,
+  readSingleInstanceVerdict,
+} from "./app-session-facts.ts";
+
+import { reportNativeCallbackError } from "./callback-error.ts";
+import { UnsupportedMemberError } from "./unsupported.ts";
+import type { WindowRef } from "@keld/api/internal/window-codec";
 
 type AppListener = (...args: never[]) => void;
 
@@ -28,16 +45,37 @@ const listeners = stateMap<string, AppListener[]>();
 let readyEventEmitted = false;
 let readyObservation: Promise<void> | undefined;
 
-function emit(event: string, ...args: unknown[]): void {
+function emit(event: string, ...args: unknown[]): boolean {
   const snapshot = stateMapGet(listeners, event);
-  if (!snapshot) return;
+  if (!snapshot) return false;
+  let listenerFailed = false;
   for (const listener of snapshot.slice()) {
     try {
       Reflect.apply(listener, undefined, args);
-    } catch {
+    } catch (error) {
+      listenerFailed = true;
       // A user callback must not break lifecycle delivery.
+      reportNativeCallbackError("KELD application listener error:", error);
     }
   }
+  return listenerFailed;
+}
+
+// Every event this facade emits. A listener for any other name can never run, so
+// registering one says so once instead of leaving the app waiting for it.
+const announcedEvents = new Set([
+  "ready",
+  "window-all-closed",
+  "before-quit",
+  "web-contents-created",
+  "browser-window-created",
+]);
+function warnUndeliveredEvent(event: string): void {
+  if (announcedEvents.has(event)) return;
+  announcedEvents.add(event);
+  console.warn(
+    `KELD-COMPAT-013: @keld/electron does not deliver the app event "${event}" yet, so its listener will not run.`,
+  );
 }
 
 /** Electron event names and application listeners have this single owner. */
@@ -98,7 +136,30 @@ function removeAppListener(event: string, listener: AppListener): void {
 // Keld profile handover (an in-session update), where the host closes the window,
 // delivers this event and ends the application session 10 s later if it has not
 // requested quit by then (KEL-53 §4 "Profile handover", the quit deadline D).
+/** One window that a quit asked to close, and the close it answered with. */
+interface QuitWindow {
+  readonly scope: OriginalWindowQuitScope;
+  closeSeq: bigint | undefined;
+}
+/** The windows a quit asked to close. As in Electron, the quit stays in force until
+ * a window refuses, and the last window to close then ends the application. */
+let quitAfterClose: readonly QuitWindow[] | undefined;
+
+/** @internal The window's `close` listener kept it open, so the quit is over. */
+export function cancelQuitAfterClose(): void {
+  quitAfterClose = undefined;
+}
+
 function onLastWindowClosed(): void {
+  const attempt = activeQuitAttempt;
+  if (attempt?.closes && !attempt.settled) {
+    // The answer to this quit's close request decides what the last window means. It
+    // was sent first, but whatever waits for it runs only after this event.
+    void attempt.promise.then(onLastWindowClosed, onLastWindowClosed);
+    return;
+  }
+  const finishingQuit = quitAfterClose !== undefined;
+  quitAfterClose = undefined;
   // GH531's Host wrote LastWindowClosed when the registry reached zero, but
   // a synchronous `closed` listener may construct a replacement BrowserWindow
   // before that event reaches this Bun role. Electron's native window list
@@ -115,6 +176,12 @@ function onLastWindowClosed(): void {
       return;
     }
   }
+  // Electron does not emit `window-all-closed` for a quit: it goes on to end
+  // the application, whose `before-quit` has already run.
+  if (finishingQuit) {
+    ignoreIfUnawaited(apiApp.quit());
+    return;
+  }
   if (hasListeners("window-all-closed")) {
     emit("window-all-closed");
     return;
@@ -127,17 +194,150 @@ function onLastWindowClosed(): void {
   ignoreIfUnawaited(quitting);
 }
 
-apiApp.onLastWindowClosed(onLastWindowClosed);
-export const app = {
-  whenReady(): Promise<void> {
-    return observeReady();
-  },
+// One facade attempt owns both D2 coalescing and the bounded original handoff.
+interface QuitAttempt {
+  readonly promise: Promise<void>;
+  readonly resolve: () => void;
+  readonly reject: (error: unknown) => void;
+  settled: boolean;
+  closes?: readonly QuitWindow[];
+}
+let activeQuitAttempt: QuitAttempt | undefined;
 
-  isReady(): boolean {
-    return apiApp.isReady();
-  },
+function fulfillQuitAttempt(attempt: QuitAttempt): void {
+  if (attempt.settled) return;
+  attempt.settled = true;
+  attempt.resolve();
+  if (activeQuitAttempt === attempt) activeQuitAttempt = undefined;
+}
 
-  quit(): Promise<void> {
+/** @internal Called only in the existing authenticated native-close path, before user listeners. */
+export function joinOriginalQuitBeforeClose(
+  window: WindowRef,
+  closeSeq: bigint,
+): boolean {
+  const attempt = activeQuitAttempt;
+  const closes = quitAfterClose;
+  for (let index = 0; closes && index < closes.length; index++) {
+    const asked = closes[index]!;
+    const target = asked.scope.window;
+    if (target.id !== window.id || target.incarnation !== window.incarnation)
+      continue;
+    // A close held until Ready joins its quit twice: when the quit finds it, and
+    // when it is delivered.
+    const joins =
+      asked.closeSeq === undefined
+        ? asked.scope.isCurrentPending(window, closeSeq)
+        : asked.closeSeq === closeSeq;
+    if (!joins) break;
+    asked.closeSeq = closeSeq;
+    if (attempt?.closes === closes) fulfillQuitAttempt(attempt);
+    return true;
+  }
+  // Any other close is not part of the quit. One that comes before the quit has an
+  // answer says nothing about it.
+  if (!attempt?.closes) quitAfterClose = undefined;
+  return false;
+}
+
+function requestQuitAfterBeforeEvent(
+  terminal: (attempt: QuitAttempt) => Promise<void>,
+): Promise<void> {
+  if (activeQuitAttempt) return activeQuitAttempt.promise;
+  let resolveAttempt!: () => void;
+  let rejectAttempt!: (error: unknown) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    resolveAttempt = resolve;
+    rejectAttempt = reject;
+  });
+  const attempt: QuitAttempt = {
+    promise,
+    resolve: resolveAttempt,
+    reject: rejectAttempt,
+    settled: false,
+  };
+  activeQuitAttempt = attempt;
+  let prevented = false;
+  const event = {
+    get defaultPrevented(): boolean {
+      return prevented;
+    },
+    preventDefault(): void {
+      prevented = true;
+    },
+  };
+  const listenerFailed = emit("before-quit", event);
+  if (prevented || listenerFailed) {
+    if (!prevented)
+      reportNativeCallbackError(
+        "KELD did not quit: a before-quit listener threw. Fix the listener; Electron would quit here, Keld keeps the app open so that no unsaved work is lost.",
+        "",
+      );
+    fulfillQuitAttempt(attempt);
+    return promise;
+  }
+  const failed = (error: unknown): void => {
+    if (attempt.closes && quitAfterClose === attempt.closes)
+      quitAfterClose = undefined;
+    if (attempt.settled) {
+      // Another window already answered this quit, so its caller has been told. The
+      // window that could not be asked stays open. A fresh attempt is not cleared.
+      reportNativeCallbackError(
+        "KELD did not quit: a window could not be asked to close:",
+        error,
+      );
+      return;
+    }
+    attempt.settled = true;
+    attempt.reject(error);
+    if (activeQuitAttempt === attempt) activeQuitAttempt = undefined;
+  };
+  try {
+    // Same-turn terminal admission remains essential for the zero-window path.
+    void terminal(attempt).then(() => fulfillQuitAttempt(attempt), failed);
+  } catch (error) {
+    failed(error);
+  }
+  return promise;
+}
+
+/** Every window is asked, even after another one refused, as in Electron. */
+function askToClose(asked: QuitWindow): Promise<void> {
+  const { scope } = asked;
+  return scope
+    .requestClose()
+    .then((reply) => {
+      if (
+        reply.variant !== "CloseRequested" &&
+        reply.variant !== "Merged" &&
+        reply.variant !== "AlreadyClosing"
+      )
+        throw linkError(
+          "KELD-IPC-003",
+          "original window Quit handoff received an invalid close response",
+        );
+    })
+    .catch((error: unknown) => {
+      // The close itself was already seen, so what the request did is unknown.
+      if (asked.closeSeq !== undefined)
+        scope.failAfterHandoff(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      // A window that closed before it was asked needs no answer.
+      else if (
+        getWindowSnapshots().some(
+          (window) =>
+            !window.host_destroyed &&
+            window.window.id === scope.window.id &&
+            window.window.incarnation === scope.window.incarnation,
+        )
+      )
+        throw error;
+    });
+}
+
+function quit(): Promise<void> {
+  return requestQuitAfterBeforeEvent((attempt) => {
     // GH451's full cancelable before-quit/window-close/will-quit choreography
     // has not passed its independent spec gate. Never translate Electron
     // app.quit() into the Host's *forceful* teardown while a native document
@@ -155,25 +355,91 @@ export const app = {
       );
     }
     try {
-      if (getWindowSnapshots().some((window) => !window.host_destroyed)) {
-        return Promise.reject(
-          new Error(
-            "KELD-COMPAT-012: app.quit() with live native windows is not yet a cancelable Electron Quit. Close each window with its veto policy before retrying; GH451 owns the full quit choreography.",
-          ),
-        );
+      const live = getWindowSnapshots().filter(
+        (window) => !window.host_destroyed,
+      );
+      if (live.length !== 0) {
+        const closes: QuitWindow[] = [];
+        // On macOS Electron asks the newest window first.
+        for (let index = live.length - 1; index >= 0; index--) {
+          const scope = captureOriginalWindowQuitScope(live[index]!.window);
+          if (!scope)
+            return Promise.reject(
+              new Error(
+                "KELD-COMPAT-012: app.quit() closed no window, because one of them cannot be asked now: its page is still loading or already gone, or this app does not run as an installed Keld app. Quit again in a moment, or close each window first; GH451 owns the full quit choreography.",
+              ),
+            );
+          closes[closes.length] = { scope, closeSeq: undefined };
+        }
+        attempt.closes = closes;
+        quitAfterClose = closes;
+        const answers: Promise<void>[] = [];
+        for (let index = 0; index < closes.length; index++) {
+          const { scope } = closes[index]!;
+          const pending = scope.dispatchedPendingClose();
+          if (
+            pending === null ||
+            !joinOriginalQuitBeforeClose(scope.window, pending)
+          )
+            answers[answers.length] = askToClose(closes[index]!);
+        }
+        return Promise.all(answers).then(() => undefined);
       }
     } catch (error) {
       return Promise.reject(error);
     }
     ignoreIfUnawaited(observeReady());
     return apiApp.quit();
+  });
+}
+
+apiApp.onLastWindowClosed(onLastWindowClosed);
+onNativeQuitRequested(() => {
+  // Same framework Quit owner/D2 preflight, never a caller MenuItem click or
+  // a forceful Host terminal request while the original document is live.
+  void quit().catch((error: unknown) => {
+    try {
+      console.error(
+        "KELD native menu Quit failed; inspect the current original role/link:",
+        error,
+      );
+    } catch {
+      /* Diagnostic replacement cannot retry, force Quit or change the actual cause. */
+    }
+  });
+});
+// `name` and `isPackaged` are defined below as non-enumerable accessors, as
+// Electron defines them; literal getters would be enumerable and make a spread
+// or JSON.stringify of `app` throw.
+export const app = defineSessionFactAccessors({
+  /** GH453 no-argument subset; the Host acquired before this role ran. */
+  requestSingleInstanceLock(...args: readonly unknown[]): boolean {
+    if (args.length > 1 || args[0] !== undefined) {
+      throw new UnsupportedMemberError(
+        "method",
+        "app.requestSingleInstanceLock(additionalData)",
+        "GH-453",
+      );
+    }
+    return readSingleInstanceVerdict();
   },
+
+  whenReady(): Promise<void> {
+    return observeReady();
+  },
+
+  isReady(): boolean {
+    return apiApp.isReady();
+  },
+
+  quit,
 
   on(event: string, listener: AppListener): void {
     // A late registration must not join a queued facade Ready notification
     // if the underlying API already observed the Host event. Pre-Ready
     // listeners remain enrolled in the existing one-shot observer.
     if (event === "ready" && hasObservedHostReady()) return;
+    warnUndeliveredEvent(event);
     const list = stateMapGet(listeners, event) ?? [];
     list.push(listener);
     stateMapSet(listeners, event, list);
@@ -182,4 +448,28 @@ export const app = {
 
   removeListener: removeAppListener,
   off: removeAppListener,
-};
+
+  // GH-452 session facts (docs/specs/gh452-app-session-facts.md, T1). The Host
+  // owns every value; until it delivers the payload each read fails closed with
+  // KELD-COMPAT-040 naming the missing fact. Nothing here reads the environment.
+  getPath(name: string): string {
+    return readSessionPath(name);
+  },
+
+  getVersion(): string {
+    return readSessionFact("version", "app.getVersion()");
+  },
+
+  getName(): string {
+    return readSessionFact("name", "app.getName()");
+  },
+
+  getAppPath(): string {
+    return readSessionFact("appPath", "app.getAppPath()");
+  },
+
+  /** Legal only after `ready` in Electron; without a payload it fails closed at any time. */
+  getLocale(): string {
+    return readSessionFact("locale", "app.getLocale()");
+  },
+});

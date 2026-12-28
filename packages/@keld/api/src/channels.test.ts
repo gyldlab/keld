@@ -7,7 +7,7 @@ import {
   encodePostcardString,
   encodeVarint,
   LIFECYCLE_CHANNEL,
-} from "../../kipc/src/transport.ts";
+} from "@keld/kipc";
 import {
   channels,
   dispatchApplicationCall,

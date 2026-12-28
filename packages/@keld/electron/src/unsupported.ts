@@ -17,9 +17,17 @@ import type {
   UnsupportedKind,
   UnsupportedMember,
   UnsupportedSurface,
-} from "./types/unsupported";
+} from "./types/unsupported.ts";
+
 /** The registered code every refusal carries (`docs/engineering/keld-error-codes.md`). */
 export const UNSUPPORTED_MEMBER_CODE = "KELD-COMPAT-013";
+
+/** @internal Names a refused option in an error, bounded because the app chose it. */
+export function optionName(value: unknown): string {
+  return typeof value === "string"
+    ? JSON.stringify(value.slice(0, 64))
+    : `of type ${typeof value}`;
+}
 
 /** The canonical positive-decimal GitHub issue form accepted by the public error guard. */
 function isTrackingIssue(value: unknown): value is TrackingIssue {

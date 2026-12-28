@@ -347,6 +347,23 @@ fn positive_vectors_match_the_live_codec_bytes() {
         keld_ipc::codec::encode(&LifecycleEvent::Ready).expect("encode"),
     );
     assert_eq!(
+        unhex(by_id("lifecycle-event-quit-requested").payload_hex),
+        keld_ipc::codec::encode(&LifecycleEvent::QuitRequested).expect("encode"),
+    );
+    assert_eq!(
+        unhex(by_id("lifecycle-call-init").payload_hex),
+        keld_ipc::codec::encode(&LifecycleRequest::Init {
+            runtime_process_facts: keld_ipc::lifecycle::RuntimeProcessFacts {
+                versions: std::collections::BTreeMap::from([("bun".to_owned(), "1".to_owned())]),
+            },
+        })
+        .expect("encode"),
+    );
+    assert_eq!(
+        unhex(by_id("lifecycle-reply-initialized").payload_hex),
+        keld_ipc::codec::encode(&LifecycleResponse::Initialized).expect("encode"),
+    );
+    assert_eq!(
         unhex(by_id("lifecycle-call-quit").payload_hex),
         keld_ipc::codec::encode(&LifecycleRequest::Quit).expect("encode"),
     );
@@ -357,6 +374,10 @@ fn positive_vectors_match_the_live_codec_bytes() {
             message: "KELD-GUARD001: denied".to_owned(),
         })
         .expect("encode"),
+    );
+    assert_eq!(
+        unhex(by_id("window-reply-loaded").payload_hex),
+        keld_ipc::codec::encode(&WindowResponse::Loaded).expect("encode"),
     );
     // The HELLO positive rows carry the declared fixture token bytes.
     assert_eq!(
@@ -388,7 +409,9 @@ fn corpus_digest_is_printed_and_disk_matches_embedded() {
         CORPUS.as_bytes(),
         "on-disk fixture must match the embedded corpus"
     );
-    let digest = format!("{:x}", Sha256::digest(&disk));
+    let digest = Sha256::digest(&disk)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     println!("receiver-semantics-v0.tsv sha256={digest}");
     assert_eq!(
         digest, CORPUS_SHA256,

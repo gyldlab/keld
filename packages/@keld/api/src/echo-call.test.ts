@@ -5,7 +5,7 @@ import {
   ECHO_CHANNEL,
   FrameKind,
   MAX_FRAME_LEN,
-} from "../../kipc/src/transport.ts";
+} from "@keld/kipc";
 import { resolveEchoCall } from "./echo-call.ts";
 import type { EchoCallHandler } from "./types/channels.ts";
 
