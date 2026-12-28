@@ -1415,23 +1415,35 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("a page adding listeners faster than the Host takes them is refused, then goes on", () => {
+  test("page calls past the Host's record limit wait and are sent in order", () => {
     const f = fixture();
     try {
       const { listenOnce } = f.page.electron as {
         listenOnce: (topic: string, listener: () => void) => void;
       };
-      const handled = f.pageMessages.length;
-      for (let i = 0; i < 64; i++) listenOnce("burst", () => {});
-      expect(() => listenOnce("burst", () => {})).toThrow(
-        "unanswered-call limit",
-      );
-      for (const call of f.pageMessages.slice(handled))
-        (f.app.__keldAppNativeCall as (v: unknown) => void)(call);
-      for (let i = 0; i < 64; i++) listenOnce("burst", () => {});
-      expect(() => listenOnce("burst", () => {})).toThrow(
-        "unanswered-call limit",
-      );
+      const start = f.pageMessages.length;
+      for (let i = 0; i < 1_000; i++) listenOnce("burst-" + i, () => {});
+      expect(f.pageMessages).toHaveLength(start + 63);
+      // Every call that ends gives its place to the oldest call that waits.
+      for (let i = start; i < f.pageMessages.length; i++)
+        (f.app.__keldAppNativeCall as (v: unknown) => void)(f.pageMessages[i]);
+      expect(
+        f.pageMessages
+          .slice(start)
+          .map((call) => (call as { args: unknown[] }).args[0]),
+      ).toEqual(Array.from({ length: 1_000 }, (_, i) => "burst-" + i));
+    } finally {
+      f.restore();
+    }
+  });
+  test("the wait for a place is bounded", () => {
+    const f = fixture();
+    try {
+      const { sendMessage } = f.page.electron as {
+        sendMessage: (action: string) => void;
+      };
+      for (let i = 0; i < 63 + 4_096; i++) sendMessage("burst");
+      expect(() => sendMessage("burst")).toThrow("unanswered-call limit");
     } finally {
       f.restore();
     }

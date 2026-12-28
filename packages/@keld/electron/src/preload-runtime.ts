@@ -91,9 +91,13 @@ const MAX_LOCAL_ARGUMENTS = 16; // Matches the native BoundedLocalArguments limi
 // draw.io keeps one unused `listenOnce` listener after every export, so kept listeners
 // must not use up the slots for requests. They still share MAX_RETAINED with them.
 const MAX_LISTENERS = 4_096;
-// Matches the native queue's record limit. A listener counts until it is in place, so
-// that a page adding hundreds in one turn is refused here and not by the Host.
-const MAX_OPEN_CALLS = 64;
+// One less than the native queue's 64 records. A call gives up its place here while its
+// function still runs, and the Host drops the record only after that function returns.
+// A listener counts until it is in place.
+const MAX_OPEN_CALLS = 63;
+// Calls past that limit wait in the page, in order: a burst is backpressure, not an
+// error. The wait is bounded like the one for deliveries, and by MAX_PAGE_CALL_TEXT.
+const MAX_WAITING_CALLS = 4_096;
 // Open calls keep room for their few callbacks when every listener slot is taken.
 const MAX_CALLBACKS = MAX_LISTENERS + 8 * MAX_OPEN_CALLS;
 // The endpoint value nests every argument inside its argument array, which is level 1.
@@ -123,8 +127,17 @@ const toBase64 = btoa;
 const fromBase64 = atob;
 const charCodeAt = String.prototype.charCodeAt;
 const fromCharCode = String.fromCharCode;
+// WebKit has native conversions from macOS 15.2 on. The loops below them serve macOS 14.
+const nativeToBase64 = (
+  Uint8Array.prototype as { toBase64?: (this: Uint8Array) => string }
+).toBase64;
+const nativeFromBase64 = (
+  Uint8Array as unknown as { fromBase64?: (text: string) => Uint8Array }
+).fromBase64;
+const NativeUint8Array = Uint8Array;
 /** Encodes in 3-byte multiples, so the pieces concatenate without padding. */
 function encodeBase64(bytes: Uint8Array): string {
+  if (nativeToBase64) return apply(nativeToBase64, bytes, []);
   let text = "";
   for (let start = 0; start < bytes.length; start += 8_190) {
     const end = Math.min(start + 8_190, bytes.length);
@@ -135,6 +148,8 @@ function encodeBase64(bytes: Uint8Array): string {
   return text;
 }
 function decodeBase64(text: string): Uint8Array {
+  if (nativeFromBase64)
+    return apply(nativeFromBase64, NativeUint8Array, [text]);
   const binary = fromBase64(text);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++)
@@ -181,6 +196,9 @@ export function installPage(facts: PreloadFacts): void {
   >();
   // Calls that have ended and keep their callbacks: listeners and running watches.
   const kept = new Set<number>();
+  // Calls that wait for a place among the MAX_OPEN_CALLS, oldest first.
+  const waiting = new Map<number, string>();
+  let sendingWaiting = false;
   let openText = 0,
     serial = 0,
     callbackSerial = 0,
@@ -196,10 +214,28 @@ export function installPage(facts: PreloadFacts): void {
     if (!released) return;
     calls.delete(call);
     kept.delete(call);
+    waiting.delete(call);
     openText -= released.bytes;
     for (const id of released.ids)
       if (![...calls.values()].some((owned) => owned.ids.includes(id)))
         callbacks.delete(id);
+    sendWaiting();
+  };
+  const hasOpenPlace = () =>
+    calls.size - kept.size - waiting.size < MAX_OPEN_CALLS;
+  // Posting can end a call at once, which comes back here: one loop sends them all.
+  const sendWaiting = (): void => {
+    if (sendingWaiting) return;
+    sendingWaiting = true;
+    try {
+      for (const [call, text] of waiting) {
+        if (!hasOpenPlace()) return;
+        waiting.delete(call);
+        post(text);
+      }
+    } finally {
+      sendingWaiting = false;
+    }
   };
   // A request ends in one of its callbacks. draw.io, for example, holds a save lock
   // that only they release, so a silent end or a throw would stop saving for good.
@@ -232,7 +268,9 @@ export function installPage(facts: PreloadFacts): void {
   });
   dom.addEventListener(PAGE_KEPT_EVENT, (event: Event) => {
     const call = (event as CustomEvent<number>).detail;
-    if (calls.has(call)) kept.add(call);
+    if (!calls.has(call)) return;
+    kept.add(call);
+    sendWaiting();
   });
   function snapshot(values: unknown[], call: number, method: Method): string {
     let keys = 0,
@@ -242,7 +280,7 @@ export function installPage(facts: PreloadFacts): void {
       method === "registerMsgListener" || method === "listenOnce";
     if (registers && kept.size >= MAX_LISTENERS)
       refuse("document callback-registration limit exhausted");
-    if (calls.size - kept.size >= MAX_OPEN_CALLS)
+    if (waiting.size >= MAX_WAITING_CALLS)
       refuse("document unanswered-call limit exhausted");
     const owned: number[] = [];
     const newlyOwned: number[] = [];
@@ -406,6 +444,14 @@ export function installPage(facts: PreloadFacts): void {
           return;
         }
         calls.get(call)!.failed = failed;
+        // The new call is in "calls" already, so it takes the place it asks for.
+        if (
+          waiting.size > 0 ||
+          calls.size - kept.size - waiting.size > MAX_OPEN_CALLS
+        ) {
+          waiting.set(call, text);
+          return;
+        }
         try {
           post(text);
         } catch (error) {
