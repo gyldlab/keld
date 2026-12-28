@@ -7,29 +7,30 @@
 import {
   stateFreeze,
   stateMap,
+  stateMapDelete,
   stateMapGet,
   stateMapSet,
-  stateMapDelete,
   stateMapValues,
-} from "../../kipc/src/transport.ts";
-import type { WindowEvent, WindowRef } from "./window-codec.ts";
-
-export interface DeliveredWindowClose {
-  readonly window: Readonly<WindowRef>;
-  readonly closeSeq: bigint;
-}
+} from "@keld/kipc";
+import type { DeliveredWindowClose } from "./types/window.ts";
+import type { WindowEvent, WindowRef } from "./types/wire.ts";
 
 interface CloseRecord {
   readonly ref: Readonly<WindowRef>;
   pending: bigint | null;
   /** Highest authenticated settled close; bounded to one scalar per Host id. */
   ackedThrough: bigint | null;
+  /** The close whose Veto was sent. Its Host ack may still be on the way. */
+  refused?: bigint;
 }
 
 export class WindowCloseReceipts {
   readonly #records = stateMap<number, CloseRecord>();
 
   observe(fact: WindowEvent): void {
+    // Global desktop facts are an authenticated WINDOW event without a
+    // WindowRef. They cannot alter any window's close sequence or receipt.
+    if (fact.variant === "DesktopSnapshot") return;
     const { id, incarnation } = fact.window;
     if (fact.variant === "Created") {
       // WorkerLink can apply a Host event before dispatching it while a CALL
@@ -67,6 +68,21 @@ export class WindowCloseReceipts {
         return;
       earlier.pending = fact.close_seq;
     }
+  }
+
+  refuse(window: WindowRef, closeSeq: bigint): void {
+    const record = stateMapGet(this.#records, window.id);
+    if (record?.ref.incarnation === window.incarnation)
+      record.refused = closeSeq;
+  }
+
+  /** The delivered close that may still go through, not one the app refused. */
+  open(window: WindowRef): bigint | null {
+    const record = stateMapGet(this.#records, window.id);
+    return record?.ref.incarnation === window.incarnation &&
+      record.pending !== record.refused
+      ? record.pending
+      : null;
   }
 
   /** Only after the exact Host CloseReply ack; preserve later dispatched seq. */

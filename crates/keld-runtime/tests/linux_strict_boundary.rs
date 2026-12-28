@@ -1,9 +1,19 @@
 //! Real-Linux KEL-78/T4 strict-profile acceptance.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#![allow(unsafe_code)] // hostile test invokes denied Linux syscalls directly
-#![allow(clippy::expect_used, clippy::panic)] // OS/process observations are assertion oracles
-#![allow(clippy::zombie_processes)] // host-death fixture deliberately leaves its enrolled descendant live for the external reaper
+#![allow(
+    unsafe_code,
+    reason = "hostile test invokes denied Linux syscalls directly"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "OS/process observations are assertion oracles"
+)]
+#![allow(
+    clippy::zombie_processes,
+    reason = "host-death fixture deliberately leaves its enrolled descendant live for the external reaper"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1072,9 +1082,9 @@ fn assert_namespace_escape_denied() {
     // only acceptable result is the seccomp-owned EPERM checked immediately.
     assert_eq!(unsafe { unshare(CLONE_NEWUSER) }, -1);
     assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(1));
-    // SAFETY: null clone_args with size zero and invalid setns fd are inert
-    // negative controls; seccomp must reject both before argument validation.
     assert_eq!(
+        // SAFETY: null clone_args with size zero and invalid setns fd are inert
+        // negative controls; seccomp must reject both before argument validation.
         unsafe { syscall(SYS_CLONE3, std::ptr::null::<u8>(), 0_usize) },
         -1
     );
@@ -1085,9 +1095,9 @@ fn assert_namespace_escape_denied() {
 }
 
 fn assert_scm_rights_denied() {
-    // SAFETY: invalid fd and null msghdr are inert; an EPERM result proves the
-    // seccomp layer rejected ancillary-message receive before argument use.
     assert_eq!(
+        // SAFETY: invalid fd and null msghdr are inert; an EPERM result proves the
+        // seccomp layer rejected ancillary-message receive before argument use.
         unsafe { syscall(SYS_RECVMSG, -1_i32, std::ptr::null::<u8>(), 0_i32) },
         -1
     );
@@ -1199,7 +1209,9 @@ fn print_strict_evidence() {
     let profile_material = format!(
         "keld-linux-strict/v1|bwrap={bwrap_sha}|launcher={launcher_sha}|seccompiler=0.5.0|landlock=0.4.7|max-abi=9|net-abi=4|namespaces=user,mount,pid,net|seccomp=two-filter|mount=empty-root|fd=stdio+3+4-preexec"
     );
-    let profile_sha = format!("{:x}", Sha256::digest(profile_material.as_bytes()));
+    let profile_sha = Sha256::digest(profile_material.as_bytes())
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     eprintln!(
         "KELD_LINUX_T4_STRICT kernel={kernel} bwrap={bwrap_version} bwrap_sha256={bwrap_sha} launcher_sha256={launcher_sha} artifact_sha256={artifact_sha} profile_sha256={profile_sha} landlock_net_abi=4 layers=mount,landlock,seccomp cleanup=pid-namespace"
     );
@@ -1207,7 +1219,9 @@ fn print_strict_evidence() {
 
 fn file_sha256(path: &Path) -> String {
     let bytes = fs::read(path).expect("evidence artifact read");
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
 }
 
 fn host_namespace(name: &str) -> OsString {

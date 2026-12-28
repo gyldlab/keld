@@ -1,7 +1,7 @@
 {
   "schema": "keld.compat.corpus/v1",
   "corpus_id": "electron-ipc-v1",
-  "scope": "GH-464 slice 1: main-process on/once/removeListener baseline for the macOS draw.io first-proof IPC path at Electron 44.4.5. Pending implementation only; no renderer transport, native WebKit, product compatibility or whole-family completion claim.",
+  "scope": "GH-464 slice 1: main-process on/once/removeListener source registry for the macOS draw.io first-proof IPC path at Electron 44.4.5. Native renderer delivery, WebKit transport and product compatibility remain pending; local EventEmitter observations do not qualify them.",
   "panel": "showcase",
   "kind": "primary_workflow",
   "artifact_digest": "manifest_bytes",
@@ -30,8 +30,8 @@
         "macos"
       ],
       "test_path": "packages/@keld/electron/src/ipc.test.ts",
-      "test_name": "ipc-main.on today: ipcMain.on is absent and a listener cannot be registered",
-      "negative_control": "Today: exporting an ipcMain object with a callable on method makes this mapped current-behaviour case fail. Exposing only that method leaves the other absent-method baselines unchanged. After GH-466 flips the baseline, removing listener dispatch must produce zero callbacks instead of the expected event and arguments."
+      "test_name": "ipc-main.on source: persistent listener preserves event and arguments",
+      "negative_control": "Missing registration, missing or duplicate local delivery, changed event identity or changed arguments fails the source case. Native admitted renderer delivery remains an independent GH-466 requirement."
     },
     {
       "operation_id": "ipc-main.once",
@@ -47,8 +47,8 @@
         "macos"
       ],
       "test_path": "packages/@keld/electron/src/ipc.test.ts",
-      "test_name": "ipc-main.once today: ipcMain.once is absent and a one-time listener cannot be registered",
-      "negative_control": "Today: exporting an ipcMain object with a callable once method makes this mapped current-behaviour case fail. Exposing only that method leaves the other absent-method baselines unchanged. After GH-466 flips the baseline, replacing once with on must make two admitted messages invoke the callback twice instead of once; a reentrant send must not call the removed listener again."
+      "test_name": "ipc-main.once source: one-shot listener is removed before reentrant emission",
+      "negative_control": "A persistent listener, removal after invocation, repeated or reentrant delivery, wrong event identity or wrong arguments fails this source case. Native admitted renderer delivery remains an independent GH-466 requirement."
     },
     {
       "operation_id": "ipc-main.remove-listener",
@@ -64,8 +64,8 @@
         "macos"
       ],
       "test_path": "packages/@keld/electron/src/ipc.test.ts",
-      "test_name": "ipc-main.remove-listener today: ipcMain.removeListener is absent and a listener cannot be removed",
-      "negative_control": "Today: exporting an ipcMain object with a callable removeListener method makes this mapped current-behaviour case fail. Exposing only that method leaves the other absent-method baselines unchanged. After GH-466 flips the baseline, omitting removal must invoke the removed listener once; the unchanged-listener positive control must still fire once."
+      "test_name": "ipc-main.remove-listener source: removes only the named listener",
+      "negative_control": "Omitting removal or removing the unrelated retained listener fails the source case; unchanged event and argument delivery remains required. Native admitted renderer delivery remains an independent GH-466 requirement."
     }
   ]
 }

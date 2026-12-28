@@ -39,12 +39,12 @@ fn terminal_tail_failure_wakes_the_ui_fatal_path() {
     .expect("primary router");
 
     assert!(shutdown.claim_cli_lease_lost());
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("terminal tail Fatal wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     let error = router
         .shutdown()
         .expect_err("terminal attribution failure must remain visible");
@@ -194,12 +194,12 @@ fn windows_lease_tail_failure_wakes_the_window_fatally() {
         &error_tx,
         &window_tx,
     );
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("lease failure Fatal wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     assert!(
         error_rx
             .recv_timeout(Duration::from_secs(1))
@@ -221,15 +221,18 @@ fn windows_lease_tail_failure_wakes_the_window_fatally() {
 
 #[test]
 #[cfg(windows)]
-#[allow(unsafe_code)] // test owns the live tempfile handle for every Win32 flag query/mutation
+#[allow(
+    unsafe_code,
+    reason = "test owns the live tempfile handle for every Win32 flag query/mutation"
+)]
 fn windows_lease_handle_inheritance_is_cleared_before_bun_spawn() {
     use std::os::windows::io::AsRawHandle as _;
 
     let file = tempfile::tempfile().expect("temporary handle");
     let handle = file.as_raw_handle().cast();
-    // SAFETY: `handle` is borrowed from `file`, which remains live through
-    // every call. The test changes and reads only HANDLE_FLAG_INHERIT.
     assert_ne!(
+        // SAFETY: `handle` is borrowed from `file`, which remains live through
+        // every call. The test changes and reads only HANDLE_FLAG_INHERIT.
         unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) },
         0,
         "mark test handle inheritable: {}",
@@ -248,7 +251,10 @@ fn windows_lease_handle_inheritance_is_cleared_before_bun_spawn() {
 
 #[test]
 #[cfg(windows)]
-#[allow(unsafe_code)] // test owns and closes both anonymous-pipe handles
+#[allow(
+    unsafe_code,
+    reason = "test owns and closes both anonymous-pipe handles"
+)]
 fn windows_preflight_rejects_a_lease_pipe_with_no_writer() {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -262,9 +268,9 @@ fn windows_preflight_rejects_a_lease_pipe_with_no_writer() {
         lpSecurityDescriptor: std::ptr::null_mut(),
         bInheritHandle: 0,
     };
-    // SAFETY: both output pointers and the attributes value remain live;
-    // successful handles are closed below exactly once.
     assert_ne!(
+        // SAFETY: both output pointers and the attributes value remain live;
+        // successful handles are closed below exactly once.
         unsafe { CreatePipe(&raw mut reader, &raw mut writer, &raw const attributes, 0) },
         0
     );

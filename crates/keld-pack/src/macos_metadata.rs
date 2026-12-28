@@ -7,6 +7,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fmt::Write as _;
+use std::fs::File;
+use std::io;
+use std::os::unix::fs::FileExt as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest as _, Sha256};
 
 /// Only target admitted by the initial local macOS package contract.
 pub const MACOS_LOCAL_TARGET: &str = "macos-arm64";
@@ -18,6 +24,71 @@ pub const MACOS_BUN_RELATIVE_PATH: &str = "Contents/Helpers/bun";
 pub const MACOS_APP_RELATIVE_PATH: &str = "Contents/Resources/app";
 /// Maximum encoded local Info.plist size accepted before any parsing.
 pub const MAX_MACOS_METADATA_BYTES: usize = 64 * 1024;
+
+/// Piece size of [`macos_bun_tree_sha256`]; part of the sealed format.
+const BUN_TREE_PIECE_BYTES: u64 = 4 * 1024 * 1024;
+const BUN_TREE_WORKERS: usize = 4;
+
+/// The digest that `bunTreeSha256` seals: SHA-256 over the SHA-256 digests of
+/// the file's 4 MiB pieces, in file order; the last piece may be shorter.
+///
+/// Two different files cannot share it without a SHA-256 collision, and unlike
+/// one digest over the whole file, several cores can compute it together. The
+/// caller compares the file's identity before and after.
+///
+/// # Errors
+///
+/// Returns a read failure, including a file that ends before `size` bytes.
+pub fn macos_bun_tree_sha256(file: &File, size: u64) -> io::Result<[u8; 32]> {
+    let pieces = size.div_ceil(BUN_TREE_PIECE_BYTES);
+    let next = AtomicU64::new(0);
+    let hash_pieces = || -> io::Result<Vec<(u64, [u8; 32])>> {
+        let mut buffer = vec![0_u8; 256 * 1024];
+        let mut hashed = Vec::new();
+        loop {
+            let piece = next.fetch_add(1, Ordering::Relaxed);
+            if piece >= pieces {
+                return Ok(hashed);
+            }
+            let mut offset = piece * BUN_TREE_PIECE_BYTES;
+            let end = size.min(offset + BUN_TREE_PIECE_BYTES);
+            let mut hash = Sha256::new();
+            while offset < end {
+                let count = usize::try_from(end - offset)
+                    .map_or(buffer.len(), |left| left.min(buffer.len()));
+                file.read_exact_at(&mut buffer[..count], offset)?;
+                hash.update(&buffer[..count]);
+                offset += count as u64;
+            }
+            hashed.push((piece, hash.finalize().into()));
+        }
+    };
+    let mut hashed = std::thread::scope(|scope| {
+        // This thread works too, so one that cannot start only costs time.
+        let workers: Vec<_> = (1..BUN_TREE_WORKERS)
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, hash_pieces)
+                    .ok()
+            })
+            .collect();
+        let mut hashed = hash_pieces()?;
+        for worker in workers {
+            hashed.extend(
+                worker
+                    .join()
+                    .map_err(|_| io::Error::other("a hash worker failed"))??,
+            );
+        }
+        Ok::<_, io::Error>(hashed)
+    })?;
+    hashed.sort_unstable();
+    let mut root = Sha256::new();
+    for (_, digest) in &hashed {
+        root.update(digest);
+    }
+    Ok(root.finalize().into())
+}
 
 const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 const XML_DOCTYPE: &str = "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">";
@@ -41,10 +112,16 @@ pub struct MacosBundleMetadata {
     pub bundle_version: String,
     /// One to three numeric minimum-macOS components.
     pub minimum_system_version: String,
-    /// Whether the fixed app.icns resource is present.
-    pub icon: bool,
-    /// Expected exact bytes of the separately qualified bundled Bun executable.
-    pub bun_sha256: [u8; 32],
+    /// Exact bytes of the bundled Bun executable, as [`macos_bun_tree_sha256`]
+    /// digests them. Pack fills it from the sealed file, after it compared that
+    /// file with the separately qualified input.
+    pub bun_tree_sha256: [u8; 32],
+    /// Exact bytes of `keld.boot.json`, which names the digests of the
+    /// permissions and of the file list. Pack fills it from the sealed file.
+    pub boot_sha256: [u8; 32],
+    /// Exact bytes of the fixed app.icns resource, when there is one. Pack
+    /// fills it from the sealed file.
+    pub icon_sha256: Option<[u8; 32]>,
 }
 
 /// A bounded local bundle metadata refusal.
@@ -130,17 +207,24 @@ impl MacosBundleMetadata {
         ] {
             emit_string(&mut xml, key, value);
         }
-        if self.icon {
+        if self.icon_sha256.is_some() {
             emit_string(&mut xml, "CFBundleIconFile", "app.icns");
         }
-        xml.push_str("<key>KELDLocalBundle</key><dict>\n<key>schema</key><integer>1</integer>\n");
+        xml.push_str("<key>KELDLocalBundle</key><dict>\n<key>schema</key><integer>2</integer>\n");
         emit_string(&mut xml, "target", MACOS_LOCAL_TARGET);
-        let mut digest = String::with_capacity(64);
-        for byte in &self.bun_sha256 {
-            // Formatting into a String cannot fail.
-            let _ = write!(&mut digest, "{byte:02x}");
+        for (key, sha256) in [
+            ("bunTreeSha256", Some(&self.bun_tree_sha256)),
+            ("bootSha256", Some(&self.boot_sha256)),
+            ("iconSha256", self.icon_sha256.as_ref()),
+        ] {
+            let Some(sha256) = sha256 else { continue };
+            let mut digest = String::with_capacity(64);
+            for byte in sha256 {
+                // Formatting into a String cannot fail.
+                let _ = write!(&mut digest, "{byte:02x}");
+            }
+            emit_string(&mut xml, key, &digest);
         }
-        emit_string(&mut xml, "bunSha256", &digest);
         xml.push_str("</dict>\n</dict>\n</plist>\n");
         if xml.len() > MAX_MACOS_METADATA_BYTES {
             return Err(invalid("Info.plist exceeds its byte bound"));
@@ -184,28 +268,39 @@ impl MacosBundleMetadata {
                 "local bundle record is missing or is not a dictionary",
             ));
         };
-        if !matches!(local.remove("schema"), Some(Value::Integer(1)))
+        if !matches!(local.remove("schema"), Some(Value::Integer(2)))
             || take_text(&mut local, "target")? != MACOS_LOCAL_TARGET
         {
             return Err(invalid("unsupported local schema or target"));
         }
-        let bun_sha256 = parse_digest(&take_text(&mut local, "bunSha256")?)?;
+        let bun_tree_sha256 = parse_digest(&take_text(&mut local, "bunTreeSha256")?)?;
+        let boot_sha256 = parse_digest(&take_text(&mut local, "bootSha256")?)?;
+        let icon_sha256 = if local.contains_key("iconSha256") {
+            Some(parse_digest(&take_text(&mut local, "iconSha256")?)?)
+        } else {
+            None
+        };
         if !local.is_empty() {
             return Err(invalid("unknown local bundle field"));
         }
-        let icon = match fields.remove("CFBundleIconFile") {
-            None => false,
-            Some(Value::Text(value)) if value == "app.icns" => true,
-            _ => return Err(invalid("icon must use the fixed app.icns resource")),
-        };
+        match (fields.remove("CFBundleIconFile"), icon_sha256) {
+            (None, None) => {}
+            (Some(Value::Text(value)), Some(_)) if value == "app.icns" => {}
+            _ => {
+                return Err(invalid(
+                    "icon must be the fixed app.icns resource with its digest",
+                ));
+            }
+        }
         let metadata = Self {
             app_id: take_text(&mut fields, "CFBundleIdentifier")?,
             name: take_text(&mut fields, "CFBundleName")?,
             version: take_text(&mut fields, "CFBundleShortVersionString")?,
             bundle_version: take_text(&mut fields, "CFBundleVersion")?,
             minimum_system_version: take_text(&mut fields, "LSMinimumSystemVersion")?,
-            icon,
-            bun_sha256,
+            bun_tree_sha256,
+            boot_sha256,
+            icon_sha256,
         };
         if !fields.is_empty() {
             return Err(invalid("unknown top-level bundle field"));
@@ -259,15 +354,15 @@ fn parse_digest(value: &str) -> Result<[u8; 32], MacosMetadataError> {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     {
         return Err(invalid(
-            "runtime digest must be 64 lowercase hexadecimal digits",
+            "sealed digest must be 64 lowercase hexadecimal digits",
         ));
     }
     let mut digest = [0_u8; 32];
     for (index, chunk) in value.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let text =
-            std::str::from_utf8(chunk).map_err(|_| invalid("invalid runtime digest encoding"))?;
+            std::str::from_utf8(chunk).map_err(|_| invalid("invalid sealed digest encoding"))?;
         digest[index] =
-            u8::from_str_radix(text, 16).map_err(|_| invalid("invalid runtime digest encoding"))?;
+            u8::from_str_radix(text, 16).map_err(|_| invalid("invalid sealed digest encoding"))?;
     }
     Ok(digest)
 }
@@ -275,7 +370,7 @@ fn parse_digest(value: &str) -> Result<[u8; 32], MacosMetadataError> {
 enum Value {
     Text(String),
     Integer(u64),
-    Dictionary(BTreeMap<String, Value>),
+    Dictionary(BTreeMap<String, Self>),
 }
 
 fn take_text(
@@ -397,7 +492,52 @@ fn decode_entities(raw: &str) -> Result<String, MacosMetadataError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_MACOS_METADATA_BYTES, MacosBundleMetadata};
+    use std::os::unix::fs::FileExt as _;
+
+    use sha2::{Digest as _, Sha256};
+
+    use super::{MAX_MACOS_METADATA_BYTES, MacosBundleMetadata, macos_bun_tree_sha256};
+
+    #[test]
+    fn bun_tree_digest_covers_every_byte_in_order() {
+        const PIECE: usize = 4 * 1024 * 1024;
+        let bytes: Vec<u8> = (0..PIECE * 6 + 7)
+            .map(|index| u8::try_from(index / 4096 % 251).expect("below 251"))
+            .collect();
+        let file = tempfile::tempfile().expect("fixture file");
+        file.write_all_at(&bytes, 0).expect("fixture bytes");
+        let size = bytes.len() as u64;
+        // Written out here, so that a change of the sealed format is noticed.
+        let mut root = Sha256::new();
+        for piece in bytes.chunks(PIECE) {
+            root.update(Sha256::digest(piece));
+        }
+        let expected: [u8; 32] = root.finalize().into();
+        assert_eq!(
+            macos_bun_tree_sha256(&file, size).expect("digest"),
+            expected
+        );
+
+        for offset in [0, PIECE - 1, PIECE, PIECE * 3 + 5, bytes.len() - 1] {
+            let changed = [bytes[offset] ^ 1];
+            file.write_all_at(&changed, offset as u64).expect("change");
+            assert_ne!(
+                macos_bun_tree_sha256(&file, size).expect("digest"),
+                expected,
+                "byte {offset}"
+            );
+            file.write_all_at(&bytes[offset..=offset], offset as u64)
+                .expect("restore");
+        }
+        assert!(
+            macos_bun_tree_sha256(&file, size + 1).is_err(),
+            "short file"
+        );
+        assert_ne!(
+            macos_bun_tree_sha256(&file, size - 1).expect("digest"),
+            expected
+        );
+    }
 
     fn metadata() -> MacosBundleMetadata {
         MacosBundleMetadata {
@@ -406,8 +546,9 @@ mod tests {
             version: "1.2.3".to_owned(),
             bundle_version: "4".to_owned(),
             minimum_system_version: "13.0".to_owned(),
-            icon: true,
-            bun_sha256: [0xab; 32],
+            bun_tree_sha256: [0xab; 32],
+            boot_sha256: [0xcd; 32],
+            icon_sha256: Some([0xef; 32]),
         }
     }
 
@@ -419,9 +560,18 @@ mod tests {
     fn emits_fixed_layout_and_exact_closed_runtime_record() {
         let xml = encoded();
         assert!(xml.contains("<key>CFBundleExecutable</key><string>keld-host</string>"));
-        assert!(xml.contains("<key>schema</key><integer>1</integer>"));
+        assert!(xml.contains("<key>schema</key><integer>2</integer>"));
         assert!(xml.contains("<key>target</key><string>macos-arm64</string>"));
-        assert!(xml.contains("<key>bunSha256</key><string>abababababababababababababababababababababababababababababababab</string>"));
+        for (key, digits) in [
+            ("bunTreeSha256", "ab"),
+            ("bootSha256", "cd"),
+            ("iconSha256", "ef"),
+        ] {
+            assert!(xml.contains(&format!(
+                "<key>{key}</key><string>{}</string>",
+                digits.repeat(32)
+            )));
+        }
         assert!(xml.contains("A &amp; B &lt;Local&gt; &quot;quoted&quot; &apos;name&apos;"));
         assert_eq!(
             MacosBundleMetadata::from_plist(xml.as_bytes()),
@@ -440,27 +590,36 @@ mod tests {
 <key>CFBundleVersion</key><string>0</string>
 <key>LSMinimumSystemVersion</key><string>13</string>
 <key>KELDLocalBundle</key><dict>
-<key>bunSha256</key><string>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</string>
-<key>target</key><string>macos-arm64</string><key>schema</key><integer>1</integer>
+<key>bunTreeSha256</key><string>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</string>
+<key>bootSha256</key><string>fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210</string>
+<key>target</key><string>macos-arm64</string><key>schema</key><integer>2</integer>
 </dict></dict></plist>"#;
         let parsed = MacosBundleMetadata::from_plist(bytes).expect("independent literal");
         assert_eq!(parsed.app_id, "org.example.fixture");
         assert_eq!(parsed.version, "0.1.0");
         assert_eq!(
-            parsed.bun_sha256[0..8],
+            parsed.bun_tree_sha256[0..8],
             [1, 35, 69, 103, 137, 171, 205, 239]
         );
-        assert!(!parsed.icon);
+        assert_eq!(parsed.boot_sha256[0..4], [0xfe, 0xdc, 0xba, 0x98]);
+        assert_eq!(parsed.icon_sha256, None);
     }
 
     #[test]
     fn single_fault_metadata_controls_refuse_before_facts() {
         let xml = encoded();
         for (from, to) in [
-            ("<integer>1</integer>", "<string>1</string>"),
-            ("<integer>1</integer>", "<integer>2</integer>"),
+            ("<integer>2</integer>", "<string>2</string>"),
+            ("<integer>2</integer>", "<integer>1</integer>"),
+            ("<integer>2</integer>", "<integer>3</integer>"),
+            ("<key>bootSha256</key>", "<key>bootDigest</key>"),
+            ("<key>bunTreeSha256</key>", "<key>bunTree</key>"),
+            ("<string>cdcd", "<string>CDCD"),
+            // An icon without its digest, and a digest without its icon.
+            ("<key>iconSha256</key>", "<key>iconDigest</key>"),
+            ("<key>CFBundleIconFile</key><string>app.icns</string>", ""),
             (
-                "<integer>1</integer>",
+                "<integer>2</integer>",
                 "<integer>18446744073709551616</integer>",
             ),
             ("<string>macos-arm64</string>", "<string>macos-x64</string>"),
@@ -504,7 +663,7 @@ mod tests {
         );
         assert!(MacosBundleMetadata::from_plist(b"<!DOCTYPE plist [<!ENTITY bad SYSTEM 'file:///etc/passwd'>]><plist version=\"1.0\"><dict></dict></plist>").is_err());
         let nested = xml.replace(
-            "<integer>1</integer>",
+            "<integer>2</integer>",
             "<dict><key>a</key><dict></dict></dict>",
         );
         assert!(MacosBundleMetadata::from_plist(nested.as_bytes()).is_err());

@@ -203,6 +203,7 @@ emit() {
 # source-text inference is involved.
 apply_consumer_contract() {
     local source_root python_command independent_scans="$FALSE"
+    local prior_workspace="$workspace"
     local prior_mermaid="$mermaid" prior_codeql_js="$codeql_javascript_typescript" prior_codeql_actions="$codeql_actions"
     source_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
     case "$(uname -s)" in
@@ -216,13 +217,15 @@ apply_consumer_contract() {
     consumer_contract="${consumer_contract//$'\r'/}"
     if grep -Fxq 'input_all=true' <<<"$consumer_contract"; then
         mark_unknown
-        # Reader drift still selects every test and reader. For one verified
-        # existing Rust reader on a PR, the separately owned source scanners
-        # retain their already-classified inputs; uncertain or mixed diffs and
-        # all pushes keep the full fallback.
+        # Keep every Rust and Bun reader. Verified existing-reader edits and
+        # regular Rust additions preserve the independent scans and workspace
+        # contracts. The latter run Python tools in disposable Git repositories.
+        # Unknown ownership, mixed reader/addition changes and pushes retain
+        # the full fallback.
         if [[ "${KELD_CI_EVENT_NAME:-${GITHUB_EVENT_NAME:-}}" == pull_request ]] && \
-            grep -Fxq 'input_verified_reader_drift_only=true' <<<"$consumer_contract"; then
+            grep -Eq '^input_verified_(reader_drift_only|rust_addition_only)=true$' <<<"$consumer_contract"; then
             independent_scans="$TRUE"
+            workspace="$prior_workspace"
             mermaid="$prior_mermaid"
             codeql_javascript_typescript="$prior_codeql_js"
             codeql_actions="$prior_codeql_actions"
@@ -890,7 +893,7 @@ classify_path() {
 
     case "$changed_file" in
         # Agent instruction and assembly changes must run both generated-doc
-        # freshness and the merge-blocking instruction-context/hygiene gates.
+        # freshness and the merge-blocking hygiene gates.
         AGENTS.md | AGENTS.override.md | */AGENTS.md | */AGENTS.override.md | CLAUDE.md | \
         .agents/*.md | .agents/*.txt | docs/agents/*.md)
             docs="$TRUE"
@@ -903,11 +906,10 @@ classify_path() {
             docs="$TRUE"
             ;;
 
-        # The router, merge evaluator, and every workflow can change the
-        # repository's automation or required-check surface. Any edit here must
-        # exercise every conditional lane, otherwise a workflow can introduce a
-        # false-green check while skipping the contracts that would expose it.
-        .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
+        # The root CI inventory, router, merge evaluator, and workflows own the
+        # repository's automation or required-check surface. Edits must exercise
+        # every conditional lane, so skipped checks cannot conceal regressions.
+        justfile | .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
         tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json | \
         tools/ci_impact.py | tools/test_ci_impact.py | tools/ci_validation*.py | tools/test_ci_validation*.py)
             mark_all
@@ -1004,13 +1006,12 @@ classify_path() {
         # These inputs own the repository-hygiene contract, but do not affect a
         # product build or graphical window.
         .github/CODEOWNERS | .github/PULL_REQUEST_TEMPLATE.md | .github/ISSUE_TEMPLATE/* | \
-        .gitignore | justfile | .codex/* | .agents/instruction-budget.tsv | \
-        tools/ci_hygiene.rs | tools/atomic_protocol.rs | tools/agent_context.rs | tools/markdown_contract.rs | \
+        .gitignore | .codex/* | \
+        tools/ci_hygiene.rs | tools/markdown_contract.rs | \
         tools/justfile_contract.rs | tools/git_base_contract.rs | tools/spec_structure.rs | tools/spec_structure_tests.rs)
             hygiene="$TRUE"
             # The shared justfile parser decides which recipes count as the Mermaid gate.
-            if [[ "$changed_file" == justfile || "$changed_file" == tools/ci_hygiene.rs || \
-                "$changed_file" == tools/justfile_contract.rs ]]; then
+            if [[ "$changed_file" == tools/ci_hygiene.rs || "$changed_file" == tools/justfile_contract.rs ]]; then
                 mermaid="$TRUE"
             fi
             ;;

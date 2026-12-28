@@ -1,6 +1,9 @@
 //! Real Windows filesystem acceptance for the T3b extraction boundary.
 
-#![allow(unsafe_code)] // test-only Win32 mapping fixtures with local proofs
+#![allow(
+    unsafe_code,
+    reason = "test-only Win32 mapping fixtures with local proofs"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::fs::{self, File, OpenOptions};

@@ -291,6 +291,10 @@ fn startup_ready_after_the_product_deadline_is_accepted_within_the_startup_bound
     // Fault injection, not synchronization: this peer is a startup that outlasts the
     // per-step switch, which the ready switch admits.
     let slow_startup = thread::spawn(move || {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the fixture must answer late by this exact duration"
+        )]
         thread::sleep(late_by);
         peer.write_all(b"READY\nECHO1\nECHO2\n")
             .expect("late startup records");

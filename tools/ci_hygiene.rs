@@ -32,8 +32,6 @@ const ISSUE_DIR: &str = ".github/ISSUE_TEMPLATE";
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 const KELDBOT_WORKFLOW: &str = ".github/workflows/keldbot.yml";
 const CI_REQUIRED_EVALUATOR: &str = "tools/ci_required.sh";
-const ATOMIC_PROTOCOL_CHECKER: &str = "tools/atomic_protocol.rs";
-const AGENT_CONTEXT_CHECKER: &str = "tools/agent_context.rs";
 const GITIGNORE: &str = ".gitignore";
 const JUSTFILE: &str = "justfile";
 const NEXTEST_CONFIG: &str = ".config/nextest.toml";
@@ -81,12 +79,6 @@ const PR_NEEDLES: &[&str] = &[
     "## Tests",
     "## Platforms",
     "## Perf impact",
-    "No boundary change",
-    "agent/kel-",
-    "cargo fmt",
-    "clippy",
-    "nextest",
-    "mermaid-render-check",
 ];
 
 const WORKFLOW_TEXT_NEEDLES: &[&str] = &[
@@ -108,14 +100,6 @@ const WORKFLOW_RUN_NEEDLES: &[&str] = &[
     "--test tools/mermaid_docs.rs",
     "mermaid-docs check .",
     "tools/mermaid_render_check.sh",
-];
-
-const ATOMIC_PROTOCOL_COMMANDS: &[&str] = &[
-    "mkdir -p target/atomic-protocol",
-    "rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test",
-    "target/atomic-protocol/atomic-protocol-test",
-    "rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol",
-    "target/atomic-protocol/atomic-protocol check .",
 ];
 
 /// The doc-placeholders recipe pair, run by the hosted hygiene job (#650).
@@ -144,16 +128,7 @@ const AUDIT_DOC_COMMANDS: &[&str] = &[
     "python3 -B docs/audits/test_verify.py",
 ];
 
-const AGENT_CONTEXT_COMMANDS: &[&str] = &[
-    "mkdir -p target/agent-context",
-    "rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test",
-    "target/agent-context/agent-context-test",
-    "rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context",
-    "target/agent-context/agent-context check .",
-    "python3 -B tools/test_session_closeout.py",
-    "python3 -B tools/test_session_closeout_hook.py",
-    "python3 -B tools/workspace.py check",
-];
+const SESSION_CLOSEOUT_COMMANDS: &[&str] = &["python3 -B tools/test_session_closeout.py"];
 
 // The gitleaks `Scan` step scans exactly what each event admits: a pull request's own
 // commits (both SHAs must resolve, so an unresolvable range cannot pass with zero
@@ -560,7 +535,7 @@ fn check_serial_rust_gates(root: &Path) -> Result<(), String> {
             || just_recipe_commands(&justfile, "js-fmt-check").as_deref()
                 != Some(&[
                     "bun packages/@keld/kipc/scripts/echo-codegen.ts check".to_owned(),
-                    "bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\""
+                    "bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\""
                         .to_owned(),
                 ])
         {
@@ -1546,7 +1521,7 @@ fn check_bun_test_job(text: &str) -> Result<(), String> {
             "- name: Native JavaScript formatting",
             "run: |",
             "bun packages/@keld/kipc/scripts/echo-codegen.ts check",
-            "bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
+            "bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
         ])
     {
         return Err(format!(
@@ -1960,7 +1935,7 @@ fn check_hygiene_contract_step_env(
     }
     if workflow_job_level_property(&hygiene, "continue-on-error").is_some() {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `hygiene` must not set `continue-on-error`; `CI required` needs the atomic check's failing status."
+            "CI-HYGIENE: `{WORKFLOW}` `hygiene` must not set `continue-on-error`; `CI required` needs the contract steps' failing status."
         ));
     }
     let expected_name = format!("- name: {step}");
@@ -2023,14 +1998,6 @@ fn check_hygiene_contract_step_env(
     Ok(())
 }
 
-fn check_atomic_protocol_step(text: &str) -> Result<(), String> {
-    check_hygiene_contract_step(
-        text,
-        "Atomic problem-solving protocol contract",
-        ATOMIC_PROTOCOL_COMMANDS,
-    )
-}
-
 /// doc-placeholders runs whenever the hygiene job runs (docs or hygiene
 /// selected); every input it scans selects one of them (#650).
 fn check_doc_placeholders_step(text: &str) -> Result<(), String> {
@@ -2056,11 +2023,11 @@ fn check_hello_command_step(text: &str) -> Result<(), String> {
     check_hygiene_contract_step(text, "Hello command contract", HELLO_COMMAND_COMMANDS)
 }
 
-fn check_agent_context_step(text: &str) -> Result<(), String> {
+fn check_session_closeout_step(text: &str) -> Result<(), String> {
     check_hygiene_contract_step(
         text,
-        "Agent instruction context budget",
-        AGENT_CONTEXT_COMMANDS,
+        "Session closeout contracts",
+        SESSION_CLOSEOUT_COMMANDS,
     )
 }
 
@@ -2777,8 +2744,7 @@ fn check_pr_template(root: &Path) -> Result<(), String> {
         if !text.contains(needle) {
             return Err(format!(
                 "CI-HYGIENE: `{PR_TEMPLATE}` is missing `{needle}`. \
-                 Restore the six required PR headings from .agents/ci.md § KeldBot \
-                 and the verification-gate commands from the justfile `ci` recipe."
+                 Restore the six required PR headings from .agents/ci.md § KeldBot."
             ));
         }
     }
@@ -2820,8 +2786,6 @@ fn check_issue_templates(root: &Path) -> Result<(), String> {
 fn check_workflow(root: &Path) -> Result<(), String> {
     let text = read(root, WORKFLOW)?;
     let _required_evaluator = read(root, CI_REQUIRED_EVALUATOR)?;
-    let _atomic_protocol_checker = read(root, ATOMIC_PROTOCOL_CHECKER)?;
-    let _agent_context_checker = read(root, AGENT_CONTEXT_CHECKER)?;
     if let Some(key) = forbidden_workflow_control_key(&text) {
         return Err(format!(
             "CI-HYGIENE: `{WORKFLOW}` must not set `{key}` at workflow, job, or step scope. Required jobs use the default failure-preserving shell and must expose every failing exit status."
@@ -2857,11 +2821,10 @@ fn check_workflow(root: &Path) -> Result<(), String> {
     check_product_status_windows_step(&text)?;
     check_windows_media_acceptance_step(&text)?;
     check_release_updater_helper_step(&text)?;
-    check_atomic_protocol_step(&text)?;
     check_doc_placeholders_step(&text)?;
     check_spec_structure_step(&text)?;
     check_hello_command_step(&text)?;
-    check_agent_context_step(&text)?;
+    check_session_closeout_step(&text)?;
     check_public_audit_step(&text)?;
     for needle in WORKFLOW_RUN_NEEDLES {
         if !workflow_has_executable_run_needle(&text, needle) {

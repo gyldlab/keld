@@ -373,13 +373,19 @@ recipe invocations retain their prerequisites. `ci-full` additionally forces Mer
 
 `tools/ci_inputs.py` owns the reviewed consumer scopes in `tools/ci-inputs.json`
 (schema `keld.ci-inputs/v2`, GH-1275). Each consumer names its input edges and the
-reader-source patterns that implement it. Routing is stateless: a change that touches a
-reader source runs every consumer behind it, and a Rust reader change selects all lanes;
-a `crates/*` path that the comparison base did not track, or that the change removes,
-selects all lanes; unknown, deleted, untracked or unavailable comparison inputs select
-all. A reader that gains a new cross-tree read registers its input edge in the same
-change; the router prints that review prompt whenever a reader changes. Nothing is
-recorded between changes. Rejected alternative: schema v1 recorded a SHA-256 of every
+reader-source patterns that implement it. Routing is stateless. A change that touches a
+reader source runs every consumer behind it. Rust reader changes and new or removed
+`crates/*` paths default to all lanes. Verified PRs confined to existing regular Rust
+files in owned crates, including a registered reader, can preserve the independent
+workspace, Mermaid and JavaScript/Actions CodeQL dispositions. The same applies to
+verified PRs with at least one added regular Rust file and otherwise only existing
+regular Rust source edits in owned crates, with no reader drift. All Rust and Bun
+readers, native platforms, GUI and other checks remain selected. Mixed reader/addition
+changes, deletions, symlinks, other inputs and pushes do not qualify. Unknown ownership,
+untracked or unavailable comparison inputs retain full fallback. A reader that gains a
+new cross-tree read registers its input edge in the same change. The router prints that
+review prompt whenever a reader changes. Nothing is recorded between changes. Rejected
+alternative: schema v1 recorded a SHA-256 of every
 reader set and of `crates/*` membership and failed `--check` until a `just
 ci-inputs-rebind` commit renewed it. On a protected base the digest was therefore
 always fresh at merge time and never widened a later change, while October 2026 saw 346
@@ -477,8 +483,7 @@ Counsel reviews the first external distribution.
 ## 6. Nested crate `AGENTS.md` only for invariants
 
 **Chose.** Four crate files exist: `keld-wv`, `keld-ipc`, `keld-guard`,
-`keld-compat`. Root `AGENTS.md` § Repo map: crate `AGENTS.md` only where invariants
-exist. Skeletons (`keld-core`, `keld-native`, `keld-runtime`, `keld-update`,
+`keld-compat`. A crate gets an `AGENTS.md` only where invariants exist. Skeletons (`keld-core`, `keld-native`, `keld-runtime`, `keld-update`,
 `keld-pack`, `keld-host`) and `keld-cli` get a spec pointer in the repo-map table,
 not a hollow file. `keld-cli` `expect` is already sanctioned in root § Rust, TypeScript,
 and naming.
@@ -602,7 +607,7 @@ hygiene check fails if `/.github/` is ignored (`tools/ci_hygiene.rs`).
 | Action pins | Full 40-char SHAs; tag in the trailing comment (`tools/ci_hygiene.rs` rejects unpinned `uses:`) |
 | Gitleaks | OSS CLI 8.30.1 tarball + `sha256sum -c` (`551f6fc8…`). **Not** `gitleaks/gitleaks-action` (that Action needs `GITLEAKS_LICENSE` on org repos, per the gitleaks-action README) |
 | `.github/CODEOWNERS` | `Cargo.toml` / `Cargo.lock` / `rust-toolchain.toml` / `.github/` / `keld-guard` / `keld-ipc`. Owners are named users until `@gyldlab/keld-maintainers` exists (file header: unknown teams make CODEOWNERS a no-op) |
-| `.github/PULL_REQUEST_TEMPLATE.md` | Summary, spec refs, the five review gates, gate commands, platforms, perf |
+| `.github/PULL_REQUEST_TEMPLATE.md` | Summary, spec refs, the five review gates, tests, platforms, perf |
 | `.github/ISSUE_TEMPLATE/` | bug.yml, feature.yml, config.yml (Linear link for implementation work) |
 | `.github/dependabot.yml` | `github-actions` weekly. Cargo is **not** auto-bumped: each crate dep is a review gate; deny already alerts on advisories |
 
@@ -621,7 +626,8 @@ the same change as an unrelated in-flight review.
 
 ## 10. First-principles and YAGNI tests
 
-Quoted from `AGENTS.md` § Working invariants (these **do** bind agents):
+The tests that we chose at the time. The rules that bind today are in `AGENTS.md`
+§ Engineering principles and § Working invariants:
 
 1. Decompose every design to OS / process / memory / trust-boundary facts across
    host / Bun child / webview. If it does not change who owns a handle, who can

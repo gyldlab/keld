@@ -9,26 +9,26 @@
  * (a listener count, a settled call, a control word); none is a sleep.
  */
 import {
-  Worker,
   isMainThread,
   parentPort,
+  Worker,
   workerData,
 } from "node:worker_threads";
 
 import {
   ECHO_CHANNEL,
   FrameKind,
+  isCallError,
+  kipcError,
   LIFECYCLE_CHANNEL,
   MAX_FRAME_LEN,
+  parseAppLink,
+  quitAndCloseLink,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_LINK_CONTROL,
   WORKER_LINK_TEST_WORDS,
   WORKER_LIVENESS_WINDOW_MS,
   WorkerLink,
-  isCallError,
-  kipcError,
-  parseAppLink,
-  quitAndCloseLink,
   type WorkerLinkOptions,
   type WorkerReceiveTable,
 } from "../src/transport.ts";
@@ -36,8 +36,9 @@ import {
   openWorkerLinkForTest,
   type WorkerLinkTestHooks,
 } from "../src/test-hooks.ts";
-import { attachMirror, type MirrorSource } from "../../api/src/mirror.ts";
+import { attachMirror } from "../../api/src/mirror.ts";
 import { MIRROR_FACT_MARKER, mirrorRetention } from "./mirror-retention.ts";
+import type { MirrorSource } from "../../api/src/types/link.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -211,6 +212,42 @@ function awaitWord(
 
 function nextTask(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+// Actual existing ring counters, not a consumer-supplied physical-release flag.
+async function afterRingRelease(): Promise<void> {
+  const { link, control } = await open();
+  let count = 0;
+  let resolve: () => void = () => undefined;
+  const receipt = new Promise<void>((done) => {
+    resolve = done;
+  });
+  link.onEventAfterRingRelease(LIFECYCLE_CHANNEL, () => {
+    count += 1;
+    report("ring-before-receipt", word(control, WORKER_LINK_CONTROL.R_RECS));
+    report(
+      "ring-nested",
+      decoder.decode(
+        link.callBlocking(ECHO_CHANNEL, text("ring-nested"), 30_000),
+      ),
+    );
+    return () => {
+      report("ring-after-receipt", word(control, WORKER_LINK_CONTROL.R_RECS));
+      report("ring-bytes-released", word(control, WORKER_LINK_CONTROL.R_BYTES));
+      resolve();
+    };
+  });
+  report(
+    "ring-first",
+    decoder.decode(await link.call(ECHO_CHANNEL, text("after-ring"), 30_000)),
+  );
+  await receipt;
+  report("ring-dispatch-count", count);
+  report(
+    "ring-healthy",
+    decoder.decode(await link.call(ECHO_CHANNEL, text("ring-healthy"), 30_000)),
+  );
+  link.close();
 }
 
 // Criteria 1, 2, 3 and 9: the #418 arm-B load during one park.
@@ -1571,6 +1608,7 @@ async function wedgedKick(): Promise<void> {
 }
 
 const SCENARIOS: Record<string, () => Promise<void>> = {
+  "after-ring-release": afterRingRelease,
   "t2-blocking-call": t2BlockingCall,
   "t2-worker-dies": t2WorkerDies,
   "on-end": onEndReport,

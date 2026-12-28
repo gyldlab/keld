@@ -96,7 +96,7 @@ class InputContractTests(unittest.TestCase):
         self.assertFalse(self.route()["local_probe"])
         self.write("README.md", "unrelated edit\n")
         self.assertFalse(self.route()["local_probe"])
-        for gate in ("agent-context", "audit-docs", "product-status-check", "deny"):
+        for gate in ("audit-docs", "product-status-check", "deny"):
             self.assertTrue(self.route()["local_" + gate])
 
     def test_malformed_package_input_mapping_cannot_omit_its_reader(self):
@@ -550,7 +550,7 @@ class ExecutorTests(SelectionTests):
         with tempfile.TemporaryDirectory(prefix="keld-ci-typescript-") as temporary:
             root = Path(temporary)
             shutil.copyfile(source / "justfile", root / "justfile")
-            for package in ("kipc", "api", "electron"):
+            for package in ("kipc", "api", "electron", "electron-updater"):
                 (root / "packages/@keld" / package).mkdir(parents=True)
             (root / "bin").mkdir()
             bun = root / "bin/bun"
@@ -570,13 +570,40 @@ class ExecutorTests(SelectionTests):
                                     env=environment, capture_output=True, text=True, encoding="utf-8")
             return result, trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
 
+    def test_native_js_lint_is_an_explicit_local_ci_gate(self):
+        source = Path(__file__).resolve().parent.parent
+        recipes = ci_local.inventory(source)
+        for name in ("ci-inventory", "ci-full-inventory"):
+            with self.subTest(inventory=name):
+                gates = ci_local.validate_inventory(recipes, name)
+                self.assertEqual(gates.count("js-lint-check"), 1)
+                chosen = ci_local.selection("local_contract=v1\nlocal_default=true\n", gates)
+                self.assertTrue(chosen["js-lint-check"])
+
     def test_typescript_recipe_checks_all_packages_with_frozen_installs(self):
         result, observed = self.run_production_typescript()
         self.assertEqual(result.returncode, 0, result.stderr)
+        # Compare against tracked first-party manifests, not another copy of
+        # the recipe's package list. A new package must not silently go unchecked.
+        source = Path(__file__).resolve().parent.parent
+        manifests = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", ":(glob)packages/@keld/*/package.json"],
+            cwd=source,
+        ).split(b"\0")
+        declared = set()
+        for raw in filter(None, manifests):
+            path = source / raw.decode("utf-8")
+            scripts = json.loads(path.read_text(encoding="utf-8")).get("scripts", {})
+            if isinstance(scripts.get("typecheck"), str) and scripts["typecheck"].strip():
+                declared.add(path.parent.name)
+        checked = {entry.split(":", 1)[0] for entry in observed if entry.endswith(":run typecheck")}
+        self.assertSetEqual(declared, checked)
         self.assertEqual(observed, [
             "kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
             "api:install --frozen-lockfile", "api:run typecheck", "api:test",
             "electron:install --frozen-lockfile", "electron:run typecheck", "electron:test",
+            "electron-updater:install --frozen-lockfile", "electron-updater:run typecheck",
+            "electron-updater:test",
         ])
 
     def test_typescript_recipe_stops_at_api_typecheck_or_test_failure(self):
@@ -607,11 +634,22 @@ class ExecutorTests(SelectionTests):
                        "packages/@keld/api/src/echo.generated.ts",
                        "packages/@keld/api/src/fs.generated.ts",
                        "packages/@keld/api/src/auth.generated.ts",
+                       "packages/@keld/api/src/menu.generated.ts",
+                       "packages/@keld/api/src/dialog.generated.ts",
+                       "packages/@keld/api/src/window-codec.ts",
+                       "packages/@keld/api/src/types/wire.ts",
+                       "packages/@keld/kipc/src/runtime-process.generated.ts",
+                       "packages/@keld/kipc/src/compat-control.generated.ts",
                        "packages/@keld/kipc/src/transport.ts"]
             for relative in outputs + ["justfile", "bunfig.toml", "tools/fmt_included.sh",
                     "packages/@keld/kipc/scripts/echo-codegen.ts",
+                    "packages/@keld/kipc/scripts/menu-codegen.ts",
+                    "packages/@keld/kipc/src/launch-facts.ts",
                     "crates/keld-ipc/src/echo.rs", "crates/keld-ipc/src/channel_table.rs",
-                    "crates/keld-native/src/fs.rs", "crates/keld-native/src/auth/mod.rs"]:
+                    "crates/keld-ipc/src/lifecycle.rs", "crates/keld-ipc/src/window.rs",
+                    "crates/keld-ipc/src/compat_control.rs",
+                    "crates/keld-native/src/fs.rs", "crates/keld-native/src/auth/mod.rs",
+                    "crates/keld-native/src/menu.rs", "crates/keld-native/src/dialog.rs"]:
                 destination = root / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source / relative, destination)
@@ -655,7 +693,7 @@ class ExecutorTests(SelectionTests):
             self.assertEqual((root / "src/included.rs").read_bytes(), b"pub fn included() {}\n")
             self.assertEqual((root / "src/path.rs").read_bytes(), b"pub fn path() {}\n")
             for command in (["bun", "packages/@keld/kipc/scripts/echo-codegen.ts", "check"],
-                            ["bun", "fmt", "--no-script", "--check", "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"]):
+                            ["bun", "fmt", "--no-script", "--no-config", "--no-editorconfig", "--ignore-path=.gitignore", "--check", "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"]):
                 checked = subprocess.run(command, cwd=root, capture_output=True)
                 self.assertEqual(checked.returncode, 0, checked.stderr.decode("utf-8", errors="replace"))
 
@@ -940,6 +978,74 @@ class RouterFailureBoundaryTests(unittest.TestCase):
 
 
 class ProductionConsumerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "verified PR routing requires POSIX Bash, jq and Cargo")
+    def test_root_justfile_edit_exercises_all_local_and_hosted_lanes(self):
+        source = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory(prefix="keld-ci-justfile-route-") as temporary:
+            root = Path(temporary).resolve() / "repo"
+            tracked_snapshot(source, root)
+            environment = {key: value for key, value in os.environ.items()
+                           if not key.upper().startswith(("GIT_", "GITHUB_", "KELD_CI_"))}
+            environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", CARGO_NET_OFFLINE="true")
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, env=environment, text=True).strip()
+
+            base = git("rev-parse", "HEAD")
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=root, env=environment))
+            packages = {item["name"] for item in metadata["packages"]}
+            libraries = {item["name"] for item in metadata["packages"]
+                         if any(set(target["kind"]) & {"lib", "rlib", "dylib", "cdylib", "proc-macro"}
+                                for target in item["targets"])}
+
+            def route(mode, **event):
+                output = Path(temporary) / "route-output"
+                output.unlink(missing_ok=True)
+                result = subprocess.check_output(["bash", "tools/ci_changes.sh", mode], cwd=root, text=True,
+                    env={**environment, **event, "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(output.read_text(encoding="utf-8"), result)
+                return dict(line.split("=", 1) for line in result.splitlines())
+
+            for path in ("justfile", ".github/CODEOWNERS", "README.md", "crates/keld-updater-helper/Cargo.toml"):
+                git("checkout", "-q", "--detach", base)
+                with (root / path).open("a", encoding="utf-8") as edited:
+                    edited.write("\n# CI route control\n")
+                local = route("local", KELD_CI_BASE_REF=base)
+                git("commit", "-qm", "candidate edit", "--", path)
+                head = git("rev-parse", "HEAD")
+                tested = checkout_fixture_pr_preview(root, base, head, environment)
+                hosted = route("github", KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
+                               KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
+
+                for mode, selected in (("local", local), ("pull_request", hosted)):
+                    with self.subTest(path=path, mode=mode):
+                        if path == "justfile":
+                            lanes = ("rust", "rustfmt", "docs", "mermaid", "hygiene", "gui", "msrv", "deny", "ts",
+                                     "webkitgtk", "codeql_rust", "codeql_javascript_typescript", "codeql_actions",
+                                     "workspace", "doctest")
+                            self.assertEqual({name: selected[name] for name in lanes}, dict.fromkeys(lanes, "true"))
+                            self.assertEqual(set(selected["packages"].split()), packages)
+                            self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
+                            self.assertEqual(set(selected["doctest_packages"].split()), libraries)
+                            self.assertEqual(set(selected["ts_packages"].split()),
+                                             {"packages/@keld/api", "packages/@keld/electron",
+                                              "packages/@keld/electron-updater", "packages/@keld/kipc"})
+                            self.assertEqual(json.loads(selected["check_os"]),
+                                             ["ubuntu-latest", "macos-latest", "windows-latest"])
+                            self.assertEqual(selected["rust_documentation_only"], "false")
+                            self.assertNotIn("test_focus", selected)
+                            for gate in ("fmt-check", "clippy", "test", "doc", "typescript", "mermaid-ci", "hygiene"):
+                                self.assertEqual(selected["local_" + gate], "true", gate)
+                        else:
+                            expected = {"keld-cli", "keld-updater-helper"} if path.startswith("crates/") else set()
+                            self.assertEqual(set(selected["packages"].split()), expected)
+                            owner = "rust" if expected else "hygiene" if path.endswith("CODEOWNERS") else "docs"
+                            self.assertEqual(selected[owner], "true")
+                            lanes = ("mermaid", "ts", "gui", "workspace", "codeql_javascript_typescript", "codeql_actions")
+                            self.assertEqual({name: selected[name] for name in lanes}, dict.fromkeys(lanes, "false"))
+
     @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
                          "verified PR routing requires POSIX Bash, jq and Cargo")
     def test_core_handover_change_keeps_unregistered_guard_reader_selected(self):
@@ -1239,39 +1345,8 @@ class ProductionConsumerTests(unittest.TestCase):
 
     def test_native_format_configuration_changes_select_both_format_gates(self):
         source = Path(__file__).resolve().parent.parent
-        # These are Bun 1.4.4's exact supported config basenames, not a copy of
-        # the production input globs. A known path must not need all-gate fallback.
-        names = [
-            '.oxfmtrc.json',
-            '.oxfmtrc.jsonc',
-            'oxfmt.config.ts',
-            'oxfmt.config.mts',
-            'package.json',
-            'package.yaml',
-            '.prettierrc',
-            '.prettierrc.json',
-            '.prettierrc.yml',
-            '.prettierrc.yaml',
-            '.prettierrc.json5',
-            '.prettierrc.js',
-            'prettier.config.js',
-            '.prettierrc.ts',
-            'prettier.config.ts',
-            '.prettierrc.mjs',
-            'prettier.config.mjs',
-            '.prettierrc.mts',
-            'prettier.config.mts',
-            '.prettierrc.cjs',
-            'prettier.config.cjs',
-            '.prettierrc.cts',
-            'prettier.config.cts',
-            '.prettierrc.toml',
-            '.editorconfig',
-        ]
-        paths = ["crates/keld-cli/templates/hello/" + name for name in names]
-        paths += ["packages/@keld/api/package.json",
-                  "crates/keld-cli/templates/hello/.PRETTIERRC",
-                  "crates/keld-ipc/fuzz/.prettierrc", ".gitignore",
+        paths = ["packages/@keld/api/package.json",
+                  "crates/keld-cli/templates/hello/package.json", ".gitignore",
                   "crates/keld-cli/templates/hello/.GITIGNORE",
                   "crates/keld-cli/templates/hello/.GitIgnore"]
         with tempfile.TemporaryDirectory(prefix="keld-native-config-route-") as temporary:
@@ -1454,7 +1529,7 @@ class ProductionConsumerTests(unittest.TestCase):
             for gate in ("fmt-check", "clippy", "test", "doc"):
                 self.assertTrue(result["local_" + gate], gate)
             for gate in ("typescript", "llms-check", "llms-test", "doc-placeholders-check", "spec-structure",
-                         "agent-context-test", "audit-docs-test", "product-status-test", "ci-router-test"):
+                         "work-test", "audit-docs-test", "product-status-test", "ci-router-test"):
                 self.assertFalse(result["local_" + gate], gate)
             # A new cross-tree read in an existing source also declares its
             # reader/input edge in that same change. Membership alone cannot
@@ -1480,7 +1555,8 @@ class ProductionConsumerTests(unittest.TestCase):
             self.assertFalse(unknown["test_only_registry"])
             narrowing = {key: value for key, value in unknown.items()
                          if key.startswith("documentation_only_") or key in (
-                             "test_only_registry", "input_verified_reader_drift_only")}
+                             "test_only_registry", "input_verified_reader_drift_only",
+                             "input_verified_rust_addition_only")}
             self.assertTrue(narrowing, "the production contract declares documentation-only edges")
             self.assertTrue(all(value for key, value in unknown.items() if key not in narrowing),
                             "new unbound membership must never omit a consumer")
@@ -1543,7 +1619,7 @@ class ProductionConsumerTests(unittest.TestCase):
             "crates/keld-ipc/src/echo.rs": ("input_ts",),
             "crates/keld-ipc/src/lifecycle.rs": ("input_ts",),
             "crates/keld-cli/templates/hello/src/main-body.ts": ("input_ts", "input_rust"),
-            "tools/atomic_protocol.rs": ("input_registry", "input_rust"),
+            "tools/ci_hygiene.rs": ("input_registry", "input_rust"),
             "docs/architecture/03-security.md": ("input_rust", "local_llms-check", "local_test"),
             "docs/engineering/keld-error-codes.md": ("input_rust", "local_llms-check"),
             "crates/keld-compat/fixtures/lifecycle-corpus/report.md": ("input_rust", "local_test"),
@@ -1565,7 +1641,7 @@ class ProductionConsumerTests(unittest.TestCase):
             "llms-full.txt": ("documentation_only_registry", True),
             "docs/architecture/02-ipc.md": ("documentation_only_registry", True),
             "docs/engineering/keld-error-codes.md": ("documentation_only_registry", True),
-            "tools/atomic_protocol.rs": ("documentation_only_registry", False),
+            "tools/ci_hygiene.rs": ("documentation_only_registry", False),
             "crates/keld-cli/src/lib.rs": ("documentation_only_registry", False),
             "docs/specs/kel53-full-package-activation.md": ("documentation_only_package_keld-update", True),
             "crates/keld-pack/tests/fixtures/windows-v0-content.tar": ("documentation_only_package_keld-update", False),
@@ -1587,7 +1663,7 @@ class ProductionConsumerTests(unittest.TestCase):
             for gate in ("fmt-check", "clippy", "test", "typescript"):
                 self.assertFalse(unrelated["local_" + gate], (path, gate))
         unrelated = ci_inputs.classify(root, ["README.md"], paths_only=True)
-        for gate in ("agent-context-test", "ci-router-test", "doc", "hooks-test", "product-status-test"):
+        for gate in ("work-test", "ci-router-test", "doc", "hooks-test", "product-status-test"):
             self.assertFalse(unrelated["local_" + gate], gate)
         duplicate = "docs/example/receiver-semantics-v0.tsv"
         path = root / duplicate
@@ -1638,7 +1714,8 @@ NOT_GIT_ARGUMENT_AFTER = re.compile(r"^\s*(?:[=!]=|=>)")
 # Only an executable `config` call counts: a comment that names the setting, or
 # the key without `config`, configures nothing. That includes a whole-line `#` or
 # `//` comment of a script embedded in a string, such as a Rust raw string.
-MAINTENANCE_OFF = re.compile(r"\bconfig\W+maintenance\.auto\W+false\b")
+# Git's `--local` option before the key still writes the repository's config.
+MAINTENANCE_OFF = re.compile(r"\bconfig\W+(?:--local\W+)?maintenance\.auto\W+false\b")
 EMBEDDED_COMMENT_LINE = re.compile(r"""^\s*["'`]?\s*(?:#|//)""")
 MAINTENANCE_OFF_WINDOW = 4
 TEMP_REPOSITORY_SOURCES = ("*.py", "*.sh", "*.rs", "*.ts")
@@ -1844,6 +1921,18 @@ class TempRepositoryMaintenanceTests(unittest.TestCase):
         self.assertEqual(sites, {"tools/a.py:1": True, "tools/b.sh:1": True, "tools/c.rs:1": True,
                                  "tools/d.ts:1": True, "tools/e.py:1": True, "tools/f.sh:1": True,
                                  "tools/g.rs:2": True})
+
+    def test_census_accepts_explicit_local_maintenance_only(self):
+        sites = self.census({
+            "tools/local.ts": 'for (const args of [["{verb}", "--quiet"], '
+                              '["config", "--local", "maintenance.auto", "false"]]) git(...args);\n',
+            "tools/enabled.ts": 'git("{verb}");\ngit("config", "--local", "maintenance.auto", "true");\n',
+            "tools/global.ts": 'git("{verb}");\ngit("config", "--global", "maintenance.auto", "false");\n',
+            "tools/comment.ts": 'git("{verb}");\n// git config --local maintenance.auto false\n',
+        })
+        self.assertEqual(sites, {"tools/local.ts:1": True,
+                                 "tools/enabled.ts:1": False, "tools/global.ts:1": False,
+                                 "tools/comment.ts:1": False})
 
     def test_census_counts_every_quoted_init_in_a_file_that_mentions_git(self):
         # Fail closed: no call-shape attribution decides a site, so every shape that can

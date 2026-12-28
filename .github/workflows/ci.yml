@@ -978,7 +978,10 @@ jobs:
       - name: Native JavaScript formatting
         run: |
           bun packages/@keld/kipc/scripts/echo-codegen.ts check
-          bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+          bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      - name: Native JavaScript lint
+        run: |
+          bun lint --no-script
       # doc-placeholders scans docs/, .agents/, llms.txt, llms-full.txt, AGENTS.md
       # and README.md, every one of which selects this job; it runs whenever the
       # job does (#650; #639 merged an unknown `{A}` placeholder that only the
@@ -1007,23 +1010,9 @@ jobs:
       - name: Hello command contract
         run: |
           python3 -B tools/test_hello_command.py
-      - name: Atomic problem-solving protocol contract
+      - name: Session closeout contracts
         run: |
-          mkdir -p target/atomic-protocol
-          rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test
-          target/atomic-protocol/atomic-protocol-test
-          rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol
-          target/atomic-protocol/atomic-protocol check .
-      - name: Agent instruction context budget
-        run: |
-          mkdir -p target/agent-context
-          rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test
-          target/agent-context/agent-context-test
-          rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context
-          target/agent-context/agent-context check .
           python3 -B tools/test_session_closeout.py
-          python3 -B tools/test_session_closeout_hook.py
-          python3 -B tools/workspace.py check
       - name: Native Ubuntu workspace path and process contracts
         if: needs.changes.outputs.workspace == 'true'
         timeout-minutes: 10

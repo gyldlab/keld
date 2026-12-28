@@ -93,7 +93,7 @@ impl<T: Transport<RoleServer>> Transport<RoleServer> for ObservedTransport<T> {
                 && self.discovery_id.as_ref() == Some(&response.id));
         let rejected = matches!(&item, ServerJsonRpcMessage::Error(_));
         let sent = self.inner.send(item);
-        let observation = self.observation.clone();
+        let observation = Arc::clone(&self.observation);
         async move {
             sent.await?;
             if discovery || rejected {

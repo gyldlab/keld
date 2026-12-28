@@ -1,0 +1,109 @@
+//! A real local `.app`, built and signed by the shipping `keld build`.
+use crate::support::TITLE;
+use crate::support::product::ProductFixture;
+use crate::support::recovery_cycle::RecoveryCycle;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// `keld build` works on its current directory, so it needs a process of its own.
+#[test]
+fn keld_build_helper_process() {
+    if std::env::var_os("KELD_BUNDLE_HELPER").is_some() {
+        keld_cli::build::run_build(&[String::from("--target=macos-arm64")])
+            .expect("shipping keld build");
+    }
+}
+
+fn sha256(file: &Path) -> String {
+    let output = Command::new("/usr/bin/shasum")
+        .args(["-a", "256"])
+        .arg(file)
+        .output()
+        .expect("hash a build input");
+    assert!(output.status.success(), "shasum failed: {output:?}");
+    String::from_utf8_lossy(&output.stdout[..64]).into_owned()
+}
+
+fn build_bundle(fixture: &ProductFixture, control: &str) -> PathBuf {
+    let project = &fixture.project;
+    // An installed application gets none of the caller's Keld variables.
+    let entry = format!(
+        "process.env.KELD_T1B_CONTROL = {};\n{}",
+        serde_json::json!(fixture.root.path().join(format!("{control}.sock"))),
+        fixture.entry_source
+    );
+    let bun = Command::new("bun")
+        .args(["-e", "process.stdout.write(process.execPath)"])
+        .output()
+        .expect("locate Bun");
+    let bun = PathBuf::from(String::from_utf8(bun.stdout).expect("Bun path"));
+    for (source, name) in [
+        (Path::new(env!("CARGO_BIN_EXE_keld-host")), "host"),
+        (bun.as_path(), "bun"),
+    ] {
+        fs::copy(source, project.join(name)).expect("copy a build input");
+    }
+    let config = format!(
+        "export default {{name:'{TITLE}',id:'dev.keld.installed-bundle-test',version:'1.0.0',entry:'src/main.ts',renderer:'index.html'}} as const;"
+    );
+    let build = format!(
+        "export default {{target:'macos-arm64',signing:'adhoc-local',bundleVersion:'1',minimumSystemVersion:'14.0',resources:['src'],host:{{path:'host',sha256:'{}',version:'1'}},bun:{{path:'bun',sha256:'{}',version:'1'}},outDir:'output'}} as const;",
+        sha256(&project.join("host")),
+        sha256(&project.join("bun")),
+    );
+    for (name, text) in [
+        ("src/main.ts", entry.as_str()),
+        ("keld.config.ts", &config),
+        ("keld.build.ts", &build),
+        ("keld.permissions.jsonc", r#"{"profile":"legacy"}"#),
+    ] {
+        fs::write(project.join(name), text).expect("write a build input");
+    }
+    let packed = Command::new(std::env::current_exe().expect("this test executable"))
+        .args(["--exact", "installed_bundle::keld_build_helper_process"])
+        .env("KELD_BUNDLE_HELPER", "1")
+        .current_dir(project)
+        .output()
+        .expect("run keld build");
+    assert!(packed.status.success(), "keld build failed: {packed:?}");
+    fs::read_dir(project.join("output"))
+        .expect("build output")
+        .map(|entry| entry.expect("build output entry").path())
+        .find(|path| path.extension().is_some_and(|kind| kind == "app"))
+        .expect("one built bundle")
+        // The Host compares its own path with the one macOS reports.
+        .canonicalize()
+        .expect("real bundle path")
+}
+
+/// The first generation runs what its own admission has just checked. Every
+/// later one checks the bundle again, however long after the first it starts.
+#[test]
+fn a_replacement_generation_refuses_a_bundle_changed_since_launch() {
+    let fixture = ProductFixture::new("installed-bundle");
+    let mut app = PathBuf::new();
+    let mut cycle = RecoveryCycle::launch_host(&fixture, "installed", || {
+        app = build_bundle(&fixture, "installed");
+        Command::new(app.join("Contents/MacOS/keld-host"))
+    });
+    cycle.crash_and_recover();
+
+    OpenOptions::new()
+        .append(true)
+        .open(app.join("Contents/Resources/app/src/main.ts"))
+        .and_then(|mut entry| entry.write_all(b"// changed after launch\n"))
+        .expect("change a sealed file");
+    let current = cycle.current.as_mut().expect("second generation");
+    current.writer.write_all(b"CRASH\n").expect("crash Bun");
+    let output = cycle.wait_host();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("KELD-CORE-036"), "{stderr}");
+    assert!(
+        matches!(cycle.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "the changed bundle ran"
+    );
+    cycle.assert_current_group_gone();
+}

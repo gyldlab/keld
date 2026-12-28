@@ -4,20 +4,20 @@ import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  decodeHeader,
   DEFAULT_RING_BYTES,
   DrainSignal,
   ECHO_CHANNEL,
-  FS_CHANNEL,
-  FrameKind,
-  FrameReader,
-  HEADER_LEN,
-  LIFECYCLE_CHANNEL,
-  WriteQueue,
-  decodeHeader,
   encodePostcardString,
   encodeVarint,
+  FrameKind,
+  FrameReader,
+  FS_CHANNEL,
+  HEADER_LEN,
+  LIFECYCLE_CHANNEL,
   withIoDeadline,
-} from "../../kipc/src/transport.ts";
+  WriteQueue,
+} from "@keld/kipc";
 import {
   freshWin32AppLinkPipe,
   rejectionOf,
@@ -69,7 +69,7 @@ interface Host {
   receivedChannels(): number[];
   close(): void;
   awaitClose(): Promise<void>;
-  releasePark(): void;
+  releasePark(): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -214,9 +214,9 @@ async function start(scenario: string): Promise<Host> {
       receivedChannels: () => received,
       close: () => socket.end(),
       awaitClose: () => withIoDeadline(closed),
-      releasePark: () => {
-        role.stdin.write(new Uint8Array([1]));
-        role.stdin.flush();
+      releasePark: async () => {
+        await role.stdin.write(new Uint8Array([1]));
+        await role.stdin.flush();
       },
       async dispose() {
         if (role.exitCode === null) role.kill();
@@ -480,7 +480,7 @@ describe("public FS on the existing singleton", () => {
               processed,
               host.awaitClose().then(() => ({ outcome: "socket-closed" })),
             ]);
-            host.releasePark();
+            await host.releasePark();
             await probeWrite;
             expect(outcome).toEqual({ outcome: "socket-closed" });
           }

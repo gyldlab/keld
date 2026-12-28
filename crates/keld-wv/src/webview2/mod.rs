@@ -41,7 +41,10 @@
 // mechanism (learn.microsoft.com, "Threading model for WebView2 apps").
 // `GetAvailableCoreWebView2BrowserVersionString` is a pure query whose
 // COM-allocated out-string is released exactly once with `CoTaskMemFree`.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "reviewed WebView2 COM boundary described in the module proof above"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[cfg(all(feature = "media-acceptance", test))]
@@ -2248,15 +2251,15 @@ fn install_app_navigation_handler(
     let dom_registration_diagnostic = Arc::clone(&diagnostic);
     let handler = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
         let (completion, web_error, navigation_id) = if let Some(args) = args {
-            // SAFETY: WebView2 invokes the handler on the creating STA with live
-            // COM event args and writes IsSuccess into a local BOOL out-parameter.
             let mut succeeded = BOOL::default();
             let result =
+                // SAFETY: WebView2 invokes the handler on the creating STA with live
+                // COM event args and writes IsSuccess into a local BOOL out-parameter.
                 unsafe { args.IsSuccess(&raw mut succeeded) }.map(|()| succeeded.as_bool());
             let status = if matches!(result, Ok(false)) {
-                // SAFETY: The navigation event args remain alive through this callback.
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS(0);
-                // SAFETY: `status` is a writable event-local COM out-parameter.
+                // SAFETY: the navigation event args remain alive through this callback
+                // and `status` is a writable event-local COM out-parameter.
                 Some(match unsafe { args.WebErrorStatus(&raw mut status) } {
                     Ok(()) => format!("{status:?}"),
                     Err(error) => format!("status_hresult={:#010x}", error.code().0),
@@ -2264,9 +2267,9 @@ fn install_app_navigation_handler(
             } else {
                 None
             };
+            let mut id = 0_u64;
             // SAFETY: WebView2 owns the navigation args during this STA
             // callback. Only the opaque ID is read, never a URI or content.
-            let mut id = 0_u64;
             let navigation_id = unsafe { args.NavigationId(&raw mut id) }.map(|()| id);
             (result, status, navigation_id)
         } else {
@@ -2300,10 +2303,10 @@ fn install_app_navigation_handler(
     // Observe the first real NavigationStarting callback before any content
     // is dispatched. Do not read or emit its URL, origin, or frame content.
     let starting_handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
-        // SAFETY: NavigationStarting supplies live event-local COM args on
-        // this same STA. Read the identity only; no URL or frame data.
         let navigation_id = if let Some(args) = args {
             let mut id = 0_u64;
+            // SAFETY: NavigationStarting supplies live event-local COM args on
+            // this same STA. Read the identity only; no URL or frame data.
             unsafe { args.NavigationId(&raw mut id) }.map(|()| id)
         } else {
             Err(windows::core::Error::from(E_POINTER))
@@ -2329,9 +2332,9 @@ fn install_app_navigation_handler(
     // It must never add a new startup failure, permission, or COM authority.
     let dom_handler = DOMContentLoadedEventHandler::create(Box::new(move |_, args| {
         let navigation_id = if let Some(args) = args {
+            let mut id = 0_u64;
             // SAFETY: WebView2 supplies event-local COM args on the owning
             // STA; the opaque ID is copied into a temporary stack value.
-            let mut id = 0_u64;
             unsafe { args.NavigationId(&raw mut id) }.map(|()| id)
         } else {
             Err(windows::core::Error::from(E_POINTER))
@@ -3041,7 +3044,7 @@ impl WebView2Engine {
     /// Returns `KELD-WV-009` for an in-use, mismatched, redirected, non-idle,
     /// or incompletely recovered profile.
     pub fn purge_persistent_profile(identity: ProfileIdentity) -> Result<(), WvError> {
-        // SAFETY: purge runs on its packaging process main thread and confines
+        // Threading: purge runs on its packaging process main thread and confines
         // any recovery probe COM objects to this STA.
         initialize_process_dpi_awareness()?;
         let _com = initialize_com_sta()?;
@@ -3307,7 +3310,10 @@ impl WebView2Engine {
     /// Returns [`WvError::Navigate`] when initial navigation fails or exceeds
     /// its deadline, and [`WvError::EventLoop`] for duplicate run, fatal
     /// session command, or a non-zero tao exit.
-    #[allow(clippy::too_many_lines)] // one UI loop keeps terminal intent, controller drop, and profile-release ordering contiguous
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one UI loop keeps terminal intent, controller drop, and profile-release ordering contiguous"
+    )]
     pub fn run_app_until_quit<E: fmt::Display>(
         mut self,
         commands: Receiver<AppWindowCommand>,

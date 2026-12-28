@@ -51,7 +51,7 @@ objc2-app-kit = { workspace = true, features = ["NSView", "NSWindow", "NSScreen"
 block2 = { workspace = true }
 objc2-core-foundation = { workspace = true, features = ["CFRunLoop", "CFDate"] }
 objc2-web-kit = { workspace = true, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKUserContentController", "WKUserScript", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKURLSchemeHandler", "WKURLSchemeTask", "WKNavigation", "WKNavigationDelegate", "WKNavigationAction", "WKNavigationResponse", "WKDownload", "WKSecurityOrigin"] }
-nix = { workspace = true, features = ["user", "fs"] }
+nix = { workspace = true, features = ["user", "fs", "mman"] }
 getrandom = { workspace = true }
 # `devtools` keeps `open_devtools`/`close_devtools` compiled in release builds
 # so `WebEngine::devtools` is not debug-only (wry gates them behind
