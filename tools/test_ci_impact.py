@@ -485,16 +485,18 @@ esac
         snapshot = self.root / "guard-runtime-fixture"
         tracked_snapshot(repo, snapshot)
         self.root = snapshot
-        base = self.git("rev-parse", "HEAD")
         echo = "crates/keld-ipc/tests/echo_unicode.rs"
         fixture = "crates/keld-guard/tests/fixtures/empty.jsonc"
         # The actual ACL test opens this fixture at runtime. Its contents can
         # invalidate a passing case without changing the binary or inventory.
+        # Add a test-owned numeric marker instead of depending on a particular
+        # production Echo test vector. The previous commit changes only its value.
         echo_source = (snapshot / echo).read_text(encoding="utf-8")
-        self.assertIn("0x01, 0xff, 0x00", echo_source)
-        previous = self.commit({
-            echo: echo_source.replace("0x01, 0xff, 0x00", "0x01, 0xfe, 0x00", 1),
-        })
+        marker = "\n// TIA fixture numeric marker: "
+        base = self.commit({echo: echo_source + marker + "1\n"})
+        previous = self.commit({echo: echo_source + marker + "2\n"})
+        self.assertEqual(impact.changed(snapshot, base, previous), [echo])
+        self.assertEqual(impact.plan(snapshot, base, previous, previous, {}), ({}, "echo"))
         current = self.commit({fixture: "invalid JSON fixture\n"})
         self.assertEqual(impact.changed(snapshot, previous, current), [fixture])
         tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
