@@ -157,49 +157,25 @@ must never be silently treated as inert data.
 | Optional icon | `Contents/Resources/app.icns` |
 | Actual supported native libraries | Standard `Contents/Frameworks` layout, only if independently qualified |
 
-Emit `CFBundlePackageType=APPL`, correct executable, configured identifier/name,
-short version/build version, minimum system version and optional icon. Escape XML
-values and validate with `plutil`. Do not advertise document types, URL schemes,
-background modes or entitlements whose consumers are not implemented.
+Emit `CFBundlePackageType=APPL`, correct executable, configured identifier/name, short version/build version,
+minimum system version and optional icon. Escape XML values and validate with `plutil`. Do not advertise
+document types, URL schemes, background modes or entitlements whose consumers are not implemented.
 
-The generated, sealed Info.plist also contains one closed `KELDLocalBundle`
-dictionary. Its exact fields are `schema` (integer `2`), `target` (string
-`macos-arm64`), and digests of 64 lowercase hexadecimal characters: `bunTreeSha256`,
-`bootSha256`, and `iconSha256` exactly when the bundle has an icon. `bootSha256` and
-`iconSha256` are the SHA-256 of `keld.boot.json` and `app.icns`. `bunTreeSha256` is
-the SHA-256 over the SHA-256 digests of Bun's 4 MiB pieces in file order, so that
-several cores can check the largest file of the bundle together. Pack computes all
-of them from the files in the bundle it is about to sign, and separately compares
-that Bun with the independently pinned input; the external receipt keeps Bun's plain
-SHA-256. Missing, duplicate, unknown or wrongly typed dictionary fields refuse, and
-so does schema `1`, which no published artifact uses. This small platform-specific
-record supplies the local-origin discriminator and starts the digest chain below; it
-is not a second boot, permission or application-metadata language. The fixed Bun path stays
-code-owned, not manifest-controlled. No final Host self-hash is stored in the bundle.
+The generated, sealed Info.plist also contains one closed `KELDLocalBundle` dictionary. Its exact fields are
+`schema` (integer `2`), `target` (string `macos-arm64`), and digests of 64 lowercase hexadecimal characters:
+`bunTreeSha256`, `bootSha256`, and `iconSha256` exactly when the bundle has an icon. `bootSha256` and
+`iconSha256` are the SHA-256 of `keld.boot.json` and `app.icns`. `bunTreeSha256` is the SHA-256 over the
+SHA-256 digests of Bun's 4 MiB pieces in file order, so that several cores can check the largest file of the
+bundle together. Pack computes all of them from the files in the bundle it is about to sign, and separately
+compares that Bun with the independently pinned input; the external receipt keeps Bun's plain SHA-256.
+Missing, duplicate, unknown or wrongly typed dictionary fields refuse, and so does schema `1`, which no
+published artifact uses. This small platform-specific record supplies the local-origin discriminator and
+starts the digest chain below; it is not a second boot, permission or application-metadata language. The fixed
+Bun path stays code-owned, not manifest-controlled. No final Host self-hash is stored in the bundle.
 
-`Info.plist` also contains one closed `LSEnvironment` dictionary with the two
-JavaScriptCore settings of `MACOS_PAGE_ENVIRONMENT`. The producer writes exactly these
-names and values, and the Host refuses a bundle with any other content there, so an
-application cannot send its own variables to the page process. `keld dev` passes the
-same constant to the Host that it starts.
-
-On a Mac with 16 GB of memory or more, JavaScriptCore lets its heap grow up to four
-times between two collections. Startup garbage then spreads the live objects over blocks
-that stay partly used, and no later collection returns those. One setting selects the
-growth rule of smaller Macs. The other makes JavaScriptCore collect after 50% growth
-instead of 100%.
-
-The settings have to be in the environment when the Host starts. On macOS 26.7.3 a value
-that the Host set itself, before its first page, had no effect. They therefore do not
-apply when the Host executable is run directly, which costs memory and nothing else. An
-installed application starts Bun and the Guardian with a cleared environment. Under
-`keld dev` both inherit the variables; JavaScriptCore reads only names that start with
-`JSC_`, so the prefixed names change nothing there.
-
-Apple documents neither the names nor the prefix. WebKit logs and skips a name that it
-does not know, so a macOS release that drops one brings back the higher memory use.
-[macOS page memory](../../engineering/macos-page-memory.md) has the measurements and the
-caveats.
+`Info.plist` also contains one closed `LSEnvironment` dictionary: exactly `MACOS_PAGE_ENVIRONMENT`
+([macOS page memory](../../engineering/macos-page-memory.md)). The Host refuses any other content there, so an
+application cannot send its own variables to the page process. `keld dev` gives its Host the same constant.
 
 The shipping Host is the native launcher and event-loop owner. Extend the existing
 opaque `ValidatedBootSelection` with a macOS-private origin, conceptually:

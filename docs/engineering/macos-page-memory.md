@@ -47,6 +47,9 @@ the highest run. These are not results of a released Keld application.
 - A growth factor of 1.2 saves about 10 MB more, but was about 5% slower in the same test.
 - WebKit reads the values when the page process starts. They must be in the environment
   of the Host at its start; a value that the Host sets itself has no effect.
+  They therefore do not apply when the Host executable is run directly.
+- An installed application starts Bun and the Guardian with a cleared environment. Under
+  `keld dev` both inherit the names, and Bun ignores them because of the prefix.
 - Apple can rename or remove the settings. WebKit skips an unknown name, so the
   application still works and the memory use returns to the old value.
 - They do not lower the highest use while a page loads a large document.
