@@ -184,9 +184,13 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(len(route["packages"].split()), 12)
         env["KELD_CI_BASE_SHA"] = base
 
-        # A changed reader may gain a cross-language runtime read. Bun and
-        # every Rust package remain fresh; changing the read input itself or
-        # any other mixed input restores the complete conservative route.
+        # Keep all native and Bun tests fresh. A second regular Rust source
+        # can sort before or after the reader without affecting independent scans.
+        rust_only = {
+            "source before reader": {"crates/keld-cli/src/main.rs": "// main\n"},
+            "source after reader": {"crates/keld-ipc/src/codec.rs": "// codec\n"},
+            "two readers": {"crates/keld-cli/tests/error_registry.rs": "// registry\n"},
+        }
         cases = {
             "workspace suite": {"tools/test_workspace.py": "# changed workspace tests\n"},
             "workspace tool": {"tools/workspace.py": "# changed workspace tool\n"},
@@ -213,7 +217,8 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(route["codeql_javascript_typescript"], "false")
         self.assertEqual(route["codeql_actions"], "false")
         self.assertEqual(route["mermaid"], "false")
-        for label, extra in cases.items():
+        single_reader = route
+        for label, extra in (rust_only | cases).items():
             with self.subTest(label=label):
                 self.git("checkout", "-q", "--detach", base)
                 current = self.commit({reader: source + dependency, **extra})
@@ -223,6 +228,9 @@ class IncrementalTests(unittest.TestCase):
                 output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                                  cwd=snapshot, text=True, env=env)
                 route = dict(line.split("=", 1) for line in output.splitlines())
+                if label in rust_only:
+                    self.assertEqual(route, single_reader)
+                    continue
                 for gate in ("rust", "ts", "gui", "docs", "hygiene", "workspace", "codeql_rust",
                              "codeql_javascript_typescript", "codeql_actions", "mermaid"):
                     self.assertEqual(route[gate], "true", (label, gate))
@@ -250,17 +258,30 @@ class IncrementalTests(unittest.TestCase):
         for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts", "workspace"):
             self.assertEqual(route[gate], "true", ("direct Core", gate))
 
-        for label in ("deleted", "symlink"):
+        for label in ("deleted", "symlink", "materialized reader", "materialized companion"):
             with self.subTest(label=label):
                 self.git("checkout", "-q", "--detach", base)
-                (snapshot / reader).unlink()
-                if label == "symlink":
-                    (snapshot / reader).symlink_to("error_registry.rs")
-                self.git("add", reader)
+                path = reader
+                if label == "materialized companion":
+                    (snapshot / reader).write_text(source + dependency, encoding="utf-8")
+                    path = "crates/keld-cli/tests/cli_kel29.rs"
+                (snapshot / path).unlink()
+                if label != "deleted":
+                    (snapshot / path).symlink_to("error_registry.rs")
+                self.git("-c", "core.symlinks=true", "add", "-u")
                 self.git("commit", "-qm", label)
                 current = self.git("rev-parse", "HEAD")
                 tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
                 self.git("checkout", "-q", "--detach", tested)
+                if label.startswith("materialized"):
+                    self.assertTrue(self.git("ls-tree", base, "--", path).startswith("100644 "))
+                    self.assertTrue(self.git("ls-tree", "HEAD", "--", path).startswith("120000 "))
+                    self.git("config", "core.symlinks", "false")
+                    (snapshot / path).unlink()
+                    self.git("checkout-index", "--", path)
+                    self.assertTrue((snapshot / path).is_file())
+                    self.assertFalse((snapshot / path).is_symlink())
+                    self.assertEqual(self.git("status", "--porcelain"), "")
                 env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
                 output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                                  cwd=snapshot, text=True, env=env)
