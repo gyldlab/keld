@@ -238,10 +238,12 @@ fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
 
 /// Type declarations and source maps of installed packages. Bun never reads them, so
 /// they would only be downloaded, stored and checked at every start. The SDK's own
-/// packages stay whole: their trees are pinned by digest.
+/// packages, one of them installed as `electron`, stay whole: digests pin their trees.
 fn is_development_only(directory: &str, name: &str) -> bool {
     let mut parts = directory.split('/');
-    if !parts.any(|part| part == "node_modules") || parts.next() == Some("@keld") {
+    if !parts.any(|part| part == "node_modules")
+        || matches!(parts.next(), Some("@keld" | "electron"))
+    {
         return false;
     }
     let source = name.strip_suffix(".map").unwrap_or(name);
@@ -273,6 +275,7 @@ fn only_declarations_and_source_maps_of_installed_packages_are_left_out() {
         ("node_modules/a", "world.map"),
         ("node_modules/a", "LICENSE"),
         ("node_modules/@keld/api", "index.d.ts"),
+        ("node_modules/electron/dist", "index.d.ts"),
         ("node_modules/@keld/api/dist", "index.js.map"),
     ] {
         assert!(!is_development_only(directory, name), "{directory}/{name}");
@@ -482,7 +485,9 @@ impl Capture {
         Ok(())
     }
 
-    fn visit(&mut self, path: &str) -> Result<(), MacosPackError> {
+    /// Captures one resource and everything below it. `false` means that a directory
+    /// held only files that are left out, so the directory is left out as well.
+    fn visit(&mut self, path: &str) -> Result<bool, MacosPackError> {
         allowed_resource(path)?;
         if RESERVED.contains(&path) {
             return Err(MacosPackError::new(
@@ -531,6 +536,7 @@ impl Capture {
         );
         if metadata.is_dir() {
             let mut names = Vec::new();
+            let (mut kept, mut left_out) = (false, false);
             for entry in Dir::read_from(&file)
                 .map_err(|error| MacosPackError::new("directory capture", error))?
             {
@@ -547,16 +553,21 @@ impl Capture {
                             "resource member limit exceeded during enumeration",
                         ));
                     }
-                    if entry.file_type() != FileType::RegularFile
-                        || !is_development_only(path, name)
+                    if entry.file_type() == FileType::RegularFile && is_development_only(path, name)
                     {
+                        left_out = true;
+                    } else {
                         names.push(name.to_owned());
                     }
                 }
             }
             names.sort();
             for name in names {
-                self.visit(&format!("{path}/{name}"))?;
+                if self.visit(&format!("{path}/{name}"))? {
+                    kept = true;
+                } else {
+                    left_out = true;
+                }
             }
             if Identity::of(
                 &file
@@ -569,8 +580,18 @@ impl Capture {
                     "a source directory changed while enumerated",
                 ));
             }
+            if left_out && !kept {
+                self.members.remove(path);
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Every captured project path, in order.
+    #[cfg(test)]
+    pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.members.keys().map(String::as_str)
     }
 
     pub(super) fn reject_output_overlap(
