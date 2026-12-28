@@ -7084,6 +7084,15 @@ struct PrimaryEchoCall {
     reply: Receiver<Result<PrimaryEchoReply, HostAppError>>,
 }
 
+/// macOS gives a Unix socket 8 KiB, so one 1 MB message to the application took
+/// more than a hundred handovers between the two processes. The kernel uses the
+/// memory only while a message waits. A refusal keeps the default, which works.
+#[cfg(target_os = "macos")]
+fn enlarge_app_send_buffer(stream: &BootstrapStream) {
+    use nix::sys::socket::{setsockopt, sockopt::SndBuf};
+    let _ = setsockopt(stream, SndBuf, &(512 * 1024));
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl PrimaryRouterHandle {
     fn signal_ready(&self) -> Result<(), HostAppError> {
@@ -8393,11 +8402,9 @@ impl PrimaryRouterHandle {
                         );
                         return Err(append_app_cleanup(primary, [close]).into());
                     }
-                    self.install_prepared_generation_with_identity(
-                        attempt,
-                        bound.into_stream(),
-                        identity,
-                    )
+                    let stream = bound.into_stream();
+                    enlarge_app_send_buffer(&stream);
+                    self.install_prepared_generation_with_identity(attempt, stream, identity)
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -9031,6 +9038,8 @@ impl PrimaryRouter {
         let identity = PrimaryLinkIdentity::Role(bound.principal());
         let attempt = bound.attempt();
         let stream = bound.into_stream();
+        #[cfg(target_os = "macos")]
+        enlarge_app_send_buffer(&stream);
         let handle = PrimaryRouterHandle {
             current: Arc::new(Mutex::new(None)),
             readers: Arc::new(Mutex::new(HashMap::new())),

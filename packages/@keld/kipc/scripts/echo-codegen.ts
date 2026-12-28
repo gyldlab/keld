@@ -559,6 +559,13 @@ function parseNativeEnum(
           ].includes(fieldLine)
         )
           continue;
+        // Same wire bytes as a plain Vec<u8>; only the Rust copy differs.
+        if (
+          name.startsWith("CompatControl") &&
+          fieldLine === '        #[serde(with = "crate::codec::byte_field")]' &&
+          lines[index + 1] === "        payload: Vec<u8>,"
+        )
+          continue;
         const field =
           /^        ([A-Za-z_][A-Za-z0-9_]*): (String|Vec<u8>|Vec<String>|Option<String>|Option<Vec<String>>|u64|u32|CallError|ConsumerDisposition|TerminalDisposition|DispatchCertainty|WindowRef|WindowState|Rect|bool|Option<i32>|CloseVerdict|Option<u64>|Option<DesktopFacts>|u16|RuntimeProcessFacts|SubscribeRefusal),$/.exec(
             fieldLine,
