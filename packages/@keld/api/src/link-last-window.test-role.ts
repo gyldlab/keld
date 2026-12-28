@@ -21,7 +21,7 @@ const worker = {
   },
   close() {},
 };
-mock.module("../../kipc/src/transport.ts", () => ({
+await mock.module("../../kipc/src/transport.ts", () => ({
   ...transport,
   WorkerLink: { open: async () => worker },
 }));

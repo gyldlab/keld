@@ -102,6 +102,10 @@ fn shipping_schema_two_host_emits_ready_without_an_initial_native_window() {
 
     // This is a duration oracle, not a synchronization sleep: an Init that
     // already happened disarms the entire startup deadline, even with no view.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "duration oracle: the disarmed startup deadline must pass"
+    )]
     std::thread::sleep(keld_wv::INITIAL_MILESTONE_DEADLINE + Duration::from_secs(1));
     assert!(
         cleanup

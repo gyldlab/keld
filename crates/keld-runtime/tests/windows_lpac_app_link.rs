@@ -6,9 +6,15 @@
 //! provenance here, not independent token or containment qualification.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // test-owned Win32 fixture and independent descriptor/token observation
+#![allow(
+    unsafe_code,
+    reason = "test-owned Win32 fixture and independent descriptor/token observation"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::expect_used)] // independent process, token, and byte assertions
+#![allow(
+    clippy::expect_used,
+    reason = "independent process, token, and byte assertions"
+)]
 
 use std::env;
 use std::ffi::{OsStr, OsString, c_void};
@@ -517,8 +523,8 @@ impl Drop for LocalAllocation {
 fn descriptor_from_sddl(sddl: &str) -> LocalAllocation {
     let text: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut descriptor = std::ptr::null_mut();
-    // SAFETY: valid NUL-terminated SDDL and writable output; revision 1 is documented.
     assert_ne!(
+        // SAFETY: valid NUL-terminated SDDL and writable output; revision 1 is documented.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 text.as_ptr(),
@@ -537,8 +543,8 @@ fn descriptor_from_sddl(sddl: &str) -> LocalAllocation {
 fn pipe_descriptor(pipe: &OwnedHandle) -> String {
     let mut descriptor = std::ptr::null_mut();
     let information = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
-    // SAFETY: pipe is live; only descriptor output is requested and it is writable.
     assert_eq!(
+        // SAFETY: pipe is live; only descriptor output is requested and it is writable.
         unsafe {
             GetSecurityInfo(
                 pipe.as_raw_handle().cast(),
@@ -564,8 +570,8 @@ fn canonical_sddl(sddl: &str) -> String {
 fn descriptor_sddl(descriptor: &LocalAllocation) -> String {
     let information = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     let mut text = std::ptr::null_mut();
-    // SAFETY: valid returned descriptor, writable string output; same information set.
     assert_ne!(
+        // SAFETY: valid returned descriptor, writable string output; same information set.
         unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 descriptor.0,
@@ -583,8 +589,8 @@ fn descriptor_sddl(descriptor: &LocalAllocation) -> String {
 
 fn current_user_sid() -> String {
     let mut raw = std::ptr::null_mut();
-    // SAFETY: current-process pseudo-handle is valid; token output is writable.
     assert_ne!(
+        // SAFETY: current-process pseudo-handle is valid; token output is writable.
         unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw) },
         0,
         "open current user token"
@@ -609,8 +615,8 @@ fn current_user_sid() -> String {
             .expect("token size")
             .div_ceil(std::mem::size_of::<usize>())
     ];
-    // SAFETY: aligned buffer has at least the queried writable size.
     assert_ne!(
+        // SAFETY: aligned buffer has at least the queried writable size.
         unsafe {
             GetTokenInformation(
                 token.as_raw_handle().cast(),
@@ -626,8 +632,8 @@ fn current_user_sid() -> String {
     // SAFETY: successful TokenUser query returned a live aligned TOKEN_USER and SID.
     let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
     let mut text = std::ptr::null_mut();
-    // SAFETY: returned user SID remains live; output receives a new local allocation.
     assert_ne!(
+        // SAFETY: returned user SID remains live; output receives a new local allocation.
         unsafe { ConvertSidToStringSidW(user.User.Sid, &raw mut text) },
         0,
         "user SID text"
@@ -864,8 +870,8 @@ fn grant_fixture_pipe(listener: &WindowsNamedPipeBootstrapListener, package: &st
     let mut acl = std::ptr::null_mut();
     let mut present = 0;
     let mut defaulted = 0;
-    // SAFETY: descriptor is live and all ACL output slots are writable.
     assert_ne!(
+        // SAFETY: descriptor is live and all ACL output slots are writable.
         unsafe {
             GetSecurityDescriptorDacl(
                 descriptor.0,
@@ -879,9 +885,9 @@ fn grant_fixture_pipe(listener: &WindowsNamedPipeBootstrapListener, package: &st
     );
     assert_eq!(present, 1);
     assert!(!acl.is_null(), "never apply a null DACL");
-    // SAFETY: live owner handle and non-null ACL from the live descriptor; only
-    // this test-owned pipe's DACL changes. Label and other security fields are untouched.
     assert_eq!(
+        // SAFETY: live owner handle and non-null ACL from the live descriptor; only
+        // this test-owned pipe's DACL changes. Label and other security fields are untouched.
         unsafe {
             SetSecurityInfo(
                 pipe.as_raw_handle().cast(),

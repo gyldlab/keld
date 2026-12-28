@@ -200,9 +200,9 @@ fn start_descendant(control: &mut TcpStream) -> OwnedHandle {
 }
 
 fn assert_alive(handle: &OwnedHandle) {
-    // SAFETY: the retained observer handle has SYNCHRONIZE; zero does not wait.
-    // https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject
     assert_eq!(
+        // SAFETY: the retained observer handle has SYNCHRONIZE; zero does not wait.
+        // https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject
         unsafe { WaitForSingleObject(handle.as_raw_handle().cast(), 0) },
         WAIT_TIMEOUT
     );

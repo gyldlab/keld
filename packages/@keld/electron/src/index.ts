@@ -19,10 +19,10 @@
 import { app } from "./app";
 import { BrowserWindow } from "./browser-window";
 import {
-  ClipboardItem,
-  Menu,
   clipboard,
+  ClipboardItem,
   dialog,
+  Menu,
   nativeImage,
   nativeTheme,
   screen,
@@ -56,6 +56,12 @@ export {
   session,
   shell,
 };
+export { isCallError, type KeldCallError } from "./link";
+export {
+  UNSUPPORTED_MEMBER_CODE,
+  UnsupportedMemberError,
+  isUnsupportedMemberError,
+} from "./unsupported";
 export type {
   BrowserWindowEventMap,
   BrowserWindowOptions,
@@ -63,15 +69,8 @@ export type {
   WebContents,
   WebContentsEventMap,
   WebPreferences,
-} from "./browser-window";
-export { isCallError, type KeldCallError } from "./link";
-export {
-  UNSUPPORTED_MEMBER_CODE,
-  UnsupportedMemberError,
-  isUnsupportedMemberError,
-  type TrackingIssue,
-  type UnsupportedKind,
-} from "./unsupported";
+} from "./types/browser-window";
+export type { TrackingIssue, UnsupportedKind } from "./types/unsupported";
 
 const electron = {
   app,

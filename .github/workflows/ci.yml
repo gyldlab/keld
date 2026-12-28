@@ -39,6 +39,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
+      rustfmt: ${{ steps.classify.outputs.rustfmt }}
       test_focus: ${{ steps.classify.outputs.test_focus }}
       test_proofs: ${{ steps.classify.outputs.test_proofs }}
       docs: ${{ steps.classify.outputs.docs }}
@@ -181,7 +182,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.rustfmt == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -308,7 +309,7 @@ jobs:
       # Exact pin (KEL-194); retain KEL-77 kill-after-exit regression coverage.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: clippy (warnings deny)
         shell: bash
@@ -709,20 +710,14 @@ jobs:
           $invalidRows = @($result.rows | Where-Object { $_.exit_code -ne 0 -or $_.profile_removed -ne $true -or $_.registration_identity -cne $_.sender_identity -or $_.receipt -cnotlike 'KELD_MEDIA_RESULT * case_ok=true' -or $_.log_sha256 -cnotmatch $hashPattern -or $_.stderr_sha256 -cnotmatch $hashPattern })
           if ($invalidRows.Count -ne 0) { throw 'Windows media guard returned an invalid acceptance row' }
 
-  # The local workspace tool's path and process contracts differ per OS, so this
-  # stays a three-OS job. Its inputs are tools/workspace.py, its test and the
-  # session_closeout.py it imports; the router selects it for those and for
-  # every unknown or all-lane input, not for each Rust change (#624).
+  # Ubuntu runs this suite in hygiene and macOS in the native tooling job.
+  # CI required checks all three results whenever workspace is selected.
   workspace-contracts:
-    name: workspace contracts (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: workspace contracts (windows-latest)
+    runs-on: windows-latest
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.workspace == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -732,12 +727,7 @@ jobs:
           python-version: "3.15.3"
       - name: Local workspace path and process contracts
         shell: bash
-        run: |
-          if [ "${{ matrix.os }}" = windows-latest ]; then
-            python -B tools/test_workspace.py
-          else
-            python3 -B tools/test_workspace.py
-          fi
+        run: python -B tools/test_workspace.py
 
   bun-test:
     name: bun test (TypeScript, ${{ matrix.os }})
@@ -765,7 +755,7 @@ jobs:
       # Exact pin (KEL-194); retain KEL-77 kill-after-exit regression coverage.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       # GH-502's real installed-package oracle requires Node 26. The hosted
       # runner's ambient Node 24 must not silently substitute for that test.
@@ -983,12 +973,15 @@ jobs:
           python-version: "3.15.3"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: Native JavaScript formatting
         run: |
           bun packages/@keld/kipc/scripts/echo-codegen.ts check
-          bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+          bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      - name: Native JavaScript lint
+        run: |
+          bun lint --no-script
       # doc-placeholders scans docs/, .agents/, llms.txt, llms-full.txt, AGENTS.md
       # and README.md, every one of which selects this job; it runs whenever the
       # job does (#650; #639 merged an unknown `{A}` placeholder that only the
@@ -1034,7 +1027,11 @@ jobs:
           python3 -B tools/test_session_closeout.py
           python3 -B tools/test_session_closeout_hook.py
           python3 -B tools/workspace.py check
-          python3 -B tools/test_workspace.py
+      - name: Native Ubuntu workspace path and process contracts
+        if: needs.changes.outputs.workspace == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: python3 -B tools/test_workspace.py
       - name: Contract tests
         if: needs.changes.outputs.hygiene == 'true'
         run: |
@@ -1251,7 +1248,7 @@ jobs:
           save-if: "false"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: true
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112
         with:
@@ -1315,7 +1312,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: true
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
@@ -1392,6 +1389,7 @@ jobs:
         env:
           KELD_RESULT_CHANGES: ${{ needs.changes.result }}
           KELD_RESULT_FMT: ${{ needs.fmt.result }}
+          KELD_ROUTE_RUSTFMT: ${{ needs.changes.outputs.rustfmt }}
           KELD_RESULT_CHECK: ${{ needs.check.result }}
           KELD_RESULT_BUN: ${{ needs['bun-test'].result }}
           KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}
@@ -1468,5 +1466,6 @@ jobs:
             "$KELD_ROUTE_DOCTEST" \
             "$KELD_RESULT_MEDIA" \
             "$KELD_ROUTE_MEDIA" \
-            "$KELD_RESULT_ROUTER_CONTRACTS"
+            "$KELD_RESULT_ROUTER_CONTRACTS" \
+            "$KELD_ROUTE_RUSTFMT"
           tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3" "$KELD_ROUTE_WORKSPACE" "$KELD_ROUTE_DOCTEST"

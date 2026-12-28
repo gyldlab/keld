@@ -1,7 +1,7 @@
 /** Test-only ownership of canonical KIPC source, worker and corpus. */
 import {
-  mkdirSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,

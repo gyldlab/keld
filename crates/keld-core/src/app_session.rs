@@ -46,8 +46,6 @@ use std::fmt;
 use std::fs;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::fs::File;
-#[cfg(any(target_os = "linux", windows))]
-use std::io::Write as _;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::io::{self, Read};
 #[cfg(target_os = "macos")]
@@ -1566,7 +1564,10 @@ impl WindowsDevStageCleanup {
     /// Returns `KELD-CORE-037` when the root is not the canonical nonce layout,
     /// its DACL is not the approved current-user policy, the PID cannot be
     /// opened, or the live process image is not this stage's `keld-host.exe`.
-    #[allow(unsafe_code)] // isolated Win32 process-handle acquisition and image readback
+    #[allow(
+        unsafe_code,
+        reason = "isolated Win32 process-handle acquisition and image readback"
+    )]
     pub fn prepare(root: &Path, host_pid: u32) -> Result<Self, HostAppError> {
         let root = root
             .canonicalize()
@@ -1621,7 +1622,10 @@ impl WindowsDevStageCleanup {
     ///
     /// Returns `KELD-CORE-037` if waiting, final ACL validation, or deletion
     /// fails. A concurrent orderly CLI deletion is accepted as idempotent.
-    #[allow(unsafe_code)] // read-only wait on the owned staged-host process handle
+    #[allow(
+        unsafe_code,
+        reason = "read-only wait on the owned staged-host process handle"
+    )]
     pub fn wait_and_delete_after_family_exit(
         self,
         attempt_job: &keld_runtime::windows_job::WindowsProcessJob,
@@ -1726,7 +1730,10 @@ fn validate_windows_cleanup_root(root: &Path) -> Result<(), HostAppError> {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only Win32 process image query on an owned process handle
+#[allow(
+    unsafe_code,
+    reason = "read-only Win32 process image query on an owned process handle"
+)]
 fn windows_process_image(process: &OwnedHandle) -> Result<PathBuf, HostAppError> {
     use std::os::windows::io::AsRawHandle as _;
 
@@ -2404,7 +2411,10 @@ fn configure_guardian_boot_mode(command: &mut Command, ready_trigger: AppReadyTr
 }
 
 #[cfg(target_os = "macos")]
-#[allow(clippy::too_many_lines)] // one startup/cleanup state machine keeps every owned handle transition contiguous
+#[allow(
+    clippy::too_many_lines,
+    reason = "one startup/cleanup state machine keeps every owned handle transition contiguous"
+)]
 fn run_app(
     boot: AppBootSelection,
     guard_snapshot: Option<&GuardSnapshot>,
@@ -3619,7 +3629,10 @@ fn run_app_direct(
 /// loop, then the ordered teardown. Every session of one process, the first and each
 /// one `run_app_direct` runs after it, is this same body.
 #[cfg(any(target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one shared direct-owner state machine keeps Linux/Windows lifecycle transitions identical
+#[allow(
+    clippy::too_many_lines,
+    reason = "one shared direct-owner state machine keeps Linux/Windows lifecycle transitions identical"
+)]
 fn run_direct_app_session(
     inputs: &DirectSessionInputs<'_>,
     shutdown: &SessionShutdownState,
@@ -4253,7 +4266,10 @@ fn prepare_windows_dev_lease(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only state query on the borrowed stdin pipe handle
+#[allow(
+    unsafe_code,
+    reason = "read-only state query on the borrowed stdin pipe handle"
+)]
 fn windows_lease_pipe_is_live(handle: usize) -> io::Result<bool> {
     let handle = std::ptr::with_exposed_provenance_mut(handle);
     // SAFETY: the handle value comes from the live process stdin handle, which
@@ -4293,7 +4309,10 @@ fn publish_windows_lease_observation(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // one reviewed Win32 flag mutation on a live borrowed standard-input handle
+#[allow(
+    unsafe_code,
+    reason = "one reviewed Win32 flag mutation on a live borrowed standard-input handle"
+)]
 fn clear_windows_handle_inheritance(handle: HANDLE) -> io::Result<()> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::new(
@@ -4983,7 +5002,10 @@ struct GuardianOwnerHandle {
 
 #[cfg(target_os = "macos")]
 impl GuardianOwner {
-    #[allow(clippy::too_many_lines)] // one thread serializes guardian commands, updates, lease loss and fatal observation
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one thread serializes guardian commands, updates, lease loss and fatal observation"
+    )]
     fn start(
         mut guardian: GuardedPrimary,
         window_commands: Sender<AppWindowCommand>,
@@ -5530,7 +5552,10 @@ struct DirectPrimaryOwner {
 
 #[cfg(any(target_os = "linux", windows))]
 impl DirectPrimaryOwner {
-    #[allow(clippy::too_many_lines)] // one owner loop keeps event/bound fan-in, recovery decisions, shutdown and terminal outcome causally ordered
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one owner loop keeps event/bound fan-in, recovery decisions, shutdown and terminal outcome causally ordered"
+    )]
     fn start(
         supervisor: PrimaryRoleSupervisor,
         recovery: PrimaryRecoveryGate,
@@ -5538,6 +5563,8 @@ impl DirectPrimaryOwner {
         shutdown: SessionShutdownState,
     ) -> Result<Self, HostAppError> {
         let (command_tx, command_rx) = mpsc::channel();
+        #[cfg(test)]
+        let mut shutdown_fault = tests::direct_primary_output::take_shutdown_fault();
         let handle = thread::Builder::new()
             .name("keld-core-direct-primary-owner".to_owned())
             .spawn(move || {
@@ -5630,8 +5657,12 @@ impl DirectPrimaryOwner {
                         if session_running {
                             let _ = window_commands.send(AppWindowCommand::Fatal);
                         }
-                        forward_direct_primary_output(&supervisor)?;
-                        return result;
+                        return finish_direct_primary_output(
+                            result,
+                            &supervisor.output(),
+                            &mut io::stdout(),
+                            &mut io::stderr(),
+                        );
                     }
                     match command_rx.recv_timeout(DIRECT_PRIMARY_OWNER_POLL) {
                         Ok(DirectPrimaryOwnerCommand::AttachRouter(attached, reply)) => {
@@ -5683,33 +5714,49 @@ impl DirectPrimaryOwner {
                         Ok(DirectPrimaryOwnerCommand::Shutdown(reply)) => {
                             let _ = recovery.deny();
                             supervisor.shutdown();
-                            let result = match supervisor.wait_for_outcome() {
+                            let outcome = supervisor.wait_for_outcome();
+                            #[cfg(test)]
+                            let outcome = tests::direct_primary_output::apply_shutdown_fault(
+                                &mut shutdown_fault, "requested shutdown", outcome,
+                            );
+                            let result = match outcome {
                                 keld_runtime::SupervisorOutcome::Stopped => Ok(()),
                                 keld_runtime::SupervisorOutcome::CrashLoop(error)
                                 | keld_runtime::SupervisorOutcome::Failed(error) => {
-                                    Err(error.to_string())
+                                    Err(app_runtime("primary shutdown", &error))
                                 }
                             };
-                            let result = result.and_then(|()| {
-                                forward_direct_primary_output(&supervisor)
-                                    .map_err(|error| error.to_string())
-                            });
-                            let _ = reply.send(result.clone());
-                            return result
-                                .map_err(|detail| app_detail("primary shutdown", detail));
+                            let result = finish_direct_primary_output(
+                                result,
+                                &supervisor.output(),
+                                &mut io::stdout(),
+                                &mut io::stderr(),
+                            );
+                            let _ = reply.send(result.as_ref().copied().map_err(ToString::to_string));
+                            return result;
                         }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => {
                             let _ = recovery.deny();
                             supervisor.shutdown();
-                            let result = match supervisor.wait_for_outcome() {
+                            let outcome = supervisor.wait_for_outcome();
+                            #[cfg(test)]
+                            let outcome = tests::direct_primary_output::apply_shutdown_fault(
+                                &mut shutdown_fault, "owner disconnect", outcome,
+                            );
+                            let result = match outcome {
                                 keld_runtime::SupervisorOutcome::Stopped => Ok(()),
                                 keld_runtime::SupervisorOutcome::CrashLoop(error)
                                 | keld_runtime::SupervisorOutcome::Failed(error) => {
                                     Err(app_runtime("direct primary owner", &error))
                                 }
                             };
-                            return result.and_then(|()| forward_direct_primary_output(&supervisor));
+                            return finish_direct_primary_output(
+                                result,
+                                &supervisor.output(),
+                                &mut io::stdout(),
+                                &mut io::stderr(),
+                            );
                         }
                     }
                 }
@@ -5926,27 +5973,54 @@ fn recover_retired_fs_generation(
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn forward_direct_primary_output(supervisor: &PrimaryRoleSupervisor) -> Result<(), HostAppError> {
-    let output = supervisor.output();
-    io::stdout()
-        .write_all(output.stdout.as_bytes())
-        .map_err(|source| app_io("primary stdout forwarding", &source))?;
-    if let Some(notice) = keld_runtime::CapturedOutput::elision_notice(output.stdout_dropped_bytes)
-    {
-        io::stdout()
-            .write_all(notice.as_bytes())
-            .map_err(|source| app_io("primary stdout forwarding", &source))?;
+fn finish_direct_primary_output(
+    result: Result<(), HostAppError>,
+    output: &keld_runtime::CapturedOutput,
+    stdout: &mut impl io::Write,
+    stderr: &mut impl io::Write,
+) -> Result<(), HostAppError> {
+    let forwarding = forward_direct_primary_output_to(output, stdout, stderr);
+    match result {
+        Ok(()) => forwarding,
+        Err(primary) => Err(append_app_cleanup(primary, [forwarding])),
     }
-    io::stderr()
-        .write_all(output.stderr.as_bytes())
-        .map_err(|source| app_io("primary stderr forwarding", &source))?;
-    if let Some(notice) = keld_runtime::CapturedOutput::elision_notice(output.stderr_dropped_bytes)
-    {
-        io::stderr()
-            .write_all(notice.as_bytes())
-            .map_err(|source| app_io("primary stderr forwarding", &source))?;
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn forward_direct_primary_output_to(
+    output: &keld_runtime::CapturedOutput,
+    stdout: &mut impl io::Write,
+    stderr: &mut impl io::Write,
+) -> Result<(), HostAppError> {
+    fn forward(
+        sink: &mut impl io::Write,
+        bytes: &str,
+        dropped: usize,
+        phase: &'static str,
+    ) -> Result<(), HostAppError> {
+        sink.write_all(bytes.as_bytes())
+            .map_err(|source| app_io(phase, &source))?;
+        if let Some(notice) = keld_runtime::CapturedOutput::elision_notice(dropped) {
+            sink.write_all(notice.as_bytes())
+                .map_err(|source| app_io(phase, &source))?;
+        }
+        Ok(())
     }
-    Ok(())
+
+    collapse_app_results([
+        forward(
+            stdout,
+            &output.stdout,
+            output.stdout_dropped_bytes,
+            "primary stdout forwarding",
+        ),
+        forward(
+            stderr,
+            &output.stderr,
+            output.stderr_dropped_bytes,
+            "primary stderr forwarding",
+        ),
+    ])
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -6401,7 +6475,13 @@ impl PrimaryRouterHandle {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(
+            clippy::unused_self,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
+    )]
     fn pending_echo_corr_for(&self, attempt: u32) -> Option<CorrelationId> {
         #[cfg(target_os = "macos")]
         {
@@ -6563,7 +6643,11 @@ impl PrimaryRouterHandle {
     // generation owner keeps the same cleanup call sites as intentional no-ops.
     #[cfg_attr(
         not(target_os = "macos"),
-        allow(clippy::unused_self, clippy::unnecessary_wraps)
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
     )]
     fn fail_pending_echo_for_attempt(
         &self,
@@ -6583,7 +6667,11 @@ impl PrimaryRouterHandle {
 
     #[cfg_attr(
         not(target_os = "macos"),
-        allow(clippy::unused_self, clippy::unnecessary_wraps)
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
     )]
     fn fail_any_pending_echo(&self, detail: &'static str) -> Result<(), HostAppError> {
         #[cfg(target_os = "macos")]
@@ -8355,7 +8443,10 @@ impl Drop for PrimaryRouter {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one reader owns the complete echo/lifecycle frame dispatch
+#[allow(
+    clippy::too_many_lines,
+    reason = "one reader owns the complete echo/lifecycle frame dispatch"
+)]
 fn read_primary_frames(
     reader: &mut BootstrapStream,
     handle: &PrimaryRouterHandle,

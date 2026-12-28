@@ -971,7 +971,10 @@ pub fn validate_windows_package_component(component: &str) -> Result<(), String>
 /// Returns a refusal for an invalid path, non-NFC component, case-insensitive
 /// path collision, or Windows API/allocation failure.
 #[cfg(windows)]
-#[allow(unsafe_code)] // SAFETY: FFI is limited to checked Win32 NLS calls on owned buffers below.
+#[allow(
+    unsafe_code,
+    reason = "FFI is limited to checked Win32 NLS calls on owned buffers below"
+)]
 pub fn validate_windows_package_paths(paths: &[&str]) -> Result<(), String> {
     use std::cmp::Ordering;
     use windows_sys::Win32::Globalization::{

@@ -115,7 +115,10 @@ const RACE_ROLE_TEST: &str =
 // The host role is deliberately SIGKILLed before it can wait on its spawned
 // Guardian. The real Guardian is a separate process and remains responsible
 // for reaping its own isolated Bun group after host death.
-#[allow(clippy::zombie_processes)]
+#[allow(
+    clippy::zombie_processes,
+    reason = "the role is SIGKILLed before it can wait; the Guardian reaps its own group"
+)]
 #[test]
 fn pre_registration_sigkill_role() {
     let Some(role) = std::env::var_os(RACE_ROLE_ENV) else {
@@ -259,6 +262,10 @@ fn receive_pre_registration_event(
                         Ok(0) => panic!("controller event closed before its newline"),
                         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                             assert!(Instant::now() < read_deadline, "control event read expired");
+                            #[allow(
+                                clippy::disallowed_methods,
+                                reason = "bounded poll: every pass checks an explicit deadline"
+                            )]
                             thread::sleep(Duration::from_millis(2));
                         }
                         Err(error) => panic!("read control event: {error}"),
@@ -273,6 +280,10 @@ fn receive_pre_registration_event(
                     Instant::now() < deadline,
                     "timed out awaiting process event"
                 );
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 thread::sleep(Duration::from_millis(2));
             }
             Err(error) => panic!("accept process event: {error}"),
@@ -331,6 +342,10 @@ fn pre_registration_real_host_sigkill_reaps_spawned_group() {
             Instant::now() < descendant_deadline,
             "descendant must start before host dies"
         );
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
         thread::sleep(Duration::from_millis(2));
     };
     let group = Pid::from_raw(i32::try_from(group_pid).expect("group id fits PID"));
@@ -375,6 +390,10 @@ fn pre_registration_real_host_sigkill_reaps_spawned_group() {
             Instant::now() < disappearance_deadline,
             "pre-registration descendant survived group cleanup"
         );
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
         thread::sleep(Duration::from_millis(2));
     }
     cleanup.group_birth = None;

@@ -193,6 +193,10 @@ struct AlwaysReadySlowByte {
 
 impl Read for AlwaysReadySlowByte {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "slow reader fixture for the deadline under test"
+        )]
         std::thread::sleep(Duration::from_millis(1));
         output[0] = b'K';
         self.reads += 1;
@@ -206,6 +210,10 @@ struct DelayedCompleteFrame {
 
 impl Read for DelayedCompleteFrame {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "slow reader fixture for the deadline under test"
+        )]
         std::thread::sleep(Duration::from_millis(25));
         output[..self.encoded.len()].copy_from_slice(&self.encoded);
         Ok(self.encoded.len())

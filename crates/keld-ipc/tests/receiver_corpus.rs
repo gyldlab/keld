@@ -9,7 +9,11 @@
 //! recorded in the T1 artifact. Consumers must not copy the semantic table;
 //! they load this file (spec §3 criterion 10).
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles against corpus rows
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles against corpus rows"
+)]
 
 use std::io::Cursor;
 use std::time::{Duration, Instant};
