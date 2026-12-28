@@ -1868,6 +1868,27 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("the calls that wait for the Host have a limit", async () => {
+    const f = fixture(undefined, false);
+    try {
+      const page = f.page.electron as Record<string, (...a: unknown[]) => void>;
+      for (let i = 0; i < 4096; i++) page.sendMessage!("app-load-finished", i);
+      expect(() => page.sendMessage!("app-load-finished")).toThrow(
+        "KELD-COMPAT-103",
+      );
+      const errors: unknown[] = [];
+      page.request!(
+        { action: "saveFile" },
+        () => {},
+        (error: unknown) => errors.push(error),
+      );
+      await nextTask();
+      expect(errors).toHaveLength(1);
+      expect(f.pageMessages).toHaveLength(0);
+    } finally {
+      f.restore();
+    }
+  });
   // Without an end, the application would wait for the answer to a save for good.
   test("a request ends when the application's preload failed", async () => {
     const original = console.error;
