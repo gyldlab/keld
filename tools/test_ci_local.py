@@ -17,11 +17,10 @@ import ci_inputs
 import ci_local
 
 
-def first_party_package_dirs(root: Path) -> list[str]:
-    """Tracked first-party package roots, excluding nested fixture manifests."""
-    manifests = subprocess.check_output(
-        ["git", "ls-files", "-z", "--", ":(glob)packages/@keld/*/package.json"], cwd=root)
-    return [name.decode("utf-8").removesuffix("/package.json") for name in manifests.split(b"\0") if name]
+# Fixture oracle from the independently declared real suites, excluding
+# manifest-only fixture packages. Keep this independent of the router's find.
+BUN_SUITES = ("packages/@keld/api", "packages/@keld/electron",
+              "packages/@keld/electron-updater", "packages/@keld/kipc")
 
 
 def tracked_snapshot(source: Path, destination: Path) -> None:
@@ -625,9 +624,13 @@ class ExecutorTests(SelectionTests):
         # Compare against tracked first-party manifests, not another copy of
         # the recipe's package list. A new package must not silently go unchecked.
         source = Path(__file__).resolve().parent.parent
+        manifests = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", ":(glob)packages/@keld/*/package.json"],
+            cwd=source,
+        ).split(b"\0")
         declared = set()
-        for package in first_party_package_dirs(source):
-            path = source / package / "package.json"
+        for raw in filter(None, manifests):
+            path = source / raw.decode("utf-8")
             scripts = json.loads(path.read_text(encoding="utf-8")).get("scripts", {})
             if isinstance(scripts.get("typecheck"), str) and scripts["typecheck"].strip():
                 declared.add(path.parent.name)
@@ -1064,7 +1067,7 @@ class ProductionConsumerTests(unittest.TestCase):
                             self.assertEqual(set(selected["packages"].split()), packages)
                             self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
                             self.assertEqual(set(selected["doctest_packages"].split()), libraries)
-                            self.assertCountEqual(selected["ts_packages"].split(), first_party_package_dirs(root))
+                            self.assertCountEqual(selected["ts_packages"].split(), BUN_SUITES)
                             self.assertEqual(json.loads(selected["check_os"]),
                                              ["ubuntu-latest", "macos-latest", "windows-latest"])
                             self.assertEqual(selected["rust_documentation_only"], "false")
@@ -1135,7 +1138,7 @@ class ProductionConsumerTests(unittest.TestCase):
                         for gate in ("rust", "rustfmt", "ts", "gui", "webkitgtk", "msrv", "doctest",
                                      "hygiene", "docs", "deny", "codeql_rust"):
                             self.assertEqual(selected[gate], "true", gate)
-                        self.assertCountEqual(selected["ts_packages"].split(), first_party_package_dirs(root))
+                        self.assertCountEqual(selected["ts_packages"].split(), BUN_SUITES)
                         for gate in ("workspace", "mermaid", "codeql_javascript_typescript", "codeql_actions"):
                             self.assertEqual(selected[gate], "false" if paths == (handover,) else "true", gate)
                         self.assertEqual(set(selected["packages"].split()), packages)

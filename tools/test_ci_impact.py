@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import ci_impact as impact
-from test_ci_local import first_party_package_dirs, tracked_snapshot
+from test_ci_local import BUN_SUITES, tracked_snapshot
 
 
 class IncrementalTests(unittest.TestCase):
@@ -354,7 +354,7 @@ class IncrementalTests(unittest.TestCase):
                 self.assertEqual(output[gate], "true", gate)
             self.assertEqual(set(output["packages"].split()), all_packages)
             self.assertEqual(set(output["ubuntu_packages"].split()), all_packages)
-            self.assertCountEqual(output["ts_packages"].split(), first_party_package_dirs(snapshot))
+            self.assertCountEqual(output["ts_packages"].split(), BUN_SUITES)
             self.assertCountEqual(json.loads(output["check_os"]),
                                   ["ubuntu-latest", "macos-latest", "windows-latest"])
             self.assertNotIn("test_focus", output)
@@ -391,7 +391,7 @@ class IncrementalTests(unittest.TestCase):
                 self.assertEqual(selected["ts"], expected)
                 self.assertEqual(selected["local_typescript"], expected)
                 self.assertCountEqual(selected["ts_packages"].split(),
-                                      first_party_package_dirs(snapshot) if document == registry_doc else [])
+                                      BUN_SUITES if document == registry_doc else [])
                 if document == registry_doc:
                     self.assertIn("packages/@keld/electron-updater", selected["ts_packages"].split())
                 self.assertEqual(selected["packages"], "keld-cli")
@@ -631,6 +631,54 @@ esac
         self.assertNotIn("test_focus", route)
         self.assertNotIn("test_proofs", route)
         self.assertFalse((lookup.parent / "prior-proof-requested").exists())
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
+                         "real local and hosted routing requires Unix tooling")
+    def test_bun_source_and_generator_inputs(self):
+        snapshot = self.root / "bun-inputs"
+        tracked_snapshot(Path(__file__).resolve().parents[1], snapshot)
+        self.root = snapshot
+        base = self.git("rev-parse", "HEAD")
+        docs = "crates/keld-compat/fixtures/doc-snapshots/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/"
+        # The generator runs in hygiene and js-fmt-check. Its Rust inputs
+        # also feed Bun tests. Only the JS bundle is itself formatted.
+        generators = ("crates/keld-native/src/menu.rs", "crates/keld-native/src/dialog.rs",
+                      "crates/keld-ipc/src/window.rs", "crates/keld-ipc/src/compat_control.rs",
+                      "crates/keld-ipc/src/lifecycle.rs")
+        bundle = "crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js"
+        readers = (bundle, "crates/keld-wv/tests/fixtures/drawio-original-preload.json", docs + "app.md")
+        unrelated = ("crates/keld-ipc/src/codec.rs", docs + "dialog.md")
+        env = os.environ | {"KELD_CI_BASE_REF": base, "KELD_CI_EVENT_NAME": "pull_request",
+                            "KELD_CI_BASE_SHA": base, "KELD_CI_PR": "12", "GITHUB_OUTPUT": "",
+                            "GITHUB_EVENT_PATH": "", "KELD_CI_LOOKUP_TOKEN": "", "CARGO_NET_OFFLINE": "true"}
+        for path in generators + readers + unrelated:
+            self.git("checkout", "-q", "--detach", base)
+            current = self.commit({path: (snapshot / path).read_text(encoding="utf-8") + "\n"})
+            tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+            self.git("checkout", "-q", "--detach", tested)
+            env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
+            for mode in ("local", "github"):
+                with self.subTest(path=path, mode=mode):
+                    result = subprocess.check_output(["bash", "tools/ci_changes.sh", mode],
+                                                     cwd=snapshot, text=True, env=env)
+                    route = dict(line.split("=", 1) for line in result.splitlines())
+                    bun = "false" if path in unrelated else "true"
+                    fmt = "true" if path in generators or path == bundle else "false"
+                    self.assertEqual((route["ts"], route["local_typescript"], route["hygiene"],
+                                      route["local_js-fmt-check"]), (bun, bun, fmt, fmt))
+                    self.assertCountEqual(route["ts_packages"].split(), [] if path in unrelated else BUN_SUITES)
+                    self.assertEqual(route["workspace"], "false")
+
+        # A manifest alone is insufficient. A nested fixture that gains a
+        # real test is its own suite even though its outer package also runs.
+        self.git("checkout", "-q", "--detach", base)
+        nested = "packages/@keld/electron/fixtures"
+        self.commit({"packages/@keld/no-tests/package.json": '{"name":"@keld/no-tests"}',
+                     nested + "/probe.test.ts": 'import { test } from "bun:test";\n'})
+        output = subprocess.check_output(["bash", "tools/ci_changes.sh", "local"], cwd=snapshot,
+                                         text=True, env=os.environ | {"KELD_CI_BASE_REF": base, "GITHUB_OUTPUT": ""})
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        self.assertCountEqual(route["ts_packages"].split(), (*BUN_SUITES, nested))
 
     def test_global_or_membership_change_forces_current_pr(self):
         for path in ("Cargo.lock", "crates/a/tests/new.rs", ".github/workflows/ci.yml"):
