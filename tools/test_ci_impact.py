@@ -157,11 +157,11 @@ class IncrementalTests(unittest.TestCase):
         output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                          cwd=snapshot, text=True, env=env)
         route = dict(line.split("=", 1) for line in output.splitlines())
-        for gate in ("rust", "ts", "gui", "docs", "hygiene", "workspace", "codeql_rust"):
+        for gate in ("rust", "ts", "gui", "docs", "hygiene", "codeql_rust"):
             self.assertEqual(route[gate], "true", gate)
         self.assertEqual(len(route["packages"].split()), 12)
         self.assertCountEqual(json.loads(route["check_os"]), ["ubuntu-latest", "macos-latest", "windows-latest"])
-        for gate in ("codeql_javascript_typescript", "codeql_actions", "mermaid"):
+        for gate in ("codeql_javascript_typescript", "codeql_actions", "mermaid", "workspace"):
             self.assertEqual(route[gate], "false", gate)
         self.assertNotIn("test_focus", route)
 
@@ -179,7 +179,7 @@ class IncrementalTests(unittest.TestCase):
         output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                          cwd=snapshot, text=True, env=env)
         route = dict(line.split("=", 1) for line in output.splitlines())
-        for gate in ("codeql_javascript_typescript", "codeql_actions", "mermaid"):
+        for gate in ("codeql_javascript_typescript", "codeql_actions", "mermaid", "workspace"):
             self.assertEqual(route[gate], "false", ("merge sync", gate))
         self.assertEqual(len(route["packages"].split()), 12)
         env["KELD_CI_BASE_SHA"] = base
@@ -188,6 +188,9 @@ class IncrementalTests(unittest.TestCase):
         # every Rust package remain fresh; changing the read input itself or
         # any other mixed input restores the complete conservative route.
         cases = {
+            "workspace suite": {"tools/test_workspace.py": "# changed workspace tests\n"},
+            "workspace tool": {"tools/workspace.py": "# changed workspace tool\n"},
+            "workspace dependency": {"tools/session_closeout.py": "# changed closeout checks\n"},
             "JS input": {"packages/@keld/api/src/index.ts": "// changed JS input\n"},
             "Core fallback": {"crates/keld-core/src/app_session/tests/handover_quit_deadline.rs": "// core\n"},
             "workflow": {".github/workflows/ci.yml": "# changed workflow\n"},
@@ -230,7 +233,7 @@ class IncrementalTests(unittest.TestCase):
         output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                          cwd=snapshot, text=True, env=push)
         route = dict(line.split("=", 1) for line in output.splitlines())
-        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts"):
+        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts", "workspace"):
             self.assertEqual(route[gate], "true", ("push", gate))
 
         # A direct unverified Core input and new/deleted/symlink reader paths
@@ -244,7 +247,7 @@ class IncrementalTests(unittest.TestCase):
         output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                          cwd=snapshot, text=True, env=env)
         route = dict(line.split("=", 1) for line in output.splitlines())
-        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts"):
+        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts", "workspace"):
             self.assertEqual(route[gate], "true", ("direct Core", gate))
 
         for label in ("deleted", "symlink"):
@@ -262,7 +265,7 @@ class IncrementalTests(unittest.TestCase):
                 output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                                  cwd=snapshot, text=True, env=env)
                 route = dict(line.split("=", 1) for line in output.splitlines())
-                for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts"):
+                for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts", "workspace"):
                     self.assertEqual(route[gate], "true", (label, gate))
 
         # An unbound PR preview does not authorize any omission.
@@ -270,7 +273,7 @@ class IncrementalTests(unittest.TestCase):
         output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                          cwd=snapshot, text=True, env=env)
         route = dict(line.split("=", 1) for line in output.splitlines())
-        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts"):
+        for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts", "workspace"):
             self.assertEqual(route[gate], "true", ("unknown preview", gate))
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),

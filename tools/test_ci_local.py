@@ -952,6 +952,74 @@ class RouterFailureBoundaryTests(unittest.TestCase):
 class ProductionConsumerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
                          "verified PR routing requires POSIX Bash, jq and Cargo")
+    def test_root_justfile_edit_exercises_all_local_and_hosted_lanes(self):
+        source = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory(prefix="keld-ci-justfile-route-") as temporary:
+            root = Path(temporary).resolve() / "repo"
+            tracked_snapshot(source, root)
+            environment = {key: value for key, value in os.environ.items()
+                           if not key.upper().startswith(("GIT_", "GITHUB_", "KELD_CI_"))}
+            environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", CARGO_NET_OFFLINE="true")
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, env=environment, text=True).strip()
+
+            base = git("rev-parse", "HEAD")
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=root, env=environment))
+            packages = {item["name"] for item in metadata["packages"]}
+            libraries = {item["name"] for item in metadata["packages"]
+                         if any(set(target["kind"]) & {"lib", "rlib", "dylib", "cdylib", "proc-macro"}
+                                for target in item["targets"])}
+
+            def route(mode, **event):
+                output = Path(temporary) / "route-output"
+                output.unlink(missing_ok=True)
+                result = subprocess.check_output(["bash", "tools/ci_changes.sh", mode], cwd=root, text=True,
+                    env={**environment, **event, "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(output.read_text(encoding="utf-8"), result)
+                return dict(line.split("=", 1) for line in result.splitlines())
+
+            for path in ("justfile", ".github/CODEOWNERS", "README.md", "crates/keld-updater-helper/Cargo.toml"):
+                git("checkout", "-q", "--detach", base)
+                with (root / path).open("a", encoding="utf-8") as edited:
+                    edited.write("\n# CI route control\n")
+                local = route("local", KELD_CI_BASE_REF=base)
+                git("commit", "-qm", "candidate edit", "--", path)
+                head = git("rev-parse", "HEAD")
+                tested = checkout_fixture_pr_preview(root, base, head, environment)
+                hosted = route("github", KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
+                               KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
+
+                for mode, selected in (("local", local), ("pull_request", hosted)):
+                    with self.subTest(path=path, mode=mode):
+                        if path == "justfile":
+                            lanes = ("rust", "rustfmt", "docs", "mermaid", "hygiene", "gui", "msrv", "deny", "ts",
+                                     "webkitgtk", "codeql_rust", "codeql_javascript_typescript", "codeql_actions",
+                                     "workspace", "doctest")
+                            self.assertEqual({name: selected[name] for name in lanes}, dict.fromkeys(lanes, "true"))
+                            self.assertEqual(set(selected["packages"].split()), packages)
+                            self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
+                            self.assertEqual(set(selected["doctest_packages"].split()), libraries)
+                            self.assertEqual(set(selected["ts_packages"].split()),
+                                             {"packages/@keld/api", "packages/@keld/electron",
+                                              "packages/@keld/electron-updater", "packages/@keld/kipc"})
+                            self.assertEqual(json.loads(selected["check_os"]),
+                                             ["ubuntu-latest", "macos-latest", "windows-latest"])
+                            self.assertEqual(selected["rust_documentation_only"], "false")
+                            self.assertNotIn("test_focus", selected)
+                            for gate in ("fmt-check", "clippy", "test", "doc", "typescript", "mermaid-ci", "hygiene"):
+                                self.assertEqual(selected["local_" + gate], "true", gate)
+                        else:
+                            expected = {"keld-cli", "keld-updater-helper"} if path.startswith("crates/") else set()
+                            self.assertEqual(set(selected["packages"].split()), expected)
+                            owner = "rust" if expected else "hygiene" if path.endswith("CODEOWNERS") else "docs"
+                            self.assertEqual(selected[owner], "true")
+                            lanes = ("mermaid", "ts", "gui", "workspace", "codeql_javascript_typescript", "codeql_actions")
+                            self.assertEqual({name: selected[name] for name in lanes}, dict.fromkeys(lanes, "false"))
+
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "verified PR routing requires POSIX Bash, jq and Cargo")
     def test_core_handover_change_keeps_unregistered_guard_reader_selected(self):
         source = Path(__file__).resolve().parent.parent
         handover = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"

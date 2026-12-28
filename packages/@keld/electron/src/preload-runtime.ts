@@ -832,9 +832,9 @@ export function installApp(
     if (value.document !== credential) return;
     let matchedLiveRequest = false;
     let releasedCall: number | undefined;
-    if (value.disposition.status === "route-retired")
-      w.__keldAppRouteState?.(value.document, false);
-    else if (value.disposition.status !== "consumed") {
+    // Only the Host's route state says that no app process serves this page. A
+    // late result can name a process whose successor is already connected.
+    if (value.disposition.status !== "consumed") {
       for (const [id, record] of requests) {
         if (record.message !== value.message) continue;
         matchedLiveRequest = true;

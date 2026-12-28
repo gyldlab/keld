@@ -3006,7 +3006,8 @@ a matching compiler/host pair from an integrated revision.
   only that guardian's fixed `KGR1` group record on the generic one-child API;
   callers cannot inject a numeric process-group id. KEL-96/T3 keeps the same
   authenticated stream open for fixed, bounded `KGC1` generation-control
-  records. Each generation registers its exact Bun group, waits for host link
+  records. The Guardian of a signed application starts before its Host has chosen
+  the launch; there one bounded `KGL1` launch hand-over comes first (GH-1404). Each generation registers its exact Bun group, waits for host link
   revocation, clears the retired group, and only then prepares its successor.
   The guardian validates both inherited bootstraps
   before child creation, prevents the liveness reader from reaching Bun, runs a

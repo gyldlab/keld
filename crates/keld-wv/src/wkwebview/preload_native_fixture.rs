@@ -374,7 +374,9 @@ impl<'a> PreloadFixture<'a> {
         .into_bytes();
         // Independent pin of the generic inert preload, not draw.io's preload.
         if bytes.len() != 1657
-            || format!("{:x}", sha2::Sha256::digest(&bytes))
+            || sha2::Sha256::digest(&bytes)
+                .iter()
+                .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
                 != "83018b62154e41fe2459a65a4bc2c4f69bbc9fe03de00012b5517590d6538477"
         {
             return Err(failure("generic native fixture preload changed"));

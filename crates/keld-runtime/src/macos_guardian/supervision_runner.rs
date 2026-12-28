@@ -303,13 +303,57 @@ pub(super) fn write_group_registration(
 /// rejects a generation transition, the supervisor reaches a terminal
 /// failure, or an unrequested status-zero termination stops supervision.
 pub fn run_guarded_primary<R, S, C, A>(
+    liveness: R,
+    select: S,
+    quit_ack: A,
+) -> Result<CapturedOutput, RuntimeError>
+where
+    R: Read + AsFd,
+    S: FnOnce() -> Result<C, RuntimeError>,
+    C: FnMut(&str) -> Result<Command, RuntimeError> + Send + 'static,
+    A: Write,
+{
+    run_guarded_primary_inner(liveness, |_| select(), quit_ack)
+}
+
+/// [`run_guarded_primary`] for a Guardian that its Host started with
+/// [`super::GuardianBootstrap::spawn_awaiting_launch`].
+///
+/// `select` receives the launch arguments that the Host sends over the
+/// authenticated registration stream, and still runs once. Until they arrive
+/// nothing can start Bun: a Host that refuses its application or exits closes
+/// that stream, which ends this Guardian with an error.
+///
+/// # Errors
+///
+/// Returns [`RuntimeError`] for a missing, malformed or late hand-over, and
+/// for every failure of [`run_guarded_primary`].
+pub fn run_guarded_primary_awaiting_launch<R, S, C, A>(
+    liveness: R,
+    select: S,
+    quit_ack: A,
+) -> Result<CapturedOutput, RuntimeError>
+where
+    R: Read + AsFd,
+    S: FnOnce(Vec<String>) -> Result<C, RuntimeError>,
+    C: FnMut(&str) -> Result<Command, RuntimeError> + Send + 'static,
+    A: Write,
+{
+    run_guarded_primary_inner(
+        liveness,
+        |control| select(super::generation_wire::read_launch(control)?),
+        quit_ack,
+    )
+}
+
+fn run_guarded_primary_inner<R, S, C, A>(
     mut liveness: R,
     select: S,
     mut quit_ack: A,
 ) -> Result<CapturedOutput, RuntimeError>
 where
     R: Read + AsFd,
-    S: FnOnce() -> Result<C, RuntimeError>,
+    S: FnOnce(&mut std::os::unix::net::UnixStream) -> Result<C, RuntimeError>,
     C: FnMut(&str) -> Result<Command, RuntimeError> + Send + 'static,
     A: Write,
 {
@@ -319,7 +363,7 @@ where
     // ordering treated a legitimate early Q/S as malformed bootstrap data
     // and could turn concurrent startup/shutdown into a spurious failure.
     validate_liveness_bootstrap(&mut liveness)?;
-    let control = connect_guardian_registration()?;
+    let mut control = connect_guardian_registration()?;
     #[cfg(test)]
     super::tests::bootstrap_shutdown_race::hold_guardian_after_authenticated_control()?;
     super::generation_wire::bound_generation_control(&control)
@@ -331,7 +375,7 @@ where
     }
     #[cfg(test)]
     super::tests::bootstrap_shutdown_race::hold_guardian_after_idle_probe()?;
-    let command_factory = select()?;
+    let command_factory = select(&mut control)?;
     let host_unavailable = Arc::new(AtomicBool::new(false));
     let preparation_cancelled = Arc::new(AtomicBool::new(false));
     let initial_prepared = Arc::new(AtomicBool::new(false));

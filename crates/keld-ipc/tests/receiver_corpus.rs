@@ -405,7 +405,9 @@ fn corpus_digest_is_printed_and_disk_matches_embedded() {
         CORPUS.as_bytes(),
         "on-disk fixture must match the embedded corpus"
     );
-    let digest = format!("{:x}", Sha256::digest(&disk));
+    let digest = Sha256::digest(&disk)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     println!("receiver-semantics-v0.tsv sha256={digest}");
     assert_eq!(
         digest, CORPUS_SHA256,

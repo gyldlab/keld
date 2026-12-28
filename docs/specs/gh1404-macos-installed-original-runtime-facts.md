@@ -170,8 +170,12 @@ is 1–256 visible ASCII bytes. `singleInstance.id` uses the existing canonical 
 grammar and must equal the sealed ID; omission keeps legacy behavior, not an
 implicit successful lock.
 
-For this new route the existing private Guardian invocation has exactly twelve
-arguments total: existing executable/role/root/entry/device/inode/mode at indexes
+The installed Host hands these arguments over on the authenticated registration, not
+on the command line ([packaging design](gh1404-macos-local-app-packaging/design.md)
+§4.5). Their count, order and checks are the same either way.
+
+For this new route the private Guardian arguments, including the executable, are
+exactly twelve: existing executable/role/root/entry/device/inode/mode at indexes
 0–6; `local-bundle-v2` at 7; lowercase 64-hex Bun/boot/policy digests at 8–10; the
 one bounded raw JSON record at 11. The original-graph mode at index 6 is exactly
 `2`. Existing local-v1 and developer role shapes continue to accept only their
