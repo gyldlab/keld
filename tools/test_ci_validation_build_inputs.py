@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import ci_impact
 import ci_validation_build_inputs as inputs
 
 
@@ -55,6 +56,67 @@ class BuildInputTests(unittest.TestCase):
 
     def observe(self):
         return inputs.observe(self.root, json.dumps(self.inventory()).encode())
+
+    def test_reuse_key_requires_the_same_executable_and_compile_settings(self):
+        self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
+        spec = {"package": "fixture", "path": "src/source file.rs"}
+        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
+
+        def key(observed, **settings):
+            # Hold the merge parents, toolchain and feature graph constant.
+            with mock.patch.object(ci_impact, "git", return_value="base source"), \
+                    mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"]):
+                return ci_impact.native_key(self.root, image | settings, spec, "ubuntu-latest",
+                                            "inventory", "version", observed)
+
+        observed = self.observe()
+        original = key(observed)
+        self.assertRegex(original, r"^[0-9a-f]{64}$")
+        self.assertEqual(key(self.observe()), original)
+        self.assertEqual(key(observed, CARGO_REGISTRY_TOKEN="unrelated",
+                             CARGO_REGISTRIES_EXAMPLE_TOKEN="also unrelated"), original)
+        for name, value in (("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1ffeature"),
+                            ("CARGO_ENCODED_RUSTDOCFLAGS", "--cfg\x1fdocs"),
+                            ("CARGO_BUILD_RUSTFLAGS", "--cfg feature"),
+                            ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
+                            ("CARGO_BUILD_RUSTC", "other-rustc"),
+                            ("CARGO_BUILD_RUSTC_WRAPPER", "wrapper"),
+                            ("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER", ""),
+                            ("CARGO_BUILD_INCREMENTAL", "false"),
+                            ("CARGO_INCREMENTAL", "1")):
+            with self.subTest(setting=name):
+                changed = key(observed, **{name: value})
+                self.assertRegex(changed, r"^[0-9a-f]{64}$")
+                self.assertNotEqual(changed, original)
+        binary = bytearray(self.binary.read_bytes())
+        binary[-1] ^= 1
+        self.binary.write_bytes(binary)
+        other = self.observe()
+        suite = observed["suites"]["fixture"]
+        self.assertEqual(other["suites"]["fixture"]["binary_bytes"], suite["binary_bytes"])
+        self.assertEqual(other["suites"]["fixture"]["direct_inputs"], suite["direct_inputs"])
+        with self.subTest(change="executable bytes only"):
+            changed = key(other)
+            self.assertRegex(changed, r"^[0-9a-f]{64}$")
+            self.assertNotEqual(changed, original)
+        self.binary.unlink()
+        self.assertIsNone(key(self.observe()))
+        self.assertIsNone(key(None))
+        self.assertIsNone(key({"schema": inputs.SCHEMA}))
+        self.assertIsNone(key(observed | {"schema": "unsupported"}))
+        for suites in (None, {}, {"fixture": None}, {"fixture": {}}, {"fixture": suite, "extra": suite}):
+            with self.subTest(suites=suites):
+                self.assertIsNone(key(observed | {"suites": suites}))
+        direct = suite["direct_inputs"]
+        for invalid in (None, {}, direct | {"tracked_inputs": {spec["path"]: ""}},
+                        direct | {"external_input_count": False}, {"status": "unavailable", "tracked_inputs": {}}):
+            with self.subTest(direct=invalid), mock.patch.dict(suite, direct_inputs=invalid):
+                self.assertIsNone(key(observed))
+        for invalid in (None, 0, "", "a" * 63, "b" * 65, "G" * 64):
+            with self.subTest(digest=invalid), mock.patch.dict(suite, binary_sha256=invalid):
+                self.assertIsNone(key(observed))
+        del suite["binary_sha256"]
+        self.assertIsNone(key(observed))
 
     def test_real_tracked_source_bytes_and_unqualified_inputs(self):
         observed = self.observe()

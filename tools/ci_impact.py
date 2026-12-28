@@ -185,8 +185,22 @@ def plan(root, base, head, source, env, get=github):
 
 def native_key(root, env, spec, platform, inventory, version, observation):
     """Key for reviewed, deterministic integration tests with no runtime file reads."""
+    import ci_validation_build_inputs as inputs
+    import ci_validation_hosted_receipt as hosted
+
     image = [env.get(key) or env.get(key.upper()) for key in ("ImageOS", "ImageVersion", "RUNNER_ARCH")]
-    [suite] = observation["suites"].values()
+    if not isinstance(observation, dict) or observation.get("schema") != inputs.SCHEMA:
+        return None
+    suites = observation.get("suites")
+    if not isinstance(suites, dict) or len(suites) != 1:
+        return None
+    [suite] = suites.values()
+    if not isinstance(suite, dict) or "direct_inputs" not in suite:
+        return None
+    try:
+        hosted.check_compiler_suite(suite)
+    except ValueError:
+        return None
     direct = suite["direct_inputs"]
     if (suite["status"] != "observed" or direct["status"] != "observed"
             or set(direct["tracked_inputs"]) != {spec["path"]}
@@ -204,9 +218,13 @@ def native_key(root, env, spec, platform, inventory, version, observation):
     graph = subprocess.check_output(
         ["cargo", "tree", "--locked", "--offline", "-p", spec["package"], "--prefix", "depth",
          "--edges", "normal,build,dev", "--format", "{p}|{f}"], cwd=root, text=True)
+    # Select compiler settings explicitly. Cargo's environment also carries credentials.
     flags = {key: value for key, value in env.items()
-             if key.startswith(("RUST", "CARGO_PROFILE_", "CARGO_TARGET_", "NEXTEST_"))}
-    key = [parents[0], spec, direct, platform, image, rustc, graph, flags, version, inventory]
+             if key.startswith(("RUST", "NEXTEST_", "CARGO_PROFILE_", "CARGO_TARGET_",
+                                "CARGO_BUILD_", "CARGO_ENCODED_"))
+             or key == "CARGO_INCREMENTAL"}
+    key = [parents[0], spec, direct, suite["binary_sha256"], platform, image, rustc, graph,
+           flags, version, inventory]
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
 
 
