@@ -28,6 +28,7 @@ The test host, the steps and the single runs are in [#1721](https://github.com/g
 | Option | Status | API |
 |---|---|---|
 | Heap growth settings | in use: `MACOS_PAGE_ENVIRONMENT` | undocumented environment names |
+| Collection when the user switches away | in use: `page_collection.rs` | private `WKProcessPool` method |
 | Cleanup of a visible page when idle | tested in the test host only | private `WKWebView` methods |
 | Collection through page script when idle | tested in the test host only | public |
 | Early cleanup of a hidden window | tested in the test host only | public call, undocumented key |
@@ -56,6 +57,27 @@ The test host, the steps and the single runs are in [#1721](https://github.com/g
 - They do not lower the highest use while a page loads a large document.
 - Not tested on a Mac with less than 16 GB or on another macOS version. Such a Mac already
   has the growth rule of the first setting, and the second makes it collect more often.
+
+### Collection when the user switches away
+
+| Page, together with the growth settings | Without | With |
+|---|---|---|
+| 60 MB JSON document, opened and closed | 227 to 332 | 18 to 29 |
+| Large data set built, 10% kept | 370 | 49 |
+| draw.io | 246 to 248 | 210 to 212 |
+| React sample | 198 to 226 | 195 to 197 |
+
+- The table is from the test host. With the real Host, the JSON page fell from 387 to 16 MB
+  within one second after a switch to another application, and stayed at 383 without the call.
+- It helps a page that released much. draw.io reaches about 219 MB without it, and
+  compiled code stays in memory.
+- A page that releases its data while another application is already active keeps it until
+  the next switch away. An application that never becomes active gets no collection.
+- The page does not answer for 6 to 32 ms. The user looks at another application then.
+- Apple made the method for tests. App Review can reject an application that calls it. If
+  a macOS update removes it, the page keeps its garbage and nothing else changes.
+- Playing video and audio during the call are **not tested**.
+- The [specification](../specs/gh1722-macos-page-collection.md) has the trigger and the evidence.
 
 ### Cleanup of a visible page when idle
 
