@@ -1353,6 +1353,11 @@ export function installApp(
     console.error("Unable to load preload script:", error);
   }
   if (registry && processPublished) w.__keldAppTryBind();
+  else {
+    // A failed preload never connects this page, so its waiting calls end here.
+    connected = true;
+    dom.dispatchEvent(new CustomEvent(READY_EVENT));
+  }
 }
 
 // This factory is embedded in a native-owned closure and removed immediately.

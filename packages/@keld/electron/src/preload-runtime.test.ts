@@ -1868,6 +1868,28 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  // Without an end, the application would wait for the answer to a save for good.
+  test("a request ends when the application's preload failed", async () => {
+    const original = console.error;
+    console.error = () => {};
+    const f = fixture(undefined, false, true, () => {
+      throw new Error("the application's preload failed");
+    });
+    try {
+      const errors: unknown[] = [];
+      const page = f.page.electron as Record<string, (...a: unknown[]) => void>;
+      page.request!(
+        { action: "saveFile" },
+        () => {},
+        (error: unknown) => errors.push(error),
+      );
+      await nextTask();
+      expect(errors).toHaveLength(1);
+    } finally {
+      console.error = original;
+      f.restore();
+    }
+  });
   // Electron publishes a working bridge before the first page script runs. The
   // native registration here is a round trip that such a script can win.
   test("calls the page makes before the Host connects it run once and in order", () => {
