@@ -415,7 +415,10 @@ static, append-only table owned by `keld-ipc` (name, `u16` id, receive-policy cl
 guard reference); id `0` stays reserved for `HELLO`, and ids are never renumbered or
 reused. TypeScript constants are generated from it by the KEL-98 generator. It is live
 since X05-T4 (#597): `keld_ipc::channel_table` holds echo = 1, fs = 2, lifecycle = 3,
-the KEL-89 auth allocation = 4, and the GH-531 window allocation = 5;
+the KEL-89 auth allocation = 4, the GH-531 window allocation = 5, guarded native
+dialogs = 6 (`system.dialog`), renderer control for the Electron-compatible page link
+= 7 (every delivery needs its exact per-window channel grant), and the guarded native
+application menu = 8 (`system.menu`);
 every production id derives from it, the TypeScript ids are a generated, drift-checked
 region of `transport.ts`. Window uses the existing structured Call/Reply/Event
 frame shape; its allocation and payload declarations do not change the frame or

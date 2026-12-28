@@ -5,8 +5,14 @@ import {
   encodePostcardString,
   encodeVarint,
   LIFECYCLE_CHANNEL,
-} from "../../kipc/src/transport.ts";
+} from "@keld/kipc";
 import type { EchoRequest, EchoResponse } from "./echo.generated.ts";
+import type { Unsubscribe } from "./types/app.ts";
+import type {
+  AppChannel,
+  AppChannelHandler,
+  Channels,
+} from "./types/channels.ts";
 
 function apiError(detail: string): Error {
   return new Error(`KELD-API-001: ${detail}`);
@@ -89,9 +95,3 @@ export async function dispatchApplicationCall(
 }
 
 export type { EchoRequest, EchoResponse } from "./echo.generated.ts";
-import type { Unsubscribe } from "./types/app.ts";
-import type {
-  AppChannel,
-  AppChannelHandler,
-  Channels,
-} from "./types/channels.ts";

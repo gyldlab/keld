@@ -31,6 +31,8 @@ export interface CloseEvent {
 
 /** Public content lifetime surface; the Host alone owns native release. */
 export interface WebContents {
+  /** Last actual native committed URL; empty before the first committed document. */
+  getURL(): string;
   isDestroyed(): boolean;
   off<K extends keyof WebContentsEventMap>(
     event: K,
@@ -44,11 +46,13 @@ export interface WebContents {
     event: K,
     listener: (...args: WebContentsEventMap[K]) => void,
   ): this;
+  send(channel: string, ...args: unknown[]): void;
 }
 
 /** The single Host-created content view's first-window events. */
 export interface WebContentsEventMap {
   destroyed: [];
+  "did-finish-load": [];
 }
 
 /** Known draw.io preferences; other fields are reported, never made authoritative. */

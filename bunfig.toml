@@ -5,6 +5,10 @@ ignorePatterns = []
 [lint]
 denyWarnings = true
 
+# Filled in by keld-wv when it builds the diagnostic scripts.
+[lint.globals]
+__KELD_BOOT_DIAGNOSTIC_COMMON__ = "readonly"
+
 [lint.categories]
 all = "off"
 
@@ -53,7 +57,9 @@ excludeFiles = [
   "**/*.test.ts",
   "**/*.test-role.ts",
   "**/*.typecheck.ts",
-  # Shipped to applications as one stamped file, so its types stay inside it.
+  # Shipped to applications as single checked files, so their types stay inside.
+  "packages/@keld/electron/src/process-facts.ts",
+  "packages/@keld/kipc/src/launch-facts.ts",
   "packages/@keld/kipc/src/transport.ts",
 ]
 [lint.overrides.rules]
@@ -76,3 +82,15 @@ files = [
 ]
 [lint.overrides.rules]
 "typescript/no-explicit-any" = "off"
+
+# Reads the TypeScript compiler's own interface, untyped here, and damaged values.
+[[lint.overrides]]
+files = ["packages/@keld/api/src/window-source-semantic-release.test-role.ts"]
+[lint.overrides.rules]
+"typescript/no-explicit-any" = "off"
+
+# Bun writes this page script with `var`.
+[[lint.overrides]]
+files = ["crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js"]
+[lint.overrides.rules]
+no-var = "off"

@@ -78,7 +78,7 @@ fn public_fs_relaunch_quit_survives_accepted_idle_observer_connection() {
     );
 }
 
-fn run_launch_without_window_census(
+pub(super) fn run_launch_without_window_census(
     fixture: &PublicFsProject,
     launch: usize,
     exercise: Exercise,
@@ -96,7 +96,17 @@ fn run_launch_without_window_census(
         _ => panic!("only actual native public-main retirement scenarios"),
     };
     let stage = &prepared.stage;
-    let mut cleanup = super::spawn_shipping_host(stage);
+    let stderr_file = fixture.profile_stderr_file();
+    let mut cleanup = if let Some(path) = &stderr_file {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .expect("empty exclusive test-owned host stderr file");
+        super::spawn_shipping_host_with_stderr(stage, file.into())
+    } else {
+        super::spawn_shipping_host(stage)
+    };
     let host = cleanup.cli.as_mut().expect("native host custody");
     let host_pid = host.id();
     let _lease = host.stdin.take().expect("retain host-only dev lease");
@@ -149,12 +159,18 @@ fn run_launch_without_window_census(
     observer.quit.send(()).expect("release real public Quit");
     // Keep the silent peer through the existing output wait. Release it
     // before propagating a wait failure or dropping the observer.
-    let output = super::public_host_wait(
+    let mut output = super::public_host_wait(
         cleanup.cli.take().expect("retained real shipping host"),
         &observer,
     )
     .retirement(|| drop(idle));
+    if let Some(path) = stderr_file {
+        // Product exit has already occurred. Preserve all existing ordered
+        // Quit/cleanup assertions when the causal fixture uses a regular sink.
+        output.stderr = fs::read(path).expect("observed host stderr after product exit");
+    }
     super::assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);
+    evidence.capture_profile_diagnostics(fixture, &output);
     if exercise == Exercise::PublicAppRetirement {
         assert_after_quit(&output, &evidence, &prepared.target);
     }

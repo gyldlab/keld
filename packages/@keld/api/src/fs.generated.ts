@@ -7,7 +7,7 @@ import {
   encodeVarint,
   kipcError,
   MAX_FRAME_LEN,
-} from "../../kipc/src/transport.ts";
+} from "@keld/kipc";
 
 export type FsRequest =
   | { variant: "Read"; path: string }

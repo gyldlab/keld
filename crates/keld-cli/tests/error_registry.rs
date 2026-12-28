@@ -51,6 +51,11 @@ const SCAN_REL: &[&str] = &[
     // Public Electron facade errors must not be silently invisible just
     // because no Rust binary emits the same KELD-COMPAT identifier.
     "packages/@keld/electron/src",
+    // The compatibility updater emits KELD-COMPAT-050 (its own module comment
+    // promises registry coverage); without this entry the code shipped with no
+    // heading, and the registry test failed on the missing document entry only
+    // from the TypeScript side.
+    "packages/@keld/electron-updater/src",
     "tools",
 ];
 
@@ -338,19 +343,22 @@ fn registry_file_exists_and_is_unique_with_fixes() {
     }
 }
 
-/// A registry "fix" must not direct users to a command the shipped CLI
-/// reserves or imply that an unimplemented app-link bulk transport is usable.
+/// A registry "fix" must not direct users to `keld build` where it cannot help (it
+/// packages only local macOS apps), call that shipped verb reserved, or imply that an unimplemented app-link bulk transport is usable.
 /// Emitted Display strings are checked separately by their owning crates.
 #[test]
-fn recovery_registry_marks_reserved_build_and_bulk_transports_unavailable() {
+fn recovery_registry_never_offers_a_command_or_transport_that_cannot_help() {
     let text = fs::read_to_string(registry_path()).expect("read registry");
     let entries = parse_registry(&text).expect("parse registry");
 
     for entry in &entries {
         if entry.fix.contains("`keld build`") {
             assert!(
-                entry.fix.contains("reserved") && entry.fix.contains("KELD-CLI-045"),
-                "{} must identify the reserved build verb as unavailable, not a remedy: {}",
+                entry
+                    .fix
+                    .contains("packages only local macOS arm64 apps and cannot")
+                    && !entry.fix.contains("KELD-CLI-045"),
+                "{} must say what the build verb cannot do here: {}",
                 entry.code,
                 entry.fix
             );
