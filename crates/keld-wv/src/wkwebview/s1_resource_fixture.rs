@@ -326,7 +326,7 @@ impl<'a> SourceFixture<'a> {
                     }
                     self.observation.reads.push(json!({
                         "bytes": bytes.bytes.len(), "mime": bytes.mime,
-                        "sha256": hex(&Sha256::digest(&bytes.bytes)),
+                        "sha256": hex(&Sha256::digest(bytes.bytes.as_slice())),
                     }));
                 }
                 if let Some(resource) = self

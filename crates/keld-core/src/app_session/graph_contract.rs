@@ -355,7 +355,6 @@ mod selected_source_tests {
         let mut graph = AdmittedStageGraph {
             root,
             retained_root,
-            graph_bytes: Vec::new(),
             graph_sha256: [0; 32],
             graph: GraphDocument {
                 schema: GRAPH_SCHEMA.to_owned(),
@@ -391,7 +390,6 @@ mod selected_source_tests {
 pub struct AdmittedStageGraph {
     root: PathBuf,
     retained_root: OwnedFd,
-    graph_bytes: Vec<u8>,
     graph_sha256: [u8; 32],
     graph: GraphDocument,
     root_identity: (u64, u64),
@@ -1558,7 +1556,6 @@ fn admit_graph_against_expected(
     let result = AdmittedStageGraph {
         root: root.to_owned(),
         retained_root,
-        graph_bytes: leaf_bytes.to_vec(),
         graph_sha256: graph_hash(leaf_bytes),
         graph,
         root_identity: identity,
@@ -1610,7 +1607,6 @@ fn validate_bound_graph(
     let result = AdmittedStageGraph {
         root: root.to_owned(),
         retained_root,
-        graph_bytes: leaf_bytes.to_vec(),
         graph_sha256: expected_graph_sha256,
         graph,
         root_identity: identity,
@@ -2117,7 +2113,8 @@ impl AdmittedStageGraph {
     }
 
     /// Revalidates current members against the retained graph and selected roots.
-    /// Reads every member: for admission and each new generation only.
+    /// Reads every member. A running session keeps custody with `recheck_custody`,
+    /// and a new generation is admitted from the start instead.
     ///
     /// # Errors
     /// Refuses changed roots, selected identities, graph bytes or resource members.
@@ -2125,7 +2122,9 @@ impl AdmittedStageGraph {
         self.recheck_custody()?;
         let file = open_relative_file(&self.retained_root, Path::new(GRAPH_FILE), "graph leaf")?;
         let bytes = read_bounded(file, MAX_GRAPH_BYTES, "graph size")?;
-        if bytes != self.graph_bytes || graph_hash(&bytes) != self.graph_sha256 {
+        // The digest stands for the admitted bytes; a second copy of the leaf
+        // kept for the whole session would say nothing more.
+        if graph_hash(&bytes) != self.graph_sha256 {
             return Err(graph_error("graph digest", "selected leaf changed"));
         }
         validate_document(&self.retained_root, &self.graph)?;
