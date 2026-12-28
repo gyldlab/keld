@@ -39,6 +39,8 @@ fn git_command() -> Command {
         let mut cmd = Command::new("git");
         cmd.env_remove("GIT_CONFIG_COUNT");
         cmd.env_remove("GIT_CONFIG_PARAMETERS");
+        // All test transport uses disposable local Git repositories.
+        cmd.args(["-c", "protocol.file.allow=always"]);
         cmd
     }
     #[cfg(not(test))]
@@ -249,8 +251,10 @@ fn ensure_under_competitors(root: &Path, dest: &Path) -> Result<(), String> {
     }
     // Lexical containment does not constrain an existing symlink or Windows
     // junction, and `git reset --hard` must never reach a different tree.
-    refuse_link_or_reparse(&competitors)?;
-    let mut current = competitors.clone();
+    // Inspect the caller's actual filesystem path, not its lexical comparison
+    // key: REPO_ROOT may contain parent components or symlinks.
+    let mut current = root.join("competitors");
+    refuse_link_or_reparse(&current)?;
     for component in dest_norm
         .components()
         .skip(competitors.components().count())
@@ -259,7 +263,7 @@ fn ensure_under_competitors(root: &Path, dest: &Path) -> Result<(), String> {
         refuse_link_or_reparse(&current)?;
     }
     // A linked `.git` redirects Git even when the checkout directory is real.
-    refuse_link_or_reparse(&dest_norm.join(".git"))
+    refuse_link_or_reparse(&dest.join(".git"))
 }
 
 fn refuse_link_or_reparse(path: &Path) -> Result<(), String> {
@@ -1117,6 +1121,7 @@ path = "{path}"
         let checkout = temp.0.join("checkout");
         fs::create_dir(&origin).expect("origin directory");
         git(&origin, &["init", "--initial-branch=main"]);
+        git(&origin, &["config", "maintenance.auto", "false"]);
         git(&origin, &["config", "--local", "commit.gpgSign", "false"]);
         let commit = |message| {
             git(
@@ -1245,6 +1250,26 @@ path = "{path}"
         repo.name = "target".into();
         let error = resolve_path(&root, &repo).expect_err("linked git directory must be denied");
         assert!(error.contains("symlink or reparse point"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checks_checkout_paths_under_supplied_root() {
+        let temp = isolated_temp_dir();
+        let actual = temp.0.join("actual");
+        let lexical = temp.0.join("lexical");
+        fs::create_dir_all(actual.join("child")).expect("actual root");
+        fs::create_dir_all(&lexical).expect("lexical root");
+        fs::create_dir(actual.join("competitors")).expect("actual competitors");
+        link_directory(&actual.join("child"), &lexical.join("alias"));
+        link_directory(&actual.join("competitors"), &lexical.join("competitors"));
+
+        let root = lexical.join("alias").join("..");
+        let repo = sample_repos().remove(0);
+        assert_eq!(
+            resolve_path(&root, &repo).expect("inspect actual root"),
+            root.join("competitors/electron")
+        );
     }
 
     fn sample_repos() -> Vec<Repo> {
