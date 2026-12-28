@@ -104,6 +104,14 @@ def load(root: Path) -> dict:
         if retired:
             raise ValueError(f"rust_source_census still records {', '.join(retired)}; CI-INPUTS-V1-RETIRED: "
                              "membership is compared against the base tree, delete the entry (GH-1275)")
+    for consumer in data["consumers"]:
+        if "preserve_independent_scans" in consumer:
+            paths = patterns_list(consumer.get("inputs"), "workspace source", allow_empty=False)
+            if (type(consumer["preserve_independent_scans"]) is not bool
+                    or consumer.get("outputs") != ["input_all"] or len(paths) != 1
+                    or not re.fullmatch(r"crates/[\w-]+/(?:[\w-]+/)*[\w-]+\.rs", paths[0])
+                    or "test_inputs" in consumer or "documentation_inputs" in consumer):
+                raise ValueError("invalid preserve_independent_scans contract")
     for row in [*data.get("test_targets", {}).values(), *data.get("registry_tests", [])]:
         platforms = row.get("platforms", list(NATIVE_PLATFORMS.values()))
         pins = row.get("inventory", {})
@@ -229,6 +237,7 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         if any(not matches(path, contract["known_inputs"]) for path in changed):
             uncertain = True
         mermaid_relevant = False
+        registry_documentation: list[str] = []
         for consumer in contract["consumers"]:
             outputs = consumer["outputs"]
             allowed = {"input_rust", "input_ts", "input_all", "input_registry", "input_mermaid", "input_hygiene"}
@@ -251,6 +260,7 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
             for output in outputs:
                 selected[output] = selected.get(output, False) or relevant
             if "input_registry" in outputs:
+                registry_documentation.extend(documentation)
                 # `other` contains the reader patterns, so a reader change in the
                 # diff is never exclusive.
                 narrowing["documentation_only_registry"] = only_matches(changed, other + tests, documentation)
@@ -291,27 +301,34 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         # source must be regular in both trees. With core.symlinks=false a
         # symlink in the tested merge can look like a regular file on disk.
         rust_readers = contract["reader_sets"].get("rust-readers", {}).get("patterns", [])
-        direct_all = any("input_all" in consumer["outputs"] and any(
-            matches(path, consumer["inputs"] + consumer.get("test_inputs", [])
-                    + consumer.get("documentation_inputs", [])) for path in changed)
-            for consumer in contract["consumers"])
+        direct_all = [consumer for consumer in contract["consumers"] if "input_all" in consumer["outputs"]
+                      and any(matches(path, consumer["inputs"] + consumer.get("test_inputs", [])
+                                      + consumer.get("documentation_inputs", [])) for path in changed)]
         reader_drift = any(matches(path, rust_readers) for path in changed)
-        verified_rust_sources = bool(
-            base and not paths_only and not uncertain and (census_changed or reader_drift)
-            and not direct_all and not mermaid_relevant
-            and all(path.startswith("crates/") and path.endswith(".rs") for path in changed)
+        verified_regular_changes = bool(
+            base and not paths_only and not uncertain and not mermaid_relevant
+            and (direct_all or census_changed or reader_drift)
             and all(regular_file_at_revision(root, "HEAD", path) for path in changed))
+        # Direct full-workspace inputs keep all product readers. Their opt-in
+        # applies to one existing source alone, never to a mixed change.
+        selected["input_verified_workspace_source_only"] = bool(
+            verified_regular_changes and len(changed) == len(direct_all) == 1
+            and not census_changed and not reader_drift and direct_all[0].get("preserve_independent_scans") is True
+            and regular_file_at_revision(root, base, changed[0]))
+        ordinary_sources = verified_regular_changes and not direct_all
         selected["input_verified_reader_drift_only"] = bool(
-            verified_rust_sources and reader_drift and not census_changed
-            and all(regular_file_at_revision(root, base, path) for path in changed))
-        # An added Rust source may introduce a new reader, so package and test
-        # coverage remains broad. Prove that every path is either an addition
-        # or an existing regular file; replacing a prior symlink is different.
+            ordinary_sources and reader_drift and not census_changed
+            and all(path.startswith("crates/") and path.endswith(".rs")
+                    and regular_file_at_revision(root, base, path) for path in changed))
+        # An added Rust source may introduce a new reader. Keep every product
+        # reader fresh, including readers of the registry's textual documentation.
         selected["input_verified_rust_addition_only"] = False
-        if verified_rust_sources and census_changed and not reader_drift:
+        if ordinary_sources and census_changed and not reader_drift:
             before = tree_paths(root, base)
             selected["input_verified_rust_addition_only"] = all(
-                path not in before or regular_file_at_revision(root, base, path)
+                (path.startswith("crates/") and path.endswith(".rs")
+                 and (path not in before or regular_file_at_revision(root, base, path)))
+                or (matches(path, registry_documentation) and regular_file_at_revision(root, base, path))
                 for path in changed)
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"input contract unavailable: {error}") from error

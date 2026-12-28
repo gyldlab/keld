@@ -6,6 +6,7 @@ use crate::support::control::AcceptFailure;
 use crate::support::control::parse_pid;
 use crate::support::control::read_control_line;
 use crate::support::control::try_accept_before_observing;
+use crate::support::control::wait_child_output;
 use crate::support::control::wait_child_output_observing;
 use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::await_same_native_windows;
@@ -98,7 +99,10 @@ impl RecoveryCycle {
             Err(error) => {
                 let mut host = cleanup.release();
                 let _ = host.kill();
-                panic!("{error}; host output: {:?}", host.wait_with_output());
+                // Retain the original failure if bounded capture itself times out.
+                eprintln!("{error}");
+                let output = wait_child_output(host, EVENT_DEADLINE);
+                panic!("{error}; host output: {output:?}");
             }
         };
         cleanup.bun_group = Some(current.bun_pid);

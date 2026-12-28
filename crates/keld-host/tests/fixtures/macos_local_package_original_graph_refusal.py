@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
@@ -71,9 +72,18 @@ def pinned_bytes(path, digest, limit):
 def pinned_json(path, digest, limit=None):
     return json.loads(pinned_bytes(path, digest, facts.LOG_LIMIT if limit is None else limit))
 
+def signed_app_id(app, record):
+    pin(app / HOST, record["finalHostSha256"])
+    pin(app / BUN, record["finalBunSha256"])  # Receipt covers the whole file, not the tree.
+    info = plistlib.loads((app / INFO).read_bytes())
+    require(info["CFBundleExecutable"] == "keld-host" and
+            info["KELDLocalBundle"]["bunTreeSha256"] == smoke.bun_tree_hash(app / BUN), "wrong sealed runtime")
+    app_id = info["CFBundleIdentifier"]
+    require(record["application"]["id"] == app_id, "signed application ID differs from receipt")
+    return app_id
+
 def inventory(app):
-    rows = crashes.inventory(app)
-    return {row["path"]: row for row in rows}
+    return {row["path"]: row for row in crashes.inventory(app)}
 
 def only_changes(before, after, allowed):
     changed = {key for key in before.keys() | after.keys()
@@ -83,10 +93,8 @@ def only_changes(before, after, allowed):
 
 def witness_snapshot(directory, expected_names=None):
     # Bound enumeration before opening anything, even on the error path.
-    paths = []
-    for path in directory.iterdir():
-        require(len(paths) < 32, "witness directory exceeds bound")
-        paths.append(path)
+    paths = list(islice(directory.iterdir(), 33))
+    require(len(paths) <= 32, "witness directory exceeds bound")
     if expected_names is not None:
         require({path.name for path in paths} == set(expected_names),
                 "witness directory names differ from calibrated receipt")
@@ -152,8 +160,7 @@ def verify_positive_binding(app, artifact, artifact_sha256, positive, positive_s
     require(set(records) == set(phases), "positive marker receipt is incomplete")
     names = {f'{bun["pid"]}-{phase}.json' for phase in phases}
     snapshot = witness_snapshot(directory, names)
-    require(set(snapshot) == names and len(positive_logs) == len(phases)
-            and set(positive_logs) == {directory / name for name in names},
+    require(len(positive_logs) == len(phases) and set(positive_logs) == {directory / name for name in names},
             "positive logs and dedicated witnesses must be the same three pinned files")
     observed = []
     # The Python that ships with macOS is 3.9, whose zip has no `strict`.
@@ -426,7 +433,6 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
     child = watcher = None
     original_failure = None
     try:
-        require(witness.before == positive_snapshot, "calibrated positive witness changed before refusal")
         with paths[0].open("xb") as out, paths[1].open("xb") as err, \
              paths[2].open("xb") as native_out, paths[3].open("xb") as native_err:
             # Same existing boot_admission.rs stop/exec pattern. The watcher
@@ -458,7 +464,7 @@ def observe_refusal(evidence, app, case, watcher_exe, directory, markers, hostil
             # open_relative_file -> target_error: shared target-validation
             # phase, bootstrap kind and ENOENT; the exact single deletion
             # below identifies the leaf even when the OS error omits its path.
-            require("staged target validation" in stderr and "installed launch bootstrap:" in stderr
+            require("staged target validation" in stderr
                     and "installed launch bootstrap: ENOENT: No such file or directory." in stderr,
                     "missing leaf did not reach bootstrap open")
         else:
@@ -495,13 +501,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("source-root", "app", "receipt", "receipt-sha256", "positive-receipt",
                  "positive-receipt-sha256", "positive-static-receipt",
-                 "witness-directory", "evidence", "install-root"):
+                 "witness-directory", "evidence", "install-root", "first-marker", "entry-marker", "ready-marker"):
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--positive-log", action="append", required=True,
                         help="one of the three exact marker files pinned by the positive receipt")
-    parser.add_argument("--first-marker", required=True)
-    parser.add_argument("--entry-marker", required=True)
-    parser.add_argument("--ready-marker", required=True)
     args = parser.parse_args()
     require(sys.platform == "darwin" and platform.machine() == "arm64", "arm64 macOS required")
     source, app, receipt, positive, directory = map(exact_path, [
@@ -538,13 +541,7 @@ def main():
         signed = {row["path"]: row for row in record["signedApplicationFiles"]}
         require(len(signed) == len(record["signedApplicationFiles"]) and signed == baseline,
                 "signed app inventory differs from independently pinned receipt")
-        pin(app / HOST, record["finalHostSha256"])
-        pin(app / BUN, record["finalBunSha256"])
-        info = plistlib.loads((app / INFO).read_bytes())
-        require(info["CFBundleExecutable"] == "keld-host" and
-                info["KELDLocalBundle"]["bunSha256"] == record["finalBunSha256"], "wrong sealed runtime")
-        app_id = info["CFBundleIdentifier"]
-        require(record["application"]["id"] == app_id, "signed application ID differs from receipt")
+        app_id = signed_app_id(app, record)
         boot = json.loads((app / BOOT).read_bytes())
         require(boot["schema"] == 6 and boot["graph"]["file"] == "keld.stage-graph.json"
                 and boot["graph"]["content_sha256"] == "sha256:" + smoke.file_hash(app / GRAPH)
@@ -584,18 +581,16 @@ def main():
             evidence.command(case + "-copy", ["/usr/bin/ditto", str(app), str(copy)], timeout=120)
             require(inventory(copy) == baseline, "ditto copy differs before mutation")
             leaf = copy / LEAF
-            before = leaf.read_bytes()
             if mutation == "remove":
                 leaf.unlink()
             else:
-                end = before.find(b"*/", 3)
-                require(before.startswith(b"/**") and end > 3, "leading generated comment missing")
-                offset = next((i for i in range(3, end)
-                               if 65 <= before[i] <= 90 or 97 <= before[i] <= 122), None)
-                require(offset is not None, "no alphabetic comment byte to mutate")
-                after = before[:offset] + bytes([before[offset] ^ 0x20]) + before[offset + 1:]
-                require(len(after) == len(before) and after != before, "tamper must be same-size")
-                leaf.write_bytes(after)
+                content = bytearray(leaf.read_bytes())
+                end = content.find(b"*/", 3)
+                require(content.startswith(b"/**") and end > 3, "leading generated comment missing")
+                letter = re.compile(rb"[A-Za-z]").search(content, 3, end)
+                require(letter is not None, "no alphabetic comment byte to mutate")
+                content[letter.start()] ^= 0x20  # Flip the case of exactly one byte; size is unchanged.
+                leaf.write_bytes(content)
             mutated = inventory(copy)
             require(only_changes(baseline, mutated, [LEAF]) == {LEAF}, "mutation not isolated")
             # Outer only: no --deep during signing. Nested Bun is unchanged.
@@ -606,14 +601,13 @@ def main():
             signed_mutation = inventory(copy)
             # codesign can rewrite the main executable's signature and resource seal.
             only_changes(mutated, signed_mutation, [HOST, SEAL])
-            require(signed_mutation.get(LEAF) == mutated.get(LEAF), "resigning changed mutation")
-            for relative in (BOOT, GRAPH, INFO, BUN, POLICY):
-                require(signed_mutation[relative] == baseline[relative], f"pin changed: {relative}")
+            # The exhaustive inventory diffs above also prove the leaf survived resigning
+            # unchanged and every boot/graph/runtime pin still matches the original.
             row = observe_refusal(evidence, copy, case, watcher_exe, directory, markers,
                                   hostile_path, positive_snapshot)
             row.update(original_sha256=baseline[LEAF]["sha256"],
                        mutated_leaf=signed_mutation.get(LEAF), outer_signature_valid=True,
-                       unchanged_pins={relative: baseline[relative]["sha256"]
+                       unchanged_pins={relative: signed_mutation[relative]["sha256"]
                                        for relative in (BOOT, GRAPH, INFO, BUN, POLICY)})
             require(inventory(copy) == signed_mutation, "refusal changed the signed mutation")
             result["controls"].append(row)

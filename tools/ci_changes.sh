@@ -217,13 +217,11 @@ apply_consumer_contract() {
     consumer_contract="${consumer_contract//$'\r'/}"
     if grep -Fxq 'input_all=true' <<<"$consumer_contract"; then
         mark_unknown
-        # Keep every Rust and Bun reader. Verified existing-reader edits and
-        # regular Rust additions preserve the independent scans and workspace
-        # contracts. The latter run Python tools in disposable Git repositories.
-        # Unknown ownership, mixed reader/addition changes and pushes retain
-        # the full fallback.
+        # Keep every Rust and Bun reader. Only verified Rust PRs preserve
+        # independent scans and the Python workspace fixtures. Unknown inputs,
+        # mixed changes to a full-workspace source and pushes stay broad.
         if [[ "${KELD_CI_EVENT_NAME:-${GITHUB_EVENT_NAME:-}}" == pull_request ]] && \
-            grep -Eq '^input_verified_(reader_drift_only|rust_addition_only)=true$' <<<"$consumer_contract"; then
+            grep -Eq '^input_verified_(reader_drift_only|rust_addition_only|workspace_source_only)=true$' <<<"$consumer_contract"; then
             independent_scans="$TRUE"
             workspace="$prior_workspace"
             mermaid="$prior_mermaid"

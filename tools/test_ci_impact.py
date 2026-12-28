@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import ci_impact as impact
-from test_ci_local import tracked_snapshot
+from test_ci_local import BUN_SUITES, tracked_snapshot
 
 
 class IncrementalTests(unittest.TestCase):
@@ -248,15 +248,22 @@ class IncrementalTests(unittest.TestCase):
         # never qualify as an existing regular reader edit.
         core = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
         self.git("checkout", "-q", "--detach", base)
+        # Without a reviewed opt-in, even a single existing regular source
+        # must keep the independent checks. The policy is unchanged in the PR.
+        policy = impact.ci_inputs.load(snapshot)
+        owner = next(c for c in policy["consumers"] if core in c["inputs"])
+        self.assertIs(owner.pop("preserve_independent_scans"), True)
+        unverified = self.commit({"tools/ci-inputs.json": json.dumps(policy)})
         current = self.commit({core: "// direct unverified Core input\n"})
-        tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+        tested = self.git("commit-tree", current + "^{tree}", "-p", unverified, "-p", current, "-m", "preview")
         self.git("checkout", "-q", "--detach", tested)
-        env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
+        env.update(KELD_CI_BASE_SHA=unverified, KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
         output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                          cwd=snapshot, text=True, env=env)
         route = dict(line.split("=", 1) for line in output.splitlines())
         for gate in ("codeql_rust", "codeql_javascript_typescript", "codeql_actions", "mermaid", "ts", "workspace"):
             self.assertEqual(route[gate], "true", ("direct Core", gate))
+        env["KELD_CI_BASE_SHA"] = base
 
         for label in ("deleted", "symlink", "materialized reader", "materialized companion"):
             with self.subTest(label=label):
@@ -342,16 +349,17 @@ class IncrementalTests(unittest.TestCase):
                                              cwd=snapshot, text=True, env=env)
             return dict(line.split("=", 1) for line in output.splitlines())
 
-        def assert_routes(output, independent_expected):
+        def assert_routes(output, independent_expected, **overrides):
             for gate in broad:
                 self.assertEqual(output[gate], "true", gate)
             self.assertEqual(set(output["packages"].split()), all_packages)
             self.assertEqual(set(output["ubuntu_packages"].split()), all_packages)
+            self.assertCountEqual(output["ts_packages"].split(), BUN_SUITES)
             self.assertCountEqual(json.loads(output["check_os"]),
                                   ["ubuntu-latest", "macos-latest", "windows-latest"])
             self.assertNotIn("test_focus", output)
             for gate in independent:
-                self.assertEqual(output[gate], independent_expected, gate)
+                self.assertEqual(output[gate], overrides.get(gate, independent_expected), gate)
 
         current = self.commit({added: new_source,
                                companion: (snapshot / companion).read_text() + "\n// addition control\n"})
@@ -368,11 +376,111 @@ class IncrementalTests(unittest.TestCase):
         assert_routes(route(positive, event="push"), "true")
         assert_routes(route(positive, bad_preview=True), "true")
 
+        # Documentation inputs belong to the existing registry consumer. They
+        # are still tested with every product reader and the actual docs lanes.
+        registry_doc = "docs/engineering/keld-error-codes.md"
+        security_doc = "docs/architecture/03-security.md"
+        corpus = "llms-full.txt"
+        # The updater's error-code provenance test reads the registry directly.
+        # The generated corpus alone remains a Rust documentation input.
+        for document in (registry_doc, corpus, security_doc):
+            with self.subTest(document=document):
+                self.git("checkout", "-q", "--detach", base)
+                current = self.commit({document: (snapshot / document).read_text() + "\n# reader control\n"})
+                selected = route(current)
+                expected = "true" if document == registry_doc else "false"
+                self.assertEqual(selected["ts"], expected)
+                self.assertEqual(selected["local_typescript"], expected)
+                self.assertCountEqual(selected["ts_packages"].split(),
+                                      BUN_SUITES if document == registry_doc else [])
+                if document == registry_doc:
+                    self.assertIn("packages/@keld/electron-updater", selected["ts_packages"].split())
+                packages = "keld-cli keld-guard" if document == security_doc else "keld-cli"
+                self.assertEqual(selected["packages"], packages)
+                self.assertEqual(json.loads(selected["check_os"]), ["windows-latest"])
+                self.assertEqual(selected["rust_documentation_only"], "true")
+                self.assertEqual(selected["docs"], "true")
+                self.assertEqual(selected["workspace"], "false")
+        # The manifest example is embedded by a Guard test. An actual Guard
+        # library edit still requires reverse dependents and all native OSes.
+        self.git("checkout", "-q", "--detach", base)
+        guard = "crates/keld-guard/src/lib.rs"
+        current = self.commit({security_doc: (snapshot / security_doc).read_text() + "\n# reader control\n",
+                               guard: (snapshot / guard).read_text() + "\n// source control\n"})
+        mixed = route(current)
+        self.assertTrue({"keld-guard", "keld-host"} <= set(mixed["packages"].split()))
+        self.assertCountEqual(json.loads(mixed["check_os"]), ["ubuntu-latest", "macos-latest", "windows-latest"])
+        self.assertEqual(mixed["rust_documentation_only"], "false")
+        self.git("checkout", "-q", "--detach", base)
+        current = self.commit({
+            added: new_source,
+            registry_doc: (snapshot / registry_doc).read_text() + "\n# registry documentation edit\n",
+            corpus: (snapshot / corpus).read_text() + "\n# generated corpus edit\n",
+        })
+        assert_routes(route(current), "false")
+        assert_routes(route(current, event="push"), "true")
+        assert_routes(route(current, bad_preview=True), "true")
+
+        # A generated-corpus-only companion must still reach docs and hygiene,
+        # where the live llms freshness check rejects stale generated bytes.
+        self.git("checkout", "-q", "--detach", base)
+        current = self.commit({added: new_source,
+                               corpus: (snapshot / corpus).read_text() + "\n# generated edit\n"})
+        assert_routes(route(current), "false")
+
+        self.git("checkout", "-q", "--detach", base)
+        diagram = "docs/architecture/01-overview.md"
+        current = self.commit({
+            added: new_source,
+            diagram: (snapshot / diagram).read_text() + "\n```mermaid\nflowchart TD\nA-->B\n```\n",
+        })
+        assert_routes(route(current), "false", mermaid="true")
+
+        self.git("checkout", "-q", "--detach", base)
+        (snapshot / registry_doc).unlink()
+        (snapshot / registry_doc).symlink_to("product-status.md")
+        current = self.commit({added: new_source})
+        self.assertTrue(self.git("ls-tree", current, "--", registry_doc).startswith("120000 blob "))
+        assert_routes(route(current), "true")
+        self.git("config", "core.symlinks", "false")
+        (snapshot / registry_doc).unlink()
+        self.git("checkout-index", "--", registry_doc)
+        self.assertTrue((snapshot / registry_doc).is_file())
+        self.assertFalse((snapshot / registry_doc).is_symlink())
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        assert_routes(route(current), "true")
+        (snapshot / registry_doc).unlink()
+        (snapshot / registry_doc).symlink_to("product-status.md")
+        self.git("config", "core.symlinks", "true")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+
+        # A formerly missing documentation input lacks the existing-file proof.
+        self.git("checkout", "-q", "--detach", base)
+        (snapshot / registry_doc).unlink()
+        original_base = base
+        base = self.commit({})
+        current = self.commit({added: new_source, registry_doc: "# new registry documentation\n"})
+        assert_routes(route(current), "true")
+        base = original_base
+
+        self.git("checkout", "-q", "--detach", base)
+        (snapshot / registry_doc).unlink()
+        (snapshot / registry_doc).symlink_to("product-status.md")
+        base = self.commit({})
+        self.assertTrue(self.git("ls-tree", base, "--", registry_doc).startswith("120000 blob "))
+        (snapshot / registry_doc).unlink()
+        current = self.commit({added: new_source, registry_doc: "# replacement of prior symlink\n"})
+        assert_routes(route(current), "true")
+        base = original_base
+
         for label, additional in {
             "reader drift": {reader: (snapshot / reader).read_text() + "\n// reader drift\n"},
-            "unverified Core": {core: "// Core fallback\n"},
+            "Core with addition": {core: "// Core fallback\n"},
+            "Core with documented addition": {core: "// Core fallback\n", registry_doc: "# registry\n"},
+            "reader with documented addition": {reader: "// reader drift\n", registry_doc: "# registry\n"},
             "actual JS input": {"packages/@keld/api/src/index.ts": "// JS input\n"},
             "root lock": {"Cargo.lock": "# root lock\n"},
+            "Mermaid renderer input": {"tools/mermaid-render-config.json": "{}\n"},
             "Markdown": {"README.md": "```mermaid\ninvalid\n```\n"},
             "unknown path": {"unknown-input.bin": "unknown\n"},
             "unknown crate": {"crates/future-crate/new.rs": "// unknown owner\n"},
@@ -386,6 +494,14 @@ class IncrementalTests(unittest.TestCase):
         current = self.commit({"crates/not-a-workspace-crate/new.rs": new_source,
                                companion: (snapshot / companion).read_text() + "\n// known owner\n"})
         assert_routes(route(current), "true")
+
+        self.git("checkout", "-q", "--detach", base)
+        (snapshot / added).write_text(new_source, encoding="utf-8")
+        output = subprocess.check_output(["bash", "tools/ci_changes.sh", "local"],
+                                         cwd=snapshot, text=True,
+                                         env=os.environ | {"KELD_CI_BASE_REF": base, "GITHUB_OUTPUT": ""})
+        assert_routes(dict(line.split("=", 1) for line in output.splitlines()), "true")
+        (snapshot / added).unlink()
 
         self.git("checkout", "-q", "--detach", base)
         (snapshot / companion).unlink()
@@ -529,6 +645,54 @@ esac
         self.assertNotIn("test_focus", route)
         self.assertNotIn("test_proofs", route)
         self.assertFalse((lookup.parent / "prior-proof-requested").exists())
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
+                         "real local and hosted routing requires Unix tooling")
+    def test_bun_source_and_generator_inputs(self):
+        snapshot = self.root / "bun-inputs"
+        tracked_snapshot(Path(__file__).resolve().parents[1], snapshot)
+        self.root = snapshot
+        base = self.git("rev-parse", "HEAD")
+        docs = "crates/keld-compat/fixtures/doc-snapshots/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/"
+        # The generator runs in hygiene and js-fmt-check. Its Rust inputs
+        # also feed Bun tests. Only the JS bundle is itself formatted.
+        generators = ("crates/keld-native/src/menu.rs", "crates/keld-native/src/dialog.rs",
+                      "crates/keld-ipc/src/window.rs", "crates/keld-ipc/src/compat_control.rs",
+                      "crates/keld-ipc/src/lifecycle.rs")
+        bundle = "crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js"
+        readers = (bundle, "crates/keld-wv/tests/fixtures/drawio-original-preload.json", docs + "app.md")
+        unrelated = ("crates/keld-ipc/src/codec.rs", docs + "dialog.md")
+        env = os.environ | {"KELD_CI_BASE_REF": base, "KELD_CI_EVENT_NAME": "pull_request",
+                            "KELD_CI_BASE_SHA": base, "KELD_CI_PR": "12", "GITHUB_OUTPUT": "",
+                            "GITHUB_EVENT_PATH": "", "KELD_CI_LOOKUP_TOKEN": "", "CARGO_NET_OFFLINE": "true"}
+        for path in generators + readers + unrelated:
+            self.git("checkout", "-q", "--detach", base)
+            current = self.commit({path: (snapshot / path).read_text(encoding="utf-8") + "\n"})
+            tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
+            self.git("checkout", "-q", "--detach", tested)
+            env.update(KELD_CI_HEAD_SHA=current, GITHUB_SHA=tested)
+            for mode in ("local", "github"):
+                with self.subTest(path=path, mode=mode):
+                    result = subprocess.check_output(["bash", "tools/ci_changes.sh", mode],
+                                                     cwd=snapshot, text=True, env=env)
+                    route = dict(line.split("=", 1) for line in result.splitlines())
+                    bun = "false" if path in unrelated else "true"
+                    fmt = "true" if path in generators or path == bundle else "false"
+                    self.assertEqual((route["ts"], route["local_typescript"], route["hygiene"],
+                                      route["local_js-fmt-check"]), (bun, bun, fmt, fmt))
+                    self.assertCountEqual(route["ts_packages"].split(), [] if path in unrelated else BUN_SUITES)
+                    self.assertEqual(route["workspace"], "false")
+
+        # A manifest alone is insufficient. A nested fixture that gains a
+        # real test is its own suite even though its outer package also runs.
+        self.git("checkout", "-q", "--detach", base)
+        nested = "packages/@keld/electron/fixtures"
+        self.commit({"packages/@keld/no-tests/package.json": '{"name":"@keld/no-tests"}',
+                     nested + "/probe.test.ts": 'import { test } from "bun:test";\n'})
+        output = subprocess.check_output(["bash", "tools/ci_changes.sh", "local"], cwd=snapshot,
+                                         text=True, env=os.environ | {"KELD_CI_BASE_REF": base, "GITHUB_OUTPUT": ""})
+        route = dict(line.split("=", 1) for line in output.splitlines())
+        self.assertCountEqual(route["ts_packages"].split(), (*BUN_SUITES, nested))
 
     def test_global_or_membership_change_forces_current_pr(self):
         for path in ("Cargo.lock", "crates/a/tests/new.rs", ".github/workflows/ci.yml"):

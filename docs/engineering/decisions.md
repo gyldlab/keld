@@ -378,23 +378,28 @@ reader source runs every consumer behind it. Rust reader changes and new or remo
 `crates/*` paths default to all lanes. Verified PRs confined to existing regular Rust
 files in owned crates, including a registered reader, can preserve the independent
 workspace, Mermaid and JavaScript/Actions CodeQL dispositions. The same applies to
-verified PRs with at least one added regular Rust file and otherwise only existing
-regular Rust source edits in owned crates, with no reader drift. All Rust and Bun
-readers, native platforms, GUI and other checks remain selected. Mixed reader/addition
-changes, deletions, symlinks, other inputs and pushes do not qualify. Unknown ownership,
-untracked or unavailable comparison inputs retain full fallback. A reader that gains a
-new cross-tree read registers its input edge in the same change. The router prints that
-review prompt whenever a reader changes. Nothing is recorded between changes. Rejected
-alternative: schema v1 recorded a SHA-256 of every
-reader set and of `crates/*` membership and failed `--check` until a `just
+verified PRs adding regular Rust files in owned crates when the only other edits are
+to existing regular Rust files or existing regular documentation inputs of the
+registry consumer, with no reader drift. A direct full-workspace input such as
+Core's handover deadline test must opt in separately and be the only file edited.
+All Rust and Bun readers, native platforms, GUI and other checks remain selected.
+Mixed reader/addition changes, deletions, symlinks, other inputs and pushes do not
+qualify. Unknown ownership, untracked or unavailable comparison inputs retain full
+fallback. A reader that gains a new cross-tree read registers its input edge in the
+same change. The router prints that review prompt whenever a reader changes.
+Nothing is recorded between changes. The rejected schema v1 recorded a SHA-256 of
+every reader set and of `crates/*` membership and failed `--check` until a `just
 ci-inputs-rebind` commit renewed it. On a protected base the digest was therefore
 always fresh at merge time and never widened a later change, while October 2026 saw 346
 commits touch the file, 318 of them digest-only, plus repeated merge conflicts on the
 digest lines and every such diff forced all lanes. The v1 cross-change widening test is
 replaced by the explicit stateless contract test. It avoids guessing dependencies from
-filename extensions or source-text mentions. Rust's cross-tree readers and Bun's reads
-of IPC constants and CLI templates are included. Live workspace, audit-history,
-product-status and advisory checks still run with an empty Git diff; their expensive
+filename extensions or source-text mentions. Bun reads IPC constants and CLI templates.
+The `@keld/electron-updater` test also reads `docs/engineering/keld-error-codes.md`
+to check its refusal code and crate owner, so editing that registry selects both
+the Rust CLI reader and the Bun suites. Guard also embeds the security guide in its
+manifest test, so an edit to that guide selects both CLI and Guard. Live audit-history,
+product-status and advisory checks still run with an empty Git diff. Their expensive
 self-tests have separate input scopes. For example, an unrelated README edit omits
 workspace self-tests, Bun and Rust gates, while an IPC constant edit selects Bun and
 Rust gates. The agent verification floor still requires actual format, warning-denied
