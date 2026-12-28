@@ -1,18 +1,19 @@
 /** Child-only mutations: the independent oracle is hook count plus exact fact. */
 import { attachMirror } from "./mirror.ts";
 import { WindowSource } from "./window-source.ts";
-import { encodeWindowEvent, type WindowEvent } from "./window-codec.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
 import {
-  WorkerLink,
-  linkError,
-  encodeCallError,
   decodeCallError,
+  encodeCallError,
+  linkError,
+  nativeFacadeBootSelected,
   stateFreeze,
   stateMap,
   stateMapGet,
   stateMapSet,
-  nativeFacadeBootSelected,
+  WorkerLink,
 } from "../../kipc/src/transport.ts";
+import type { WindowEvent } from "./types/wire.ts";
 const mode = process.argv[2];
 let state: (bytes: Uint8Array) => void = () => {
   throw new Error("missing applier");
@@ -54,7 +55,7 @@ let hits = 0;
 if (mode === "lifecycle-length") {
   const { mock } = await import("bun:test");
   const canonical = await import("../../kipc/src/transport.ts");
-  mock.module("../../kipc/src/transport.ts", () => ({
+  await mock.module("../../kipc/src/transport.ts", () => ({
     ...canonical,
     WorkerLink: {
       open: async () => ({

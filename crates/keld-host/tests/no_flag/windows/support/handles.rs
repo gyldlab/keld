@@ -149,8 +149,8 @@ fn raw_process_handle_census(pid: u32) -> Vec<SystemHandleEntry> {
 
 fn process_handle_count(process: &OwnedHandle) -> usize {
     let mut count = 0_u32;
-    // SAFETY: process is live and count is writable storage.
     assert_ne!(
+        // SAFETY: process is live and count is writable storage.
         unsafe { GetProcessHandleCount(process.as_raw_handle().cast(), &raw mut count) },
         0,
         "GetProcessHandleCount failed: {}",

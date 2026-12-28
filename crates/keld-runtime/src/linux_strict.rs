@@ -6,7 +6,7 @@
 //! the fixed syscall policy supplied through Bubblewrap's seccomp FD.
 //! Neither component may be replaced with a best-effort fallback.
 
-#![allow(unsafe_code)] // isolated async-signal-safe pre-exec FD ABI
+#![allow(unsafe_code, reason = "isolated async-signal-safe pre-exec FD ABI")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::{BTreeMap, BTreeSet};

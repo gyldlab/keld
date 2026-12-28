@@ -570,9 +570,34 @@ class ExecutorTests(SelectionTests):
                                     env=environment, capture_output=True, text=True, encoding="utf-8")
             return result, trace.read_text(encoding="utf-8").splitlines() if trace.exists() else []
 
+    def test_native_js_lint_is_an_explicit_local_ci_gate(self):
+        source = Path(__file__).resolve().parent.parent
+        recipes = ci_local.inventory(source)
+        for name in ("ci-inventory", "ci-full-inventory"):
+            with self.subTest(inventory=name):
+                gates = ci_local.validate_inventory(recipes, name)
+                self.assertEqual(gates.count("js-lint-check"), 1)
+                chosen = ci_local.selection("local_contract=v1\nlocal_default=true\n", gates)
+                self.assertTrue(chosen["js-lint-check"])
+
     def test_typescript_recipe_checks_all_packages_with_frozen_installs(self):
         result, observed = self.run_production_typescript()
         self.assertEqual(result.returncode, 0, result.stderr)
+        # Compare against tracked first-party manifests, not another copy of
+        # the recipe's package list. A new package must not silently go unchecked.
+        source = Path(__file__).resolve().parent.parent
+        manifests = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", ":(glob)packages/@keld/*/package.json"],
+            cwd=source,
+        ).split(b"\0")
+        declared = set()
+        for raw in filter(None, manifests):
+            path = source / raw.decode("utf-8")
+            scripts = json.loads(path.read_text(encoding="utf-8")).get("scripts", {})
+            if isinstance(scripts.get("typecheck"), str) and scripts["typecheck"].strip():
+                declared.add(path.parent.name)
+        checked = {entry.split(":", 1)[0] for entry in observed if entry.endswith(":run typecheck")}
+        self.assertSetEqual(declared, checked)
         self.assertEqual(observed, [
             "kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
             "api:install --frozen-lockfile", "api:run typecheck", "api:test",
@@ -655,7 +680,7 @@ class ExecutorTests(SelectionTests):
             self.assertEqual((root / "src/included.rs").read_bytes(), b"pub fn included() {}\n")
             self.assertEqual((root / "src/path.rs").read_bytes(), b"pub fn path() {}\n")
             for command in (["bun", "packages/@keld/kipc/scripts/echo-codegen.ts", "check"],
-                            ["bun", "fmt", "--no-script", "--check", "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"]):
+                            ["bun", "fmt", "--no-script", "--no-config", "--no-editorconfig", "--ignore-path=.gitignore", "--check", "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"]):
                 checked = subprocess.run(command, cwd=root, capture_output=True)
                 self.assertEqual(checked.returncode, 0, checked.stderr.decode("utf-8", errors="replace"))
 
@@ -940,6 +965,73 @@ class RouterFailureBoundaryTests(unittest.TestCase):
 
 
 class ProductionConsumerTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
+                         "verified PR routing requires POSIX Bash, jq and Cargo")
+    def test_root_justfile_edit_exercises_all_local_and_hosted_lanes(self):
+        source = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory(prefix="keld-ci-justfile-route-") as temporary:
+            root = Path(temporary).resolve() / "repo"
+            tracked_snapshot(source, root)
+            environment = {key: value for key, value in os.environ.items()
+                           if not key.upper().startswith(("GIT_", "GITHUB_", "KELD_CI_"))}
+            environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", CARGO_NET_OFFLINE="true")
+
+            def git(*args):
+                return subprocess.check_output(["git", *args], cwd=root, env=environment, text=True).strip()
+
+            base = git("rev-parse", "HEAD")
+            metadata = json.loads(subprocess.check_output(
+                ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=root, env=environment))
+            packages = {item["name"] for item in metadata["packages"]}
+            libraries = {item["name"] for item in metadata["packages"]
+                         if any(set(target["kind"]) & {"lib", "rlib", "dylib", "cdylib", "proc-macro"}
+                                for target in item["targets"])}
+
+            def route(mode, **event):
+                output = Path(temporary) / "route-output"
+                output.unlink(missing_ok=True)
+                result = subprocess.check_output(["bash", "tools/ci_changes.sh", mode], cwd=root, text=True,
+                    env={**environment, **event, "GITHUB_OUTPUT": str(output)})
+                self.assertEqual(output.read_text(encoding="utf-8"), result)
+                return dict(line.split("=", 1) for line in result.splitlines())
+
+            for path in ("justfile", ".github/CODEOWNERS", "README.md", "crates/keld-updater-helper/Cargo.toml"):
+                git("checkout", "-q", "--detach", base)
+                with (root / path).open("a", encoding="utf-8") as edited:
+                    edited.write("\n# CI route control\n")
+                local = route("local", KELD_CI_BASE_REF=base)
+                git("commit", "-qm", "candidate edit", "--", path)
+                head = git("rev-parse", "HEAD")
+                tested = checkout_fixture_pr_preview(root, base, head, environment)
+                hosted = route("github", KELD_CI_EVENT_NAME="pull_request", KELD_CI_BASE_SHA=base,
+                               KELD_CI_HEAD_SHA=head, GITHUB_SHA=tested)
+
+                for mode, selected in (("local", local), ("pull_request", hosted)):
+                    with self.subTest(path=path, mode=mode):
+                        if path == "justfile":
+                            lanes = ("rust", "rustfmt", "docs", "mermaid", "hygiene", "gui", "msrv", "deny", "ts",
+                                     "webkitgtk", "codeql_rust", "codeql_javascript_typescript", "codeql_actions",
+                                     "workspace", "doctest")
+                            self.assertEqual({name: selected[name] for name in lanes}, dict.fromkeys(lanes, "true"))
+                            self.assertEqual(set(selected["packages"].split()), packages)
+                            self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
+                            self.assertEqual(set(selected["doctest_packages"].split()), libraries)
+                            self.assertEqual(set(selected["ts_packages"].split()),
+                                             {"packages/@keld/api", "packages/@keld/electron", "packages/@keld/kipc"})
+                            self.assertEqual(json.loads(selected["check_os"]),
+                                             ["ubuntu-latest", "macos-latest", "windows-latest"])
+                            self.assertEqual(selected["rust_documentation_only"], "false")
+                            self.assertNotIn("test_focus", selected)
+                            for gate in ("fmt-check", "clippy", "test", "doc", "typescript", "mermaid-ci", "hygiene"):
+                                self.assertEqual(selected["local_" + gate], "true", gate)
+                        else:
+                            expected = {"keld-cli", "keld-updater-helper"} if path.startswith("crates/") else set()
+                            self.assertEqual(set(selected["packages"].split()), expected)
+                            owner = "rust" if expected else "hygiene" if path.endswith("CODEOWNERS") else "docs"
+                            self.assertEqual(selected[owner], "true")
+                            lanes = ("mermaid", "ts", "gui", "workspace", "codeql_javascript_typescript", "codeql_actions")
+                            self.assertEqual({name: selected[name] for name in lanes}, dict.fromkeys(lanes, "false"))
+
     @unittest.skipUnless(os.name == "posix" and all(shutil.which(tool) for tool in ("bash", "jq", "cargo")),
                          "verified PR routing requires POSIX Bash, jq and Cargo")
     def test_core_handover_change_keeps_unregistered_guard_reader_selected(self):
@@ -1239,39 +1331,8 @@ class ProductionConsumerTests(unittest.TestCase):
 
     def test_native_format_configuration_changes_select_both_format_gates(self):
         source = Path(__file__).resolve().parent.parent
-        # These are Bun 1.4.4's exact supported config basenames, not a copy of
-        # the production input globs. A known path must not need all-gate fallback.
-        names = [
-            '.oxfmtrc.json',
-            '.oxfmtrc.jsonc',
-            'oxfmt.config.ts',
-            'oxfmt.config.mts',
-            'package.json',
-            'package.yaml',
-            '.prettierrc',
-            '.prettierrc.json',
-            '.prettierrc.yml',
-            '.prettierrc.yaml',
-            '.prettierrc.json5',
-            '.prettierrc.js',
-            'prettier.config.js',
-            '.prettierrc.ts',
-            'prettier.config.ts',
-            '.prettierrc.mjs',
-            'prettier.config.mjs',
-            '.prettierrc.mts',
-            'prettier.config.mts',
-            '.prettierrc.cjs',
-            'prettier.config.cjs',
-            '.prettierrc.cts',
-            'prettier.config.cts',
-            '.prettierrc.toml',
-            '.editorconfig',
-        ]
-        paths = ["crates/keld-cli/templates/hello/" + name for name in names]
-        paths += ["packages/@keld/api/package.json",
-                  "crates/keld-cli/templates/hello/.PRETTIERRC",
-                  "crates/keld-ipc/fuzz/.prettierrc", ".gitignore",
+        paths = ["packages/@keld/api/package.json",
+                  "crates/keld-cli/templates/hello/package.json", ".gitignore",
                   "crates/keld-cli/templates/hello/.GITIGNORE",
                   "crates/keld-cli/templates/hello/.GitIgnore"]
         with tempfile.TemporaryDirectory(prefix="keld-native-config-route-") as temporary:

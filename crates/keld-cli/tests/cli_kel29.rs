@@ -1,6 +1,9 @@
 //! CLI wiring for `keld create` / `keld dev` / `keld doctor` (KEL-29).
 
-#![allow(clippy::expect_used)] // extra test crate: expect is the assertion oracle
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is the assertion oracle"
+)]
 
 use std::fs;
 #[cfg(unix)]

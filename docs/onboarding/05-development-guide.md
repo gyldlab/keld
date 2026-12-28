@@ -706,8 +706,36 @@ revision, and `just competitors-sync` for the pinned local competitor trees.
 `just research-push` applies only to the nested research repository; never stage that
 repository from the Keld root.
 
-After reviewing their bytes, `just hooks-install` copies notification-only hooks into
-the clone's Git common directory and sets its local `core.hooksPath`. Checkout and
-merge do not run incoming repository code. The hooks print the explicit sync commands;
-Git does not enable them on clone. Rerun installation only when intending to trust
-updated hook bytes.
+After reviewing their bytes, run `just hooks-install` to copy the hooks into the
+clone's Git common directory. Git does not enable them on clone. Rerun installation
+only when intending to trust updated hook bytes. Checkout and merge hooks only print
+sync instructions. They do not run code from the checked-out branch.
+
+The pre-commit hook runs Bun's own staged lint and format check. It also runs
+`cargo fmt --check` when Rust is staged, and the package type checks when `packages/`
+is staged. The last two read your working files, not the staged version. The hook
+changes nothing and does not replace CI. Use the pinned Bun, and install the package
+dependencies once before committing package changes.
+Run `just js-lint-check` for a full local lint pass. Both local CI modes run it
+as a separate gate; `just js-fmt-check` remains format and codegen only.
+
+### Lint policy
+
+`Cargo.toml` (`[workspace.lints]`) and `clippy.toml` own the Rust rules. `bunfig.toml`
+owns the JS/TS rules. A finding fails CI. Fix the cause; a suppression needs a reason
+in the code, and Rust refuses one without it.
+
+| You write | Do this |
+|---|---|
+| `#[allow(...)]` | Add `reason = "..."` inside the attribute. |
+| `unsafe { ... }` | Put its `// SAFETY:` proof directly above that statement. |
+| `std::thread::sleep` | Wait on the channel, condvar or handle with a deadline. A bounded poll needs an `#[allow]` that says what it polls. |
+| `value.clone()` on an `Arc` or `Rc` | Write `Arc::clone(&value)`. |
+| An exported `interface` or `type` | Declare it in the package's `src/types/`, with members in alphabetical order. |
+| A type that mirrors a Rust wire type | Put it in `src/types/wire.ts` and keep the Rust field order. |
+| A promise you do not wait for | `await` it, or write `void` when that is intended. |
+| `any`, `@ts-ignore`, an empty `catch` | Use `unknown` and narrow it; fix the type; handle or report the error. |
+
+`bun lint --no-script --fix` sorts imported names. Rust sorts `use` items in `cargo fmt`.
+Do not sort Rust enum variants or struct fields to tidy them: for kipc payloads the
+declaration order is the wire format.

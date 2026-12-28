@@ -1,14 +1,16 @@
 /** Real BootstrapListener/WorkerLink regressions; host half: worker_link.rs. */
 import assert from "node:assert/strict";
-import { LifecycleLink, type LifecycleHandler } from "./link.ts";
+import { LifecycleLink } from "./link.ts";
 import {
+  FrameKind,
   isCallError,
-  withIoDeadline,
   nativeFacadeBootSelected,
+  withIoDeadline,
+  WorkerLink,
 } from "../../kipc/src/transport.ts";
-import { Worker, MessagePort } from "node:worker_threads";
-import { WorkerLink, FrameKind } from "../../kipc/src/transport.ts";
-import type { WindowEvent } from "./window-codec.ts";
+import { MessagePort, Worker } from "node:worker_threads";
+import type { LifecycleHandler } from "./types/link.ts";
+import type { WindowEvent } from "./types/wire.ts";
 
 const mode = process.argv[2];
 const ref = { id: 7, incarnation: 300n };

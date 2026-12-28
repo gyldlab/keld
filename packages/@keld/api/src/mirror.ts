@@ -5,18 +5,7 @@ import {
   stateSlots,
   type WorkerLink,
 } from "../../kipc/src/transport.ts";
-
-/** Framework-owned facts; each production source requires its own heap/alias review. */
-export interface MirrorSource<Fact> {
-  /** An admitted host-event channel from the generated channel constants. */
-  readonly channel: number;
-  /** Decodes once in the state phase; unknown or malformed facts throw. */
-  decode(payload: Uint8Array): Fact;
-  /** Synchronous mirror mutation only, with no application callbacks. */
-  apply(fact: Fact): void;
-  /** Application callbacks, invoked only by the existing event dispatcher. */
-  dispatch(fact: Fact): void;
-}
+import type { MirrorSource } from "./types/link.ts";
 
 /**
  * Install before requesting the host subscription/replay (GH-531 criterion 20).

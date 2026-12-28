@@ -20,6 +20,7 @@ and `tools/ci_changes.sh` are the source of truth.
 
 - Merge-critical jobs MUST NOT use `continue-on-error`, retries or a wrapper that hides an
   exit status.
+- A run for a fork PR MUST NOT get secrets.
 - Pin each action to a commit SHA. Disable checkout credentials unless a step writes.
 
 ## Before you add a check

@@ -118,14 +118,14 @@ fn shell_launch_owns_the_process_handle_and_passes_the_argument_and_directory() 
     let handle: HANDLE = launched.as_handle().as_raw_handle().cast();
     // SAFETY: `launched` retains `handle` for each call below.
     assert_eq!(unsafe { GetProcessId(handle) }, launched.id());
-    // SAFETY: as above; the wait is bounded.
     assert_eq!(
+        // SAFETY: as above; the wait is bounded.
         unsafe { WaitForSingleObject(handle, 60_000) },
         WAIT_OBJECT_0
     );
     let mut exit_code = u32::MAX;
-    // SAFETY: as above; `exit_code` is writable.
     assert_ne!(
+        // SAFETY: as above; `exit_code` is writable.
         unsafe {
             windows_sys::Win32::System::Threading::GetExitCodeProcess(handle, &raw mut exit_code)
         },

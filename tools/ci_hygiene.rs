@@ -541,7 +541,7 @@ fn check_serial_rust_gates(root: &Path) -> Result<(), String> {
             || just_recipe_commands(&justfile, "js-fmt-check").as_deref()
                 != Some(&[
                     "bun packages/@keld/kipc/scripts/echo-codegen.ts check".to_owned(),
-                    "bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\""
+                    "bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\""
                         .to_owned(),
                 ])
         {
@@ -1527,7 +1527,7 @@ fn check_bun_test_job(text: &str) -> Result<(), String> {
             "- name: Native JavaScript formatting",
             "run: |",
             "bun packages/@keld/kipc/scripts/echo-codegen.ts check",
-            "bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
+            "bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
         ])
     {
         return Err(format!(

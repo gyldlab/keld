@@ -36,33 +36,31 @@ export {
 import { resolveEchoCall } from "./echo-call.ts";
 import { attachMirror } from "./mirror.ts";
 import { WindowSource } from "./window-source.ts";
-import {
-  decodeWindowResponse,
-  encodeWindowRequest,
-  type WindowEvent,
-  type WindowRequest,
-  type WindowResponse,
-} from "./window-codec.ts";
+import { decodeWindowResponse, encodeWindowRequest } from "./window-codec.ts";
 
 import {
   APP_LINK_IO_DEADLINE_MS,
-  ECHO_CHANNEL,
-  FS_CHANNEL,
   AUTH_CHANNEL,
-  LIFECYCLE_CHANNEL,
-  WINDOW_CHANNEL,
-  WorkerLink,
+  ECHO_CHANNEL,
   encodeVarint,
+  FS_CHANNEL,
+  type KeldCallError,
   kipcError,
+  LIFECYCLE_CHANNEL,
   linkError,
   nativeFacadeBootSelected,
   quitAndCloseLink,
   stateByteLength,
-  type KeldCallError,
+  WINDOW_CHANNEL,
+  WorkerLink,
   type WorkerReceiveTable,
 } from "../../kipc/src/transport.ts";
-
-export type LifecycleEventName = "ready" | "last-window-closed";
+import type { LifecycleEventName, LifecycleHandler } from "./types/link.ts";
+import type {
+  WindowEvent,
+  WindowRequest,
+  WindowResponse,
+} from "./types/wire.ts";
 
 function decodeUnitEnum(bytes: Uint8Array): number {
   if (stateByteLength(bytes) !== 1) {
@@ -83,24 +81,6 @@ function decodeEvent(bytes: Uint8Array): LifecycleEventName {
     `unknown LifecycleEvent discriminant ${disc}`,
   );
 }
-
-export type LifecycleHandler = {
-  onReady: () => void;
-  onLastWindowClosed: () => void;
-  /** The singleton belongs to @keld/api before a Ready callback may construct. */
-  onConnected?: (session: LifecycleLink) => void;
-  /** Host-owned window facts, dispatched only after the mirror applied them. */
-  onWindowFact?: (fact: WindowEvent) => void;
-  onApplicationCall?: (
-    channel: number,
-    payload: Uint8Array,
-  ) => Promise<Uint8Array>;
-  /**
-   * The link ended after HELLO without a local `close()` or `quit()`.
-   * `app.whenReady()` waiters must reject here.
-   */
-  onLinkDead: (err: Error) => void;
-};
 
 /** What the host may send this role besides replies to its own calls (GH-527 §4.7). */
 const LIFECYCLE_RECEIVE: WorkerReceiveTable = {

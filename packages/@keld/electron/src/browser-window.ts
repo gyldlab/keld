@@ -5,21 +5,15 @@
  */
 import { EventEmitter } from "node:events";
 import {
-  app as hostApp,
   flushAppliedLastWindowClosedAfterDestroy,
   getDispatchedPendingWindowCloses,
   getWindowSnapshot,
   getWindowSnapshots,
+  app as hostApp,
   invokeWindow,
   invokeWindowBlocking,
   onWindowFactApplied,
 } from "../../api/src/app.ts";
-import type {
-  Rect,
-  WindowEvent,
-  WindowRef,
-  WindowRequest,
-} from "../../api/src/window-codec.ts";
 import {
   stateDefineProperty,
   stateFreeze,
@@ -33,75 +27,17 @@ import {
   stateWeakMapSet,
 } from "../../kipc/src/transport.ts";
 import { emitNativeAppEvent } from "./app.ts";
-
-/** Known draw.io preferences; other fields are reported, never made authoritative. */
-export interface WebPreferences {
-  preload?: string;
-  additionalArguments?: readonly string[];
-  webviewTag?: boolean;
-  contextIsolation?: boolean;
-  nodeIntegration?: boolean;
-  nodeIntegrationInWorker?: boolean;
-  nodeIntegrationInSubFrames?: boolean;
-  webSecurity?: boolean;
-  allowRunningInsecureContent?: boolean;
-  disableBlinkFeatures?: string;
-  spellcheck?: boolean;
-  readonly [unknownField: string]: unknown;
-}
-
-export interface BrowserWindowOptions {
-  width?: number;
-  height?: number;
-  x?: number;
-  y?: number;
-  backgroundColor?: string;
-  icon?: string;
-  webPreferences?: WebPreferences;
-  readonly [unknownField: string]: unknown;
-}
-
-/** A cancellable Host close request; consumers may veto, never forge its state. */
-export interface CloseEvent {
-  preventDefault(): void;
-  readonly defaultPrevented: boolean;
-}
-
-/** The approved first-window event vocabulary (GH531 §4.f). */
-export interface BrowserWindowEventMap {
-  close: [event: CloseEvent];
-  closed: [];
-  move: [];
-  maximize: [];
-  unmaximize: [];
-  resize: [];
-  focus: [];
-  blur: [];
-  "enter-full-screen": [];
-  "leave-full-screen": [];
-}
-
-/** The single Host-created content view's first-window events. */
-export interface WebContentsEventMap {
-  destroyed: [];
-}
-
-/** Public content lifetime surface; the Host alone owns native release. */
-export interface WebContents {
-  isDestroyed(): boolean;
-  on<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-  once<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-  off<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-}
+import type {
+  Rect,
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+} from "../../api/src/types/wire.ts";
+import type {
+  BrowserWindowEventMap,
+  BrowserWindowOptions,
+  WebContents,
+} from "./types/browser-window";
 
 /** Strict public listener signatures over the existing runtime EventEmitter. */
 export interface BrowserWindow {

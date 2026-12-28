@@ -25,6 +25,8 @@ behavior.
   status, the cleanup and the next successful run.
 - Prove platform behavior on the real OS. A mock proves only state logic. If you did not run
   an OS, report it as not verified.
+- Prove an app-level criterion with the installed app and its real callers. An open window or
+  a ready signal is not enough.
 - Keep the input of each fuzz failure. Add a fast test with that input.
 
 | Surface | Default proof |

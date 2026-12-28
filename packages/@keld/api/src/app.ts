@@ -14,23 +14,15 @@ import {
   stateMapSet,
   stateMapValues,
 } from "../../kipc/src/transport.ts";
+import { WindowCloseReceipts } from "./window-close-receipts.ts";
+import type { AppLifecycle, Unsubscribe } from "./types/app.ts";
+import type { WindowSnapshot } from "./types/window.ts";
 import type {
   WindowEvent,
   WindowRef,
   WindowRequest,
   WindowResponse,
-} from "./window-codec.ts";
-import type { WindowSnapshot } from "./window-source.ts";
-import { WindowCloseReceipts } from "./window-close-receipts.ts";
-
-export type Unsubscribe = () => void;
-
-export interface AppLifecycle {
-  whenReady(): Promise<void>;
-  isReady(): boolean;
-  onLastWindowClosed(listener: () => void): Unsubscribe;
-  quit(): Promise<void>;
-}
+} from "./types/wire.ts";
 
 type ReadyWaiter = {
   resolve: () => void;
