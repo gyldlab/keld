@@ -78,7 +78,7 @@ test("pinned draw.io produces one byte-identical proposed main under Node 26 and
   // Known independent review-only Node output; a joint wrong rewrite also fails.
   assert.equal(
     nodeSource.hash,
-    "1c682c2459b1ca5520ba144197937e25df230b7ef72645e86188cef9dfbaa95d",
+    "f2969473b298e6b8ad55577b7e6494db691b8273f22d69ef8ad5cf33c477fa9b",
   );
 });
 
@@ -93,11 +93,7 @@ test("the emitted helper actually rejects unqualified Host facts and CLI file ar
   const helper = new Function(
     source.slice(start, stop) + "\nreturn originalParserArgv;",
   )();
-  const argv = Object.freeze([
-    "/sealed/bun",
-    "/sealed/bootstrap",
-    "/sealed/original",
-  ]);
+  const argv = Object.freeze(["/sealed/bun", "/sealed/bootstrap"]);
   const valid = {
     schema: 7,
     kind: "local-development",
@@ -106,6 +102,10 @@ test("the emitted helper actually rejects unqualified Host facts and CLI file ar
   assert.deepEqual(helper(argv, false, true, valid), ["/sealed/bun", null]);
   assert.throws(
     () => helper([...argv, "/user/diagram.drawio"], true, true, valid),
+    /KELD-IPC-005/,
+  );
+  assert.throws(
+    () => helper([...argv, "/sealed/original"], false, true, valid),
     /KELD-IPC-005/,
   );
   assert.throws(() => helper(argv, false, true, undefined), /KELD-IPC-005/);
