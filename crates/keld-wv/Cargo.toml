@@ -34,6 +34,9 @@ serde = { workspace = true }
 # Exact original app-world JSON numeric values must round-trip as binary64.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = { workspace = true }
+# GH-545: named Send and addressed event payloads cross the JSON bridge as
+# base64. Already in the lockfile for keld-native and keld-update.
+base64 = { workspace = true, features = ["alloc"] }
 
 [lints]
 workspace = true

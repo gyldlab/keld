@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { installApp, installPage } from "./preload-runtime";
+import * as current from "./preload-runtime";
 import {
   decodeEndpointArguments,
   encodeEndpointArguments,
@@ -27,11 +27,36 @@ const facts: PreloadFacts = {
   versions: { keld: "canonical-test-facts", bun: "1.4.4" },
 };
 type Message = Record<string, unknown>;
+/** Node's decoder is the independent oracle for the runtime's own base64. */
+const wireBytes = (payload: unknown) =>
+  new Uint8Array(Buffer.from(payload as string, "base64"));
+/** The page's error callbacks run in a task of their own. */
+const nextTask = () => new Promise((done) => setTimeout(done, 0));
+/** The runtime as macOS 14 loads it: WebKit has no base64 functions for bytes there. */
+async function withoutNativeBase64(): Promise<typeof current> {
+  const natives: [object, string][] = [
+    [Uint8Array.prototype, "toBase64"],
+    [Uint8Array, "fromBase64"],
+  ];
+  const found = natives.map(([owner, name]) =>
+    Object.getOwnPropertyDescriptor(owner, name)!,
+  );
+  for (const [owner, name] of natives) Reflect.deleteProperty(owner, name);
+  try {
+    const path = "./preload-runtime.ts?without-native-base64";
+    return (await import(path)) as typeof current;
+  } finally {
+    natives.forEach(([owner, name], i) =>
+      Object.defineProperty(owner, name, found[i]!),
+    );
+  }
+}
 function fixture(
   seed?: string,
   bound = true,
   routeReady = true,
   beforePreload?: (load: (name: string) => unknown) => void,
+  { installApp, installPage } = current,
 ) {
   const dom = new EventTarget();
   const appMessages: Message[] = [];
@@ -119,7 +144,7 @@ function fixture(
       document: token,
       delivery,
       channel: topic,
-      payload: Array.from(encodeEndpointArguments(args)),
+      payload: Buffer.from(encodeEndpointArguments(args)).toString("base64"),
     });
     return appMessages.at(-1)!;
   };
@@ -198,7 +223,7 @@ describe("original preload runtime only", () => {
     });
     try {
       expect(() =>
-        installApp(facts, () => {
+        current.installApp(facts, () => {
           entered = true;
         }),
       ).toThrow("KELD-COMPAT-103: isolated native app port is unavailable");
@@ -237,7 +262,7 @@ describe("original preload runtime only", () => {
       );
       expect(Object.hasOwn(msg, "reqId")).toBe(false);
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       expect(first.reqId).toBe(1);
       f.event("mainResp", [{ reqId: first.reqId, data: false }]);
@@ -249,7 +274,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const second = decodeEndpointArguments(
-        new Uint8Array(f.sends()[1]!.payload as number[]),
+        wireBytes(f.sends()[1]!.payload),
       )[0] as { reqId: number };
       expect(second.reqId).toBe(2);
       expect(second.reqId).not.toBe(first.reqId);
@@ -275,7 +300,7 @@ describe("original preload runtime only", () => {
       );
       expect(original.listener).toBe(listener);
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number; listener?: unknown };
       expect(Object.hasOwn(sent, "listener")).toBe(false);
       f.event("mainResp", [{ reqId: sent.reqId, data: true }]);
@@ -335,7 +360,7 @@ describe("original preload runtime only", () => {
           () => {},
         );
         const { reqId } = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         return { call: call.call as number, reqId };
       }
@@ -384,7 +409,7 @@ describe("original preload runtime only", () => {
           failure,
         );
         const { reqId } = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         return { call: call.call as number, reqId };
       }
@@ -456,7 +481,7 @@ describe("original preload runtime only", () => {
           () => {},
         );
         const { reqId } = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         return { call: call.call as number, reqId };
       }
@@ -488,9 +513,9 @@ describe("original preload runtime only", () => {
       let otherEvents = 0;
       const acknowledge = (delivery: number) => {
         const send = f.sends().at(-1)!;
-        const request = decodeEndpointArguments(
-          new Uint8Array(send.payload as number[]),
-        )[0] as { reqId: number };
+        const request = decodeEndpointArguments(wireBytes(send.payload))[0] as {
+          reqId: number;
+        };
         f.event("mainResp", [{ reqId: request.reqId, data: true }], delivery);
       };
       f.call(
@@ -554,7 +579,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.call(
         "request",
@@ -563,7 +588,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const second = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: second.reqId, data: true }], 1);
       f.event("mainResp", [{ reqId: first.reqId, data: true }], 2);
@@ -593,7 +618,7 @@ describe("original preload runtime only", () => {
         );
         expect(f.sends()).toHaveLength(before + 1);
         const sent = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         expect(
           f.event("mainResp", [{ reqId: sent.reqId, error: "denied" }], i + 1)
@@ -615,7 +640,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: sent.reqId, data: false }], 200);
       expect(observed).toEqual([false]);
@@ -644,7 +669,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: first.reqId, data: true }], 1);
       const denied = f.call(
@@ -654,7 +679,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const replacement = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: replacement.reqId, error: "denied" }], 2);
       expect(released).toContain(denied.call as number);
@@ -679,7 +704,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const latest = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: latest.reqId, data: true }], 4);
       expect(
@@ -707,7 +732,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       expect(
         f.event("mainResp", [{ reqId: first.reqId, data: true }], 1)
@@ -722,7 +747,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const second = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       expect(
         f.event("mainResp", [{ reqId: second.reqId, data: true }], 2)
@@ -800,15 +825,247 @@ describe("original preload runtime only", () => {
       const page = f.page.electron as {
         sendMessage: (...args: unknown[]) => void;
       };
-      const label = "é".repeat(32_767);
-      page.sendMessage({ [label]: "ab" });
+      const label = "é".repeat((8_388_608 - 65_536) / 2 - 1);
+      page.sendMessage({ ab: label });
       expect(f.pageMessages).toHaveLength(1);
-      expect(() => page.sendMessage(() => {}, { [label]: "abc" })).toThrow(
-        "local crossing data bound exceeded",
+      expect(() => page.sendMessage(() => {}, { abc: label })).toThrow(
+        "local crossing data exceeds 8323072 bytes",
       );
       expect(f.pageMessages).toHaveLength(1);
       page.sendMessage("subsequent request", () => {});
       expect(f.pageMessages).toHaveLength(2);
+    } finally {
+      f.restore();
+    }
+  });
+  test.each([
+    ["the current WebKit", () => current],
+    ["macOS 14", withoutNativeBase64],
+  ])(
+    "a document larger than draw.io ships is whole on %s",
+    async (_, load) => {
+      const f = fixture(undefined, true, true, undefined, await load());
+      try {
+        // The largest bundled template is 3,436,350 bytes. Quotes, newlines and
+        // multi-byte text exercise JSON escaping and every base64 remainder.
+        const cell = '<mxCell value="é😀 &lt;b&gt;"\n\tstyle="a\\b"/>';
+        const base = cell.repeat(90_000);
+        for (const xml of [base, base + "x", base + "xy"]) {
+          const opened: unknown[] = [];
+          f.call(
+            "request",
+            { action: "saveFile", fileObject: { data: xml } },
+            (value: unknown) => opened.push(value),
+            () => {},
+          );
+          const sent = decodeEndpointArguments(
+            wireBytes(f.sends().at(-1)!.payload),
+          )[0] as { reqId: number; fileObject: { data: string } };
+          expect(sent.fileObject.data === xml).toBe(true);
+          expect(
+            f.event("mainResp", [{ reqId: sent.reqId, data: xml }]).disposition,
+          ).toEqual({ status: "consumed" });
+          expect(opened.length === 1 && opened[0] === xml).toBe(true);
+        }
+      } finally {
+        f.restore();
+      }
+    },
+    30_000,
+  );
+  test("an oversize save fails through its own error callback and strands nothing", async () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const large = { action: "saveFile", data: "x".repeat(8_323_073) };
+      const failures: unknown[][] = [];
+      page.request(
+        large,
+        () => failures.push(["answered"]),
+        (...values: unknown[]) => failures.push(values),
+      );
+      expect(failures).toEqual([]);
+      await nextTask();
+      expect(failures).toHaveLength(1);
+      expect(failures[0]![0]).toContain("exceeds 8323072 bytes");
+      expect(failures[0]![1]).toBeInstanceOf(Error);
+      // Without an error callback only the page's own call can say so.
+      expect(() => page.request(large, () => {})).toThrow(
+        "exceeds 8323072 bytes",
+      );
+      expect(f.pageMessages).toHaveLength(0);
+      f.call(
+        "request",
+        { action: "saveFile", data: "x" },
+        () => {},
+        () => {},
+      );
+      expect(f.sends()).toHaveLength(1);
+    } finally {
+      f.restore();
+    }
+  });
+  test("a request whose data throws anything still ends once in its error callback", async () => {
+    const f = fixture();
+    try {
+      const { request } = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const unreadable = Object.defineProperty({}, "message", {
+        get() {
+          throw new Error("message getter");
+        },
+      });
+      for (const thrown of [null, undefined, "text", unreadable]) {
+        const failures: unknown[][] = [];
+        const data = new Proxy(
+          {},
+          {
+            ownKeys() {
+              throw thrown;
+            },
+          },
+        );
+        request(
+          data,
+          () => failures.push(["answered"]),
+          (...values: unknown[]) => failures.push(values),
+        );
+        expect(failures).toEqual([]);
+        await nextTask();
+        expect(failures).toHaveLength(1);
+        expect(failures[0]![0]).toContain("KELD-COMPAT-103");
+        expect(failures[0]![1]).toBeInstanceOf(Error);
+      }
+      expect(f.pageMessages).toHaveLength(0);
+      f.call(
+        "request",
+        { action: "saveFile", data: "x" },
+        () => {},
+        () => {},
+      );
+      expect(f.sends()).toHaveLength(1);
+    } finally {
+      f.restore();
+    }
+  });
+  test("a request that can never be answered ends once in its error callback", async () => {
+    const f = fixture();
+    const previousError = console.error;
+    console.error = () => {};
+    try {
+      const outcomes: unknown[] = [];
+      const save = () =>
+        f.call(
+          "request",
+          { action: "saveFile", data: "x" },
+          () => outcomes.push("saved"),
+          (text: string, error: unknown) => {
+            expect(error).toBeInstanceOf(Error);
+            outcomes.push(text);
+          },
+        );
+      const setRoute = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      const endedOnce = async () => {
+        expect(outcomes).toEqual([]);
+        await nextTask();
+        expect(outcomes).toHaveLength(1);
+        expect(outcomes.pop()).toContain("may or may not have run");
+      };
+      // The app process ends while the page waits for its answer, and then
+      // refuses the next call until its replacement is ready.
+      save();
+      setRoute(token, false);
+      await endedOnce();
+      save();
+      await endedOnce();
+      setRoute(token, true);
+      // The app has no listener for it, or the Host refuses it.
+      for (const status of ["no-listener", "refused"]) {
+        save();
+        const message = f.sends().at(-1)!.message;
+        for (const _ of [1, 2])
+          (f.app.__keldAppNativeTerminal as (v: unknown) => void)({
+            document: token,
+            message,
+            disposition: { status },
+          });
+        await endedOnce();
+      }
+      const refused = save();
+      (f.app.__keldAppNativeRefusal as (d: string, c: unknown) => void)(
+        token,
+        refused.call,
+      );
+      await endedOnce();
+      // An answered request never ends a second time.
+      save();
+      const [request] = decodeEndpointArguments(
+        wireBytes(f.sends().at(-1)!.payload),
+      ) as [{ reqId: number }];
+      f.event("mainResp", [{ reqId: request.reqId, data: true }]);
+      setRoute(token, false);
+      await nextTask();
+      expect(outcomes).toEqual(["saved"]);
+    } finally {
+      console.error = previousError;
+      f.restore();
+    }
+  });
+  test("text the native side could not hold is refused by name", async () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const none = () => {};
+      const save = async (data: unknown) => {
+        const failures: unknown[] = [];
+        page.request({ action: "saveFile", data }, none, (text: unknown) =>
+          failures.push(text),
+        );
+        await nextTask();
+        expect(failures).toHaveLength(1);
+        return failures[0];
+      };
+      // Control characters grow sixfold when escaped, past the text limit.
+      expect(await save("\u0001".repeat(3_000_000))).toContain(
+        "with its escapes exceeds 17235968 bytes",
+      );
+      expect(await save({ ["k".repeat(65_536)]: 1 })).toContain(
+        "key exceeds 65535 bytes",
+      );
+      expect(f.pageMessages).toHaveLength(0);
+      // Two whole documents may wait for their answers; a third is refused,
+      // and answering one makes room again.
+      const answers: number[] = [];
+      for (const id of [1, 2])
+        f.call(
+          "request",
+          { action: "saveFile", data: "x".repeat(8_300_000) },
+          () => answers.push(id),
+          none,
+        );
+      expect(await save("x".repeat(8_300_000))).toContain(
+        "together exceed 17235968 bytes",
+      );
+      const [first] = decodeEndpointArguments(
+        wireBytes(f.sends()[0]!.payload),
+      ) as [{ reqId: number }];
+      f.event("mainResp", [{ reqId: first.reqId, data: true }]);
+      expect(answers).toEqual([1]);
+      f.call(
+        "request",
+        { action: "saveFile", data: "x".repeat(8_300_000) },
+        none,
+        none,
+      );
+      expect(f.sends()).toHaveLength(3);
     } finally {
       f.restore();
     }
@@ -902,7 +1159,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const request = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: request.reqId, data: true }]);
       expect(
@@ -994,7 +1251,7 @@ describe("original preload runtime only", () => {
       expect(f.sends()).toHaveLength(3);
       expect(second.message).not.toBe(first.message);
       expect(
-        decodeEndpointArguments(new Uint8Array(second.payload as number[]))[0],
+        decodeEndpointArguments(wireBytes(second.payload))[0],
       ).toMatchObject({ action: "isFullscreen" });
       expect(observed).toEqual([]);
     } finally {
@@ -1151,12 +1408,238 @@ describe("original preload runtime only", () => {
           () => {},
         );
         const sent = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         f.event("mainResp", [{ reqId: sent.reqId, data: false }], i + 1);
       }
       expect(callbacks).toBe(100);
       expect(f.sends()).toHaveLength(100);
+    } finally {
+      f.restore();
+    }
+  });
+  test("listeners an export leaves behind do not use up the slots for a save", () => {
+    const f = fixture();
+    try {
+      // draw.io registers both outcomes of every export and only one ever fires.
+      for (let round = 0; round < 1_000; round++) {
+        f.call("listenOnce", "export-success", () => {});
+        f.call("listenOnce", "export-error", () => {});
+        f.call("sendMessage", "export", {});
+        f.event("export-success", [round], round + 1);
+      }
+      const saved: unknown[] = [];
+      f.call(
+        "request",
+        { action: "saveFile", data: "x".repeat(4_000_000) },
+        (value: unknown) => saved.push(value),
+        (message: string) => saved.push(message),
+      );
+      const sent = decodeEndpointArguments(
+        wireBytes(f.sends().at(-1)!.payload),
+      )[0] as { reqId: number };
+      f.event("mainResp", [{ success: true, data: "ok", reqId: sent.reqId }]);
+      expect(saved).toEqual(["ok"]);
+    } finally {
+      f.restore();
+    }
+  });
+  test("page calls past the Host's record limit wait and are sent in order", () => {
+    const f = fixture();
+    try {
+      const { listenOnce } = f.page.electron as {
+        listenOnce: (topic: string, listener: () => void) => void;
+      };
+      const start = f.pageMessages.length;
+      for (let i = 0; i < 1_000; i++) listenOnce("burst-" + i, () => {});
+      expect(f.pageMessages).toHaveLength(start + 63);
+      // Every call that ends gives its place to the oldest call that waits.
+      for (let i = start; i < f.pageMessages.length; i++)
+        (f.app.__keldAppNativeCall as (v: unknown) => void)(f.pageMessages[i]);
+      expect(
+        f.pageMessages
+          .slice(start)
+          .map((call) => (call as { args: unknown[] }).args[0]),
+      ).toEqual(Array.from({ length: 1_000 }, (_, i) => "burst-" + i));
+    } finally {
+      f.restore();
+    }
+  });
+  test("the wait for a place is bounded", () => {
+    const f = fixture();
+    try {
+      const { sendMessage } = f.page.electron as {
+        sendMessage: (action: string) => void;
+      };
+      for (let i = 0; i < 63 + 4_096; i++) sendMessage("burst");
+      expect(() => sendMessage("burst")).toThrow("unanswered-call limit");
+    } finally {
+      f.restore();
+    }
+  });
+  test("waiting requests keep their callbacks up to the same bound", async () => {
+    const f = fixture();
+    try {
+      const { request } = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const failures: string[] = [];
+      const save = () =>
+        request(
+          { action: "saveFile", data: "x" },
+          () => {},
+          (text: string) => failures.push(text),
+        );
+      for (let i = 0; i < 63 + 4_096; i++) save();
+      await nextTask();
+      expect(failures).toEqual([]);
+      save();
+      await nextTask();
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toContain("unanswered-call limit");
+    } finally {
+      f.restore();
+    }
+  });
+  test("listeners that wait count toward the listener limit", () => {
+    const f = fixture();
+    try {
+      const { listenOnce } = f.page.electron as {
+        listenOnce: (topic: string, listener: () => void) => void;
+      };
+      const listener = () => {};
+      for (let i = 0; i < 4_096; i++) listenOnce("export", listener);
+      expect(() => listenOnce("export", listener)).toThrow(
+        "callback-registration limit",
+      );
+    } finally {
+      f.restore();
+    }
+  });
+  test("calls that wait when the app process ends never reach the next one", async () => {
+    const f = fixture();
+    const previousError = console.error;
+    const errors: string[] = [];
+    console.error = (text: string) => errors.push(text);
+    try {
+      const page = f.page.electron as Record<
+        string,
+        (...args: unknown[]) => void
+      >;
+      const failures: string[] = [];
+      const save = () =>
+        page.request!(
+          { action: "saveFile", data: "x" },
+          () => {},
+          (text: string) => failures.push(text),
+        );
+      const start = f.pageMessages.length;
+      const run = (call: unknown) =>
+        (f.app.__keldAppNativeCall as (v: unknown) => void)(call);
+      for (let i = 0; i < 63; i++) save();
+      for (const call of f.pageMessages.slice(start)) run(call);
+      save();
+      page.sendMessage!("for the process that ends");
+      page.registerMsgListener!("topic", () => {});
+      expect(f.pageMessages).toHaveLength(start + 63);
+      const route = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      route(token, false);
+      await nextTask();
+      expect(failures).toHaveLength(64);
+      // Without a process a call ends at once, so none waits for the next one.
+      for (let i = 0; i < 100; i++) save();
+      await nextTask();
+      expect(failures).toHaveLength(164);
+      expect(
+        errors.filter((text) => text.includes("app process has ended")),
+      ).toHaveLength(102);
+      route(token, true);
+      expect(
+        f.pageMessages
+          .slice(start + 63)
+          .map((call) => (call as { method: string }).method),
+      ).toEqual(["registerMsgListener"]);
+      page.sendMessage!("for the next process");
+      expect(f.pageMessages).toHaveLength(start + 65);
+    } finally {
+      console.error = previousError;
+      f.restore();
+    }
+  });
+  test("a page that asks again at once still hears of the next app process", async () => {
+    const f = fixture();
+    const previousError = console.error;
+    console.error = () => {};
+    try {
+      const { request } = f.page.electron as {
+        request: (...args: unknown[]) => void;
+      };
+      const route = f.app.__keldAppRouteState as (
+        document: string,
+        ready: boolean,
+      ) => void;
+      let tries = 0;
+      const ask = () => {
+        if (++tries < 1_000)
+          request({ action: "saveFile", data: "x" }, () => {}, ask);
+      };
+      route(token, false);
+      const start = f.pageMessages.length;
+      ask();
+      await nextTask();
+      route(token, true);
+      await nextTask();
+      expect(tries).toBeLessThan(10);
+      expect(f.pageMessages).toHaveLength(start + 1);
+    } finally {
+      console.error = previousError;
+      f.restore();
+    }
+  });
+  test("neither running watches nor kept listeners take the slots of a save", () => {
+    const f = fixture();
+    try {
+      let delivery = 0;
+      const answer = (value: Record<string, unknown>, error?: () => void) => {
+        const answered: unknown[] = [];
+        f.call(
+          "request",
+          value,
+          () => answered.push(true),
+          error ?? (() => {}),
+        );
+        const { reqId } = decodeEndpointArguments(
+          wireBytes(f.sends().at(-1)!.payload),
+        )[0] as { reqId: number };
+        f.event("mainResp", [{ reqId, data: true }], ++delivery);
+        expect(answered).toEqual([true]);
+      };
+      const path = (i: number) => `/test/${i}.xml`;
+      for (let i = 0; i < 64; i++)
+        answer({ action: "watchFile", path: path(i), listener: () => {} });
+      answer({ action: "saveFile", data: "with 64 watches" });
+      answer({ action: "unwatchFile", path: path(0) });
+      expect(() => {
+        for (;;) f.call("listenOnce", "export-error", () => {});
+      }).toThrow("callback-registration limit");
+      answer({ action: "saveFile", data: "with every listener slot taken" });
+    } finally {
+      f.restore();
+    }
+  });
+  test("a page value nested deeper than a message carries is refused at the page", () => {
+    const nested = (depth: number): unknown =>
+      depth === 0 ? "leaf" : [nested(depth - 1)];
+    const f = fixture();
+    try {
+      f.call("sendMessage", "topic", nested(14));
+      expect(f.sends()).toHaveLength(1);
+      expect(() => f.call("sendMessage", "topic", nested(15))).toThrow(
+        "depth/key bound",
+      );
     } finally {
       f.restore();
     }
@@ -1207,7 +1690,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const first = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: first.reqId, data: false }], 1);
       expect(observed).toEqual([false]);
@@ -1222,7 +1705,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const pendingReq = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       const watchPath = "/test/preserved-after-throw.xml";
       let watchEvents = 0;
@@ -1233,7 +1716,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const watchReq = decodeEndpointArguments(
-        new Uint8Array(f.sends().at(-1)!.payload as number[]),
+        wireBytes(f.sends().at(-1)!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: watchReq.reqId, data: true }], 2);
 
@@ -1288,7 +1771,7 @@ describe("original preload runtime only", () => {
       );
       expect(f.sends()).toHaveLength(1);
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       expect(sent.reqId).toBe(1);
     } finally {
@@ -1314,7 +1797,7 @@ describe("original preload runtime only", () => {
         ).call as number;
         expect(f.sends()).toHaveLength(sent + 1);
         const { reqId } = decodeEndpointArguments(
-          new Uint8Array(f.sends().at(-1)!.payload as number[]),
+          wireBytes(f.sends().at(-1)!.payload),
         )[0] as { reqId: number };
         f.event("mainResp", [{ reqId, data: true }], ++delivery);
         return call;
@@ -1373,7 +1856,7 @@ describe("original preload runtime only", () => {
         () => {},
       );
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends()[1]!.payload as number[]),
+        wireBytes(f.sends()[1]!.payload),
       )[0] as { reqId: number };
       expect(sent.reqId).toBe(2);
       f.event("mainResp", [{ reqId: sent.reqId, data: false }]);
@@ -1382,23 +1865,29 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("early page invocation is void and creates no retained callback registration", () => {
+  test("a page call before the bridge is ready ends with an error and keeps nothing", async () => {
     const f = fixture(undefined, false);
     try {
       (f.page.__keldPageReady as (v: boolean) => void)(false);
-      const fn = () => {
-        throw new Error("early callback must not run");
-      };
-      expect(
-        (f.page.electron as { request: (...args: unknown[]) => void }).request(
-          { action: "isFullscreen" },
-          fn,
-          fn,
-        ),
-      ).toBeUndefined();
+      const api = f.page.electron as Record<
+        string,
+        (...args: unknown[]) => void
+      >;
+      const errors: string[] = [];
+      api.request!(
+        { action: "isFullscreen" },
+        () => errors.push("answered"),
+        (message: string) => errors.push(message),
+      );
+      expect(errors).toEqual([]);
+      for (const name of ["registerMsgListener", "listenOnce", "sendMessage"])
+        expect(() => api[name]!("export", () => {})).toThrow("KELD-COMPAT-103");
       const call = f.pageMessages.at(-1);
       expect(call?.args ?? []).toEqual([]);
       expect(f.sends()).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain("is not connected yet");
     } finally {
       f.restore();
     }
@@ -1482,7 +1971,7 @@ describe("original preload runtime only", () => {
       );
       expect(f.sends()).toHaveLength(1);
       const sent = decodeEndpointArguments(
-        new Uint8Array(f.sends()[0]!.payload as number[]),
+        wireBytes(f.sends()[0]!.payload),
       )[0] as { reqId: number };
       f.event("mainResp", [{ reqId: sent.reqId, data: false }]);
       expect(values).toEqual([false]);
