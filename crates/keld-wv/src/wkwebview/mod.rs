@@ -59,6 +59,7 @@ mod macos_document;
 pub use macos_document::MacNativeDocumentFixture;
 mod macos_navigation_owner;
 mod macos_profile;
+mod macos_resource_body;
 mod macos_resource_intake;
 mod macos_resource_native;
 mod macos_resource_source;
