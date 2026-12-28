@@ -74,6 +74,24 @@ fn must_fail_before_publication(input: &MacosPackageInput, phase: &str) {
 }
 
 #[test]
+fn a_directory_that_holds_only_declarations_is_left_out_with_them() {
+    let dir = TempDir::new().expect("temporary project");
+    let request = fixture(dir.path());
+    let package = request.project_root.join("assets/node_modules/a");
+    fs::create_dir_all(package.join("types/deep")).expect("declaration folders");
+    fs::create_dir(package.join("empty")).expect("folder that was empty before");
+    for file in ["index.js", "types/a.d.ts", "types/deep/b.d.ts"] {
+        fs::write(package.join(file), b"x").expect("package file");
+    }
+    let capture = Capture::plan(&request).expect("plan");
+    let below: Vec<_> = capture
+        .paths()
+        .filter_map(|path| path.strip_prefix("assets/node_modules/a/"))
+        .collect();
+    assert_eq!(below, ["empty", "index.js"]);
+}
+
+#[test]
 fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
     let dir = TempDir::new().expect("temporary project");
     let mut request = fixture(dir.path());
