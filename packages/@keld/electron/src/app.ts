@@ -158,26 +158,30 @@ function removeAppListener(event: string, listener: AppListener): void {
 // Keld profile handover (an in-session update), where the host closes the window,
 // delivers this event and ends the application session 10 s later if it has not
 // requested quit by then (KEL-53 §4 "Profile handover", the quit deadline D).
-/** A quit asked the only window to close. As in Electron, it stays in force until
- * a window refuses, and the last window to close then ends the application. It
- * names the close it joined, unless that window was already past its decision. */
-let quitAfterClose: boolean | { window: WindowRef; closeSeq: bigint } = false;
+/** One window that a quit asked to close, and the close it answered with. */
+interface QuitWindow {
+  readonly scope: OriginalWindowQuitScope;
+  closeSeq: bigint | undefined;
+}
+/** The windows a quit asked to close. As in Electron, the quit stays in force until
+ * a window refuses, and the last window to close then ends the application. */
+let quitAfterClose: readonly QuitWindow[] | undefined;
 
 /** @internal The window's `close` listener kept it open, so the quit is over. */
 export function cancelQuitAfterClose(): void {
-  quitAfterClose = false;
+  quitAfterClose = undefined;
 }
 
 function onLastWindowClosed(): void {
   const attempt = activeQuitAttempt;
-  if (attempt?.handoff && !attempt.settled) {
+  if (attempt?.closes && !attempt.settled) {
     // The answer to this quit's close request decides what the last window means. It
     // was sent first, but whatever waits for it runs only after this event.
     void attempt.promise.then(onLastWindowClosed, onLastWindowClosed);
     return;
   }
-  const finishingQuit = quitAfterClose !== false;
-  quitAfterClose = false;
+  const finishingQuit = quitAfterClose !== undefined;
+  quitAfterClose = undefined;
   // GH531's Host wrote LastWindowClosed when the registry reached zero, but
   // a synchronous `closed` listener may construct a replacement BrowserWindow
   // before that event reaches this Bun role. Electron's native window list
@@ -218,7 +222,7 @@ interface QuitAttempt {
   readonly resolve: () => void;
   readonly reject: (error: unknown) => void;
   settled: boolean;
-  handoff?: OriginalWindowQuitScope;
+  closes?: readonly QuitWindow[];
 }
 let activeQuitAttempt: QuitAttempt | undefined;
 
@@ -235,21 +239,26 @@ export function joinOriginalQuitBeforeClose(
   closeSeq: bigint,
 ): boolean {
   const attempt = activeQuitAttempt;
-  if (attempt?.handoff?.isCurrentPending(window, closeSeq)) {
-    quitAfterClose = { window, closeSeq };
-    fulfillQuitAttempt(attempt);
+  const closes = quitAfterClose;
+  for (let index = 0; closes && index < closes.length; index++) {
+    const asked = closes[index]!;
+    const target = asked.scope.window;
+    if (target.id !== window.id || target.incarnation !== window.incarnation)
+      continue;
+    // A close held until Ready joins its quit twice: when the quit finds it, and
+    // when it is delivered.
+    const joins =
+      asked.closeSeq === undefined
+        ? asked.scope.isCurrentPending(window, closeSeq)
+        : asked.closeSeq === closeSeq;
+    if (!joins) break;
+    asked.closeSeq = closeSeq;
+    if (attempt?.closes === closes) fulfillQuitAttempt(attempt);
     return true;
   }
-  // A close held until Ready joins its quit twice: when the quit finds it, and
-  // when it is delivered. Any other close is not part of the quit.
-  if (
-    typeof quitAfterClose === "object" &&
-    quitAfterClose.closeSeq === closeSeq &&
-    quitAfterClose.window.id === window.id &&
-    quitAfterClose.window.incarnation === window.incarnation
-  )
-    return true;
-  quitAfterClose = false;
+  // Any other close is not part of the quit. One that comes before the quit has an
+  // answer says nothing about it.
+  if (!attempt?.closes) quitAfterClose = undefined;
   return false;
 }
 
@@ -290,11 +299,14 @@ function requestQuitAfterBeforeEvent(
     return promise;
   }
   const failed = (error: unknown): void => {
+    if (attempt.closes && quitAfterClose === attempt.closes)
+      quitAfterClose = undefined;
     if (attempt.settled) {
-      // This request may fail after its genuine close fact already completed
-      // the nonterminal handoff. A fresh active attempt must not be cleared.
-      attempt.handoff?.failAfterHandoff(
-        error instanceof Error ? error : new Error(String(error)),
+      // Another window already answered this quit, so its caller has been told. The
+      // window that could not be asked stays open. A fresh attempt is not cleared.
+      reportNativeCallbackError(
+        "KELD did not quit: a window could not be asked to close:",
+        error,
       );
       return;
     }
@@ -309,6 +321,41 @@ function requestQuitAfterBeforeEvent(
     failed(error);
   }
   return promise;
+}
+
+/** Every window is asked, even after another one refused, as in Electron. */
+function askToClose(asked: QuitWindow): Promise<void> {
+  const { scope } = asked;
+  return scope
+    .requestClose()
+    .then((reply) => {
+      if (
+        reply.variant !== "CloseRequested" &&
+        reply.variant !== "Merged" &&
+        reply.variant !== "AlreadyClosing"
+      )
+        throw linkError(
+          "KELD-IPC-003",
+          "original window Quit handoff received an invalid close response",
+        );
+    })
+    .catch((error: unknown) => {
+      // The close itself was already seen, so what the request did is unknown.
+      if (asked.closeSeq !== undefined)
+        scope.failAfterHandoff(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      // A window that closed before it was asked needs no answer.
+      else if (
+        getWindowSnapshots().some(
+          (window) =>
+            !window.host_destroyed &&
+            window.window.id === scope.window.id &&
+            window.window.incarnation === scope.window.incarnation,
+        )
+      )
+        throw error;
+    });
 }
 
 function quit(): Promise<void> {
@@ -333,38 +380,32 @@ function quit(): Promise<void> {
       const live = getWindowSnapshots().filter(
         (window) => !window.host_destroyed,
       );
-      if (live.length === 1) {
-        const scope = captureOriginalWindowQuitScope(live[0]!.window);
-        if (scope) {
-          attempt.handoff = scope;
+      if (live.length !== 0) {
+        const closes: QuitWindow[] = [];
+        // On macOS Electron asks the newest window first.
+        for (let index = live.length - 1; index >= 0; index--) {
+          const scope = captureOriginalWindowQuitScope(live[index]!.window);
+          if (!scope)
+            return Promise.reject(
+              new Error(
+                "KELD-COMPAT-012: app.quit() closed no window, because one of them cannot be asked yet: its page is still loading, or this app does not run as an installed Keld app. Quit again after the page has loaded, or close each window first; GH451 owns the full quit choreography.",
+              ),
+            );
+          closes[closes.length] = { scope, closeSeq: undefined };
+        }
+        attempt.closes = closes;
+        quitAfterClose = closes;
+        const answers: Promise<void>[] = [];
+        for (let index = 0; index < closes.length; index++) {
+          const { scope } = closes[index]!;
           const pending = scope.dispatchedPendingClose();
           if (
-            pending !== null &&
-            joinOriginalQuitBeforeClose(scope.window, pending)
+            pending === null ||
+            !joinOriginalQuitBeforeClose(scope.window, pending)
           )
-            return Promise.resolve();
-          return scope.requestClose().then((reply) => {
-            if (
-              reply.variant !== "CloseRequested" &&
-              reply.variant !== "Merged" &&
-              reply.variant !== "AlreadyClosing"
-            )
-              throw linkError(
-                "KELD-IPC-003",
-                "original single-window Quit handoff received an invalid close response",
-              );
-            // This window is past its close decision, so no further `close` event will
-            // join the quit. Its last-window-closed event ends the application.
-            if (reply.variant === "AlreadyClosing") quitAfterClose = true;
-          });
+            answers[answers.length] = askToClose(closes[index]!);
         }
-      }
-      if (live.length !== 0) {
-        return Promise.reject(
-          new Error(
-            "KELD-COMPAT-012: app.quit() with live native windows is not yet a cancelable Electron Quit. Close each window with its veto policy before retrying; GH451 owns the full quit choreography.",
-          ),
-        );
+        return Promise.all(answers).then(() => undefined);
       }
     } catch (error) {
       return Promise.reject(error);
