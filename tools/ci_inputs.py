@@ -229,6 +229,7 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         if any(not matches(path, contract["known_inputs"]) for path in changed):
             uncertain = True
         mermaid_relevant = False
+        registry_documentation: list[str] = []
         for consumer in contract["consumers"]:
             outputs = consumer["outputs"]
             allowed = {"input_rust", "input_ts", "input_all", "input_registry", "input_mermaid", "input_hygiene"}
@@ -251,6 +252,7 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
             for output in outputs:
                 selected[output] = selected.get(output, False) or relevant
             if "input_registry" in outputs:
+                registry_documentation.extend(documentation)
                 # `other` contains the reader patterns, so a reader change in the
                 # diff is never exclusive.
                 narrowing["documentation_only_registry"] = only_matches(changed, other + tests, documentation)
@@ -296,22 +298,23 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
                     + consumer.get("documentation_inputs", [])) for path in changed)
             for consumer in contract["consumers"])
         reader_drift = any(matches(path, rust_readers) for path in changed)
-        verified_rust_sources = bool(
+        verified_regular_changes = bool(
             base and not paths_only and not uncertain and (census_changed or reader_drift)
             and not direct_all and not mermaid_relevant
-            and all(path.startswith("crates/") and path.endswith(".rs") for path in changed)
             and all(regular_file_at_revision(root, "HEAD", path) for path in changed))
         selected["input_verified_reader_drift_only"] = bool(
-            verified_rust_sources and reader_drift and not census_changed
-            and all(regular_file_at_revision(root, base, path) for path in changed))
-        # An added Rust source may introduce a new reader, so package and test
-        # coverage remains broad. Prove that every path is either an addition
-        # or an existing regular file; replacing a prior symlink is different.
+            verified_regular_changes and reader_drift and not census_changed
+            and all(path.startswith("crates/") and path.endswith(".rs")
+                    and regular_file_at_revision(root, base, path) for path in changed))
+        # An added Rust source may introduce a new reader. Keep every product
+        # reader fresh, including readers of the registry's textual documentation.
         selected["input_verified_rust_addition_only"] = False
-        if verified_rust_sources and census_changed and not reader_drift:
+        if verified_regular_changes and census_changed and not reader_drift:
             before = tree_paths(root, base)
             selected["input_verified_rust_addition_only"] = all(
-                path not in before or regular_file_at_revision(root, base, path)
+                (path.startswith("crates/") and path.endswith(".rs")
+                 and (path not in before or regular_file_at_revision(root, base, path)))
+                or (matches(path, registry_documentation) and regular_file_at_revision(root, base, path))
                 for path in changed)
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"input contract unavailable: {error}") from error

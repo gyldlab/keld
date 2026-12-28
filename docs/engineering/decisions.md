@@ -378,10 +378,11 @@ reader source runs every consumer behind it. Rust reader changes and new or remo
 `crates/*` paths default to all lanes. Verified PRs confined to existing regular Rust
 files in owned crates, including a registered reader, can preserve the independent
 workspace, Mermaid and JavaScript/Actions CodeQL dispositions. The same applies to
-verified PRs with at least one added regular Rust file and otherwise only existing
-regular Rust source edits in owned crates, with no reader drift. All Rust and Bun
-readers, native platforms, GUI and other checks remain selected. Mixed reader/addition
-changes, deletions, symlinks, other inputs and pushes do not qualify. Unknown ownership,
+verified PRs adding regular Rust files in owned crates and editing only existing
+regular Rust files or existing regular documentation inputs of the registry consumer,
+with no reader drift. All Rust and Bun readers, native platforms, GUI and other checks
+remain selected. Mixed reader/addition changes, deletions, symlinks, other inputs and
+pushes do not qualify. Unknown ownership,
 untracked or unavailable comparison inputs retain full fallback. A reader that gains a
 new cross-tree read registers its input edge in the same change. The router prints that
 review prompt whenever a reader changes. Nothing is recorded between changes. Rejected
