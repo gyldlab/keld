@@ -13,11 +13,12 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use super::assemble::{create_image, inventory};
+use super::assemble::{DmgCopyFailure, create_image, inventory, retry_busy_creation};
 use super::capture::{Capture, ReceiptKind, copy_executable, create_0755_directory, digest_file};
+use super::tool_output::ToolOutput;
 use super::{
-    MacosExecutableInput, MacosGeneratedFile, MacosPackageInput, ProducedMacosLocal,
-    produce_macos_local, validate_macos_executable_metadata,
+    MacosExecutableInput, MacosGeneratedFile, MacosPackError, MacosPackageInput,
+    ProducedMacosLocal, produce_macos_local, validate_macos_executable_metadata,
 };
 use crate::MacosBundleMetadata;
 
@@ -762,7 +763,9 @@ fn a_failed_image_creation_detaches_the_volume_it_leaves() {
 }
 
 /// Spotlight or a malware scan can hold the working volume just as `hdiutil`
-/// detaches it. `hdiutil` then gives up with "Resource busy" and leaves nothing.
+/// detaches it. `hdiutil` then gives up with "Resource busy". Some versions leave
+/// the volume attached, so the holder lets go once `hdiutil` has given up: the
+/// cleanup must then detach it.
 #[test]
 fn an_image_whose_working_volume_was_busy_is_created_again() {
     let directory = tempfile::tempdir().expect("owned image fixture");
@@ -779,12 +782,23 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
 
     std::thread::scope(|scope| {
         let holder = scope.spawn(|| {
+            let creating = || {
+                Command::new("/usr/bin/pgrep")
+                    .args(["-f", &format!("hdiutil create .*{volume}")])
+                    .output()
+                    .is_ok_and(|found| found.status.success())
+            };
             let mut held = None;
+            let mut was_held = false;
             while !done.load(std::sync::atomic::Ordering::Acquire) {
                 // The first volume only: a second attempt mounts a new one. Its
                 // own device shows that this is the volume, not an empty folder.
-                if held.is_none() && device(&working).is_some_and(|own| Some(own) != system) {
+                if !was_held && device(&working).is_some_and(|own| Some(own) != system) {
                     held = File::open(&working).ok();
+                    was_held = held.is_some();
+                }
+                if held.is_some() && !creating() {
+                    held = None;
                 }
                 #[allow(
                     clippy::disallowed_methods,
@@ -792,7 +806,7 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
                 )]
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            held.is_some()
+            was_held
         });
         let created = create_image(&source, &volume, &[], &image);
         done.store(true, std::sync::atomic::Ordering::Release);
@@ -807,4 +821,42 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
         );
     });
     assert!(image.is_file());
+}
+
+#[test]
+fn a_busy_attempt_removes_only_the_unfinished_image_it_wrote() {
+    let directory = tempfile::tempdir().expect("owned image fixture");
+    let image = directory.path().join("fixture.dmg");
+    let busy = || {
+        let detail = "hdiutil: create failed - Resource busy";
+        DmgCopyFailure::Clean(MacosPackError::new("DMG creation", detail))
+    };
+    let mut attempts = 0;
+    let created = retry_busy_creation(&image, || {
+        attempts += 1;
+        assert!(
+            !image.exists(),
+            "`hdiutil create` refuses a path that exists"
+        );
+        fs::write(&image, b"image").expect("fixture image");
+        if attempts == 1 {
+            Err(busy())
+        } else {
+            Ok(ToolOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    })
+    .expect("the second attempt succeeds");
+    assert!(created.stderr.contains("created on attempt 2"));
+
+    let mut attempts = 0;
+    retry_busy_creation(&image, || {
+        attempts += 1;
+        Err(busy())
+    })
+    .expect_err("an image that was there before is not ours to replace");
+    assert_eq!(attempts, 1);
+    assert_eq!(fs::read(&image).expect("earlier image"), b"image");
 }
