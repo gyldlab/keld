@@ -36,6 +36,7 @@ pub const MAX_MACOS_METADATA_BYTES: usize = 64 * 1024;
 /// macOS hands a variable with this prefix to the `WebKit` processes, which read
 /// it once at their start. Apple does not document the names; `WebKit` logs and
 /// skips a name that it does not know. Applications cannot supply entries.
+/// `docs/engineering/macos-page-memory.md` has the measurements and the caveats.
 /// <https://github.com/WebKit/WebKit/blob/main/Source/JavaScriptCore/runtime/OptionsList.h>
 pub const MACOS_PAGE_ENVIRONMENT: [(&str, &str); 2] = [
     ("__XPC_JSC_aggressiveHeapThresholdInMB", "1000000"),

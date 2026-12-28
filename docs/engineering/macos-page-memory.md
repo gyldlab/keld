@@ -9,6 +9,7 @@ Measured on 28 and 29 December 2026: M4 Mac, 16 GB, macOS 26.7.3 (WebKit
 most runs. The number is the physical footprint of the page process in MB, from
 `footprint -p PID`, in a small test host with one `WKWebView`. Ranges show the lowest and
 the highest run. These are not results of a released Keld application.
+The test host, the steps and the single runs are in [#1721](https://github.com/gyldlab/keld/issues/1721).
 
 ## Why a page keeps memory that it does not need
 
@@ -26,7 +27,7 @@ the highest run. These are not results of a released Keld application.
 
 | Option | Status | API |
 |---|---|---|
-| Heap growth settings | this change: `MACOS_PAGE_ENVIRONMENT` | undocumented environment names |
+| Heap growth settings | in use: `MACOS_PAGE_ENVIRONMENT` | undocumented environment names |
 | Cleanup of a visible page when idle | tested in the test host only | private `WKWebView` methods |
 | Collection through page script when idle | tested in the test host only | public |
 | Early cleanup of a hidden window | tested in the test host only | public call, undocumented key |
@@ -53,6 +54,8 @@ the highest run. These are not results of a released Keld application.
 - Apple can rename or remove the settings. WebKit skips an unknown name, so the
   application still works and the memory use returns to the old value.
 - They do not lower the highest use while a page loads a large document.
+- Not tested on a Mac with less than 16 GB or on another macOS version. Such a Mac already
+  has the growth rule of the first setting, and the second makes it collect more often.
 
 ### Cleanup of a visible page when idle
 
@@ -114,7 +117,7 @@ the highest run. These are not results of a released Keld application.
 
 - Compare applications with the window **visible**. A window opened in the background
   already had WebKit's cleanup.
-- Give the time after start. Electron falls by about 60 MB between 20 and 90 seconds,
+- Give the time after start. Electron falls by about 70 MB between 20 and 90 seconds,
   while Keld stays flat, so the time can decide which one looks better.
 - Add up all processes, WebKit's included. Memory often only moves between them.
 - Test on a Retina display too. At twice the scale, graphics memory for draw.io rose from
