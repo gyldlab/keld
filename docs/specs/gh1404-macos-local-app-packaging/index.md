@@ -55,6 +55,7 @@ and all other platform cells remain unverified until actually exercised.
 |---|---|---|
 | [requirements.md](requirements.md) | Source contracts, acceptance criteria and primary documentation | Auditing source and installed artifact requirements |
 | [design.md](design.md) | Native packaging, signed graph, boot and platform design | Reviewing signing, artifact identity and installed boot |
+| [design-documents.md](design-documents.md) | Files opened from Finder and Dock clicks | Changing how opened files reach the application |
 | [implementation.md](implementation.md) | Implementation ownership, tasks and native tests | Implementing and validating local packaging |
 | [acceptance.md](acceptance.md) | Performance and remaining original app acceptance | Deciding whether signed artifacts qualify for release |
 
