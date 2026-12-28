@@ -637,6 +637,9 @@ fn workers_keep_item_order_and_report_the_first_refusal() {
 #[test]
 fn item_of_a_failed_worker_refuses_the_graph() {
     let helper_failed = std::sync::atomic::AtomicBool::new(false);
+    // The caller works alone when the system starts no helper thread, and then
+    // nothing would ever set the flag.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     let error = on_workers(
         &[0, 1],
         1,
@@ -647,6 +650,10 @@ fn item_of_a_failed_worker_refuses_the_graph() {
                 panic!("fixture worker failure");
             }
             while !helper_failed.load(Ordering::Acquire) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no helper thread took an item within 10 seconds"
+                );
                 std::thread::yield_now();
             }
             Ok(())
