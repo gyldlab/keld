@@ -1002,7 +1002,8 @@ class ProductionConsumerTests(unittest.TestCase):
                             self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
                             self.assertEqual(set(selected["doctest_packages"].split()), libraries)
                             self.assertEqual(set(selected["ts_packages"].split()),
-                                             {"packages/@keld/api", "packages/@keld/electron", "packages/@keld/kipc"})
+                                             {"packages/@keld/api", "packages/@keld/electron",
+                                              "packages/@keld/electron-updater", "packages/@keld/kipc"})
                             self.assertEqual(json.loads(selected["check_os"]),
                                              ["ubuntu-latest", "macos-latest", "windows-latest"])
                             self.assertEqual(selected["rust_documentation_only"], "false")
