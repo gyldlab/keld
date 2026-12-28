@@ -17,6 +17,12 @@ import ci_inputs
 import ci_local
 
 
+# Fixture oracle from the independently declared real suites, excluding
+# manifest-only fixture packages. Keep this independent of the router's find.
+BUN_SUITES = ("packages/@keld/api", "packages/@keld/electron",
+              "packages/@keld/electron-updater", "packages/@keld/kipc")
+
+
 def tracked_snapshot(source: Path, destination: Path) -> None:
     """Make a real Git fixture from tracked working bytes, without touching source.
 
@@ -423,6 +429,38 @@ class InputContractTests(unittest.TestCase):
         self.save_contract()
         self.assertFalse(ci_inputs.classify(self.root, [reader], base=base)
                          ["input_verified_reader_drift_only"])
+
+    def test_workspace_source_requires_one_explicit_regular_file(self):
+        source = "crates/keld-fixture/tests/input.rs"
+        self.contract["known_inputs"].append("crates/*")
+        self.write(source, "// original\n")
+        self.git("add", source)
+        self.git("commit", "-qm", "tracked source")
+        base = self.git("rev-parse", "HEAD").strip()
+        self.write(source, "// changed\n")
+        row = {"outputs": ["input_all"], "inputs": [source], "reader_set": "fixture",
+               "preserve_independent_scans": True}
+        self.contract["consumers"].append(row)
+        for invalid in ({"preserve_independent_scans": "true"}, {"preserve_independent_scans": 1},
+                        {"outputs": ["input_rust"]}, {"inputs": ["crates/*.rs"]},
+                        {"inputs": [source, "docs/input.md"]}, {"test_inputs": [source]}):
+            with self.subTest(invalid=invalid):
+                self.contract["consumers"][-1] = row | invalid
+                self.save_contract()
+                with self.assertRaisesRegex(ValueError, "preserve_independent_scans"):
+                    ci_inputs.load(self.root)
+        self.contract["consumers"][-1] = row
+        self.save_contract()
+        key = "input_verified_workspace_source_only"
+        self.assertTrue(ci_inputs.classify(self.root, [source], base=base)[key])
+        self.assertFalse(ci_inputs.classify(self.root, [source], paths_only=True)[key])
+        self.assertFalse(ci_inputs.classify(self.root, [source], base=base, comparison_unknown=True)[key])
+        # A second full-fallback edge cannot be overruled by the first.
+        self.contract["consumers"].append(row | {"preserve_independent_scans": False})
+        self.save_contract()
+        selected = ci_inputs.classify(self.root, [source], base=base)
+        self.assertTrue(selected["input_all"])
+        self.assertFalse(selected[key])
 
     def test_malformed_documentation_inputs_fail_before_selection(self):
         self.documentation_contract()
@@ -1029,9 +1067,7 @@ class ProductionConsumerTests(unittest.TestCase):
                             self.assertEqual(set(selected["packages"].split()), packages)
                             self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
                             self.assertEqual(set(selected["doctest_packages"].split()), libraries)
-                            self.assertEqual(set(selected["ts_packages"].split()),
-                                             {"packages/@keld/api", "packages/@keld/electron",
-                                              "packages/@keld/electron-updater", "packages/@keld/kipc"})
+                            self.assertCountEqual(selected["ts_packages"].split(), BUN_SUITES)
                             self.assertEqual(json.loads(selected["check_os"]),
                                              ["ubuntu-latest", "macos-latest", "windows-latest"])
                             self.assertEqual(selected["rust_documentation_only"], "false")
@@ -1079,12 +1115,14 @@ class ProductionConsumerTests(unittest.TestCase):
             packages = {item["name"] for item in metadata["packages"] if item["id"] in members}
             self.assertIn("keld-guard", packages)
 
-            for paths in ((handover,), (handover, echo), (echo,)):
+            for paths in ((handover,), (handover, echo), (handover, "tools/workspace.py"),
+                          (handover, "docs/engineering/keld-error-codes.md"), (echo,)):
                 with self.subTest(paths=paths):
                     git("checkout", "-q", "--detach", base)
                     for path in paths:
                         with (root / path).open("a", encoding="utf-8") as edited:
-                            edited.write("\n// handover reader input changed\n")
+                            marker = "//" if path.endswith(".rs") else "#"
+                            edited.write(f"\n{marker} handover reader input changed\n")
                     git("commit", "-qm", "candidate source edit", "--", *paths)
                     head = git("rev-parse", "HEAD")
                     tested = checkout_fixture_pr_preview(root, base, head, environment)
@@ -1096,6 +1134,13 @@ class ProductionConsumerTests(unittest.TestCase):
                     selected = dict(line.split("=", 1) for line in output.splitlines())
                     if handover in paths:
                         self.assertNotIn("test_focus", selected)
+                        self.assertNotIn("test_proofs", selected)
+                        for gate in ("rust", "rustfmt", "ts", "gui", "webkitgtk", "msrv", "doctest",
+                                     "hygiene", "docs", "deny", "codeql_rust"):
+                            self.assertEqual(selected[gate], "true", gate)
+                        self.assertCountEqual(selected["ts_packages"].split(), BUN_SUITES)
+                        for gate in ("workspace", "mermaid", "codeql_javascript_typescript", "codeql_actions"):
+                            self.assertEqual(selected[gate], "false" if paths == (handover,) else "true", gate)
                         self.assertEqual(set(selected["packages"].split()), packages)
                         self.assertEqual(set(selected["ubuntu_packages"].split()), packages)
                         self.assertEqual(json.loads(selected["check_os"]),
@@ -1556,7 +1601,7 @@ class ProductionConsumerTests(unittest.TestCase):
             narrowing = {key: value for key, value in unknown.items()
                          if key.startswith("documentation_only_") or key in (
                              "test_only_registry", "input_verified_reader_drift_only",
-                             "input_verified_rust_addition_only")}
+                             "input_verified_rust_addition_only", "input_verified_workspace_source_only")}
             self.assertTrue(narrowing, "the production contract declares documentation-only edges")
             self.assertTrue(all(value for key, value in unknown.items() if key not in narrowing),
                             "new unbound membership must never omit a consumer")
@@ -1620,8 +1665,8 @@ class ProductionConsumerTests(unittest.TestCase):
             "crates/keld-ipc/src/lifecycle.rs": ("input_ts",),
             "crates/keld-cli/templates/hello/src/main-body.ts": ("input_ts", "input_rust"),
             "tools/ci_hygiene.rs": ("input_registry", "input_rust"),
-            "docs/architecture/03-security.md": ("input_rust", "local_llms-check", "local_test"),
-            "docs/engineering/keld-error-codes.md": ("input_rust", "local_llms-check"),
+            "docs/architecture/03-security.md": ("input_rust", "input_package_keld-guard", "local_llms-check", "local_test"),
+            "docs/engineering/keld-error-codes.md": ("input_rust", "local_llms-check", "input_ts", "local_typescript"),
             "crates/keld-compat/fixtures/lifecycle-corpus/report.md": ("input_rust", "local_test"),
             "docs/specs/kel53-full-package-activation.md": (
                 "input_rust", "input_package_keld-update", "local_test"),
@@ -1635,11 +1680,15 @@ class ProductionConsumerTests(unittest.TestCase):
             self.assertFalse(result["input_all"], f"{path}: positive example must not hide behind fallback")
             for output in outputs:
                 self.assertTrue(result[output], f"{path} must select {output}")
+        guard_reader = "crates/keld-guard/tests/documented_manifest.rs"
+        self.assertTrue((root / guard_reader).is_file())
+        self.assertTrue(ci_inputs.classify(root, [guard_reader], paths_only=True)["input_all"])
         # #624: documentation-only reads narrow; a non-documentation input of
         # the same edge (the recursive tools scan) never does.
         narrowing = {
             "llms-full.txt": ("documentation_only_registry", True),
             "docs/architecture/02-ipc.md": ("documentation_only_registry", True),
+            "docs/architecture/03-security.md": ("documentation_only_package_keld-guard", True),
             "docs/engineering/keld-error-codes.md": ("documentation_only_registry", True),
             "tools/ci_hygiene.rs": ("documentation_only_registry", False),
             "crates/keld-cli/src/lib.rs": ("documentation_only_registry", False),
