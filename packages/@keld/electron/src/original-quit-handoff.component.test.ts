@@ -8,6 +8,10 @@ import vm from "node:vm";
 
 const app = readFileSync(new URL("./app.ts", import.meta.url), "utf8");
 const start = app.indexOf("interface QuitAttempt {");
+const quitState = app.slice(
+  app.indexOf("let quitAfterClose"),
+  app.indexOf("function onLastWindowClosed()"),
+);
 const end = app.indexOf(
   "\napiApp.onLastWindowClosed(onLastWindowClosed);",
   start,
@@ -25,8 +29,8 @@ if (mutation === "omit-handoff-resolve")
   code = code.replace("  attempt.resolve();", "");
 if (mutation === "omit-scope-check")
   code = code.replace(
-    "  if (!attempt?.handoff?.isCurrentPending(window, closeSeq)) return false;",
-    "  if (!attempt?.handoff) return false;",
+    "  if (attempt?.handoff?.isCurrentPending(window, closeSeq)) {",
+    "  if (attempt?.handoff) {",
   );
 if (mutation === "omit-late-fatal")
   code = code.replace(
@@ -40,6 +44,9 @@ if (mutation === "premature-detach")
   );
 const transpiler = new Bun.Transpiler({ loader: "ts" });
 const js = transpiler.transformSync(code);
+const quitAfterCloseState = transpiler.transformSync(
+  quitState.replace("export function", "function"),
+);
 const lastWindowClosed = transpiler.transformSync(
   app.slice(
     app.indexOf("function onLastWindowClosed()"),
@@ -160,6 +167,44 @@ for (const [order, replaced] of [
     );
     expect(f.read("quitAfterClose")).toBe(false);
   });
+
+// After a main process restart the window's close can arrive before Ready. It is
+// then held, a quit joins it, and the held close joins the same quit once more.
+for (const vetoed of [false, true])
+  test(`a held close that joins its quit twice ${vetoed ? "and is refused keeps the app" : "ends the app"}`, async () => {
+    const f = setup();
+    f.run(`${quitAfterCloseState}
+      ${lastWindowClosed}
+      emit=(name)=>{trace.push(name);return false;};
+      var nativeFacadeBootSelected=true, windows=[selectedWindow];
+      var apiApp={isReady:()=>true,quit:()=>{trace.push('quit');return Promise.resolve();}};
+      var hasListeners=()=>true, ignoreIfUnawaited=()=>{};
+      var getWindowSnapshots=()=>windows.map((window)=>({window,host_destroyed:false}));
+      scope.dispatchedPendingClose=()=>3n;
+      var captureOriginalWindowQuitScope=()=>scope;`);
+    await f.run("quit()");
+    f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)");
+    if (vetoed) f.run("cancelQuitAfterClose()");
+    f.run("windows=[]; onLastWindowClosed()");
+    expect(f.read("trace")).toEqual([
+      "before-quit",
+      vetoed ? "window-all-closed" : "quit",
+    ]);
+  });
+
+test("a later close of the window or of another one does not inherit a joined quit", async () => {
+  for (const other of ["selectedWindow,4n", "{id:8,incarnation:258n},3n"]) {
+    const f = setup();
+    f.run(quitAfterCloseState);
+    void f.run(
+      "requestQuitAfterBeforeEvent(attempt=>{attempt.handoff=scope;return rpc;})",
+    );
+    expect(f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)")).toBe(true);
+    expect(f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)")).toBe(true);
+    expect(f.run(`joinOriginalQuitBeforeClose(${other})`)).toBe(false);
+    expect(f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)")).toBe(false);
+  }
+});
 
 test("unrelated WindowRef, incarnation or close sequence cannot settle an attempt", async () => {
   const f = setup();

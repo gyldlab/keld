@@ -1,7 +1,8 @@
 //! Opaque installed macOS `LocalDevelopment` admission from this executable.
 //!
 //! Only the current process may establish a local bundle origin. The Apple
-//! dynamic and full static seals prove integrity at validation time; the
+//! dynamic and static seals start one digest chain that proves integrity at
+//! validation time (`check_application_files`); the
 //! retained no-follow handles and repeated handoff checks detect substitution.
 //! An ad-hoc outer signature is not a publisher identity or a durable store.
 
@@ -15,7 +16,8 @@ use std::sync::Arc;
 
 use keld_pack::{
     MACOS_APP_RELATIVE_PATH, MACOS_BUN_RELATIVE_PATH, MACOS_HOST_EXECUTABLE,
-    MAX_MACOS_METADATA_BYTES, MacosBundleMetadata, validate_macos_executable_metadata,
+    MAX_MACOS_METADATA_BYTES, MacosBundleMetadata, macos_bun_tree_sha256,
+    validate_macos_executable_metadata,
 };
 use keld_wv::profile::validate_canonical_app_id;
 use nix::fcntl::{OFlag, open, openat};
@@ -23,7 +25,7 @@ use nix::sys::stat::Mode;
 use sha2::{Digest as _, Sha256};
 
 use crate::macos_profile_identity::{
-    MacLocalSigningInfo, verified_current_local_bundle_signing_info,
+    MacBundleSeal, MacLocalSigningInfo, verified_current_local_bundle_signing_info,
 };
 
 use super::boot_contract::{ParsedBoot, parse_installed_boot_bytes};
@@ -40,6 +42,7 @@ use super::{
 const FIX_LOCAL_BUNDLE: &str = "Reinstall an intact locally ad-hoc signed Keld .app with the fixed Host and Bun layout; do not edit signed contents.";
 const MAX_LOCAL_POLICY_BYTES: usize = 64 * 1024;
 const MAX_LOCAL_RENDERER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_LOCAL_ICON_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOCAL_BUN_BYTES: u64 = 1024 * 1024 * 1024;
 
 fn admission_error(where_: &'static str, detail: impl std::fmt::Display) -> HostAppError {
@@ -220,10 +223,85 @@ fn open_launch_bootstrap(
     Ok(launch_bootstrap)
 }
 
+/// Refuses any item outside `Contents/Resources/app` that the package does not
+/// define. The digests from `Info.plist` prove the known files, and the graph
+/// census covers `app`; without this, nothing would notice an added file.
+fn check_sealed_layout(bundle: &Path, icon: bool) -> Result<(), HostAppError> {
+    const KIND: &str = "bundle layout";
+    let known: [(&str, &[&str]); 6] = [
+        ("", &["Contents"]),
+        (
+            "Contents",
+            &[
+                "Info.plist",
+                "MacOS",
+                "Helpers",
+                "Resources",
+                "_CodeSignature",
+            ],
+        ),
+        ("Contents/MacOS", &[MACOS_HOST_EXECUTABLE]),
+        ("Contents/Helpers", &["bun"]),
+        ("Contents/_CodeSignature", &["CodeResources"]),
+        (
+            "Contents/Resources",
+            if icon { &["app", "app.icns"] } else { &["app"] },
+        ),
+    ];
+    for (directory, members) in known {
+        let entries = std::fs::read_dir(bundle.join(directory))
+            .map_err(|error| admission_error(KIND, format!("{directory}: {error}")))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| admission_error(KIND, format!("{directory}: {error}")))?;
+            let kind = entry
+                .file_type()
+                .map_err(|error| admission_error(KIND, format!("{directory}: {error}")))?;
+            let name = entry.file_name();
+            // Finder writes `.DS_Store` into any folder a person opens, and
+            // `Icon\r` into a bundle that a person gave another icon.
+            let expected = members.iter().any(|member| name == *member)
+                || (kind.is_file()
+                    && (name == ".DS_Store" || (directory.is_empty() && name == "Icon\r")));
+            if !expected || kind.is_symlink() {
+                return Err(admission_error(
+                    KIND,
+                    format!(
+                        "unexpected item {}",
+                        Path::new(directory).join(name).display()
+                    ),
+                ));
+            }
+        }
+    }
+    // The host's checks need nothing from this list of Apple's own digests, and
+    // no digest can cover it: it is written after Info.plist. It must be there.
+    let resources = "Contents/_CodeSignature/CodeResources";
+    if !std::fs::symlink_metadata(bundle.join(resources))
+        .map_err(|error| admission_error(KIND, format!("{resources}: {error}")))?
+        .is_file()
+    {
+        return Err(admission_error(KIND, format!("{resources} is not a file")));
+    }
+    // The graph leaves this name to a development stage, which keeps its Host
+    // beside the application. An installed one is only in Contents/MacOS.
+    match std::fs::symlink_metadata(
+        bundle
+            .join(MACOS_APP_RELATIVE_PATH)
+            .join(MACOS_HOST_EXECUTABLE),
+    ) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(admission_error(KIND, error)),
+        Ok(_) => Err(admission_error(
+            KIND,
+            "unexpected item Contents/Resources/app/keld-host",
+        )),
+    }
+}
+
 fn read_sealed_local_metadata(
     contents: &File,
     resources: &File,
-    bun: &File,
     signing_identifier: &str,
 ) -> Result<(File, MacosBundleMetadata), HostAppError> {
     let info = open_file(contents, Path::new("Info.plist"), "Info.plist")?;
@@ -238,14 +316,14 @@ fn read_sealed_local_metadata(
             "sealed CFBundleIdentifier differs from the outer signing identifier",
         ));
     }
-    if metadata.icon {
-        let _icon = open_file(resources, Path::new("app.icns"), "bundle icon")?;
-    }
-    if hash_bun(bun)? != metadata.bun_sha256 {
-        return Err(admission_error(
-            "bundled Bun digest",
-            "the opened Bun bytes differ from the sealed bunSha256",
-        ));
+    if let Some(sealed) = metadata.icon_sha256 {
+        let icon = open_file(resources, Path::new("app.icns"), "bundle icon")?;
+        if hash_bounded_file(&icon, MAX_LOCAL_ICON_BYTES, "bundle icon")? != sealed {
+            return Err(admission_error(
+                "bundle icon",
+                "the icon differs from the sealed iconSha256",
+            ));
+        }
     }
     Ok((info, metadata))
 }
@@ -256,6 +334,12 @@ fn read_installed_local_boot_files(
 ) -> Result<(File, Vec<u8>, ParsedBoot, File, File), HostAppError> {
     let boot = open_file(app, Path::new(BOOT_FILE), "boot descriptor")?;
     let boot_bytes = read_bounded_at(&boot, MAX_BOOT_BYTES, "boot descriptor")?;
+    if Sha256::digest(&boot_bytes)[..] != metadata.boot_sha256 {
+        return Err(admission_error(
+            "boot descriptor",
+            "the opened boot file differs from the sealed bootSha256",
+        ));
+    }
     let parsed = parse_installed_boot_bytes(&boot_bytes)?;
     if parsed.name != metadata.name {
         return Err(admission_error(
@@ -291,6 +375,49 @@ fn read_installed_local_boot_files(
     Ok((boot, boot_bytes, parsed, policy, entry))
 }
 
+fn verified_signing_info(seal: MacBundleSeal) -> Result<MacLocalSigningInfo, HostAppError> {
+    // Apple's check reads files in small pieces past the file cache. One plain
+    // read of this small executable first keeps a start from disk fast.
+    if let Ok(executable) = std::env::current_exe() {
+        let _ = std::fs::read(executable);
+    }
+    verified_current_local_bundle_signing_info(seal)
+        .map_err(|error| admission_error("current local code signature", error))
+}
+
+/// Checks every application file: against the sealed file list when the boot
+/// has one, else through Apple's seal.
+fn check_application_files(
+    signing: &MacLocalSigningInfo,
+    metadata: &MacosBundleMetadata,
+    app_path: &Path,
+    app: &File,
+    parsed: &ParsedBoot,
+) -> Result<Option<Arc<AdmittedStageGraph>>, HostAppError> {
+    check_sealed_layout(&signing.bundle_path, metadata.icon_sha256.is_some())?;
+    let Some(selected) = &parsed.installed_graph else {
+        if verified_signing_info(MacBundleSeal::EveryFile)? != *signing {
+            return Err(admission_error(
+                "local executable identity",
+                "the signed bundle changed during admission",
+            ));
+        }
+        return Ok(None);
+    };
+    let entry = parsed
+        .entry
+        .to_str()
+        .ok_or_else(|| admission_error("graph entry", "entry is not UTF-8"))?;
+    read_bound_graph_leaf_from_retained_root(
+        app_path,
+        app,
+        selected.graph_sha256,
+        entry,
+        &selected.source,
+    )
+    .map(|graph| Some(Arc::new(graph)))
+}
+
 /// The live signed installation, retained across the Host's session.
 ///
 /// None of these fields are caller-supplied. File handles outlive the boot,
@@ -317,7 +444,7 @@ pub(super) struct ValidatedMacLocalBundle {
     entry: File,
     launch_bootstrap: Vec<(File, FileIdentity)>,
     policy_digest: [u8; 32],
-    identities: [FileIdentity; 11],
+    identities: [FileIdentity; 12],
     boot_bytes: Vec<u8>,
     graph: Option<Arc<AdmittedStageGraph>>,
     single_instance: Option<crate::hello::SingleInstanceDeclaration>,
@@ -327,10 +454,13 @@ pub(super) struct ValidatedMacLocalBundle {
 impl ValidatedMacLocalBundle {
     /// Re-derives local provenance from Security.framework's current process.
     ///
-    /// The outer code must be ad-hoc and dynamically valid; all sealed code,
-    /// resources and present architectures undergo strict static verification.
-    /// Every fixed root is opened without following symlinks, and Bun bytes
-    /// must equal the digest in the sealed Info.plist.
+    /// The outer code must be ad-hoc and dynamically valid, and its executable
+    /// and `Info.plist` pass Apple's strict static check in every architecture.
+    /// That sealed `Info.plist` starts one chain of digests: Bun, the icon and
+    /// the boot file; from the boot file the permissions and the file list; from
+    /// the list every application file. An item that nothing lists refuses. A
+    /// boot without a file list gets Apple's check of every file instead.
+    /// Every fixed root is opened without following symlinks.
     pub(super) fn from_current_process() -> Result<Self, HostAppError> {
         if !cfg!(target_arch = "aarch64") {
             return Err(admission_error(
@@ -338,8 +468,7 @@ impl ValidatedMacLocalBundle {
                 "the first local macOS artifact admits only an arm64 Host process",
             ));
         }
-        let signing = verified_current_local_bundle_signing_info()
-            .map_err(|error| admission_error("current local code signature", error))?;
+        let signing = verified_signing_info(MacBundleSeal::HostAndMetadata)?;
         verify_running_bundle_location(&signing)?;
         let bundle = open_absolute_directory(&signing.bundle_path)?;
         require_directory_mode(&bundle, "bundle root")?;
@@ -354,7 +483,7 @@ impl ValidatedMacLocalBundle {
             require_local_executable(file, kind)?;
         }
         let (info, metadata) =
-            read_sealed_local_metadata(&contents, &resources, &bun, &signing.signing_identifier)?;
+            read_sealed_local_metadata(&contents, &resources, &signing.signing_identifier)?;
         let (boot, boot_bytes, parsed, policy, entry) =
             read_installed_local_boot_files(&app, &metadata)?;
         let original_graph_entry = parsed
@@ -363,23 +492,25 @@ impl ValidatedMacLocalBundle {
             .map(|_| parsed.entry.as_path());
         let launch_bootstrap = open_launch_bootstrap(&app, original_graph_entry)?;
         let app_path = signing.bundle_path.join(MACOS_APP_RELATIVE_PATH);
-        let graph = parsed
-            .installed_graph
-            .as_ref()
-            .map(|selected| {
-                read_bound_graph_leaf_from_retained_root(
-                    &app_path,
-                    &app,
-                    selected.graph_sha256,
-                    parsed
-                        .entry
-                        .to_str()
-                        .ok_or_else(|| admission_error("graph entry", "entry is not UTF-8"))?,
-                    &selected.source,
-                )
-            })
-            .transpose()?
-            .map(Arc::new);
+        // Bun is one large file and the application many small ones, so the two
+        // reads overlap well.
+        let (graph, bun_tree_sha256) = std::thread::scope(|scope| {
+            let bun = std::thread::Builder::new()
+                .name("keld-bun-hash".to_owned())
+                .spawn_scoped(scope, || hash_bun(&bun))
+                .map_err(|error| admission_error("bundled Bun", error))?;
+            let files = check_application_files(&signing, &metadata, &app_path, &app, &parsed);
+            let bun = bun
+                .join()
+                .map_err(|_| admission_error("bundled Bun", "the hash worker failed"))?;
+            Ok::<_, HostAppError>((files?, bun?))
+        })?;
+        if bun_tree_sha256 != metadata.bun_tree_sha256 {
+            return Err(admission_error(
+                "bundled Bun digest",
+                "the opened Bun bytes differ from the sealed bunTreeSha256",
+            ));
+        }
         let (single_instance, application_name_for_user_agent) =
             parsed.installed_graph.map_or((None, None), |selected| {
                 (
@@ -399,6 +530,7 @@ impl ValidatedMacLocalBundle {
             FileIdentity::of(&info, "Info.plist")?,
             FileIdentity::of(&boot, "boot descriptor")?,
             FileIdentity::of(&policy, "permissions file")?,
+            FileIdentity::of(&entry, "application entry")?,
         ];
         Ok(Self {
             bundle_path: signing.bundle_path.clone(),
@@ -463,17 +595,59 @@ impl ValidatedMacLocalBundle {
         self.application_name_for_user_agent.as_ref()
     }
 
+    /// Refuses when a path that this bundle uses no longer names the checked file.
+    ///
+    /// The Guardian checks its bundle while the Host does, and may wait for the
+    /// Host after that. Bun runs by path, so the files must still be in place.
+    fn recheck_in_place(&self) -> Result<(), HostAppError> {
+        if let Some(graph) = &self.graph {
+            graph.recheck_custody()?;
+        }
+        let contents = self.bundle_path.join("Contents");
+        let entry_path = parse_installed_boot_bytes(&self.boot_bytes)?.entry;
+        let [.., host, bun, info, boot, policy, entry] = &self.identities;
+        for (kind, path, identity) in [
+            (
+                "Host executable",
+                contents.join("MacOS").join(MACOS_HOST_EXECUTABLE),
+                host,
+            ),
+            ("bundled Bun", self.bun_path.clone(), bun),
+            ("Info.plist", contents.join("Info.plist"), info),
+            ("boot descriptor", self.app_path.join(BOOT_FILE), boot),
+            (
+                "permissions file",
+                self.app_path.join(PERMISSIONS_FILE),
+                policy,
+            ),
+            ("application entry", self.app_path.join(entry_path), entry),
+        ] {
+            require_in_place(kind, &path, identity)?;
+        }
+        for ((path, _), (_, identity)) in macos_local_launch_bootstrap_sources()
+            .into_iter()
+            .zip(&self.launch_bootstrap)
+        {
+            require_in_place(
+                "installed launch bootstrap",
+                &self.app_path.join(path),
+                identity,
+            )?;
+        }
+        Ok(())
+    }
+
     pub(super) fn integrity_pins(&self) -> MacLocalIntegrityPins {
         let mut boot_digest = [0_u8; 32];
         boot_digest.copy_from_slice(&Sha256::digest(&self.boot_bytes));
         MacLocalIntegrityPins {
-            bun: self.metadata.bun_sha256,
+            bun: self.metadata.bun_tree_sha256,
             boot: boot_digest,
             permissions: self.policy_digest,
         }
     }
 
-    /// Refreshes Apple's full seal and each retained filesystem identity.
+    /// Repeats the complete admission and compares each retained identity.
     ///
     /// The Host admits its origin once, just before the session, and retains it.
     /// A Guardian derives its own origin independently and calls this before
@@ -564,12 +738,12 @@ impl MacLocalIntegrityPins {
     ///
     /// Refuses malformed, uppercase, non-ASCII, empty or overlong hex values.
     pub fn from_encoded(
-        bun_sha256: &str,
+        bun_tree_sha256: &str,
         boot_sha256: &str,
         permissions_sha256: &str,
     ) -> Result<Self, HostAppError> {
         Ok(Self {
-            bun: decode_lower_hex_32(bun_sha256)?,
+            bun: decode_lower_hex_32(bun_tree_sha256)?,
             boot: decode_lower_hex_32(boot_sha256)?,
             permissions: decode_lower_hex_32(permissions_sha256)?,
         })
@@ -587,7 +761,7 @@ impl MacLocalIntegrityPins {
 
     /// SHA-256 of the opened runtime executable selected by the Host.
     #[must_use]
-    pub const fn bun_sha256(&self) -> &[u8; 32] {
+    pub const fn bun_tree_sha256(&self) -> &[u8; 32] {
         &self.bun
     }
 
@@ -648,6 +822,7 @@ pub(super) fn validate_current_exe_local_bundle() -> Result<ValidatedMacLocalBoo
             entry_file,
             initial_window,
             auth_configuration: parsed.auth_configuration,
+            waiting_guardian: None,
             mac_origin: super::MacBootOrigin::LocalDevelopment(Box::new(origin)),
         },
         permissions_file,
@@ -667,6 +842,48 @@ pub struct MacLocalGuardianFacts {
     native_facade: bool,
     original_graph: bool,
     launch_facts: LaunchFacts,
+}
+
+/// The Guardian's own check of its enclosing application, on its own thread.
+///
+/// It needs nothing from the Host and gives the Host nothing: only
+/// [`Self::finish`] turns it into facts, together with what the authenticated
+/// Host has sent.
+#[derive(Debug)]
+pub struct MacLocalGuardianAdmission(
+    std::thread::JoinHandle<Result<ValidatedMacLocalBundle, HostAppError>>,
+);
+
+impl MacLocalGuardianAdmission {
+    /// Starts to check the current executable and its sealed application.
+    ///
+    /// # Errors
+    /// Refuses when the operating system cannot start a thread.
+    pub fn start() -> Result<Self, HostAppError> {
+        std::thread::Builder::new()
+            .name("keld-guardian-admission".to_owned())
+            .spawn(ValidatedMacLocalBundle::from_current_process)
+            .map(Self)
+            .map_err(|error| admission_error("Guardian admission", error))
+    }
+
+    /// Waits for the check, refuses a file that was replaced since, then joins
+    /// it with the Host's native observations.
+    ///
+    /// # Errors
+    /// Refuses missing or altered signing, layout, boot, permissions, files or
+    /// Bun, and Host facts that do not fit this bundle.
+    pub fn finish(self, host_facts: Option<&str>) -> Result<MacLocalGuardianFacts, HostAppError> {
+        let origin = self
+            .0
+            .join()
+            .map_err(|_| admission_error("Guardian admission", "the check failed"))??;
+        origin.recheck_in_place()?;
+        match host_facts {
+            Some(text) => MacLocalGuardianFacts::from_original(origin, text),
+            None => MacLocalGuardianFacts::from_plain(origin),
+        }
+    }
 }
 
 fn decode_lower_hex_32(value: &str) -> Result<[u8; 32], HostAppError> {
@@ -709,13 +926,8 @@ fn encode_lower_hex_32(value: &[u8; 32]) -> String {
 }
 
 impl MacLocalGuardianFacts {
-    /// Validates the Guardian's own current executable and sealed app.
-    ///
-    /// # Errors
-    ///
-    /// Refuses missing/altered local signing, layout, boot, permissions or Bun.
-    pub fn from_current_exe() -> Result<Self, HostAppError> {
-        let origin = ValidatedMacLocalBundle::from_current_process()?;
+    /// The facts of a bundle without a file list.
+    fn from_plain(origin: ValidatedMacLocalBundle) -> Result<Self, HostAppError> {
         if origin.graph().is_some() {
             return Err(admission_error(
                 "installed original handoff",
@@ -737,14 +949,10 @@ impl MacLocalGuardianFacts {
         })
     }
 
-    /// Independently admits a sealed original graph, then consumes its Host's
-    /// bounded native observations after registration and host-retention ACK.
-    ///
-    /// # Errors
-    /// Refuses a missing graph, altered sealed input, ambiguous policy, forged
+    /// Joins an independently admitted original graph with its Host's bounded
+    /// native observations. Refuses a missing graph, ambiguous policy, forged
     /// native shape or declaration/verdict mismatch before Bun is created.
-    pub fn from_current_exe_with_host_facts(text: &str) -> Result<Self, HostAppError> {
-        let origin = ValidatedMacLocalBundle::from_current_process()?;
+    fn from_original(origin: ValidatedMacLocalBundle, text: &str) -> Result<Self, HostAppError> {
         let parsed = parse_installed_boot_bytes(&origin.boot_bytes)?;
         let graph = origin.graph().ok_or_else(|| {
             admission_error(
@@ -1048,35 +1256,36 @@ fn hash_bounded_file(
     Ok(output)
 }
 
-fn hash_bun(file: &File) -> Result<[u8; 32], HostAppError> {
-    let before = FileIdentity::of(file, "bundled Bun")?;
-    if before.size == 0 || before.size > MAX_LOCAL_BUN_BYTES {
+fn require_in_place(
+    kind: &'static str,
+    path: &Path,
+    checked: &FileIdentity,
+) -> Result<(), HostAppError> {
+    let current = std::fs::symlink_metadata(path)
+        .map_err(|error| admission_error(kind, format!("{}: {error}", path.display())))?;
+    if FileIdentity::from_metadata(&current) != *checked {
         return Err(admission_error(
-            "bundled Bun",
-            "bundled Bun size is outside the supported local executable bound",
+            kind,
+            "the file changed after the Guardian checked it",
         ));
     }
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; 64 * 1024].into_boxed_slice();
-    let mut offset = 0_u64;
-    while offset < before.size {
-        let remaining = usize::try_from((before.size - offset).min(buffer.len() as u64))
-            .map_err(|error| admission_error("bundled Bun", error))?;
-        match file.read_at(&mut buffer[..remaining], offset) {
-            Ok(0) => return Err(admission_error("bundled Bun", "Bun shrank during hashing")),
-            Ok(read) => {
-                hasher.update(&buffer[..read]);
-                offset += read as u64;
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(admission_error("bundled Bun", error)),
-        }
+    Ok(())
+}
+
+fn hash_bun(file: &File) -> Result<[u8; 32], HostAppError> {
+    const KIND: &str = "bundled Bun";
+    let before = FileIdentity::of(file, KIND)?;
+    if before.size == 0 || before.size > MAX_LOCAL_BUN_BYTES {
+        return Err(admission_error(
+            KIND,
+            "the size is outside the supported bound",
+        ));
     }
-    if FileIdentity::of(file, "bundled Bun")? != before {
-        return Err(admission_error("bundled Bun", "Bun changed during hashing"));
+    let digest =
+        macos_bun_tree_sha256(file, before.size).map_err(|error| admission_error(KIND, error))?;
+    if FileIdentity::of(file, KIND)? != before {
+        return Err(admission_error(KIND, "the file changed during hashing"));
     }
-    let mut digest = [0_u8; 32];
-    digest.copy_from_slice(&hasher.finalize());
     Ok(digest)
 }
 
@@ -1274,8 +1483,8 @@ mod tests {
         let policy = "00".repeat(32);
         let pins = MacLocalIntegrityPins::from_encoded(&bun, &boot, &policy)
             .expect("exact private bundle digest fields");
-        assert_eq!(&pins.bun_sha256()[..4], &[0x01, 0x23, 0x45, 0x67]);
-        assert_eq!(&pins.bun_sha256()[28..], &[0x89, 0xab, 0xcd, 0xef]);
+        assert_eq!(&pins.bun_tree_sha256()[..4], &[0x01, 0x23, 0x45, 0x67]);
+        assert_eq!(&pins.bun_tree_sha256()[28..], &[0x89, 0xab, 0xcd, 0xef]);
         assert_eq!(
             pins.to_encoded(),
             [bun.clone(), boot.clone(), policy.clone()]
@@ -1366,6 +1575,29 @@ mod tests {
     }
 
     #[test]
+    fn checked_file_that_is_replaced_or_edited_is_not_in_place() {
+        use super::{FileIdentity, require_in_place};
+
+        let temp = tempfile::tempdir().expect("owned fixture");
+        let (path, other) = (temp.path().join("bun"), temp.path().join("other"));
+        fs::write(&path, b"checked").expect("file");
+        fs::write(&other, b"checked").expect("same bytes");
+        let of = |path| {
+            let file = fs::File::open(path).expect("open");
+            FileIdentity::of(&file, "fixture").expect("identity")
+        };
+        let checked = of(&path);
+        require_in_place("fixture", &path, &checked).expect("untouched");
+        fs::rename(&other, &path).expect("replace");
+        require_in_place("fixture", &path, &checked).expect_err("another file");
+        let checked = of(&path);
+        fs::write(&path, b"edited, longer").expect("edit in place");
+        require_in_place("fixture", &path, &checked).expect_err("edited file");
+        fs::remove_file(&path).expect("remove");
+        require_in_place("fixture", &path, &checked).expect_err("missing file");
+    }
+
+    #[test]
     fn local_bundle_root_refuses_ancestor_symlink() {
         let temp = tempfile::tempdir().expect("owned fixture");
         let canonical = temp.path().canonicalize().expect("canonical fixture");
@@ -1374,5 +1606,72 @@ mod tests {
         symlink(&real, canonical.join("alias")).expect("symlink");
         assert!(open_absolute_directory(&real).is_ok());
         assert!(open_absolute_directory(&canonical.join("alias")).is_err());
+    }
+
+    #[test]
+    fn sealed_layout_refuses_every_item_that_the_package_does_not_define() {
+        use super::check_sealed_layout;
+
+        let temp = tempfile::tempdir().expect("owned fixture");
+        let bundle = temp.path().join("My.app");
+        for directory in [
+            "Contents/MacOS",
+            "Contents/Helpers",
+            "Contents/_CodeSignature",
+            "Contents/Resources/app/src",
+        ] {
+            fs::create_dir_all(bundle.join(directory)).expect("bundle directory");
+        }
+        for file in [
+            "Contents/Info.plist",
+            "Contents/MacOS/keld-host",
+            "Contents/Helpers/bun",
+            "Contents/_CodeSignature/CodeResources",
+            "Contents/Resources/app/anything",
+        ] {
+            fs::write(bundle.join(file), b"x").expect("bundle file");
+        }
+        check_sealed_layout(&bundle, false).expect("the package's own layout");
+
+        for file in [
+            "extra",
+            "Contents/extra",
+            "Contents/MacOS/extra",
+            "Contents/Helpers/extra",
+            "Contents/_CodeSignature/extra",
+            "Contents/Resources/extra",
+            // Only a package with an icon has this one.
+            "Contents/Resources/app.icns",
+            // Only a development stage has its Host here.
+            "Contents/Resources/app/keld-host",
+        ] {
+            let path = bundle.join(file);
+            fs::write(&path, b"x").expect("extra file");
+            let error = check_sealed_layout(&bundle, false).expect_err(file);
+            assert!(error.to_string().contains(file), "{error}");
+            fs::remove_file(&path).expect("remove extra file");
+        }
+        fs::write(bundle.join("Contents/Resources/app.icns"), b"x").expect("icon");
+        check_sealed_layout(&bundle, true).expect("layout with an icon");
+
+        let note = bundle.join("Contents/Helpers/.DS_Store");
+        fs::write(&note, b"x").expect("Finder file");
+        fs::write(bundle.join("Icon\r"), b"x").expect("Finder's icon");
+        check_sealed_layout(&bundle, true).expect("Finder's own file");
+        fs::remove_file(&note).expect("remove Finder file");
+        fs::create_dir(&note).expect("directory with Finder's name");
+        assert!(check_sealed_layout(&bundle, true).is_err());
+        fs::remove_dir(&note).expect("remove directory");
+
+        let resources = bundle.join("Contents/_CodeSignature/CodeResources");
+        fs::remove_file(&resources).expect("remove Apple's list");
+        assert!(check_sealed_layout(&bundle, true).is_err());
+        fs::write(&resources, b"x").expect("restore Apple's list");
+        check_sealed_layout(&bundle, true).expect("complete layout");
+
+        let bun = bundle.join("Contents/Helpers/bun");
+        fs::remove_file(&bun).expect("remove Bun");
+        symlink("/bin/sh", &bun).expect("link in place of Bun");
+        assert!(check_sealed_layout(&bundle, true).is_err());
     }
 }

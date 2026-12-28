@@ -96,7 +96,7 @@ All implementation criteria below are unrun at draft creation.
 | A1 | One framework path builds two configured macOS apps, including a minimal fixture and original draw.io, without app-specific framework branches. |
 | A2 | Missing/invalid metadata, Host, Bun, entry, permission file or resource, unknown config, wrong target and escaping paths fail before final output publication. |
 | A3 | The copied .app launches through Launch Services with no terminal, checkout, Cargo workspace, external Bun, dev lease, test flag or private test credential. |
-| A4 | Installed selection validates the enclosing bundle and exact boot/policy/runtime relationship before listeners, Bun or application windows. Invalid ID/boot/manifest and unsigned or mutated contents refuse. |
+| A4 | Installed selection validates the enclosing bundle and exact boot/policy/runtime relationship before Bun, application windows or any listener except the private one of the waiting Guardian ([design](design.md) §4.5). Invalid ID/boot/manifest and unsigned or mutated contents refuse. |
 | A5 | Local provenance cannot select a publisher-backed persistent profile, Strict containment or updater authority. The existing Apple publisher path and dev path retain their own rejection tests. |
 | A6 | The exact existing Guard manifest is enforced. A denied authenticated capability/resource request has no prohibited side effect. Legacy's ambient OS authority is explicitly disclosed, never called Strict. |
 | A7 | Actual installed launch facts precede application imports: correct packaged state, app/resource roots and Bun executable/argv semantics; forged or missing facts fail. |

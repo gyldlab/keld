@@ -31,7 +31,11 @@ use sha2::{Digest, Sha256};
 
 /// The one exact-bytes digest helper: `sha256:` plus lowercase hex of `bytes` (D2).
 pub fn sha256_uri(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::from("sha256:"), |hex, byte| {
+            format!("{hex}{byte:02x}")
+        })
 }
 
 /// An Electron upstream pin: one tag version and the commit it peels to.

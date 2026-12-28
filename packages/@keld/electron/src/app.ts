@@ -159,8 +159,9 @@ function removeAppListener(event: string, listener: AppListener): void {
 // delivers this event and ends the application session 10 s later if it has not
 // requested quit by then (KEL-53 §4 "Profile handover", the quit deadline D).
 /** A quit asked the only window to close. As in Electron, it stays in force until
- * a window refuses, and the last window to close then ends the application. */
-let quitAfterClose = false;
+ * a window refuses, and the last window to close then ends the application. It
+ * names the close it joined, unless that window was already past its decision. */
+let quitAfterClose: boolean | { window: WindowRef; closeSeq: bigint } = false;
 
 /** @internal The window's `close` listener kept it open, so the quit is over. */
 export function cancelQuitAfterClose(): void {
@@ -175,7 +176,7 @@ function onLastWindowClosed(): void {
     void attempt.promise.then(onLastWindowClosed, onLastWindowClosed);
     return;
   }
-  const finishingQuit = quitAfterClose;
+  const finishingQuit = quitAfterClose !== false;
   quitAfterClose = false;
   // GH531's Host wrote LastWindowClosed when the registry reached zero, but
   // a synchronous `closed` listener may construct a replacement BrowserWindow
@@ -234,11 +235,22 @@ export function joinOriginalQuitBeforeClose(
   closeSeq: bigint,
 ): boolean {
   const attempt = activeQuitAttempt;
+  if (attempt?.handoff?.isCurrentPending(window, closeSeq)) {
+    quitAfterClose = { window, closeSeq };
+    fulfillQuitAttempt(attempt);
+    return true;
+  }
+  // A close held until Ready joins its quit twice: when the quit finds it, and
+  // when it is delivered. Any other close is not part of the quit.
+  if (
+    typeof quitAfterClose === "object" &&
+    quitAfterClose.closeSeq === closeSeq &&
+    quitAfterClose.window.id === window.id &&
+    quitAfterClose.window.incarnation === window.incarnation
+  )
+    return true;
   quitAfterClose = false;
-  if (!attempt?.handoff?.isCurrentPending(window, closeSeq)) return false;
-  quitAfterClose = true;
-  fulfillQuitAttempt(attempt);
-  return true;
+  return false;
 }
 
 function requestQuitAfterBeforeEvent(

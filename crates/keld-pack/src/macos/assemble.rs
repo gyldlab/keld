@@ -13,6 +13,7 @@ use sha2::Digest as _;
 
 use crate::{
     MACOS_APP_RELATIVE_PATH, MACOS_BUN_RELATIVE_PATH, MACOS_HOST_EXECUTABLE, MACOS_LOCAL_TARGET,
+    macos_bun_tree_sha256,
 };
 
 use super::capture::{
@@ -78,13 +79,6 @@ where
         .metadata
         .validate()
         .map_err(|error| MacosPackError::new("metadata", error))?;
-    if input.metadata.bun_sha256 != input.bun.sha256 || input.metadata.icon != input.icon.is_some()
-    {
-        return Err(MacosPackError::new(
-            "metadata",
-            "sealed Bun/icon facts do not match the admitted inputs",
-        ));
-    }
     let app_name = artifact_name(&input.metadata.name, "app")?;
     let dmg_name = artifact_name(&input.metadata.name, "dmg")?;
     let capture = if finalize.is_some() {
@@ -226,8 +220,20 @@ where
         "bun-build-commands",
         verify_macho(&bun_path, &input.metadata.minimum_system_version)?,
     );
-    let plist = input
-        .metadata
+    // The sealed Info.plist starts the digest chain that installed admission
+    // follows, so it names the files as they are in the bundle.
+    let mut metadata = input.metadata.clone();
+    let bun = open_absolute(&bun_path, false)?;
+    metadata.bun_tree_sha256 = bun
+        .metadata()
+        .and_then(|found| macos_bun_tree_sha256(&bun, found.len()))
+        .map_err(|error| MacosPackError::new("bundled Bun digest", error))?;
+    metadata.boot_sha256 = digest_file(&app_root.join("keld.boot.json"))?;
+    metadata.icon_sha256 = match &input.icon {
+        Some(_) => Some(digest_file(&app.join("Contents/Resources/app.icns"))?),
+        None => None,
+    };
+    let plist = metadata
         .to_plist()
         .map_err(|error| MacosPackError::new("metadata", error))?;
     let plist_path = app.join("Contents/Info.plist");

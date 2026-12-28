@@ -25,7 +25,8 @@ Legacy permission profile; an absent profile is refused rather than inferred as
 consent to uncontained execution. Existing development schemas and their historical
 profile behavior are unchanged. The local Guardian reuses the authenticated private
 role with a closed `local-bundle-v1` suffix carrying the exact Bun, boot and policy
-digests; those expected values are data, not an admission capability. Installed
+digests, handed over on its authenticated registration ([design](design.md) §4.5);
+those expected values are data, not an admission capability. Installed
 origin is independently derived from current code before each generation. These
 mechanical choices do not qualify the original application graph or final artifact.
 
@@ -71,7 +72,8 @@ and all other platform cells remain unverified until actually exercised.
   authority; existing Guard rules and graph admission remain the only policy owners.
 - **dependency addition:** none planned; any necessity reopens this gate.
 - **wire protocol:** no public kipc change proposed; the existing private launch-fact
-  record needs a versioned closed extension and independent protocol review.
+  record needs a versioned closed extension and independent protocol review, and so
+  does the private `KGL1` launch hand-over to the Guardian.
 
 Architecture/security review is independent of the author and covers the final
 diff. It does not replace the separate exact-content feature-spec approval.
