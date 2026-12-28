@@ -12,13 +12,14 @@
  * Electron-style do-not-quit handler belongs to the lifecycle unit (#476 § Notes).
  */
 
-/** The registered code every refusal carries (`docs/engineering/keld-error-codes.md`). */
 import type {
   TrackingIssue,
   UnsupportedKind,
   UnsupportedMember,
   UnsupportedSurface,
 } from "./types/unsupported.ts";
+
+/** The registered code every refusal carries (`docs/engineering/keld-error-codes.md`). */
 export const UNSUPPORTED_MEMBER_CODE = "KELD-COMPAT-013";
 
 /** @internal Names a refused option in an error, bounded because the app chose it. */

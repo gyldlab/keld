@@ -550,7 +550,7 @@ class ExecutorTests(SelectionTests):
         with tempfile.TemporaryDirectory(prefix="keld-ci-typescript-") as temporary:
             root = Path(temporary)
             shutil.copyfile(source / "justfile", root / "justfile")
-            for package in ("kipc", "api", "electron"):
+            for package in ("kipc", "api", "electron", "electron-updater"):
                 (root / "packages/@keld" / package).mkdir(parents=True)
             (root / "bin").mkdir()
             bun = root / "bin/bun"
@@ -602,6 +602,8 @@ class ExecutorTests(SelectionTests):
             "kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
             "api:install --frozen-lockfile", "api:run typecheck", "api:test",
             "electron:install --frozen-lockfile", "electron:run typecheck", "electron:test",
+            "electron-updater:install --frozen-lockfile", "electron-updater:run typecheck",
+            "electron-updater:test",
         ])
 
     def test_typescript_recipe_stops_at_api_typecheck_or_test_failure(self):
@@ -635,6 +637,7 @@ class ExecutorTests(SelectionTests):
                        "packages/@keld/api/src/menu.generated.ts",
                        "packages/@keld/api/src/dialog.generated.ts",
                        "packages/@keld/api/src/window-codec.ts",
+                       "packages/@keld/api/src/types/wire.ts",
                        "packages/@keld/kipc/src/runtime-process.generated.ts",
                        "packages/@keld/kipc/src/compat-control.generated.ts",
                        "packages/@keld/kipc/src/transport.ts"]

@@ -69,7 +69,7 @@ interface Host {
   receivedChannels(): number[];
   close(): void;
   awaitClose(): Promise<void>;
-  releasePark(): void;
+  releasePark(): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -214,9 +214,9 @@ async function start(scenario: string): Promise<Host> {
       receivedChannels: () => received,
       close: () => socket.end(),
       awaitClose: () => withIoDeadline(closed),
-      releasePark: () => {
-        void role.stdin.write(new Uint8Array([1]));
-        void role.stdin.flush();
+      releasePark: async () => {
+        await role.stdin.write(new Uint8Array([1]));
+        await role.stdin.flush();
       },
       async dispose() {
         if (role.exitCode === null) role.kill();
@@ -480,7 +480,7 @@ describe("public FS on the existing singleton", () => {
               processed,
               host.awaitClose().then(() => ({ outcome: "socket-closed" })),
             ]);
-            host.releasePark();
+            await host.releasePark();
             await probeWrite;
             expect(outcome).toEqual({ outcome: "socket-closed" });
           }

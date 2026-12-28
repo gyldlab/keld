@@ -2,8 +2,6 @@ import type { LifecycleLink } from "../link.ts";
 import type { CompatConsumer } from "./compat-source.ts";
 import type { WindowEvent } from "./wire.ts";
 
-export type LifecycleEventName = "ready" | "last-window-closed";
-
 export type LifecycleHandler = {
   onApplicationCall?: (
     channel: number,
