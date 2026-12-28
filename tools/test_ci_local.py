@@ -1097,12 +1097,13 @@ class ProductionConsumerTests(unittest.TestCase):
             packages = {item["name"] for item in metadata["packages"] if item["id"] in members}
             self.assertIn("keld-guard", packages)
 
-            for paths in ((handover,), (handover, echo), (handover, "tools/workspace.py"), (echo,)):
+            for paths in ((handover,), (handover, echo), (handover, "tools/workspace.py"),
+                          (handover, "docs/engineering/keld-error-codes.md"), (echo,)):
                 with self.subTest(paths=paths):
                     git("checkout", "-q", "--detach", base)
                     for path in paths:
                         with (root / path).open("a", encoding="utf-8") as edited:
-                            marker = "#" if path.endswith(".py") else "//"
+                            marker = "//" if path.endswith(".rs") else "#"
                             edited.write(f"\n{marker} handover reader input changed\n")
                     git("commit", "-qm", "candidate source edit", "--", *paths)
                     head = git("rev-parse", "HEAD")
