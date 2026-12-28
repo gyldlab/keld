@@ -17,8 +17,8 @@ use super::{
     LifecycleEvent, MAX_BOOT_BYTES, ManifestError, Mutex, Ordering, PERMISSIONS_FILE,
     PendingFsCall, PlatformPrimaryOwnerHandle, PrimaryLinkIdentity, PrimaryRouter,
     PrimaryRouterHandle, Receiver, SESSION_CLI_LEASE_LOST, SESSION_LIFECYCLE_QUIT, SESSION_RUNNING,
-    SessionShutdownState, admit_kipc_transport_sidecar, app_detail, io, load_verified_manifest,
-    mpsc, parse_boot_bytes, thread, validate_from_root, write_frame,
+    SessionShutdownState, app_detail, io, load_verified_manifest, mpsc, parse_boot_bytes, thread,
+    validate_from_root, write_frame,
 };
 
 #[cfg(any(target_os = "macos", windows))]
@@ -41,7 +41,8 @@ fn guardian_mode_argument_and_environment_share_the_validated_boot_decision() {
             command
                 .arg("entry-inode")
                 .env(NATIVE_WINDOW_FACADE_ENV, ambient);
-            configure_guardian_boot_mode(&mut command, trigger);
+            configure_guardian_boot_mode(&mut command, trigger, false)
+                .expect("existing boot mode needs no runtime process facts");
             assert_eq!(
                 command.get_args().collect::<Vec<_>>(),
                 ["entry-inode", expected]
@@ -58,6 +59,84 @@ fn guardian_mode_argument_and_environment_share_the_validated_boot_decision() {
 }
 
 #[cfg(target_os = "macos")]
+#[test]
+fn original_guardian_mode_preserves_boolean_facade_environment() {
+    use super::{AppReadyTrigger, NATIVE_WINDOW_FACADE_ENV, configure_guardian_boot_mode};
+
+    for ambient in ["0", "1", "2", "unknown"] {
+        let mut command = std::process::Command::new("unused-guardian");
+        command
+            .arg("entry-inode")
+            .env(NATIVE_WINDOW_FACADE_ENV, ambient);
+        configure_guardian_boot_mode(&mut command, AppReadyTrigger::HostInitialized, true)
+            .expect("admitted original facade requires canonical runtime process facts");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["entry-inode", "2"]);
+        assert_eq!(
+            command
+                .get_envs()
+                .find(|(name, _)| *name == NATIVE_WINDOW_FACADE_ENV)
+                .and_then(|(_, value)| value),
+            Some(std::ffi::OsStr::new("1")),
+            "private mode 2 must not become a third facade boolean value"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn navigation_boot_refuses_runtime_facts_before_changing_command() {
+    use super::{AppReadyTrigger, NATIVE_WINDOW_FACADE_ENV, configure_guardian_boot_mode};
+
+    for ambient in [None, Some("0"), Some("1"), Some("2"), Some("unknown")] {
+        let mut command = std::process::Command::new("unused-guardian");
+        command
+            .arg("entry-inode")
+            .env("UNRELATED_SETTING", "retained");
+        if let Some(ambient) = ambient {
+            command.env(NATIVE_WINDOW_FACADE_ENV, ambient);
+        }
+        let arguments = command
+            .get_args()
+            .map(std::ffi::OsStr::to_os_string)
+            .collect::<Vec<_>>();
+        let environment = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_os_string(),
+                    value.map(std::ffi::OsStr::to_os_string),
+                )
+            })
+            .collect::<Vec<_>>();
+        let error =
+            configure_guardian_boot_mode(&mut command, AppReadyTrigger::NavigationReady, true)
+                .expect_err("renderer navigation cannot select the original facade capture mode");
+        assert_eq!(error.code(), "KELD-CORE-037");
+        assert_eq!(
+            command
+                .get_args()
+                .map(std::ffi::OsStr::to_os_string)
+                .collect::<Vec<_>>(),
+            arguments,
+            "invalid source selection must append no private role argument"
+        );
+        assert_eq!(
+            command
+                .get_envs()
+                .map(|(name, value)| {
+                    (
+                        name.to_os_string(),
+                        value.map(std::ffi::OsStr::to_os_string),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            environment,
+            "invalid source selection must not modify any command environment entry"
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn facade_and_renderer_ready_milestones_cannot_cross_or_repeat() {
     use super::{AppReadyTrigger, accept_boot_ready_trigger};
@@ -83,7 +162,7 @@ fn facade_and_renderer_ready_milestones_cannot_cross_or_repeat() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn facade_init_deadline_arms_only_on_loop_entry_and_ends_at_first_init() {
     use super::{AppReadyTrigger, initial_milestone_poll};
@@ -140,7 +219,7 @@ fn facade_init_deadline_arms_only_on_loop_entry_and_ends_at_first_init() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn queued_late_first_init_cannot_bypass_absolute_deadline() {
     use super::{AppWindowEvent, InitialMilestoneReceive, receive_initial_milestone};
@@ -170,7 +249,7 @@ fn queued_late_first_init_cannot_bypass_absolute_deadline() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn on_time_native_first_init_survives_delayed_coordinator_and_disarms_deadline() {
     use super::{AppWindowEvent, InitialMilestoneReceive, receive_initial_milestone};
@@ -191,7 +270,9 @@ fn on_time_native_first_init_survives_delayed_coordinator_and_disarms_deadline()
     send.send(first).expect("queue genuine timely UI event");
     assert_eq!(
         receive_initial_milestone(&events, Some(&clock)),
-        InitialMilestoneReceive::Event(first),
+        InitialMilestoneReceive::Event(AppWindowEvent::HostInitialized {
+            observed_at: on_time,
+        }),
         "coordinator descheduling must not transform timely native Init into timeout"
     );
     send.send(AppWindowEvent::LastWindowClosed)
@@ -203,7 +284,7 @@ fn on_time_native_first_init_survives_delayed_coordinator_and_disarms_deadline()
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn busy_non_init_queue_and_empty_deadline_both_expire_without_ready() {
     use super::{AppWindowEvent, InitialMilestoneReceive, receive_initial_milestone};
@@ -229,7 +310,7 @@ fn busy_non_init_queue_and_empty_deadline_both_expire_without_ready() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn unarmed_first_init_timestamp_cannot_mint_ready() {
     use super::{AppWindowEvent, InitialMilestoneReceive, receive_initial_milestone};
@@ -318,10 +399,14 @@ use super::{
 };
 
 include!("tests/app_identity_and_shared_probes.rs");
+#[cfg(target_os = "macos")]
+#[path = "tests/gh499_graph.rs"]
+pub(in crate::app_session) mod gh499_graph;
 include!("tests/session_handover.rs");
 include!("tests/windows_profile_and_boot.rs");
 include!("tests/windows_signature_and_lease.rs");
 include!("tests/boot_schema_and_preflight.rs");
+include!("tests/profile_admission.rs");
 include!("tests/filesystem_guard_and_recovery.rs");
 include!("tests/guarded_router_and_quit.rs");
 // The existing macOS declaration stays with its historical selector. Linux
@@ -339,3 +424,6 @@ include!("tests/recovered_events_and_echo.rs");
 include!("tests/ready_recovery.rs");
 include!("tests/failed_ready_and_cli_lease.rs");
 include!("tests/terminal_cleanup_and_windows_shutdown.rs");
+
+#[cfg(any(target_os = "linux", windows))]
+pub(super) mod direct_primary_output;

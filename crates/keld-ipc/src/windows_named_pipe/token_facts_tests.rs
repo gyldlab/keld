@@ -10,7 +10,7 @@
 //! reads through other information classes (`TokenGroupsAndPrivileges`,
 //! `TokenLinkedToken`) and of `TokenElevation`, none of which calls the reader
 //! under test.
-#![allow(unsafe_code)] // test-only independent Win32 token oracle
+#![allow(unsafe_code, reason = "test-only independent Win32 token oracle")]
 
 use std::io;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};

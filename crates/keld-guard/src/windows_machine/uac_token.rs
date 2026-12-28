@@ -6,7 +6,10 @@
 // receive only a fail-closed admission result and never access its handles or buffers.
 // The one exported buffer helper, `bounded_token_information_buffer`, is safe code: it
 // only sizes and allocates the zeroed storage another reader passes to its own FFI.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "reviewed Windows token boundary described in the module proof above"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::io;
@@ -34,13 +37,13 @@ use windows_sys::Win32::System::Threading::{
 
 const ADMINISTRATORS_AUTHORITY: [u8; 6] = [0, 0, 0, 0, 0, 5];
 const ADMINISTRATORS_SUB_AUTHORITIES: [u32; 2] = [32, 544];
-/// The largest variable-length `GetTokenInformation` buffer any Keld Windows token reader
-/// allocates: 1 MiB.
+/// The largest variable-length `GetTokenInformation` buffer admitted by Guard's shared
+/// token-information buffer helper: 1 MiB.
 ///
 /// The first query's required length is an untrusted size report. Every variable-length
 /// class read in this module sizes its buffer through [`bounded_token_information_buffer`],
-/// and so does keld-runtime's LPAC token observation, so those readers admit the same
-/// tokens.
+/// and so does keld-runtime's LPAC token observation, so both readers enforce the same
+/// size bound.
 /// Fixed-size classes are read into their own structure and never use this bound.
 pub const MAX_TOKEN_INFORMATION_BYTES: usize = 1024 * 1024;
 mod refusals;
@@ -422,9 +425,9 @@ fn validate_administrators_group(storage: &[usize], returned: usize) -> io::Resu
             "token-groups returned size is outside its allocation",
         ));
     }
+    let groups = storage.as_ptr().cast::<TOKEN_GROUPS>();
     // SAFETY: GetTokenInformation populated a TOKEN_GROUPS structure in the aligned
     // buffer; validate every flexible-array access and SID pointer before reading it.
-    let groups = storage.as_ptr().cast::<TOKEN_GROUPS>();
     let count = unsafe { addr_of!((*groups).GroupCount).read_unaligned() } as usize;
     let groups_offset = std::mem::offset_of!(TOKEN_GROUPS, Groups);
     let group_size = size_of::<SID_AND_ATTRIBUTES>();
@@ -658,8 +661,8 @@ pub(super) mod test_support {
         let mut raw = null_mut();
         // SAFETY: the pseudo-handle names this thread; `raw` is writable output storage.
         if unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &raw mut raw) } == 0 {
-            // SAFETY: GetLastError has no pointer or lifetime requirements.
             assert_eq!(
+                // SAFETY: GetLastError has no pointer or lifetime requirements.
                 unsafe { GetLastError() },
                 ERROR_NO_TOKEN,
                 "thread-token query"
@@ -1187,9 +1190,9 @@ mod tests {
 
     impl Drop for RevertThreadToken {
         fn drop(&mut self) {
-            // SAFETY: this test guard is created only after ImpersonateSelf succeeds;
-            // RevertToSelf applies to the current test thread and owns no pointers.
             assert_ne!(
+                // SAFETY: this test guard is created only after ImpersonateSelf succeeds;
+                // RevertToSelf applies to the current test thread and owns no pointers.
                 unsafe { RevertToSelf() },
                 0,
                 "restore the test thread token"
@@ -1199,9 +1202,9 @@ mod tests {
 
     #[test]
     fn production_thread_check_rejects_a_live_self_impersonation_token() {
-        // SAFETY: ImpersonateSelf operates on the current test thread and does not
-        // transfer or retain caller pointers. The drop guard always reverts it.
         assert_ne!(
+            // SAFETY: ImpersonateSelf operates on the current test thread and does not
+            // transfer or retain caller pointers. The drop guard always reverts it.
             unsafe { ImpersonateSelf(SecurityImpersonation) },
             0,
             "create an actual thread impersonation token"

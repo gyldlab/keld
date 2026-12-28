@@ -42,5 +42,13 @@ test = false
 doc = false
 bench = false
 
+# GH-1404: every decoder of the Electron-compat control channel.
+[[bin]]
+name = "compat_control"
+path = "fuzz_targets/compat_control.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]
 members = ["."]

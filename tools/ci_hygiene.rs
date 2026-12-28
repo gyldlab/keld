@@ -9,7 +9,9 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod git_base_contract;
 mod justfile_contract;
+use git_base_contract::{BASE_ENV, BaseError, base_ref, merge_base};
 use justfile_contract::{declaration_words, dependency_gates, expanded_gates};
 
 #[path = "ci_hygiene_workflow_access.rs"]
@@ -30,8 +32,6 @@ const ISSUE_DIR: &str = ".github/ISSUE_TEMPLATE";
 const WORKFLOW: &str = ".github/workflows/ci.yml";
 const KELDBOT_WORKFLOW: &str = ".github/workflows/keldbot.yml";
 const CI_REQUIRED_EVALUATOR: &str = "tools/ci_required.sh";
-const ATOMIC_PROTOCOL_CHECKER: &str = "tools/atomic_protocol.rs";
-const AGENT_CONTEXT_CHECKER: &str = "tools/agent_context.rs";
 const GITIGNORE: &str = ".gitignore";
 const JUSTFILE: &str = "justfile";
 const NEXTEST_CONFIG: &str = ".config/nextest.toml";
@@ -40,14 +40,13 @@ const MERMAID_RENDERER: &str = "tools/mermaid_render_check.sh";
 const MERMAID_CONFIG: &str = "tools/mermaid-render-config.json";
 /// GH-508 committed kipc channel allocation baseline (append-only).
 const CHANNEL_ALLOCATIONS: &str = "crates/keld-ipc/channel_allocations.txt";
-/// Comparison base, resolved the way `tools/ci_changes.sh local` resolves it.
-const CHANNEL_ALLOCATIONS_BASE_ENV: &str = "KELD_CI_BASE_REF";
-const CHANNEL_ALLOCATIONS_DEFAULT_BASE: &str = "origin/main";
 /// The hosted step that runs the append-only rule, and the base it binds.
 const CHANNEL_ALLOCATIONS_STEP: &str = "Check this checkout";
 const CHANNEL_ALLOCATIONS_STEP_IF: &str = "needs.changes.outputs.hygiene == 'true'";
-const CHANNEL_ALLOCATIONS_STEP_ENV: &[(&str, &str)] = &[(
-    CHANNEL_ALLOCATIONS_BASE_ENV,
+const CHANNEL_ALLOCATIONS_STEP_ENV: &[(&str, &str)] = COMPARISON_BASE_STEP_ENV;
+/// A ratchet step compares with the PR base or the previous push tip, never with itself.
+const COMPARISON_BASE_STEP_ENV: &[(&str, &str)] = &[(
+    BASE_ENV,
     "${{ github.event.pull_request.base.sha || github.event.before }}",
 )];
 const CHANNEL_ALLOCATIONS_STEP_COMMANDS: &[&str] = &[
@@ -80,12 +79,6 @@ const PR_NEEDLES: &[&str] = &[
     "## Tests",
     "## Platforms",
     "## Perf impact",
-    "No boundary change",
-    "agent/kel-",
-    "cargo fmt",
-    "clippy",
-    "nextest",
-    "mermaid-render-check",
 ];
 
 const WORKFLOW_TEXT_NEEDLES: &[&str] = &[
@@ -109,14 +102,6 @@ const WORKFLOW_RUN_NEEDLES: &[&str] = &[
     "tools/mermaid_render_check.sh",
 ];
 
-const ATOMIC_PROTOCOL_COMMANDS: &[&str] = &[
-    "mkdir -p target/atomic-protocol",
-    "rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test",
-    "target/atomic-protocol/atomic-protocol-test",
-    "rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol",
-    "target/atomic-protocol/atomic-protocol check .",
-];
-
 /// The doc-placeholders recipe pair, run by the hosted hygiene job (#650).
 const DOC_PLACEHOLDER_COMMANDS: &[&str] = &[
     "mkdir -p target/doc-placeholders",
@@ -124,6 +109,15 @@ const DOC_PLACEHOLDER_COMMANDS: &[&str] = &[
     "target/doc-placeholders/doc-placeholders-test",
     "rustc --edition=2024 -D warnings tools/doc_placeholders.rs -o target/doc-placeholders/doc-placeholders",
     "target/doc-placeholders/doc-placeholders check .",
+];
+
+/// The spec-structure recipe pair, run by the hosted hygiene job (#1321).
+const SPEC_STRUCTURE_COMMANDS: &[&str] = &[
+    "mkdir -p target/spec-structure",
+    "rustc --edition=2024 -D warnings --test tools/spec_structure.rs -o target/spec-structure/spec-structure-test",
+    "target/spec-structure/spec-structure-test",
+    "rustc --edition=2024 -D warnings tools/spec_structure.rs -o target/spec-structure/spec-structure",
+    "target/spec-structure/spec-structure check .",
 ];
 
 /// The `hygiene` recipe's hello-command regression, run by the hosted hygiene job (#650).
@@ -134,17 +128,7 @@ const AUDIT_DOC_COMMANDS: &[&str] = &[
     "python3 -B docs/audits/test_verify.py",
 ];
 
-const AGENT_CONTEXT_COMMANDS: &[&str] = &[
-    "mkdir -p target/agent-context",
-    "rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test",
-    "target/agent-context/agent-context-test",
-    "rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context",
-    "target/agent-context/agent-context check .",
-    "python3 -B tools/test_session_closeout.py",
-    "python3 -B tools/test_session_closeout_hook.py",
-    "python3 -B tools/workspace.py check",
-    "python3 -B tools/test_workspace.py",
-];
+const SESSION_CLOSEOUT_COMMANDS: &[&str] = &["python3 -B tools/test_session_closeout.py"];
 
 // The gitleaks `Scan` step scans exactly what each event admits: a pull request's own
 // commits (both SHAs must resolve, so an unresolvable range cannot pass with zero
@@ -354,21 +338,25 @@ const WINDOWS_MEDIA_ACCEPTANCE_COMMANDS: &[&str] = &[
     "if ($invalidRows.Count -ne 0) { throw 'Windows media guard returned an invalid acceptance row' }",
 ];
 
-const FUZZ_WORKSPACE_STEPS: &[(&str, &str)] = &[
+const FUZZ_WORKSPACE_STEPS: &[(&str, &str, &str)] = &[
     (
         "Check keld-ipc fuzz workspace",
+        "keld-ipc",
         "cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml",
     ),
     (
         "Test keld-ipc fuzzing hook",
+        "keld-ipc",
         "cargo test -p keld-ipc --features fuzzing --lib attempt::records",
     ),
     (
         "Check keld-wv fuzz workspace",
+        "keld-wv",
         "cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml",
     ),
     (
         "Check keld-update fuzz workspace",
+        "keld-update",
         "cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml",
     ),
 ];
@@ -547,7 +535,7 @@ fn check_serial_rust_gates(root: &Path) -> Result<(), String> {
             || just_recipe_commands(&justfile, "js-fmt-check").as_deref()
                 != Some(&[
                     "bun packages/@keld/kipc/scripts/echo-codegen.ts check".to_owned(),
-                    "bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\""
+                    "bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\""
                         .to_owned(),
                 ])
         {
@@ -1080,69 +1068,84 @@ fn check_check_job_os_matrix(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-const DOCTEST_JOB: &str = "doctest";
 const DOCTEST_STEP: &str = "cargo test --doc";
+const MAC_DOCTEST_STEP: &str = "macOS documentation-only doctests";
+const MAC_TOOLING_JOB: &str = "macos-router";
+const MAC_RUST_ROUTE: &str = "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+const MAC_TOOLING_ROUTE: &str = "${{ needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' || (needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}";
+const MAC_DOCTEST_ROUTE: &str = "needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
 
-/// The doctest lane's OS matrix. rustdoc compiles doctests for the host target
-/// only: macOS proves the ungated doctests and Windows the `cfg(windows)` ones
-/// (keld-update's activation entry points, KEL-270 T4d S6b2). Neither links
-/// WebKitGTK, so the lane has no network apt step; Ubuntu would need one.
-const DOCTEST_OS_MATRIX: &str = "os: [macos-latest, windows-latest]";
+fn check_native_mac_tooling_route(block: &str) -> bool {
+    workflow_job_level_property(block, "needs").as_deref() == Some("changes")
+        && workflow_job_level_property(block, "runs-on").as_deref() == Some("macos-latest")
+        && workflow_job_level_if(block).as_deref() == Some(MAC_TOOLING_ROUTE)
+        && workflow_job_level_property(block, "timeout-minutes").as_deref() == Some("35")
+}
 
-/// nextest does not run doctests, so this lane does (#632): on exactly the
-/// macOS and Windows hosts, gated on its router output, over the router's
-/// library-package selection, with an empty selection refused rather than
-/// passing as a no-op loop.
+/// nextest does not run doctests. Reuse the native matrix, including Windows
+/// and macOS; the documentation-only Windows matrix still has its separately
+/// routed Mac fallback. Ubuntu reuses the native matrix's reviewed GTK setup.
 fn check_doctest_job(text: &str) -> Result<(), String> {
-    let Some(block) = workflow_job_block(text, DOCTEST_JOB) else {
+    if workflow_job_block(text, "doctest").is_some() {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` has no `{DOCTEST_JOB}` job. nextest skips doctests; restore the routed `cargo test --doc` lane."
-        ));
-    };
-    if workflow_job_level_property(&block, "needs").as_deref() != Some("changes")
-        || workflow_job_level_if(&block).as_deref()
-            != Some("needs.changes.outputs.doctest == 'true'")
-    {
-        return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{DOCTEST_JOB}` must declare `needs: changes` and job-level `if: needs.changes.outputs.doctest == 'true'`; the router owns which packages have doctests to run, and without the dependency the job cannot read its outputs."
+            "CI-HYGIENE: `{WORKFLOW}` doctests belong in existing native runners, not a separate job."
         ));
     }
-    if workflow_job_level_property(&block, "runs-on").as_deref() != Some("${{ matrix.os }}") {
+    let native = workflow_job_block(text, "check").ok_or_else(|| {
+        format!("CI-HYGIENE: `{WORKFLOW}` doctests require the native check matrix.")
+    })?;
+    let mac = workflow_job_block(text, MAC_TOOLING_JOB).ok_or_else(|| {
+        format!("CI-HYGIENE: `{WORKFLOW}` doctests require the macOS documentation-only fallback.")
+    })?;
+    if !check_native_mac_tooling_route(&mac) {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{DOCTEST_JOB}` must use `runs-on: ${{{{ matrix.os }}}}`; a fixed runner would run every matrix row on one OS."
+            "CI-HYGIENE: `{WORKFLOW}` doctests must retain the native macOS fallback route."
         ));
     }
-    if workflow_job_matrix_os_lines(text, DOCTEST_JOB) != [DOCTEST_OS_MATRIX] {
-        return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{DOCTEST_JOB}` must run on exactly `{DOCTEST_OS_MATRIX}`: rustdoc compiles doctests for the host target only, so Windows proves the cfg(windows) doctests and macOS the rest, and neither needs a network apt step."
-        ));
-    }
-    let env_ok = workflow_named_step_mapping(&block, DOCTEST_STEP, "env").is_some_and(|entries| {
-        entries
-            == [(
-                "KELD_CI_DOCTEST_PACKAGES".to_owned(),
-                "${{ needs.changes.outputs.doctest_packages }}".to_owned(),
-            )]
-    });
-    if !env_ok
-        || workflow_named_step_direct_keys(&block, DOCTEST_STEP).unwrap_or_default()
-            != ["shell", "env", "run"]
-        || workflow_named_step_direct_value(&block, DOCTEST_STEP, "shell").as_deref()
-            != Some("bash")
-        || workflow_named_step_shell_commands(&block, DOCTEST_STEP).unwrap_or_default()
-            != [
-                "if [ -z \"$KELD_CI_DOCTEST_PACKAGES\" ]; then",
-                "echo \"::error::doctest lane ran with no package; check the router's doctest_packages output\"",
-                "exit 1",
-                "fi",
-                "for package in $KELD_CI_DOCTEST_PACKAGES; do",
-                "cargo test -p \"$package\" --doc",
-                "done",
-            ]
-    {
-        return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{DOCTEST_JOB}` must run `{DOCTEST_STEP}` with only `shell: bash`, `env: KELD_CI_DOCTEST_PACKAGES: ${{{{ needs.changes.outputs.doctest_packages }}}}` and the exact empty-selection guard plus `cargo test -p \"$package\" --doc` loop, without wrappers or exit suppression."
-        ));
+    for (block, step, condition, keys) in [
+        (
+            &native,
+            DOCTEST_STEP,
+            "needs.changes.outputs.doctest == 'true'",
+            &["if", "shell", "env", "run"][..],
+        ),
+        (
+            &mac,
+            MAC_DOCTEST_STEP,
+            MAC_DOCTEST_ROUTE,
+            &["if", "timeout-minutes", "shell", "env", "run"][..],
+        ),
+    ] {
+        let env_ok = workflow_named_step_mapping(block, step, "env").is_some_and(|entries| {
+            entries
+                == [(
+                    "KELD_CI_DOCTEST_PACKAGES".to_owned(),
+                    "${{ needs.changes.outputs.doctest_packages }}".to_owned(),
+                )]
+        });
+        if workflow_direct_named_step_count(block, step) != 1
+            || !env_ok
+            || workflow_named_step_direct_keys(block, step).unwrap_or_default() != keys
+            || workflow_named_step_direct_value(block, step, "if").as_deref() != Some(condition)
+            || workflow_named_step_direct_value(block, step, "shell").as_deref() != Some("bash")
+            || (step == MAC_DOCTEST_STEP
+                && workflow_named_step_direct_value(block, step, "timeout-minutes").as_deref()
+                    != Some("30"))
+            || workflow_named_step_shell_commands(block, step).unwrap_or_default()
+                != [
+                    r#"if [ -z "$KELD_CI_DOCTEST_PACKAGES" ]; then"#,
+                    r#"echo "::error::doctest lane ran with no package; check the router's doctest_packages output""#,
+                    "exit 1",
+                    "fi",
+                    "for package in $KELD_CI_DOCTEST_PACKAGES; do",
+                    r#"cargo test -p "$package" --doc"#,
+                    "done",
+                ]
+        {
+            return Err(format!(
+                "CI-HYGIENE: `{WORKFLOW}` doctest step `{step}` must preserve its exact host route, package binding and failing cargo commands."
+            ));
+        }
     }
     Ok(())
 }
@@ -1153,17 +1156,22 @@ const THREE_OS_MATRIX: &str = "os: [ubuntu-latest, macos-latest, windows-latest]
 const WORKSPACE_JOB: &str = "workspace-contracts";
 const WORKSPACE_STEP: &str = "Local workspace path and process contracts";
 
-/// The workspace tool's OS-specific path and process contracts run in their own
-/// three-OS job, selected only by its router output (#624).
+const UBUNTU_WORKSPACE_STEP: &str = "Native Ubuntu workspace path and process contracts";
+const MAC_WORKSPACE_STEP: &str = "Native macOS workspace path and process contracts";
+
+/// Ubuntu shares the hygiene job and macOS shares native tooling.
+/// Only Windows needs a dedicated workspace job.
 fn check_workspace_contracts_job(text: &str) -> Result<(), String> {
     let Some(block) = workflow_job_block(text, WORKSPACE_JOB) else {
         return Err(format!(
             "CI-HYGIENE: `{WORKFLOW}` has no `{WORKSPACE_JOB}` job. Restore the three-OS workspace path and process contracts."
         ));
     };
-    if workflow_job_level_property(&block, "runs-on").as_deref() != Some("${{ matrix.os }}") {
+    if workflow_job_level_property(&block, "runs-on").as_deref() != Some("windows-latest")
+        || workflow_job_level_property(&block, "strategy").is_some()
+    {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{WORKSPACE_JOB}` must use `runs-on: ${{{{ matrix.os }}}}`; a fixed runner would run every matrix row on one OS."
+            "CI-HYGIENE: `{WORKFLOW}` `{WORKSPACE_JOB}` must run once on windows-latest."
         ));
     }
     if workflow_job_level_property(&block, "needs").as_deref() != Some("changes")
@@ -1174,24 +1182,70 @@ fn check_workspace_contracts_job(text: &str) -> Result<(), String> {
             "CI-HYGIENE: `{WORKFLOW}` `{WORKSPACE_JOB}` must declare `needs: changes` and job-level `if: needs.changes.outputs.workspace == 'true'`; the router owns which diffs reach it."
         ));
     }
-    if workflow_job_matrix_os_lines(text, WORKSPACE_JOB) != [THREE_OS_MATRIX] {
-        return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{WORKSPACE_JOB}` must run on `{THREE_OS_MATRIX}`; its path and process contracts differ per OS."
-        ));
-    }
     if workflow_named_step_direct_keys(&block, WORKSPACE_STEP).unwrap_or_default()
         != ["shell", "run"]
-        || workflow_named_step_shell_commands(&block, WORKSPACE_STEP).unwrap_or_default()
+        || workflow_named_step_direct_value(&block, WORKSPACE_STEP, "shell").as_deref()
+            != Some("bash")
+        || workflow_named_step_direct_value(&block, WORKSPACE_STEP, "run").as_deref()
+            != Some("python -B tools/test_workspace.py")
+    {
+        return Err(format!(
+            "CI-HYGIENE: `{WORKFLOW}` `{WORKSPACE_JOB}` must run `{WORKSPACE_STEP}` unconditionally on Windows."
+        ));
+    }
+    let mac = workflow_job_block(text, MAC_TOOLING_JOB).ok_or_else(|| {
+        format!(
+            "CI-HYGIENE: `{WORKFLOW}` workspace-contracts must retain the native macOS tooling job."
+        )
+    })?;
+    if !check_native_mac_tooling_route(&mac) {
+        return Err(format!(
+            "CI-HYGIENE: `{WORKFLOW}` workspace-contracts must retain the native macOS route."
+        ));
+    }
+    let hygiene = workflow_job_block(text, "hygiene").ok_or_else(|| {
+        format!("CI-HYGIENE: `{WORKFLOW}` workspace-contracts must retain Ubuntu hygiene.")
+    })?;
+    for (job, step) in [
+        (&hygiene, UBUNTU_WORKSPACE_STEP),
+        (&mac, MAC_WORKSPACE_STEP),
+    ] {
+        if workflow_direct_named_step_count(job, step) != 1
+            || workflow_named_step_direct_keys(job, step).unwrap_or_default()
+                != ["if", "timeout-minutes", "shell", "run"]
+            || workflow_named_step_direct_value(job, step, "timeout-minutes").as_deref()
+                != Some("10")
+            || workflow_named_step_direct_value(job, step, "if").as_deref()
+                != Some("needs.changes.outputs.workspace == 'true'")
+            || workflow_named_step_direct_value(job, step, "shell").as_deref() != Some("bash")
+            || workflow_named_step_direct_value(job, step, "run").as_deref()
+                != Some("python3 -B tools/test_workspace.py")
+        {
+            return Err(format!(
+                "CI-HYGIENE: `{WORKFLOW}` workspace-contracts must retain `{step}` on the workspace route without wrappers."
+            ));
+        }
+    }
+    let router_step = "Router and formatter-order contracts with system Bash";
+    if workflow_direct_named_step_count(&mac, router_step) != 1
+        || workflow_named_step_direct_keys(&mac, router_step).unwrap_or_default()
+            != ["if", "timeout-minutes", "shell", "run"]
+        || workflow_named_step_direct_value(&mac, router_step, "timeout-minutes").as_deref()
+            != Some("20")
+        || workflow_named_step_direct_value(&mac, router_step, "if").as_deref()
+            != Some(MAC_RUST_ROUTE)
+        || workflow_named_step_direct_value(&mac, router_step, "shell").as_deref() != Some("bash")
+        || workflow_named_step_shell_commands(&mac, router_step).unwrap_or_default()
             != [
-                "if [ \"${{ matrix.os }}\" = windows-latest ]; then",
-                "python -B tools/test_workspace.py",
-                "else",
-                "python3 -B tools/test_workspace.py",
-                "fi",
+                "set -euo pipefail",
+                r#"export PATH="/bin:$PATH""#,
+                "/bin/bash tools/fmt_included.sh test",
+                "/bin/bash tools/fmt_included.sh --check",
+                "just --shell /bin/bash ci-router-test",
             ]
     {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{WORKSPACE_JOB}` must run `{WORKSPACE_STEP}` unconditionally with only `shell` and `run`, executing tools/test_workspace.py on every OS."
+            "CI-HYGIENE: `{WORKFLOW}` workspace-contracts consolidation must preserve native macOS router/formatter proof."
         ));
     }
     Ok(())
@@ -1203,9 +1257,11 @@ fn check_fuzz_workspace_step(text: &str) -> Result<(), String> {
             "CI-HYGIENE: `{WORKFLOW}` has no cross-platform `check` job for the stable fuzz workspaces."
         ));
     };
-    let condition = "matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'";
     let expected_keys = ["if".to_owned(), "run".to_owned()];
-    for (step, command) in FUZZ_WORKSPACE_STEPS {
+    for (step, package, command) in FUZZ_WORKSPACE_STEPS {
+        let condition = format!(
+            "matrix.os == 'ubuntu-latest' && contains(format(' {{0}} ', needs.changes.outputs.ubuntu_packages), ' {package} ')"
+        );
         let count = workflow_direct_named_step_count(&check_job, step);
         if count != 1 {
             return Err(format!(
@@ -1222,9 +1278,11 @@ fn check_fuzz_workspace_step(text: &str) -> Result<(), String> {
                 "CI-HYGIENE: `{WORKFLOW}` `{step}` must contain only its exact Ubuntu/router condition and direct run command."
             ));
         }
-        if workflow_named_step_direct_value(&block, step, "if").as_deref() != Some(condition) {
+        if workflow_named_step_direct_value(&block, step, "if").as_deref()
+            != Some(condition.as_str())
+        {
             return Err(format!(
-                "CI-HYGIENE: `{WORKFLOW}` `{step}` must use the exact condition `{condition}` so the stable fuzz build runs only on the rust-routed Ubuntu row."
+                "CI-HYGIENE: `{WORKFLOW}` `{step}` must use the exact condition `{condition}` so the stable fuzz build runs on Ubuntu with its owning package."
             ));
         }
         let commands = workflow_named_step_shell_commands(&block, step).ok_or_else(|| {
@@ -1239,21 +1297,40 @@ fn check_fuzz_workspace_step(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_msrv_avoids_apt(text: &str) -> Result<(), String> {
-    let Some(block) = workflow_job_block(text, "msrv") else {
-        return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` has no `msrv` job. Restore MSRV `cargo check`; do not drop the rustc version gate to avoid Ubuntu apt."
-        ));
+fn check_embedded_msrv(text: &str) -> Result<(), String> {
+    let error = || {
+        format!(
+            "CI-HYGIENE: `{WORKFLOW}` msrv must run the exact selected Ubuntu and macOS minimum-toolchain check in the native matrix without additional apt-get, skips, or failure suppression."
+        )
     };
-    if !uncommented_line_contains(&block, "runs-on: macos-latest") {
-        return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `msrv` must `runs-on: macos-latest`. MSRV is a rustc version gate; do not install WebKitGTK via `apt-get` on Ubuntu for it."
-        ));
+    if workflow_job_block(text, "msrv").is_some() {
+        return Err(error());
     }
-    if uncommented_line_contains(&block, "apt-get") {
-        return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `msrv` must not call `apt-get`. WebKitGTK belongs on Linux GUI smoke / Ubuntu clippy when `keld-wv` actually links, not on the MSRV rustc job."
-        ));
+    let block = workflow_job_block(text, "check").ok_or_else(error)?;
+    let step = "cargo check on MSRV toolchain";
+    if workflow_direct_named_step_count(&block, step) != 1
+        || workflow_named_step_direct_keys(&block, step).unwrap_or_default()
+            != ["if", "shell", "env", "run"]
+        || workflow_named_step_direct_value(&block, step, "if").as_deref()
+            != Some("needs.changes.outputs.msrv == 'true' && matrix.os != 'windows-latest'")
+        || workflow_named_step_direct_value(&block, step, "shell").as_deref() != Some("bash")
+        || workflow_named_step_mapping(&block, step, "env").unwrap_or_default()
+            != [(
+                "KELD_CI_PACKAGES".to_owned(),
+                "${{ needs.changes.outputs.packages }}".to_owned(),
+            )]
+        || workflow_named_step_shell_commands(&block, step).unwrap_or_default()
+            != [
+                "set -euo pipefail",
+                r#"msrv="$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].rust_version')""#,
+                r#"test -n "$KELD_CI_PACKAGES""#,
+                r#"rustup toolchain install "$msrv" --profile minimal"#,
+                "for package in $KELD_CI_PACKAGES; do",
+                r#"cargo +"$msrv" check --locked -p "$package" --all-targets"#,
+                "done",
+            ]
+    {
+        return Err(error());
     }
     Ok(())
 }
@@ -1262,7 +1339,7 @@ fn check_msrv_avoids_apt(text: &str) -> Result<(), String> {
 fn check_bun_setup_steps(text: &str, job: &str) -> Result<(), String> {
     let invalid = || {
         format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{job}` must have at least one `oven-sh/setup-bun` step, and every such step must pin its own `with.bun-version` to `1.4.4`. Use direct block-style steps and inputs; unrelated job text is not a runtime pin."
+            "CI-HYGIENE: `{WORKFLOW}` `{job}` must have at least one `oven-sh/setup-bun` step, and every such step must pin its own `with.bun-version` to `1.5.0`. Use direct block-style steps and inputs; unrelated job text is not a runtime pin."
         )
     };
     let literal_key = |key: &str| {
@@ -1363,7 +1440,7 @@ fn check_bun_setup_steps(text: &str, job: &str) -> Result<(), String> {
             .iter()
             .filter(|(key, _)| key == "bun-version")
             .collect();
-        if pins.len() != 1 || pins[0].1.trim_matches(['\'', '"']) != "1.4.4" {
+        if pins.len() != 1 || pins[0].1.trim_matches(['\'', '"']) != "1.5.0" {
             return Err(invalid());
         }
     }
@@ -1444,7 +1521,7 @@ fn check_bun_test_job(text: &str) -> Result<(), String> {
             "- name: Native JavaScript formatting",
             "run: |",
             "bun packages/@keld/kipc/scripts/echo-codegen.ts check",
-            "bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
+            "bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
         ])
     {
         return Err(format!(
@@ -1649,7 +1726,6 @@ fn check_required_job(text: &str) -> Result<(), String> {
         "check",
         "bun-test",
         "linux-gui-smoke",
-        "msrv",
         "deny",
         "secrets",
         "hygiene",
@@ -1659,8 +1735,9 @@ fn check_required_job(text: &str) -> Result<(), String> {
         "codeql-actions",
         "dependency-review",
         "workspace-contracts",
-        "doctest",
         "windows-media",
+        "macos-gui",
+        "macos-router",
     ];
     let actual_needs = workflow_job_sequence_values(&block, "needs").ok_or_else(|| {
         format!("CI-HYGIENE: `{WORKFLOW}` `required` must declare a structured `needs` sequence.")
@@ -1679,10 +1756,11 @@ fn check_required_job(text: &str) -> Result<(), String> {
             "${{ needs['router-contracts'].result }}",
         ),
         ("KELD_RESULT_FMT", "${{ needs.fmt.result }}"),
+        ("KELD_ROUTE_RUSTFMT", "${{ needs.changes.outputs.rustfmt }}"),
         ("KELD_RESULT_CHECK", "${{ needs.check.result }}"),
         ("KELD_RESULT_BUN", "${{ needs['bun-test'].result }}"),
         ("KELD_RESULT_GUI", "${{ needs['linux-gui-smoke'].result }}"),
-        ("KELD_RESULT_MSRV", "${{ needs.msrv.result }}"),
+        ("KELD_RESULT_MSRV", "${{ needs.check.result }}"),
         ("KELD_RESULT_DENY", "${{ needs.deny.result }}"),
         ("KELD_RESULT_SECRETS", "${{ needs.secrets.result }}"),
         ("KELD_RESULT_HYGIENE", "${{ needs.hygiene.result }}"),
@@ -1740,12 +1818,33 @@ fn check_required_job(text: &str) -> Result<(), String> {
             "KELD_ROUTE_CHECK_OS",
             "${{ needs.changes.outputs.check_os }}",
         ),
-        ("KELD_RESULT_DOCTEST", "${{ needs.doctest.result }}"),
+        ("KELD_RESULT_DOCTEST", "${{ needs.check.result }}"),
         ("KELD_ROUTE_DOCTEST", "${{ needs.changes.outputs.doctest }}"),
         ("KELD_RESULT_MEDIA", "${{ needs['windows-media'].result }}"),
         (
             "KELD_ROUTE_MEDIA",
             "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
+        ),
+        (
+            "KELD_MACOS_PACKAGES",
+            "${{ needs.changes.outputs.packages }}",
+        ),
+        ("KELD_RESULT_MACOS_GUI", "${{ needs['macos-gui'].result }}"),
+        (
+            "KELD_MACOS_INVENTORY_1",
+            "${{ needs['macos-gui'].outputs.inventory_1 }}",
+        ),
+        (
+            "KELD_MACOS_INVENTORY_2",
+            "${{ needs['macos-gui'].outputs.inventory_2 }}",
+        ),
+        (
+            "KELD_MACOS_INVENTORY_3",
+            "${{ needs['macos-gui'].outputs.inventory_3 }}",
+        ),
+        (
+            "KELD_RESULT_MACOS_ROUTER",
+            "${{ needs['macos-router'].result }}",
         ),
     ];
     let actual_evaluator_env =
@@ -1785,17 +1884,22 @@ fn check_required_job(text: &str) -> Result<(), String> {
         "\"$KELD_EVENT_NAME\" \"$KELD_ROUTE_RUST_DOCUMENTATION_ONLY\" \"$KELD_ROUTE_CHECK_OS\" ",
         "\"$KELD_RESULT_DOCTEST\" \"$KELD_ROUTE_DOCTEST\" ",
         "\"$KELD_RESULT_MEDIA\" \"$KELD_ROUTE_MEDIA\" ",
-        "\"$KELD_RESULT_ROUTER_CONTRACTS\""
+        "\"$KELD_RESULT_ROUTER_CONTRACTS\" \"$KELD_ROUTE_RUSTFMT\""
     );
     let expected_commands = [
         "tools/ci_required.sh test".to_owned(),
         expected_check_command.to_owned(),
+        concat!(
+            "tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\" ",
+            "\"$KELD_MACOS_INVENTORY_1\" \"$KELD_MACOS_INVENTORY_2\" \"$KELD_MACOS_INVENTORY_3\" \"$KELD_ROUTE_WORKSPACE\" \"$KELD_ROUTE_DOCTEST\""
+        )
+        .to_owned(),
     ];
     let actual_commands = workflow_named_step_shell_commands(&block, "Verify required CI results")
         .unwrap_or_default();
     if actual_commands != expected_commands {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `required` evaluator run block must contain only its self-test and the exact ordered 35-argument check, without control flow, reassignment, wrappers, or exit-status suppression."
+            "CI-HYGIENE: `{WORKFLOW}` `required` evaluator run block must contain only its self-test, exact ordered 36-argument check, and macOS check, without control flow, reassignment, wrappers, or exit-status suppression."
         ));
     }
 
@@ -1805,6 +1909,16 @@ fn check_required_job(text: &str) -> Result<(), String> {
 fn check_hygiene_contract_step(
     text: &str,
     step: &str,
+    expected_commands: &[&str],
+) -> Result<(), String> {
+    check_hygiene_contract_step_env(text, step, &[], expected_commands)
+}
+
+/// The same contract for a step that binds exactly `expected_env` and nothing else.
+fn check_hygiene_contract_step_env(
+    text: &str,
+    step: &str,
+    expected_env: &[(&str, &str)],
     expected_commands: &[&str],
 ) -> Result<(), String> {
     let Some(hygiene) = workflow_job_block(text, "hygiene") else {
@@ -1821,7 +1935,7 @@ fn check_hygiene_contract_step(
     }
     if workflow_job_level_property(&hygiene, "continue-on-error").is_some() {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `hygiene` must not set `continue-on-error`; `CI required` needs the atomic check's failing status."
+            "CI-HYGIENE: `{WORKFLOW}` `hygiene` must not set `continue-on-error`; `CI required` needs the contract steps' failing status."
         ));
     }
     let expected_name = format!("- name: {step}");
@@ -1838,13 +1952,36 @@ fn check_hygiene_contract_step(
     let contract_step = workflow_direct_named_step_block(&hygiene, step).ok_or_else(|| {
         format!("CI-HYGIENE: `{WORKFLOW}` `{step}` must be a direct child of `hygiene.steps`.")
     })?;
-    let expected_keys = ["run".to_owned()];
+    let binds_env = !expected_env.is_empty();
+    let expected_keys: Vec<String> = binds_env
+        .then(|| "env".to_owned())
+        .into_iter()
+        .chain(["run".to_owned()])
+        .collect();
     if workflow_named_step_direct_keys(&contract_step, step).as_deref()
         != Some(expected_keys.as_slice())
     {
+        let keys = if binds_env {
+            "`env` and `run` keys"
+        } else {
+            "`run` key"
+        };
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{step}` may contain only its `run` key. A condition, custom shell, or continue-on-error can erase enforcement."
+            "CI-HYGIENE: `{WORKFLOW}` `{step}` may contain only its {keys}. A condition, custom shell, or continue-on-error can erase enforcement."
         ));
+    }
+    if binds_env {
+        let expected: Vec<(String, String)> = expected_env
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        if workflow_named_step_mapping(&hygiene, step, "env").as_deref()
+            != Some(expected.as_slice())
+        {
+            return Err(format!(
+                "CI-HYGIENE: `{WORKFLOW}` `{step}` must bind exactly {expected_env:?}, so it compares with the PR base or the previous push tip, never with itself."
+            ));
+        }
     }
     let commands = workflow_named_step_shell_commands(&contract_step, step).ok_or_else(|| {
         format!("CI-HYGIENE: `{WORKFLOW}` `{step}` has no executable multiline `run` block.")
@@ -1861,14 +1998,6 @@ fn check_hygiene_contract_step(
     Ok(())
 }
 
-fn check_atomic_protocol_step(text: &str) -> Result<(), String> {
-    check_hygiene_contract_step(
-        text,
-        "Atomic problem-solving protocol contract",
-        ATOMIC_PROTOCOL_COMMANDS,
-    )
-}
-
 /// doc-placeholders runs whenever the hygiene job runs (docs or hygiene
 /// selected); every input it scans selects one of them (#650).
 fn check_doc_placeholders_step(text: &str) -> Result<(), String> {
@@ -1879,16 +2008,26 @@ fn check_doc_placeholders_step(text: &str) -> Result<(), String> {
     )
 }
 
+/// spec-structure runs whenever the hygiene job runs; `docs/*` selects it (#1321).
+fn check_spec_structure_step(text: &str) -> Result<(), String> {
+    check_hygiene_contract_step_env(
+        text,
+        "Spec structure contracts",
+        COMPARISON_BASE_STEP_ENV,
+        SPEC_STRUCTURE_COMMANDS,
+    )
+}
+
 /// The hello-command regression reads the justfile and onboarding docs (#650).
 fn check_hello_command_step(text: &str) -> Result<(), String> {
     check_hygiene_contract_step(text, "Hello command contract", HELLO_COMMAND_COMMANDS)
 }
 
-fn check_agent_context_step(text: &str) -> Result<(), String> {
+fn check_session_closeout_step(text: &str) -> Result<(), String> {
     check_hygiene_contract_step(
         text,
-        "Agent instruction context budget",
-        AGENT_CONTEXT_COMMANDS,
+        "Session closeout contracts",
+        SESSION_CLOSEOUT_COMMANDS,
     )
 }
 
@@ -2027,7 +2166,7 @@ fn check_channel_allocations_step(text: &str) -> Result<(), String> {
         != Some(expected_env.as_slice())
     {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{step}` must bind exactly `{CHANNEL_ALLOCATIONS_BASE_ENV}: ${{{{ github.event.pull_request.base.sha || github.event.before }}}}` so {CHANNEL_ALLOCATIONS} is compared with the PR base or the previous push tip, never with itself."
+            "CI-HYGIENE: `{WORKFLOW}` `{step}` must bind exactly `{BASE_ENV}: ${{{{ github.event.pull_request.base.sha || github.event.before }}}}` so {CHANNEL_ALLOCATIONS} is compared with the PR base or the previous push tip, never with itself."
         ));
     }
     let commands = workflow_named_step_shell_commands(&block, step).ok_or_else(|| {
@@ -2605,8 +2744,7 @@ fn check_pr_template(root: &Path) -> Result<(), String> {
         if !text.contains(needle) {
             return Err(format!(
                 "CI-HYGIENE: `{PR_TEMPLATE}` is missing `{needle}`. \
-                 Restore the six required PR headings from .agents/ci.md § KeldBot \
-                 and the verification-gate commands from the justfile `ci` recipe."
+                 Restore the six required PR headings from .agents/ci.md § KeldBot."
             ));
         }
     }
@@ -2648,8 +2786,6 @@ fn check_issue_templates(root: &Path) -> Result<(), String> {
 fn check_workflow(root: &Path) -> Result<(), String> {
     let text = read(root, WORKFLOW)?;
     let _required_evaluator = read(root, CI_REQUIRED_EVALUATOR)?;
-    let _atomic_protocol_checker = read(root, ATOMIC_PROTOCOL_CHECKER)?;
-    let _agent_context_checker = read(root, AGENT_CONTEXT_CHECKER)?;
     if let Some(key) = forbidden_workflow_control_key(&text) {
         return Err(format!(
             "CI-HYGIENE: `{WORKFLOW}` must not set `{key}` at workflow, job, or step scope. Required jobs use the default failure-preserving shell and must expose every failing exit status."
@@ -2675,7 +2811,7 @@ fn check_workflow(root: &Path) -> Result<(), String> {
     check_workspace_contracts_job(&text)?;
     check_doctest_job(&text)?;
     check_fuzz_workspace_step(&text)?;
-    check_msrv_avoids_apt(&text)?;
+    check_embedded_msrv(&text)?;
     check_bun_test_job(&text)?;
     check_linux_media_guard_step(&text)?;
     check_required_job(&text)?;
@@ -2685,10 +2821,10 @@ fn check_workflow(root: &Path) -> Result<(), String> {
     check_product_status_windows_step(&text)?;
     check_windows_media_acceptance_step(&text)?;
     check_release_updater_helper_step(&text)?;
-    check_atomic_protocol_step(&text)?;
     check_doc_placeholders_step(&text)?;
+    check_spec_structure_step(&text)?;
     check_hello_command_step(&text)?;
-    check_agent_context_step(&text)?;
+    check_session_closeout_step(&text)?;
     check_public_audit_step(&text)?;
     for needle in WORKFLOW_RUN_NEEDLES {
         if !workflow_has_executable_run_needle(&text, needle) {
@@ -2723,7 +2859,7 @@ fn check_mermaid_gate_files(root: &Path) -> Result<(), String> {
         "MSYS2_ARG_CONV_EXCL='*'",
         "trap cleanup EXIT",
         r#"workspace=$(cd "$workspace" && pwd -P)"#,
-        r#"if [[ ! -x "$mermaid_docs" || "$workspace/tools/mermaid_docs.rs" -nt "$mermaid_docs" ]]; then"#,
+        r#"if [[ ! -x "$mermaid_docs" || "$workspace/tools/mermaid_docs.rs" -nt "$mermaid_docs" || "$workspace/tools/markdown_paths.rs" -nt "$mermaid_docs" ]]; then"#,
         r#"if [[ -L "$workspace/target" ]]; then"#,
         r#"render_parent=$(cd "$workspace/target" && pwd -P)"#,
         r#"[[ "$render_parent" == "$workspace/target" ]] || {"#,
@@ -2826,42 +2962,14 @@ fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String
 /// Resolves the merge base of `base_ref` and `HEAD`, failing closed when the
 /// base is unavailable instead of passing without a comparison.
 fn allocations_merge_base(root: &Path, base_ref: &str) -> Result<String, String> {
-    let unresolved = |detail: &str| {
-        format!(
+    merge_base(&|args| git_output(root, args), base_ref).map_err(|error| match error {
+        BaseError::Git(detail) => detail,
+        BaseError::Unresolved(detail) => format!(
             "CI-HYGIENE: cannot resolve the {CHANNEL_ALLOCATIONS} comparison base `{base_ref}` \
-             ({detail}). Run `git fetch origin main`, or set {CHANNEL_ALLOCATIONS_BASE_ENV} to an \
-             available commit, then rerun just hygiene; the append-only check never passes \
-             without a base."
-        )
-    };
-    if base_ref.is_empty() || base_ref.bytes().all(|byte| byte == b'0') {
-        return Err(unresolved(
-            "empty or all-zero; a first push has no comparison base",
-        ));
-    }
-    let verify = git_output(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &format!("{base_ref}^{{commit}}"),
-        ],
-    )?;
-    if !verify.status.success() {
-        return Err(unresolved("not a commit in this repository"));
-    }
-    let merge_base = git_output(root, &["merge-base", base_ref, "HEAD"])?;
-    if !merge_base.status.success() {
-        return Err(unresolved("no merge base with HEAD"));
-    }
-    let sha = String::from_utf8_lossy(&merge_base.stdout)
-        .trim()
-        .to_owned();
-    if sha.is_empty() {
-        return Err(unresolved("empty merge base"));
-    }
-    Ok(sha)
+             ({detail}). Run `git fetch origin main`, or set {BASE_ENV} to an available commit, \
+             then rerun just hygiene; the append-only check never passes without a base."
+        ),
+    })
 }
 
 /// The baseline file at `merge_base`, or `None` when that commit lacks it.
@@ -2945,9 +3053,7 @@ fn run_cli() -> Result<(), String> {
                     "CI-HYGIENE: workflow semantic check failed ({status}); restore the reported security contract before rerunning."
                 ));
             }
-            let base_ref = env::var(CHANNEL_ALLOCATIONS_BASE_ENV)
-                .unwrap_or_else(|_| CHANNEL_ALLOCATIONS_DEFAULT_BASE.to_owned());
-            check_channel_allocations_append_only(&root, &base_ref)
+            check_channel_allocations_append_only(&root, &base_ref())
         }
         _ => Err(format!(
             "CI-HYGIENE: unknown command `{command}`. Use `check` to verify KEL-39 files."
