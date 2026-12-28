@@ -57,6 +57,15 @@ def require(condition: bool, message: str) -> None:
         raise RuntimeError(message)
 
 
+def bun_tree_hash(path: pathlib.Path) -> str:
+    """The sealed bunTreeSha256: SHA-256 over the digests of the 4 MiB pieces."""
+    root = hashlib.sha256()
+    with path.open("rb") as file:
+        while piece := file.read(4 * 1024 * 1024):
+            root.update(hashlib.sha256(piece).digest())
+    return root.hexdigest()
+
+
 def file_hash(path: pathlib.Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as source:
@@ -585,8 +594,10 @@ def inspect_package(evidence: Evidence, output: pathlib.Path, project: pathlib.P
     require(info.get("CFBundleExecutable") == "keld-host", "wrong main executable")
     require(info.get("CFBundleIdentifier") == APP_ID, "wrong signed app identity")
     require(info.get("CFBundleName") == APP_NAME, "wrong native app name")
-    require(info.get("KELDLocalBundle") == {"schema": 1, "target": "macos-arm64",
-                                               "bunSha256": args.bun_sha256},
+    require(info.get("KELDLocalBundle") == {
+                "schema": 2, "target": "macos-arm64",
+                "bunTreeSha256": bun_tree_hash(app / "Contents/Helpers/bun"),
+                "bootSha256": file_hash(app / "Contents/Resources/app/keld.boot.json")},
             "local boot seal metadata differs from exact closed contract")
     host = app / "Contents/MacOS/keld-host"
     bun = app / "Contents/Helpers/bun"
@@ -705,15 +716,28 @@ def instrument_hello_lifecycle(project: pathlib.Path, evidence: Evidence) -> tup
     return directory, nonce
 
 
+READY_WITNESS_LIMIT = 32
+
+
 def ready_snapshot(directory: pathlib.Path) -> dict[str, tuple[int, int, int, int]]:
-    paths = list(directory.iterdir())
-    require(len(paths) <= 32, "Ready witness directory exceeded its test bound")
-    result = {}
-    for path in paths:
-        metadata = path.lstat()
-        require(stat.S_ISREG(metadata.st_mode), "non-regular Ready witness")
-        result[path.name] = (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_size)
-    return result
+    """One coherent listing. The producer renames `<pid>.json.partial` to its
+    final name, so a staging file that vanishes means: list the directory again."""
+    for _ in range(READY_WITNESS_LIMIT + 1):
+        paths = list(directory.iterdir())
+        require(len(paths) <= READY_WITNESS_LIMIT, "Ready witness directory exceeded its test bound")
+        result = {}
+        try:
+            for path in paths:
+                metadata = path.lstat()
+                require(stat.S_ISREG(metadata.st_mode), f"non-regular Ready witness: {path.name}")
+                result[path.name] = (metadata.st_dev, metadata.st_ino,
+                                     metadata.st_mtime_ns, metadata.st_size)
+        except FileNotFoundError:
+            if not path.name.endswith(".json.partial"):
+                raise
+            continue
+        return result
+    raise RuntimeError("Ready witness directory never settled")
 
 
 def wait_ready_echo(evidence: Evidence, role: ProcessFact, directory: pathlib.Path,

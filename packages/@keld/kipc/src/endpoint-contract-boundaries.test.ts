@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import * as codec from "./endpoint-value-codec.ts";
 
@@ -82,4 +83,46 @@ test("sixteen IPC arguments are separate from a valid seventeen-element data arr
   expect(
     codec.decodeEndpointValue(codec.encodeEndpointValue(seventeen)),
   ).toEqual(seventeen);
+});
+
+test("text above the u16 length uses tag 10 and shorter text keeps its bytes", () => {
+  for (const [size, head] of [
+    [65_535, [5, 0xff, 0xff]],
+    [65_536, [10, 0, 0, 1, 0]],
+    [3_436_350, [10, 0x3e, 0x6f, 0x34, 0]],
+  ] as const) {
+    const value = "x".repeat(size);
+    const wire = codec.encodeEndpointValue(value);
+    expect(Array.from(wire.subarray(0, head.length))).toEqual([...head]);
+    expect(wire.length).toBe(head.length + size);
+    expect(codec.decodeEndpointValue(wire) === value).toBe(true);
+  }
+  // Tag 10 may not restate what tag 5 can carry, or claim absent bytes.
+  const short = new Uint8Array(5 + 65_535).fill(120);
+  short.set([10, 0xff, 0xff, 0, 0]);
+  expect(() => codec.decodeEndpointValue(short)).toThrow("KELD-COMPAT-101");
+  expect(() =>
+    codec.decodeEndpointValue(Uint8Array.of(10, 0, 0, 1, 0, 120)),
+  ).toThrow("KELD-COMPAT-101");
+});
+test("one document-sized value is admitted exactly to the limit", () => {
+  const rust = readFileSync(
+    new URL(
+      "../../../../crates/keld-ipc/src/compat_control.rs",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  expect(rust).toContain("COMPAT_VALUE_BYTES: usize = 8_388_608;");
+  expect(codec.ENDPOINT_VALUE_LIMIT).toBe(8_388_608);
+  const largest = "x".repeat(8_388_608 - 5);
+  const wire = codec.encodeEndpointValue(largest);
+  expect(wire.length).toBe(8_388_608);
+  expect(codec.decodeEndpointValue(wire) === largest).toBe(true);
+  expect(() => codec.encodeEndpointValue(largest + "x")).toThrow(
+    "KELD-COMPAT-102",
+  );
+  expect(() => codec.decodeEndpointValue(new Uint8Array(8_388_609))).toThrow(
+    "KELD-COMPAT-102",
+  );
 });

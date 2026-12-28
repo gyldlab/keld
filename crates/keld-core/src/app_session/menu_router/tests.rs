@@ -3,13 +3,15 @@
 use super::{
     DIAGNOSTIC_FIX, GUARD_FIX, HostAppError, MenuSession, MenuWork, PrimaryCallerContext,
     PrimaryRouterHandle, publish_quit_requested, retire_quit_intent_write_failure, same_caller,
-    window_owner, with_primary_caller_locked,
+    settle_install, window_owner, with_primary_caller_locked,
 };
 use crate::app_session as app;
 use keld_ipc::codec::{decode, encode};
 use keld_ipc::link::{AppLinkDeadlines as _, GuardedCallAdmission, read_frame};
 use keld_ipc::{CallError, CorrelationId, FrameKind, LIFECYCLE_CHANNEL, LifecycleEvent};
-use keld_native::menu::{MenuAction, MenuKind, MenuNodeV1, MenuRequestV1, MenuRole};
+use keld_native::menu::{
+    MenuAction, MenuFault, MenuInstallReceipt, MenuKind, MenuNodeV1, MenuRequestV1, MenuRole,
+};
 use keld_wv::wkwebview::AppWindowCommand;
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
@@ -262,7 +264,7 @@ fn received_guard_err_has_exactly_one_actual_stderr_record_and_no_private_label(
 }
 
 #[test]
-fn native_quit_intent_unit_is_written_only_inside_existing_menu_guard() {
+fn app_menu_quit_intent_unit_is_written_only_inside_existing_menu_guard() {
     for (policy, allowed) in [
         (r#"{"app":{"system":["menu"]}}"#, true),
         (r#"{"app":{"system":["dialog"]}}"#, false),
@@ -305,7 +307,7 @@ fn native_quit_intent_unit_is_written_only_inside_existing_menu_guard() {
 
 #[test]
 fn native_quit_intent_write_failure_keeps_actual_cause_and_retires_same_generation() {
-    let (mut handle, peer, _guardian, _ui) = app::tests::initial_ready_router_with_window_loop();
+    let (mut handle, peer, guardian, _ui) = app::tests::initial_ready_router_with_window_loop();
     let (menu, _wake, _temp) = session(r#"{"app":{"system":["menu"]}}"#);
     handle.menu = Some(Arc::clone(&menu));
     let who = caller(&handle);
@@ -324,16 +326,19 @@ fn native_quit_intent_write_failure_keeps_actual_cause_and_retires_same_generati
             .expect("same menu state held through attempted publication");
         let error = retire_quit_intent_write_failure(&handle, current, who.attempt, &source, state);
         assert!(
-            error.to_string().contains(&actual_cause),
+            error.primary.to_string().contains(&actual_cause),
             "preserve actual failed write cause"
         );
+        assert!(error.link_lost);
+        assert!(error.retirement.is_ok());
         observed = Some(error);
         Ok(())
     })
     .expect("same role fence");
+    let failure = observed.expect("actual write failure");
     assert!(
-        observed
-            .expect("actual write failure")
+        failure
+            .primary
             .to_string()
             .contains("native menu QuitRequested write")
     );
@@ -342,6 +347,123 @@ fn native_quit_intent_write_failure_keeps_actual_cause_and_retires_same_generati
         stop.load(Ordering::Acquire),
         "same generation reader is retired"
     );
+    let expected_attempt = who.attempt;
+    std::thread::scope(|scope| {
+        let owner = scope.spawn(move || {
+            let command = guardian
+                .recv_timeout(Duration::from_secs(5))
+                .expect("recovery request");
+            assert!(
+                matches!(command, app::GuardianOwnerCommand::FailGeneration(attempt, reply)
+                if attempt == expected_attempt && reply.send(Ok(())).is_ok())
+            );
+        });
+        failure
+            .finish(&handle)
+            .expect("ordinary link loss allows recovery");
+        owner.join().expect("guardian test owner");
+    });
+}
+
+#[test]
+fn native_install_terminal_write_recovers_only_on_failed_link() {
+    const CORRELATION: u32 = 83;
+    const MENU_GENERATION: u64 = 17;
+    for receipt in [false, true] {
+        for link_open in [false, true] {
+            let (mut handle, peer, guardian, _ui) =
+                app::tests::initial_ready_router_with_window_loop();
+            let (menu, _wake, _temp) = session(r#"{"app":{"system":["menu"]}}"#);
+            handle.menu = Some(Arc::clone(&menu));
+            let who = caller(&handle);
+            let peer = if link_open {
+                peer.set_app_link_deadlines(Some(Duration::from_secs(3)))
+                    .expect("bounded wire read");
+                Some(peer)
+            } else {
+                peer.shutdown(std::net::Shutdown::Both)
+                    .expect("ordinary closed peer");
+                drop(peer);
+                None
+            };
+            let mut failure = None;
+            with_primary_caller_locked(&handle.current, &handle.shutdown, &who, |current| {
+                let state = menu.state.lock().expect("menu state");
+                let work = MenuWork {
+                    caller: who.clone(),
+                    correlation: CorrelationId(CORRELATION),
+                    request: request(),
+                };
+                let installed = if receipt {
+                    Ok(Ok(MenuInstallReceipt {
+                        generation: MENU_GENERATION,
+                    }))
+                } else {
+                    Err(MenuFault::NativeFailure.call_error())
+                };
+                failure = settle_install(&handle, current, state, work, installed)?;
+                Ok(())
+            })
+            .expect("current writer fence");
+
+            if let Some(mut peer) = peer {
+                assert!(failure.is_none());
+                assert!(!who.reader_stop.load(Ordering::Acquire));
+                assert!(
+                    guardian.try_recv().is_err(),
+                    "no recovery on a healthy link"
+                );
+                if receipt {
+                    let (header, body) = read_frame(&mut peer).expect("actual correlated reply");
+                    assert_eq!(
+                        (header.kind, header.channel, header.corr),
+                        (
+                            FrameKind::Reply,
+                            keld_ipc::channel_table::MENU.id(),
+                            CorrelationId(CORRELATION)
+                        )
+                    );
+                    assert_eq!(
+                        decode::<MenuInstallReceipt>(&body)
+                            .expect("typed receipt")
+                            .generation,
+                        MENU_GENERATION
+                    );
+                } else {
+                    assert_err(
+                        &mut peer,
+                        CORRELATION,
+                        &MenuFault::NativeFailure.call_error().code,
+                    );
+                }
+                continue;
+            }
+
+            let failure = failure.expect("terminal writer failure");
+            assert!(failure.link_lost);
+            assert!(failure.retirement.is_ok());
+            assert_eq!(failure.attempt, who.attempt);
+            assert!(who.reader_stop.load(Ordering::Acquire));
+            assert!(handle.current.lock().expect("current writer").is_none());
+            assert!(menu.state.lock().expect("menu state").installed.is_none());
+            assert!(guardian.try_recv().is_err(), "recovery waits for the fence");
+            std::thread::scope(|scope| {
+                let owner = scope.spawn(move || {
+                    let command = guardian
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("recovery request");
+                    assert!(
+                        matches!(command, app::GuardianOwnerCommand::FailGeneration(attempt, reply)
+                            if attempt == who.attempt && reply.send(Ok(())).is_ok())
+                    );
+                });
+                failure
+                    .finish(&handle)
+                    .expect("ordinary link loss recovers");
+                owner.join().expect("guardian test owner");
+            });
+        }
+    }
 }
 
 fn selected_original_menu_quit(
@@ -380,6 +502,18 @@ fn assert_os_quit_intent_is_nonterminal(
     );
 }
 
+fn assert_original_window_subscription(peer: &mut app::BootstrapStream) {
+    let (header, body) = read_frame(peer).expect("actual correlated Subscribe reply");
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (FrameKind::Reply, LIFECYCLE_CHANNEL, CorrelationId(79))
+    );
+    assert_eq!(
+        decode::<keld_ipc::LifecycleResponse>(&body).expect("decode"),
+        keld_ipc::LifecycleResponse::Subscribed
+    );
+}
+
 #[test]
 fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_current_caller() {
     let (mut handle, mut peer, owner_commands, _ui) =
@@ -389,9 +523,13 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
     handle.windows = Some(Arc::new(std::sync::Mutex::new(
         app::window_router::WindowSession::new(true),
     )));
-    let (menu, _menu_wake, _menu_policy) = session(r#"{"app":{"system":["menu"]}}"#);
+    let (menu, _menu_wake, _menu_policy) = session(r#"{"app":{"system":["dialog"]}}"#);
     handle.menu = Some(menu);
     let who = caller(&handle);
+    handle
+        .dispatch_menu(&who, CorrelationId(78), &encode(&request()).expect("tree"))
+        .expect("app menu request remains Guard-denied");
+    assert_err(&mut peer, 78, "KELD-GUARD001");
     let selected = |candidate: &PrimaryCallerContext| {
         selected_original_menu_quit(&handle, candidate).expect("actual caller gate")
     };
@@ -417,15 +555,7 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
             keld_ipc::channel_table::WINDOW.wire_id(),
         )
         .expect("existing component Subscribe route");
-    let (header, body) = read_frame(&mut peer).expect("actual correlated Subscribe reply");
-    assert_eq!(
-        (header.kind, header.channel, header.corr),
-        (FrameKind::Reply, LIFECYCLE_CHANNEL, CorrelationId(79))
-    );
-    assert_eq!(
-        decode::<keld_ipc::LifecycleResponse>(&body).expect("decode"),
-        keld_ipc::LifecycleResponse::Subscribed
-    );
+    assert_original_window_subscription(&mut peer);
     assert_eq!(
         selected(&who),
         (true, false),
@@ -435,7 +565,7 @@ fn original_menu_quit_producer_requires_actual_selection_subscribe_ready_and_cur
     // not a Quit intent published on an unqualified subscription.
     handle
         .request_original_native_quit()
-        .expect("pre-Ready intent is retained");
+        .expect("pre-Ready intent is reported, not published");
     let owner = std::thread::spawn(move || {
         let app::GuardianOwnerCommand::ArmRecovery(_, reply) = owner_commands
             .recv_timeout(Duration::from_secs(3))

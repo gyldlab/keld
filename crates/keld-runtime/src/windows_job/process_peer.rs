@@ -241,6 +241,6 @@ impl keld_ipc::WindowsLifecyclePeerPin for WindowsProcessPeer {
     }
 
     fn has_exited(&self) -> io::Result<bool> {
-        WindowsProcessPeer::has_exited(self).map_err(|error| io::Error::other(error.to_string()))
+        Self::has_exited(self).map_err(|error| io::Error::other(error.to_string()))
     }
 }

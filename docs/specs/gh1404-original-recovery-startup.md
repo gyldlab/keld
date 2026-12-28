@@ -72,6 +72,12 @@ Original main persists native-picker blessings synchronously through real electr
 Rejected alternatives: weakening loadURL globally, trusting getURL/caller flags, fake NavigationFinished/Ready, renderer-path blessing, or replaying args-obj over unsaved content.
 Recovered close additionally retains native retirement custody. A resource-reader proof becomes permanent only after its exact successful join wake is observed before the original deadline; independent renderer retirement cannot invalidate that proof later. Missing or late first proof remains a failure. Real renderer-completion events and the
 existing renderer deadline drive the existing pending-release owner; no clock is extended. Terminal bridge revocation retains the bridge record until the existing release owner has verified both reader and renderer quiescence. No-reader views publish no reader deadline.
+A page whose script never returns cannot reach that quiescence, and `WebKit` leaves it
+running even after its view is gone. On close, the bridge therefore asks a page with nothing
+in flight for one trivial evaluation. If any evaluation is still open after one second, it
+ends that page's web process; `WebKit` then completes the evaluations with an error, the
+lost delivery gets its one receipt, and the view is released. Other windows keep running. If
+no completion follows within five more seconds, retirement still fails closed.
 Wire: append WINDOW event tag 10, DocumentRecovered { window, document_generation, native_url }, in crates/keld-ipc/src/window.rs. Literal vectors and the existing canonical generator own both codecs. This snapshot does not emit NavigationFinished/did-finish-load/Ready. The borrowed encoder keeps the same source-wide URL credit attached;
 framing/protocol version, manifest, dependencies and native permissions are unchanged. Platform acceptance: macOS only, pending.
 

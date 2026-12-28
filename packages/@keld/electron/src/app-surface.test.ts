@@ -31,13 +31,16 @@ const fixtures = join(import.meta.dir, "..", "fixtures");
  */
 const OBSERVER_KILL_MS = 4_000;
 
-function observe(script: string): {
+function observe(
+  script: string,
+  ...args: string[]
+): {
   code: number | null;
   stderr: string;
   lines: string[];
 } {
   const child = Bun.spawnSync({
-    cmd: [process.execPath, `./${script}`],
+    cmd: [process.execPath, `./${script}`, ...args],
     cwd: fixtures,
     env: { ...process.env, KELD_APP_LINK: `1#${"ab".repeat(32)}` },
     stdout: "pipe",
@@ -92,6 +95,14 @@ describe("late Ready replay (pass cells)", () => {
       code: 0,
       stderr: "",
       lines: ["GH445_API_FIRST_READY hostReady=true lateListener=0"],
+    });
+  });
+
+  test("two late Electron waiters reject the same link error before public Ready", () => {
+    expect(observe("app_surface_api_ready_first.ts", "link-death")).toEqual({
+      code: 0,
+      stderr: "",
+      lines: ["GH445_API_FIRST_READY_REJECTED hostReady=false lateListener=0"],
     });
   });
 });
@@ -198,4 +209,21 @@ describe("single-instance verdict (red until GH-453)", () => {
   test("app.has-single-instance-lock.holder today: the facade has no hasSingleInstanceLock, so the call throws a TypeError", () => {
     expectNoMethod("hasSingleInstanceLock");
   });
+});
+
+test("an app event that Keld cannot deliver yet says so once", () => {
+  const original = console.warn;
+  const warnings: string[] = [];
+  console.warn = (...values: unknown[]) => warnings.push(values.join(" "));
+  const listener = () => {};
+  try {
+    for (const event of ["second-instance", "second-instance", "before-quit"]) {
+      app.on(event, listener);
+      app.off(event, listener);
+    }
+  } finally {
+    console.warn = original;
+  }
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]).toContain('app event "second-instance"');
 });

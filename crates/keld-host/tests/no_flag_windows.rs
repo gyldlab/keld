@@ -1,8 +1,15 @@
 //! Real-Windows KEL-96/T4 no-flag host acceptance.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // test-only raw cross-process handle-table observation
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: process and OS observations are assertion oracles
+#![allow(
+    unsafe_code,
+    reason = "test-only raw cross-process handle-table observation"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: process and OS observations are assertion oracles"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::env;

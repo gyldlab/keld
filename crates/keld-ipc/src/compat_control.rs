@@ -14,28 +14,22 @@ use crate::IpcError;
 use crate::codec::{decode, encode};
 use crate::frame::FrameKind;
 
-/// Host/app-link CALL and EVENT encoded payload budget.
-pub const COMPAT_DATA_FRAME_BYTES: usize = 16_384;
+/// Host/app-link CALL and EVENT encoded payload budget: one value plus 12 KiB
+/// for its bounded selectors, topic, URL and origin.
+pub const COMPAT_DATA_FRAME_BYTES: usize = 8_400_896;
 /// REPLY/ERR and release-control encoded payload budget.
 pub const COMPAT_CONTROL_FRAME_BYTES: usize = 4_096;
-/// One host-opaque endpoint value.
-pub const COMPAT_VALUE_BYTES: usize = 4_096;
+/// One host-opaque endpoint value, sized for a whole document (GH-545). Equals
+/// the 8 MiB content bound of the Host file API.
+pub const COMPAT_VALUE_BYTES: usize = 8_388_608;
+const _: () = assert!(COMPAT_DATA_FRAME_BYTES == COMPAT_VALUE_BYTES + 12_288);
 /// Exact UTF-8 topic name ceiling; names are not capability grants.
 pub const COMPAT_TOPIC_BYTES: usize = 256;
 
 /// A compatibility delivery or release requested by the authenticated Bun role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CompatControlRequest {
-    /// Bun main → current admitted native main document at admission.
-    DeliverToCurrentMain {
-        /// Host-registered `WebView` selector.
-        webview: u32,
-        /// Literal topic, checked separately against exact Host grant.
-        topic: String,
-        /// Encoded endpoint value, opaque to Host.
-        payload: Vec<u8>,
-    },
-    /// Main's addressed reply → original committed document only.
+    /// Bun main → one exact committed document: a send or a reply.
     DeliverToOriginalDocument {
         /// Host-registered `WebView` selector.
         webview: u32,
@@ -44,6 +38,7 @@ pub enum CompatControlRequest {
         /// Exact literal topic.
         topic: String,
         /// Encoded endpoint value, opaque to Host.
+        #[serde(with = "crate::codec::byte_field")]
         payload: Vec<u8>,
     },
     /// Application consumer's terminal report (quantity-free, one ledger key).
@@ -74,13 +69,15 @@ pub enum CompatControlEvent {
         window_id: u32,
         /// Exact existing Core WindowRef.incarnation, selected by Host.
         window_incarnation: u64,
-        /// Host-stamped committed URL.
+        /// Host-qualified URL the page has now. Its own history calls may have
+        /// changed the query or fragment; `navigation` names the document.
         url: String,
         /// Host-stamped origin serialization, including opaque `null`.
         origin: String,
         /// Literal application topic.
         topic: String,
         /// Opaque endpoint bytes.
+        #[serde(with = "crate::codec::byte_field")]
         payload: Vec<u8>,
     },
     /// Native document retirement: no new admitted work for this document.
@@ -225,11 +222,6 @@ fn valid_terminal(disposition: &TerminalDisposition) -> bool {
 /// Returns the existing `KELD-IPC-003` codec failure for out-of-domain fields.
 pub fn validate_request(request: &CompatControlRequest) -> Result<(), IpcError> {
     let good = match request {
-        CompatControlRequest::DeliverToCurrentMain {
-            webview,
-            topic,
-            payload,
-        } => valid_identity(*webview) && valid_topic(topic) && valid_payload(payload),
         CompatControlRequest::DeliverToOriginalDocument {
             webview,
             navigation,

@@ -35,7 +35,7 @@ assert(
   "Provide source root, receipt directory, exact Node26/npm paths and reserved duplicate code",
 );
 assert.match(duplicateCode, /^KELD-COMPAT-\d{3}$/);
-assert.equal(Bun.version, "1.4.4");
+assert.equal(Bun.version, "1.5.0");
 const source = realpathSync(sourceArg);
 const receipts = resolve(receiptsArg);
 mkdirSync(receipts, { recursive: true });
@@ -83,7 +83,14 @@ try {
   const commands: unknown[] = [];
   let sequence = 0;
 
-  function json(path: string): any {
+  interface PackageManifest {
+    dependencies: Record<string, string | undefined>;
+    exports: Record<string, string>;
+    name: string;
+    version: string;
+  }
+
+  function json(path: string): PackageManifest {
     return JSON.parse(readFileSync(path, "utf8"));
   }
   function writeJson(path: string, value: unknown): void {
@@ -426,7 +433,7 @@ try {
     writeFileSync(
       entry,
       originalEntryText +
-        "\nconst gh502UnexpectedHelper = true; export { gh502UnexpectedHelper as isCallError };\n",
+        "\nconst gh502UnexpectedHelper = true; export { gh502UnexpectedHelper };\n",
     );
     for (const [name, runtime] of [
       ["bun", bun],

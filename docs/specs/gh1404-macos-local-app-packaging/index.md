@@ -25,7 +25,8 @@ Legacy permission profile; an absent profile is refused rather than inferred as
 consent to uncontained execution. Existing development schemas and their historical
 profile behavior are unchanged. The local Guardian reuses the authenticated private
 role with a closed `local-bundle-v1` suffix carrying the exact Bun, boot and policy
-digests; those expected values are data, not an admission capability. Installed
+digests, handed over on its authenticated registration ([design](design.md) §4.5);
+those expected values are data, not an admission capability. Installed
 origin is independently derived from current code before each generation. These
 mechanical choices do not qualify the original application graph or final artifact.
 
@@ -40,9 +41,10 @@ Implement macOS now. Design Windows/Linux now; implement them later.
 Non-goals: Windows/Linux code, installers, adapters, traits, dependencies or pipelines;
 universal or Intel Mac qualification; public Developer ID/notarized distribution;
 an updater; a new policy engine, supervisor or trust service; arbitrary Electron
-build-config translation; a general TypeScript evaluator; file associations or
-Launch Services open-document delivery; a test harness as the application launcher;
-automatic merges. No paid Apple membership is required for this local artifact.
+build-config translation; a general TypeScript evaluator; declaring file associations
+in the bundle; a test harness as the application launcher; automatic merges.
+Open-document delivery was a non-goal until the original draw.io app needed it;
+[design.md](design.md) section 4.9 now defines it. No paid Apple membership is required for this local artifact.
 
 The first native cell is `macos-arm64`, the existing target vocabulary. A second Mac
 and all other platform cells remain unverified until actually exercised.
@@ -53,6 +55,7 @@ and all other platform cells remain unverified until actually exercised.
 |---|---|---|
 | [requirements.md](requirements.md) | Source contracts, acceptance criteria and primary documentation | Auditing source and installed artifact requirements |
 | [design.md](design.md) | Native packaging, signed graph, boot and platform design | Reviewing signing, artifact identity and installed boot |
+| [design-documents.md](design-documents.md) | Files opened from Finder and Dock clicks | Changing how opened files reach the application |
 | [implementation.md](implementation.md) | Implementation ownership, tasks and native tests | Implementing and validating local packaging |
 | [acceptance.md](acceptance.md) | Performance and remaining original app acceptance | Deciding whether signed artifacts qualify for release |
 
@@ -70,7 +73,8 @@ and all other platform cells remain unverified until actually exercised.
   authority; existing Guard rules and graph admission remain the only policy owners.
 - **dependency addition:** none planned; any necessity reopens this gate.
 - **wire protocol:** no public kipc change proposed; the existing private launch-fact
-  record needs a versioned closed extension and independent protocol review.
+  record needs a versioned closed extension and independent protocol review, and so
+  does the private `KGL1` launch hand-over to the Guardian.
 
 Architecture/security review is independent of the author and covers the final
 diff. It does not replace the separate exact-content feature-spec approval.

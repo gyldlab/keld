@@ -59,10 +59,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--hello") {
-        if let Err(error) = keld_core::prepare_webview_process() {
-            eprintln!("{error}");
-            process::exit(1);
-        }
+        prepare_webview_or_exit();
         if let Some(flag) = keld_core::host_hello_unknown_arg(&args) {
             eprintln!(
                 "KELD-CLI-044: unknown hello flag `{flag}`. \
@@ -95,7 +92,7 @@ fn main() {
 
     // Keep the Job until exit (KEL-53 §4); S6c owns the committed release_for_exit call.
     #[cfg(windows)]
-    let _host_death_job = match keld_runtime::windows_job::install_host_death_job() {
+    let host_death_job = match keld_runtime::windows_job::install_host_death_job() {
         Ok(host_death_job) => host_death_job,
         Err(error) => {
             eprintln!("{error}");
@@ -103,14 +100,14 @@ fn main() {
         }
     };
 
-    if let Err(error) = keld_core::prepare_webview_process() {
-        eprintln!("{error}");
-        process::exit(1);
-    }
+    prepare_webview_or_exit();
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let dev_stage_cleanup = dev_stage_cleanup_root();
-    let result = run_validated_no_flag();
+    let result = run_validated_no_flag(
+        #[cfg(windows)]
+        &host_death_job,
+    );
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let retains_main_custody = result
         .as_ref()
@@ -143,12 +140,26 @@ fn main() {
     }
 }
 
-fn run_validated_no_flag() -> Result<(), keld_core::app_session::HostRunFailure> {
+fn prepare_webview_or_exit() {
+    if let Err(error) = keld_core::prepare_webview_process() {
+        eprintln!("{error}");
+        process::exit(1);
+    }
+}
+
+fn run_validated_no_flag(
+    #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
+) -> Result<(), keld_core::app_session::HostRunFailure> {
     let boot = keld_core::app_session::ValidatedBootSelection::from_current_exe_unprivileged()
         .map_err(keld_core::app_session::HostRunFailure::from)?;
     #[cfg(any(target_os = "macos", windows))]
     {
-        keld_core::app_session::run_guarded(boot, pre_init_terminal)
+        keld_core::app_session::run_guarded(
+            boot,
+            pre_init_terminal,
+            #[cfg(windows)]
+            host_death_job,
+        )
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -267,7 +278,7 @@ fn handle_profile_test_root_probe(args: &[std::ffi::OsString]) -> bool {
             process::exit(2);
         };
         println!("KELD_PROFILE_TEST_ROOT_FEATURE {}", root.to_string_lossy());
-        return true;
+        true
     }
     #[cfg(not(feature = "kel135-profile-test-root"))]
     {
@@ -358,15 +369,7 @@ fn dev_stage_cleanup_root_for(
     }
     let executable = executable.canonicalize().ok()?;
     let root = executable.parent()?;
-    let nonce = root.file_name()?.to_str()?;
-    if nonce.len() != 32
-        || !nonce
-            .as_bytes()
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-        || root.parent()?.file_name()? != "dev"
-        || root.parent()?.parent()?.file_name()? != ".keld"
-    {
+    if !keld_core::app_session::is_dev_stage_root(root) {
         return None;
     }
     let metadata = fs::symlink_metadata(root).ok()?;
@@ -449,15 +452,11 @@ fn forward_untrusted_guardian_output(
 
 #[cfg(target_os = "macos")]
 fn run_supervised_guardian(args: &[String]) -> Result<(), String> {
+    if args.len() == 3 && args[2] == keld_core::app_session::INSTALLED_GUARDIAN_ARG {
+        return run_installed_guardian(&args[..2]);
+    }
     let (native_facade, local_launch, development_facts) = parse_guardian_launch_arguments(args)?;
-    let root = PathBuf::from(&args[2]);
-    let entry = PathBuf::from(&args[3]);
-    let expected_dev = args[4]
-        .parse::<u64>()
-        .map_err(|source| format!("KELD-CORE-037: invalid private entry device — {source}. Relaunch the validated no-flag host."))?;
-    let expected_ino = args[5]
-        .parse::<u64>()
-        .map_err(|source| format!("KELD-CORE-037: invalid private entry inode — {source}. Relaunch the validated no-flag host."))?;
+    let (root, entry, (expected_dev, expected_ino)) = parse_guardian_entry(args)?;
     // The guardian is the last process executing from the staged directory:
     // the host parent exits when its CLI lease closes. Re-derive the exact
     // nonce from this executable rather than trusting the role argument.
@@ -467,7 +466,6 @@ fn run_supervised_guardian(args: &[String]) -> Result<(), String> {
         Err(error) => Err(error.to_string()),
     };
     let cleanup_validation = cleanup_root.clone();
-    let mut local_facts: Option<keld_core::app_session::MacLocalGuardianFacts> = None;
     let report = keld_runtime::macos_guardian::run_guarded_primary(
         std::io::stdin(),
         move || {
@@ -475,43 +473,25 @@ fn run_supervised_guardian(args: &[String]) -> Result<(), String> {
                 let owned_stage = cleanup_validation
                     .as_ref()
                     .map_err(|error| guardian_entry_error(error.clone()))?;
-                if let Some(stage) = owned_stage {
-                    if local_launch.is_some() {
-                        return Err(guardian_entry_error(
-                            "a development-stage Guardian cannot consume installed bundle pins",
-                        ));
-                    }
-                    guardian_bun_command(
-                        &Ok(stage.clone()),
-                        &root,
-                        &entry,
-                        expected_dev,
-                        expected_ino,
-                        (native_facade, development_facts.as_deref()),
-                        app_link,
-                    )
-                } else {
-                    if development_facts.is_some() {
-                        return Err(guardian_entry_error(
-                            "installed Guardian cannot consume development facts",
-                        ));
-                    }
-                    let handoff = local_launch.as_ref().ok_or_else(|| {
-                        guardian_entry_error("installed Guardian requires exact parent bundle pins")
-                    })?;
-                    // Runtime authenticates registration and liveness before it
-                    // invokes this per-generation factory. Expected pins are data,
-                    // never authority to select another installed bundle.
-                    local_guardian_bun_command(
-                        &mut local_facts,
-                        &root,
-                        &entry,
-                        (expected_dev, expected_ino),
-                        handoff,
-                        native_facade,
-                        app_link,
-                    )
+                let Some(stage) = owned_stage else {
+                    return Err(guardian_entry_error(
+                        "an installed Guardian takes its launch only from its registered Host",
+                    ));
+                };
+                if local_launch.is_some() {
+                    return Err(guardian_entry_error(
+                        "a development-stage Guardian cannot consume installed bundle pins",
+                    ));
                 }
+                guardian_bun_command(
+                    &Ok(stage.clone()),
+                    &root,
+                    &entry,
+                    expected_dev,
+                    expected_ino,
+                    (native_facade, development_facts.as_deref()),
+                    app_link,
+                )
             })
         },
         std::io::stdout(),
@@ -538,6 +518,71 @@ fn run_supervised_guardian(args: &[String]) -> Result<(), String> {
             )),
         }
     });
+    forward_guardian_report(report, cleanup)
+}
+
+/// The Guardian of a signed application. Its Host starts it before the Host has
+/// checked the application, so that both check it at the same time. What to
+/// start arrives only after the Host has finished, over the authenticated
+/// registration stream.
+#[cfg(target_os = "macos")]
+fn run_installed_guardian(role: &[String]) -> Result<(), String> {
+    let mut admission = Some(
+        keld_core::app_session::MacLocalGuardianAdmission::start()
+            .map_err(|error| error.to_string())?,
+    );
+    let report = keld_runtime::macos_guardian::run_guarded_primary_awaiting_launch(
+        std::io::stdin(),
+        move |launch| {
+            let args = [role, &launch].concat();
+            let (native_facade, handoff, _) =
+                parse_guardian_launch_arguments(&args).map_err(guardian_entry_error)?;
+            let handoff = handoff.ok_or_else(|| {
+                guardian_entry_error("installed Guardian requires exact parent bundle pins")
+            })?;
+            let (root, entry, identity) =
+                parse_guardian_entry(&args).map_err(guardian_entry_error)?;
+            let mut facts = None;
+            Ok(move |app_link: &str| {
+                // Expected pins are data, never authority to select another
+                // installed bundle.
+                local_guardian_bun_command(
+                    &mut admission,
+                    &mut facts,
+                    &root,
+                    &entry,
+                    identity,
+                    &handoff,
+                    native_facade,
+                    app_link,
+                )
+            })
+        },
+        std::io::stdout(),
+    );
+    forward_guardian_report(report, Ok(()))
+}
+
+/// The entry that the Host selected, with its device and inode.
+#[cfg(target_os = "macos")]
+fn parse_guardian_entry(args: &[String]) -> Result<(PathBuf, PathBuf, (u64, u64)), String> {
+    let number = |index: usize, what: &str| {
+        args[index].parse::<u64>().map_err(|source| {
+            format!("KELD-CORE-037: invalid private entry {what} — {source}. Relaunch the validated no-flag host.")
+        })
+    };
+    Ok((
+        PathBuf::from(&args[2]),
+        PathBuf::from(&args[3]),
+        (number(4, "device")?, number(5, "inode")?),
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn forward_guardian_report(
+    report: Result<keld_runtime::CapturedOutput, keld_runtime::RuntimeError>,
+    cleanup: Result<(), String>,
+) -> Result<(), String> {
     let report = report.map_err(|error| {
         format!(
             "KELD-CORE-037: supervised Bun guardian failed — {error}. Fix the Bun app failure and relaunch the no-flag host."
@@ -567,7 +612,12 @@ struct LocalGuardianLaunch {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one fixed hand-over, checked in one place"
+)]
 fn local_guardian_bun_command(
+    admission: &mut Option<keld_core::app_session::MacLocalGuardianAdmission>,
     retained: &mut Option<keld_core::app_session::MacLocalGuardianFacts>,
     root: &Path,
     entry: &Path,
@@ -576,22 +626,12 @@ fn local_guardian_bun_command(
     native_facade: bool,
     app_link: &str,
 ) -> Result<Command, keld_runtime::RuntimeError> {
-    // This factory runs only after the authenticated PREPARED exchange. A
-    // fresh Guardian origin independently performs the complete signed-bundle
-    // and graph admission for its first generation. Only a retained origin
-    // from an earlier generation needs the additional refresh and identity
-    // comparison; repeating the fresh admission here consumes the child
-    // authentication budget before the child can even be spawned.
-    let retained_generation = retained.is_some();
-    if !retained_generation {
-        let admitted = match handoff.host_facts.as_deref() {
-            Some(text) => {
-                keld_core::app_session::MacLocalGuardianFacts::from_current_exe_with_host_facts(
-                    text,
-                )
-            }
-            None => keld_core::app_session::MacLocalGuardianFacts::from_current_exe(),
-        };
+    let first_generation = retained.is_none();
+    if first_generation {
+        let admitted = admission
+            .take()
+            .ok_or_else(|| guardian_entry_error("the first admission did not complete"))?
+            .finish(handoff.host_facts.as_deref());
         *retained = Some(admitted.map_err(|error| guardian_entry_error(error.to_string()))?);
     }
     let facts = retained.as_ref().ok_or_else(|| {
@@ -600,12 +640,17 @@ fn local_guardian_bun_command(
     facts
         .verify_parent_entry(root, entry, expected_entry.0, expected_entry.1)
         .and_then(|()| facts.verify_parent_integrity(handoff.pins))
+        // `finish` returns a complete check of this launch, whose files are still
+        // in place. A second pass costs time in proportion to the bundle,
+        // inside Bun's own start deadline.
+        .and_then(|()| {
+            if first_generation {
+                Ok(())
+            } else {
+                facts.revalidate_generation()
+            }
+        })
         .map_err(|error| guardian_entry_error(error.to_string()))?;
-    if retained_generation {
-        facts
-            .revalidate_generation()
-            .map_err(|error| guardian_entry_error(error.to_string()))?;
-    }
     if facts.native_facade() != native_facade
         || facts.original_graph() != handoff.host_facts.is_some()
     {
@@ -1431,7 +1476,7 @@ mod tests {
         let local_launch = pins.expect("local expected pins");
         assert!(local_launch.host_facts.is_none());
         let pins = local_launch.pins;
-        assert_eq!(pins.bun_sha256(), &[0xab; 32]);
+        assert_eq!(pins.bun_tree_sha256(), &[0xab; 32]);
         assert_eq!(pins.boot_sha256(), &[0xcd; 32]);
         assert_eq!(pins.permissions_sha256(), &[0xef; 32]);
         for length in [8, 9, 10] {

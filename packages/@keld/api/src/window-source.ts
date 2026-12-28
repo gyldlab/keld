@@ -1,60 +1,35 @@
 /** Internal host-fact mirror (GH-531 §4.d); attached to the native facade link. */
 import {
-  WINDOW_CHANNEL,
+  type KeldCallError,
+  linkError,
   stateArraySort,
-  stateFreeze,
   stateDefineProperty,
-  stateOwnData,
+  stateFreeze,
   stateMap,
+  stateMapClear,
   stateMapGet,
   stateMapHas,
   stateMapSet,
   stateMapSize,
   stateMapValues,
-  stateMapClear,
-  linkError,
-  type KeldCallError,
+  stateOwnData,
+  WINDOW_CHANNEL,
 } from "@keld/kipc";
-import type { MirrorSource } from "./mirror.ts";
 import {
   decodeWindowEvent,
   validateDesktopEpoch,
   validateDesktopFacts,
-  type DesktopFacts,
-  type DesktopFact,
-  type Rect,
-  type WindowEvent,
-  type WindowRef,
-  type WindowState,
 } from "./window-codec.ts";
-
-/** Source-owned immutable host facts; Electron-facing tombstones are separate. */
-export interface WindowSnapshot {
-  readonly document?: Readonly<{
-    generation: number;
-    native_url: string;
-    finished: boolean;
-    current: boolean;
-  }>;
-  readonly window: Readonly<WindowRef>;
-  readonly state: Readonly<Omit<WindowState, "bounds">> & {
-    readonly bounds: Readonly<Rect>;
-  };
-  readonly pending_close: bigint | null;
-  readonly host_destroyed: boolean;
-}
-
-/** Owned immutable desktop observation; an absent value means unavailable. */
-export interface DesktopSnapshot {
-  readonly primary_id: number;
-  readonly displays: readonly (Readonly<
-    Omit<DesktopFact, "bounds" | "work_area">
-  > & {
-    readonly bounds: Readonly<Rect>;
-    readonly work_area: Readonly<Rect>;
-  })[];
-  readonly should_use_dark_colors: boolean;
-}
+import type { MirrorSource } from "./types/link.ts";
+import type { DesktopSnapshot, WindowSnapshot } from "./types/window.ts";
+import type {
+  DesktopFact,
+  DesktopFacts,
+  Rect,
+  WindowEvent,
+  WindowRef,
+  WindowState,
+} from "./types/wire.ts";
 
 function desktopSnapshot(facts: DesktopFacts): DesktopSnapshot {
   // Never keep aliases from the decoded frame or a caller-owned direct fact.

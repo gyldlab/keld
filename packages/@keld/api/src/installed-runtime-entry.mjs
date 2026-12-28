@@ -74,37 +74,57 @@ if (
 // symlink-escape refusal without relying on mutable argv path spelling.
 let canonicalRoot;
 let canonicalEntry;
+let canonicalBootstrap;
 try {
-  canonicalRoot = dirname(realpathSync(sealedBootstrap));
+  canonicalBootstrap = realpathSync(sealedBootstrap);
+  canonicalRoot = dirname(canonicalBootstrap);
   canonicalEntry = realpathSync(join(canonicalRoot, sealedOriginalRelative));
 } catch {
   throw linkError("KELD-IPC-005", "Host-admitted entry cannot be resolved.");
 }
 let withinRoot = false;
+let rootIdentity;
+let targetIdentity;
+let bootstrapIdentity;
 try {
-  const rootIdentity = statSync(canonicalRoot, { bigint: true });
-  const targetIdentity = statSync(canonicalEntry, { bigint: true });
-  const mainIdentity = statSync(selectedMain, { bigint: true });
-  const bunMainIdentity = statSync(Bun.main, { bigint: true });
-  if (!targetIdentity.isFile() || rootIdentity.ino === 0n) {
-    throw new Error("filesystem cannot establish an original entry identity");
-  }
-  if (
-    targetIdentity.dev !== mainIdentity.dev ||
-    targetIdentity.ino !== mainIdentity.ino ||
-    targetIdentity.dev !== bunMainIdentity.dev ||
-    targetIdentity.ino !== bunMainIdentity.ino
-  ) {
-    throw new Error("Bun main is not the sealed original entry");
-  }
+  rootIdentity = statSync(canonicalRoot, { bigint: true });
+  targetIdentity = statSync(canonicalEntry, { bigint: true });
+  bootstrapIdentity = statSync(canonicalBootstrap, { bigint: true });
+} catch {
+  throw linkError(
+    "KELD-IPC-005",
+    "Host-admitted entry identity is unavailable.",
+  );
+}
+const usable = (identity) => identity.dev !== 0n && identity.ino !== 0n;
+const sameFile = (a, b) =>
+  usable(a) && usable(b) && a.dev === b.dev && a.ino === b.ino;
+if (
+  !rootIdentity.isDirectory() ||
+  !targetIdentity.isFile() ||
+  !bootstrapIdentity.isFile() ||
+  !usable(rootIdentity) ||
+  !usable(targetIdentity) ||
+  !usable(bootstrapIdentity)
+) {
+  throw linkError(
+    "KELD-IPC-005",
+    "Host-admitted entry requires a usable regular file identity.",
+  );
+}
+// Check the selected leaf's own admissibility independently of the caller's
+// main spelling. A hardlink to the generated preload is not a user entry.
+if (sameFile(targetIdentity, bootstrapIdentity)) {
+  throw linkError(
+    "KELD-IPC-005",
+    "Host-admitted entry aliases the sealed bootstrap.",
+  );
+}
+try {
   let ancestor = dirname(canonicalEntry);
   for (let depth = 0; depth < 64; depth++) {
     const identity = statSync(ancestor, { bigint: true });
-    if (
-      identity.ino !== 0n &&
-      identity.dev === rootIdentity.dev &&
-      identity.ino === rootIdentity.ino
-    ) {
+    if (sameFile(identity, rootIdentity)) {
       withinRoot = true;
       break;
     }
@@ -121,6 +141,17 @@ if (!withinRoot) {
     "KELD-IPC-005",
     "Host-selected original entry is outside its app root.",
   );
+}
+let matchingMain = false;
+try {
+  matchingMain =
+    sameFile(targetIdentity, statSync(selectedMain, { bigint: true })) &&
+    sameFile(targetIdentity, statSync(Bun.main, { bigint: true }));
+} catch {
+  // No lexical fallback when either main identity cannot be observed.
+}
+if (!matchingMain) {
+  throw linkError("KELD-IPC-005", "Bun main is not the sealed original entry.");
 }
 
 // Only the signed Host selects this preload. Bun evaluates the original entry

@@ -1,7 +1,7 @@
 {
   "name": "@keld/electron-updater",
   "version": "0.0.1",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "type": "module",
   "description": "Inert electron-updater compatibility adapter for migrated apps (GH-491)",
   "scripts": {
@@ -16,7 +16,7 @@
     "src/app-updater.ts",
     "src/electron-app.ts",
     "src/error.ts",
-    "src/types.ts"
+    "src/types/updater.ts"
   ],
   "devDependencies": {
     "@types/bun": "1.4.0",

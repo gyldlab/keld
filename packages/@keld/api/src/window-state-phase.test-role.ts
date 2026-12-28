@@ -2,20 +2,21 @@
 import { attachMirror } from "./mirror.ts";
 import { WindowSource } from "./window-source.ts";
 import { CompatSource } from "./compat-source.ts";
-import { encodeWindowEvent, type WindowEvent } from "./window-codec.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
 import { encodeCompatControlEvent } from "@keld/kipc/compat-control";
 import {
   COMPAT_CONTROL_CHANNEL,
-  WorkerLink,
-  linkError,
-  encodeCallError,
   decodeCallError,
+  encodeCallError,
+  linkError,
+  nativeFacadeBootSelected,
   stateFreeze,
   stateMap,
   stateMapGet,
   stateMapSet,
-  nativeFacadeBootSelected,
+  WorkerLink,
 } from "@keld/kipc";
+import type { WindowEvent } from "./types/wire.ts";
 const mode = process.argv[2];
 let state: (bytes: Uint8Array) => void = () => {
   throw new Error("missing applier");
@@ -128,7 +129,7 @@ if (mode === "compat-record-custody") {
   let controlHits = 0;
   let escaped: object | undefined;
   let selected: ReturnType<CompatSource["captureForWindow"]>;
-  let selectedCurrent = false;
+  let selectedCurrent: boolean;
   Array.prototype[Symbol.iterator] = function () {
     if (this === control) controlHits += 1;
     else {
@@ -466,7 +467,7 @@ if (mode === "integer") {
 if (mode === "lifecycle-length") {
   const { mock } = await import("bun:test");
   const canonical = await import("@keld/kipc");
-  mock.module("@keld/kipc", () => ({
+  await mock.module("@keld/kipc", () => ({
     ...canonical,
     WorkerLink: {
       open: async () => ({

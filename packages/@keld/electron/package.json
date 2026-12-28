@@ -1,12 +1,12 @@
 {
   "name": "@keld/electron",
   "version": "0.0.1",
-  "packageManager": "bun@1.4.4",
+  "packageManager": "bun@1.5.0",
   "type": "module",
   "description": "Electron API compatibility facade over kipc",
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script -p tsconfig.json"
   },
   "exports": {
     ".": "./src/index.ts",

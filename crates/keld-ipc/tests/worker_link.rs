@@ -25,7 +25,11 @@
 //! platform difference is an explicit per-OS expectation that cites its OS
 //! fact, never a skip.
 #![cfg(any(unix, windows))]
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles"
+)]
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -309,6 +313,10 @@ fn write_arm_b_load(
             let start = *paced_from.get_or_insert_with(Instant::now);
             let due = start + ARM_B_PACE * (seq - ARM_B_BURST);
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "paces frames at the rate under test"
+                )]
                 thread::sleep(wait);
             }
         }
@@ -1056,6 +1064,100 @@ fn criterion10_record_bound_overflow_fails_closed_with_026() {
     overflow("overflow-records", 20, "8");
 }
 
+fn compat_event(stream: &mut BootstrapStream, seq: u32, len: usize) {
+    host_write(
+        stream,
+        FrameKind::Event,
+        keld_ipc::channel_table::COMPAT_CONTROL.id(),
+        CorrelationId(0),
+        &seq_payload(seq, len),
+    );
+}
+
+/// GH-545: the largest compat EVENT, eight times the ring, arrives whole and in
+/// order between ordinary EVENTs, and costs the ring only its header.
+#[test]
+fn document_sized_event_keeps_order_beside_a_default_ring() {
+    let maximum = keld_ipc::compat_control::COMPAT_DATA_FRAME_BYTES;
+    let (mut stream, role) = start("detached-event");
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "detached");
+    host_event(&mut stream, 0, 8);
+    compat_event(&mut stream, 1, maximum);
+    host_event(&mut stream, 2, 8);
+    compat_event(&mut stream, 3, 65_536);
+    host_reply(&mut stream, call, b"ok");
+    let again = read_call_named(&mut stream, "again");
+    compat_event(&mut stream, 4, maximum);
+    host_reply(&mut stream, again, b"ok");
+    let output = role.finish();
+    // Five records: two 8-byte events, a bare header, 64 KiB inline, "ok".
+    let ring = (5 * 16 + 8 + 8 + 65_536 + 2).to_string();
+    expect_report(
+        &output,
+        &[
+            ("detached-1-bytes", maximum.to_string().as_str()),
+            ("detached-3-bytes", "65536"),
+            ("detached-ring", ring.as_str()),
+            ("detached-applied", "1,3,4"),
+            ("detached-early", "4"),
+            ("detached-4-bytes", maximum.to_string().as_str()),
+            ("detached-exact", "true"),
+            ("detached-events", "5"),
+            ("detached-in-order", "true"),
+            ("done", "true"),
+        ],
+    );
+}
+
+/// GH-545: a released document must not look unreleased once the ring counters
+/// have moved half their range past it.
+#[test]
+fn a_document_after_two_gib_of_ring_traffic_is_still_admitted() {
+    let (mut stream, role) = start("detached-wrap");
+    long_reads(&stream);
+    let first = read_call_named(&mut stream, "first");
+    compat_event(&mut stream, 0, 65_537);
+    host_reply(&mut stream, first, b"ok");
+    let between = read_call_named(&mut stream, "between");
+    host_event(&mut stream, 1, 8);
+    host_reply(&mut stream, between, b"ok");
+    let second = read_call_named(&mut stream, "second");
+    compat_event(&mut stream, 2, 65_537);
+    host_reply(&mut stream, second, b"ok");
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("detached-events", "3"),
+            ("detached-in-order", "true"),
+            ("done", "true"),
+        ],
+    );
+}
+
+/// GH-545: a second document before the first is released fails closed, so the
+/// memory beside the ring is one document, not one per free record.
+#[test]
+fn second_unreleased_document_fails_closed_with_026() {
+    let (mut stream, role) = start("detached-second");
+    long_reads(&stream);
+    read_call_named(&mut stream, "detached");
+    compat_event(&mut stream, 0, 65_537);
+    compat_event(&mut stream, 1, 65_537);
+    read_until_link_loss(&mut stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("call-code", "KELD-IPC-026"),
+            ("detached-events", "1"),
+            ("detached-0-bytes", "65537"),
+            ("done", "true"),
+        ],
+    );
+}
+
 /// Criterion 11: a second `open` in the realm is `KELD-IPC-005` before any
 /// connect; a second connect to the consumed locator is refused by the OS;
 /// the first link keeps working.
@@ -1379,6 +1481,10 @@ fn claim_stall(reply_delay: Duration) {
     let call = read_call_named(&mut stream, "stall");
     // Artificial host delay (load shaping): the late-round-trip arm proves
     // that no assertion depends on the deadline outrunning the reply.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"stalled-reply");
     let output = role.finish();
@@ -1462,6 +1568,9 @@ fn criterion20_outbound_frames_keep_send_order() {
     expect_report(
         &output,
         &[
+            ("oversized-sendEvent", "true"),
+            ("oversized-call", "true"),
+            ("oversized-callBlocking", "true"),
             ("c2", "r2"),
             ("w-bytes-delta", "0"),
             ("w-recs-delta", "0"),
@@ -1624,6 +1733,10 @@ fn claim_skip_publish(reply_delay: Duration) {
     long_reads(&stream);
     let call = read_call_named(&mut stream, "skip");
     // Artificial host delay (load shaping), as in `claim_stall`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"never-published");
     read_until_link_loss(&mut stream);
@@ -1663,6 +1776,10 @@ fn claim_step_throw(reply_delay: Duration) {
     long_reads(&stream);
     let call = read_call_named(&mut stream, "claim-throw");
     // Artificial host delay (load shaping), as in `claim_stall`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"claimed");
     read_until_link_loss(&mut stream);
@@ -1921,6 +2038,10 @@ fn expiry_during_park_keeps_a_retained_reply() {
     host_reply(&mut stream, early, b"early-reply");
     // Load shaping, not synchronization: keep the park longer than the async
     // call's 200 ms deadline. The role asserts that precondition itself.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "load shaping: the park must outlast the call deadline"
+    )]
     thread::sleep(Duration::from_millis(600));
     host_reply(&mut stream, park, b"park-reply");
     let output = role.finish();
@@ -1968,6 +2089,10 @@ fn expiry_after_the_link_ended_rejects_with_the_recorded_code() {
     read_call_named(&mut stream, "long-park");
     // Load shaping, not synchronization: keep the park past the async call's
     // 200 ms deadline before the host closes without answering either call.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "load shaping: the park must outlast the call deadline"
+    )]
     thread::sleep(Duration::from_millis(600));
     stream.shutdown_app_link().expect("host closes the link");
     drop(stream);
@@ -2144,6 +2269,56 @@ fn source_nested_destroy_keeps_each_terminal_until_its_own_throwing_dispatch() {
             ),
             ("ordinary-callback-root", "true"),
             ("callback-throws", "1"),
+            ("done", "true"),
+        ],
+    );
+}
+
+#[test]
+fn native_file_open_wake_is_hook_free_and_dispatches_only_the_original_intent() {
+    use keld_ipc::codec::{decode, encode};
+    use keld_ipc::lifecycle::LifecycleEvent;
+    use keld_ipc::window::{WindowRequest, WindowResponse};
+    let (mut stream, role, window) = source_replay("source-native-file-open");
+    for (maximized, path) in [
+        (true, "/private/tmp/é/demo.drawio"),
+        (false, "/private/tmp/../escape"),
+    ] {
+        let (fence, bytes) = read_call(&mut stream);
+        assert_eq!(fence.channel, keld_ipc::channel_table::WINDOW.id());
+        assert_eq!(
+            decode::<WindowRequest>(&bytes).expect("fence codec"),
+            WindowRequest::SetMaximized { window, maximized }
+        );
+        // Serde validates path grammar on decode, not encode. The second
+        // frame deliberately represents a malformed peer event.
+        host_write(
+            &mut stream,
+            FrameKind::Event,
+            LIFECYCLE_CHANNEL,
+            CorrelationId(0),
+            &encode(&LifecycleEvent::OpenFileRequested {
+                path: path.to_owned(),
+            })
+            .expect("lifecycle wire codec"),
+        );
+        host_reply(
+            &mut stream,
+            fence,
+            &encode(&WindowResponse::Accepted).expect("fence reply codec"),
+        );
+    }
+    read_until_link_loss(&mut stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("file-open", "1"),
+            ("wake-hooks", "0"),
+            ("forged", "0"),
+            ("quit", "0"),
+            ("last-window", "0"),
+            ("malformed", "KELD-IPC-003"),
             ("done", "true"),
         ],
     );

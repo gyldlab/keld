@@ -7,8 +7,7 @@ use crate::app_session::compat_router::{
 };
 use crate::app_session::{BootstrapStream, GuardianOwnerCommand, PrimaryRouterHandle};
 use keld_ipc::compat_control::{
-    CompatControlResponse, ConsumerDisposition, DispatchCertainty, TerminalDisposition,
-    decode_response,
+    CompatControlResponse, DispatchCertainty, TerminalDisposition, decode_response,
 };
 use keld_ipc::link::{AppLinkDeadlines as _, read_frame};
 use keld_ipc::{CorrelationId, FrameKind};
@@ -51,7 +50,7 @@ impl DeliveryFixture {
         charge.pending_reply = Some(CorrelationId(key.message));
         charge.consumer_done = consumer_done;
         charge.native_done = native_done;
-        charge.terminal = consumer_done.then_some(ConsumerDisposition::Consumed);
+        charge.terminal = consumer_done.then_some(TerminalDisposition::Consumed);
         let state = Arc::new(Mutex::new(state));
         handle.compat = Some(Arc::clone(&state));
         Self {
@@ -125,7 +124,7 @@ fn retirement_of_closed_link_settles_reply_and_releases_only_completed_native_wo
             // Model arrival of the last actual receipts; the production release
             // owner must not free native custody until both are recorded.
             charge.consumer_done = true;
-            charge.terminal = Some(ConsumerDisposition::Consumed);
+            charge.terminal = Some(TerminalDisposition::Consumed);
             state
                 .release_completed_native_event(fixture.key)
                 .expect("consumer receipt");

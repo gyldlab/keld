@@ -13,6 +13,7 @@ use sha2::Digest as _;
 
 use crate::{
     MACOS_APP_RELATIVE_PATH, MACOS_BUN_RELATIVE_PATH, MACOS_HOST_EXECUTABLE, MACOS_LOCAL_TARGET,
+    macos_bun_tree_sha256,
 };
 
 use super::capture::{
@@ -78,13 +79,6 @@ where
         .metadata
         .validate()
         .map_err(|error| MacosPackError::new("metadata", error))?;
-    if input.metadata.bun_sha256 != input.bun.sha256 || input.metadata.icon != input.icon.is_some()
-    {
-        return Err(MacosPackError::new(
-            "metadata",
-            "sealed Bun/icon facts do not match the admitted inputs",
-        ));
-    }
     let app_name = artifact_name(&input.metadata.name, "app")?;
     let dmg_name = artifact_name(&input.metadata.name, "dmg")?;
     let capture = if finalize.is_some() {
@@ -112,18 +106,16 @@ where
     symlink("/Applications", dmg_source.join("Applications"))
         .map_err(|error| MacosPackError::new("Applications shortcut", error))?;
     let dmg = publish.join(&dmg_name);
-    assembly.tools.insert(
-        "dmg-create",
-        run(
-            command("/usr/bin/hdiutil")
-                .args(["create", "-srcfolder"])
-                .arg(&dmg_source)
-                .args(["-format", "UDZO", "-volname"])
-                .arg(&input.metadata.name)
-                .arg(&dmg),
-            "DMG creation",
-        )?,
-    );
+    let full = staging.path().join("uncompressed.dmg");
+    let created = match create_image(&dmg_source, &input.metadata.name, &assembly.signed, &full) {
+        Ok(output) => output,
+        Err(failure) => return Err(failure.finish(staging)),
+    };
+    assembly.tools.insert("dmg-create", created);
+    assembly
+        .tools
+        .insert("dmg-compress", compress_image(&full, &dmg)?);
+    fs::remove_file(&full).map_err(|error| MacosPackError::new("owned staging", error))?;
     assembly.tools.insert(
         "dmg-verify",
         run(
@@ -233,8 +225,20 @@ where
         "bun-build-commands",
         verify_macho(&bun_path, &input.metadata.minimum_system_version)?,
     );
-    let plist = input
-        .metadata
+    // The sealed Info.plist starts the digest chain that installed admission
+    // follows, so it names the files as they are in the bundle.
+    let mut metadata = input.metadata.clone();
+    let bun = open_absolute(&bun_path, false)?;
+    metadata.bun_tree_sha256 = bun
+        .metadata()
+        .and_then(|found| macos_bun_tree_sha256(&bun, found.len()))
+        .map_err(|error| MacosPackError::new("bundled Bun digest", error))?;
+    metadata.boot_sha256 = digest_file(&app_root.join("keld.boot.json"))?;
+    metadata.icon_sha256 = match &input.icon {
+        Some(_) => Some(digest_file(&app.join("Contents/Resources/app.icns"))?),
+        None => None,
+    };
+    let plist = metadata
         .to_plist()
         .map_err(|error| MacosPackError::new("metadata", error))?;
     let plist_path = app.join("Contents/Info.plist");
@@ -377,6 +381,113 @@ fn normalize_generated_file_mode(path: &Path) -> Result<(), MacosPackError> {
         ));
     }
     Ok(())
+}
+
+/// Writes one staged folder to an uncompressed disk image.
+///
+/// Left alone, `hdiutil` sizes its working volume from the disk blocks the
+/// files occupy at that moment. A file with fewer blocks than its length then
+/// fails with "No space left on device" on a disk that has room.
+///
+/// A failed or killed `hdiutil create` can leave its working volume attached,
+/// so a failure recovers that exact image before the caller drops the staging.
+///
+/// Another process, such as Spotlight or a malware scan, can hold that volume for
+/// longer than `hdiutil` waits to detach it. That "Resource busy" is not about the
+/// input, so the whole step runs again, three times at most.
+pub(super) fn create_image(
+    source: &Path,
+    volume: &str,
+    members: &[FileReceipt],
+    image: &Path,
+) -> Result<ToolOutput, DmgCopyFailure> {
+    retry_busy_creation(image, || create_image_once(source, volume, members, image))
+}
+
+pub(super) fn retry_busy_creation(
+    image: &Path,
+    mut create: impl FnMut() -> Result<ToolOutput, DmgCopyFailure>,
+) -> Result<ToolOutput, DmgCopyFailure> {
+    // Only a file that these attempts wrote may be removed.
+    let ours = !image.exists();
+    let mut attempt = 1;
+    loop {
+        match create() {
+            Err(DmgCopyFailure::Clean(mut error))
+                if ours && error.detail.ends_with("Resource busy") =>
+            {
+                // Some `hdiutil` versions leave the unfinished image behind, and
+                // the next attempt refuses a path that exists.
+                if let Err(cause) = fs::remove_file(image)
+                    && cause.kind() != std::io::ErrorKind::NotFound
+                {
+                    let note = format!("; the unfinished image stays: {cause}");
+                    error.detail.push_str(&note);
+                    return Err(DmgCopyFailure::Clean(error));
+                }
+                if attempt == 3 {
+                    error.detail.push_str(" on each of 3 attempts");
+                    return Err(DmgCopyFailure::Clean(error));
+                }
+                attempt += 1;
+            }
+            Ok(mut output) if attempt > 1 => {
+                // The build receipt keeps this line.
+                let note = format!("keld: created on attempt {attempt}\n");
+                output.stderr.push_str(&note);
+                return Ok(output);
+            }
+            settled => return settled,
+        }
+    }
+}
+
+fn create_image_once(
+    source: &Path,
+    volume: &str,
+    members: &[FileReceipt],
+    image: &Path,
+) -> Result<ToolOutput, DmgCopyFailure> {
+    run(
+        command("/usr/bin/hdiutil")
+            .args(["create", "-srcfolder"])
+            .arg(source)
+            .args(["-format", "UDRO", "-volname"])
+            .arg(volume)
+            .arg("-size")
+            .arg(format!("{}k", image_kib(members)))
+            .arg(image),
+        "DMG creation",
+    )
+    .map_err(|error| cleanup_early_attachment(error, image, image))
+}
+
+/// Compresses a finished image with LZMA, which every supported macOS can open.
+///
+/// `hdiutil create` compresses while it still writes the volume, so its result keeps
+/// what was overwritten: 16 MB of draw.io's image. A separate step has none of it.
+fn compress_image(full: &Path, image: &Path) -> Result<ToolOutput, MacosPackError> {
+    run(
+        command("/usr/bin/hdiutil")
+            .arg("convert")
+            .arg(full)
+            .args(["-format", "ULMO", "-o"])
+            .arg(image),
+        "DMG compression",
+    )
+}
+
+/// Working volume size from exact file lengths: whole 4 KiB blocks, one more
+/// per member for its records, then a tenth and 16 MiB for the file system.
+/// Unused space compresses away.
+fn image_kib(members: &[FileReceipt]) -> u64 {
+    let blocks = members.iter().fold(0_u64, |total, member| {
+        total.saturating_add(member.size.unwrap_or(0).div_ceil(4096).saturating_add(1))
+    });
+    let content = blocks.saturating_mul(4);
+    content
+        .saturating_add(content / 10)
+        .saturating_add(16 * 1024)
 }
 
 /// An external evidence record: only the installed Core/Guardian seal and
@@ -889,7 +1000,14 @@ fn attached_device(entities: &[serde_json::Value]) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn observed_image_path_matches(image: &serde_json::Value, expected: &str) -> bool {
+    image.get("image-path").and_then(serde_json::Value::as_str) == Some(expected)
+}
+
 fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackError> {
+    let expected = dmg
+        .to_str()
+        .ok_or_else(|| MacosPackError::new("DMG attachment recovery", "image path is not UTF-8"))?;
     let output = run_with_timeout(
         command("/usr/bin/hdiutil").args(["info", "-plist"]),
         "DMG attachment recovery",
@@ -902,7 +1020,7 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackEr
         .ok_or_else(|| MacosPackError::new("DMG attachment recovery", "missing images array"))?;
     let mut observed = None;
     for image in images {
-        if image.get("image-path").and_then(serde_json::Value::as_str) != dmg.to_str() {
+        if !observed_image_path_matches(image, expected) {
             continue;
         }
         let Some(entities) = image
@@ -933,7 +1051,8 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackEr
     Ok(observed)
 }
 
-enum DmgCopyFailure {
+#[derive(Debug)]
+pub(super) enum DmgCopyFailure {
     Clean(MacosPackError),
     Unconfirmed(MacosPackError),
 }
@@ -1062,6 +1181,12 @@ fn verify_dmg_copy(
     expected: &[FileReceipt],
     bun_digest: [u8; 32],
 ) -> Result<BTreeMap<&'static str, ToolOutput>, DmgCopyFailure> {
+    if dmg.to_str().is_none() {
+        return Err(DmgCopyFailure::Clean(MacosPackError::new(
+            "DMG attachment identity",
+            "image path is not UTF-8",
+        )));
+    }
     let mountpoint = staging.join("mounted-image");
     fs::create_dir(&mountpoint)
         .map_err(|error| DmgCopyFailure::Clean(MacosPackError::new("DMG mountpoint", error)))?;
@@ -1252,8 +1377,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        MacosPackError, ToolOutput, attached_device, finish_dmg_checks, valid_disk_device,
-        verify_signature_facts,
+        MacosPackError, ToolOutput, attached_device, finish_dmg_checks,
+        observed_image_path_matches, valid_disk_device, verify_signature_facts,
     };
 
     #[test]
@@ -1302,6 +1427,18 @@ mod tests {
                 std::fs::remove_dir_all(path).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn observed_image_path_requires_a_present_exact_match() {
+        let expected = "/images/owned.dmg";
+        let missing = serde_json::json!({});
+        let different = serde_json::json!({ "image-path": "/images/other.dmg" });
+        let exact = serde_json::json!({ "image-path": expected });
+
+        assert!(!observed_image_path_matches(&missing, expected));
+        assert!(!observed_image_path_matches(&different, expected));
+        assert!(observed_image_path_matches(&exact, expected));
     }
 
     #[test]

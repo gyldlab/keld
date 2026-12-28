@@ -4,7 +4,6 @@ use super::{
     LaunchEvidence, observer::Observation, outcomes::assert_component_outcomes, run_launch,
 };
 use crate::support::EVENT_DEADLINE;
-use crate::support::control::wait_child_output;
 use serde_json::{Value, json};
 use std::fs;
 use std::net::TcpStream;
@@ -158,13 +157,13 @@ pub(super) fn run_launch_without_window_census(
             .expect("release real Bun app-result acknowledgement");
     }
     observer.quit.send(()).expect("release real public Quit");
-    let mut output = wait_child_output(
+    // Keep the silent peer through the existing output wait. Release it
+    // before propagating a wait failure or dropping the observer.
+    let mut output = super::public_host_wait(
         cleanup.cli.take().expect("retained real shipping host"),
-        EVENT_DEADLINE,
-    );
-    // Hold the independently accepted silent peer until the shipping host
-    // actually exits, then release it before fixture observer Drop/join.
-    drop(idle);
+        &observer,
+    )
+    .retirement(|| drop(idle));
     if let Some(path) = stderr_file {
         // Product exit has already occurred. Preserve all existing ordered
         // Quit/cleanup assertions when the causal fixture uses a regular sink.

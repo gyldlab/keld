@@ -1,6 +1,9 @@
 //! GH478: the one main-thread-owned, weakly attached `AppKit` Open/Save delegate.
 //! Exact filename membership is shared with the existing result-admission rule.
-#![allow(unsafe_code)] // GH478 exact methods/NSObject ABI in keld-native/AGENTS.md.
+#![allow(
+    unsafe_code,
+    reason = "GH478 exact methods/NSObject ABI in keld-native/AGENTS.md"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::path::Path;
@@ -71,6 +74,7 @@ define_class!(
             if self.accepts(url) {
                 true
             } else {
+                // SAFETY: AppKit passes null or a valid NSError** for this callback.
                 if let Some(out_error) = unsafe { out_error.as_mut() } {
                     // NSError** is an out parameter, not a method's return
                     // value. Retained::autorelease_ptr is the pinned objc2

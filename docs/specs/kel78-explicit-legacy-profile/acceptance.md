@@ -37,12 +37,12 @@ published on #1120/KEL-78, with the matrix correction handed to #446/#588. Each 
 | Product receipt collector absent | Forwarded application output can forge a diagnostic receipt lookalike | #587 defines trusted host-origin collection and exact artifact binding, then #588 consumes it | Forged-app-output negative control fails while a real bound-host receipt succeeds |
 | Generic admit is not a live proof | Returning Legacy alone proves no launch/auth/guard behavior | #588 wire existing host/session path | Real macOS bound child plus permitted/denied calls |
 | macOS strict T2c unqualified | Explicit strict cannot be promised for draw.io today | Existing KEL-78 strict owner continues signed-helper hostile proof separately | Exact artifact/profile archive passes strict checks |
-| Build/migrate reserved | Their future output cannot be claimed complete now | Existing command owners consume this contract; use hand-authored fixture first | Real commands execute and report honestly |
+| Build reporting qualification pending; migrate reserved | `keld build --target macos-arm64` exists on Apple Silicon macOS, but does not qualify installed reporting by itself; `keld migrate` remains reserved | Existing command owners consume this contract; use hand-authored fixture first | Exact installed artifact and qualified reporting for build; migration implemented and qualified separately |
 | Draw.io dependency graph still open | Profile alone does not provide IPC/window/preload/dialog behavior or pending renderer controls | #499/#589 plus #541/#552/#542 and API owners | Actual Mac workflow with denied-channel/stale-generation controls |
 | Install/product denominator incomplete | Development launch cannot establish installed/product compatibility | #589/KEL-141 and corpus owners | Qualifying install evidence and committed denominator |
 | Doctor entry assumption | A valid profile does not fix layout validation for draw.io | #497/config owner | Configured src/main/electron.js passes intended layout check |
 
-The specification and delegated decisions are published through the #586 PR and KEL-78/#588 handoffs. Runtime implementation, native qualification, reserved-command integration, and merging remain open. Issue comments and PR records carry execution status; this document defines the approved target contract.
+The specification and delegated decisions are published through the #586 PR and KEL-78/#588 handoffs. Runtime implementation, native qualification, installed build reporting, reserved migration integration, and merging remain open. Issue comments and PR records carry execution status; this document defines the approved target contract.
 
 ### 10.3 Evidence ledger
 

@@ -4,13 +4,13 @@ import { mock } from "bun:test";
 import { linkError } from "../../kipc/src/transport.ts";
 import { decodeEndpointArguments } from "../../kipc/src/endpoint-value-codec.ts";
 import { WindowSource } from "../../api/src/window-source.ts";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-  type WindowRef,
-  type WindowRequest,
-  type WindowResponse,
-} from "../../api/src/window-codec.ts";
+import { encodeWindowEvent } from "../../api/src/window-codec.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "../../api/src/types/wire.ts";
 
 const mode = process.argv[2];
 const defineProperty = Object.defineProperty;
@@ -60,7 +60,7 @@ function fact(event: WindowEvent, dispatch = true): void {
   source.apply(decoded);
   if (dispatch) source.dispatch(decoded);
 }
-mock.module("../../api/src/app.ts", () => ({
+await mock.module("../../api/src/app.ts", () => ({
   app: { isReady: () => true, whenReady: async () => {} },
   // These ownership cases have no admitted original-document recovery source.
   captureOriginalWindowRecoveryDocument: (_window: WindowRef): undefined =>
@@ -87,6 +87,8 @@ mock.module("../../api/src/app.ts", () => ({
   },
   flushAppliedLastWindowClosedAfterDestroy: () => {},
   getDispatchedPendingWindowCloses: () => [],
+  // This fixture has no compat source, so no page has reported where it is.
+  getWindowPageUrl: (): undefined => undefined,
   getWindowSnapshots: () => source.all(),
   getWindowSnapshot: (window: WindowRef) => {
     if (failConfirmation) {
@@ -126,8 +128,9 @@ mock.module("../../api/src/app.ts", () => ({
     throw new Error(`unexpected CALL ${request.variant}`);
   },
 }));
-mock.module("./app.ts", () => ({
+await mock.module("./app.ts", () => ({
   // This controlled window-fact role owns no original Quit handoff attempt.
+  cancelQuitAfterClose: () => {},
   joinOriginalQuitBeforeClose: () => false,
   emitNativeAppEvent: (name: string, _event: unknown, value: unknown) => {
     creationEvents.push({ name, value });
@@ -218,17 +221,32 @@ if (mode === "unknown-create-outcome") {
 } else if (mode.startsWith("web-contents-send-")) {
   const win = new BrowserWindow();
   const contents = win.webContents;
-  assert.throws(
-    () => contents.send("isModified", "unqualified"),
+  const consoleError = console.error;
+  const refused: unknown[][] = [];
+  console.error = (...values: unknown[]) => void refused.push(values);
+  contents.send("isModified", "unqualified");
+  assert.match(
+    String(refused[0]?.[1]),
     /KELD-CORE-043/,
-    "no native document is a synchronous refusal",
+    "no native document is reported and never thrown at the caller",
   );
+  Object.defineProperty(Object.prototype, "document", {
+    configurable: true,
+    get: () =>
+      assert.fail("an absent document must not read application state"),
+  });
+  try {
+    assert.equal(contents.getURL(), "", "no committed document has no URL");
+  } finally {
+    delete (Object.prototype as { document?: unknown }).document;
+  }
   fact({
     variant: "NavigationCommitted",
     window: ref,
     document_generation: 2,
     native_url: "keld-app://original/index.html",
   });
+  assert.equal(contents.getURL(), "keld-app://original/index.html");
   const original = { note: "before" };
   const uniqueId = "original-close-unique-id";
   let closes = 0;
@@ -250,7 +268,17 @@ if (mode === "unknown-create-outcome") {
   );
   const cyclic: { self?: unknown } = {};
   cyclic.self = cyclic;
+  // Electron would deliver a cycle, so the application must learn that Keld cannot.
   assert.throws(() => contents.send("isModified", cyclic), /KELD-COMPAT-101/);
+  // Electron only reports a function, so nothing is thrown at the application.
+  contents.send("isModified", () => {});
+  assert.match(String(refused[1]?.[1]), /KELD-COMPAT-100/);
+  assert.equal(refused.length, 2);
+  assert.throws(
+    () => contents.send(undefined as unknown as string),
+    /Missing required channel argument/,
+  );
+  console.error = consoleError;
   assert.equal(deliveries.length, 1, "invalid bytes never reach the sender");
   assert.deepEqual(
     calls.filter((call) => call.variant === "CloseReply"),

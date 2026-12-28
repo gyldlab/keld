@@ -272,25 +272,12 @@ fn assert_save_package_as_file(package: &Path, unrestricted: &MacFileFilterModel
 #[test]
 fn macos_packages_are_selectable_files_under_the_native_default() {
     use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).expect("remove only test-owned directory");
-        }
-    }
-
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("fixture clock")
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!(
-        "keld-gh478-package-{}-{unique}",
-        std::process::id()
-    ));
-    fs::create_dir(&root).expect("isolated directory");
-    let _cleanup = Cleanup(root.clone());
+    let fixture = tempfile::Builder::new()
+        .prefix("keld-gh478-package-")
+        .tempdir()
+        .expect("isolated directory");
+    let root = fixture.path().to_owned();
 
     let packages = [root.join("Selected.app"), root.join("Notes.rtfd")];
     let ordinary = root.join("ordinary-folder");
@@ -366,4 +353,7 @@ fn macos_packages_are_selectable_files_under_the_native_default() {
         .is_err(),
         "Save must not confuse an ordinary folder with a package-as-file"
     );
+
+    fixture.close().expect("remove only test-owned directory");
+    assert!(!root.exists(), "test-owned directory was not removed");
 }

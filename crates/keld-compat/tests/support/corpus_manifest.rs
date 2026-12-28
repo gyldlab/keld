@@ -12,11 +12,16 @@
 //! (`corpus_citation.rs`), and record runs with `FailSplit` (`corpus_runs.rs`). Every
 //! check returns a typed [`CorpusError`], so a negative control asserts the exact
 //! rejection.
-// Each including target uses a different subset of this module (keld-ipc precedent).
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each including target uses a different subset of this module"
+)]
 // Cold test-time checks: typed rejections carry their evidence fields so a negative
 // control asserts the exact variant; boxing them would buy nothing on this path.
-#![allow(clippy::result_large_err)]
+#![allow(
+    clippy::result_large_err,
+    reason = "cold test-time checks assert the exact typed rejection"
+)]
 
 use std::fmt;
 use std::fs;
@@ -31,7 +36,11 @@ use sha2::{Digest, Sha256};
 
 /// The one exact-bytes digest helper: `sha256:` plus lowercase hex of `bytes` (D2).
 pub fn sha256_uri(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::from("sha256:"), |hex, byte| {
+            format!("{hex}{byte:02x}")
+        })
 }
 
 /// An Electron upstream pin: one tag version and the commit it peels to.
@@ -323,8 +332,74 @@ pub const NATIVE_V1: Registration = Registration {
     ],
 };
 
+/// The pinned v44.4.5 draw.io `session.webRequest` listener cells (gh470, the F05-T1
+/// listener slice). A macOS first proof: every cell declares `macos`, so other hosts list
+/// its cells `unknown` (gh566 D13). Both cells stay red until GH-553 implements
+/// listener registration. The mapped target is a keld-compat libtest that observes the facade through a Bun
+/// fixture, so the slice adds no test under `packages/@keld/electron/src/`.
+pub const SESSION_V1: Registration = Registration {
+    corpus_id: "electron-session-v1",
+    fixture_dir: "fixtures/session-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "crates/keld-compat/tests/session_web_request.rs",
+        runner: Runner::Libtest {
+            target: "session_web_request",
+        },
+    }],
+};
+
+/// GH-565 (F06-T8) link-time named bindings of the pinned v44.4.5 main-process modules
+/// draw.io imports. The facade is platform-neutral and the mapped Bun cases open no Host
+/// link, so every cell declares all three lanes; member behaviour is never scored here.
+pub const MAIN_BINDINGS_V1: Registration = Registration {
+    corpus_id: "electron-main-bindings-v1",
+    fixture_dir: "fixtures/main-bindings-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos, Platform::Linux, Platform::Windows],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/module-bindings.test.ts",
+        runner: Runner::Bun,
+    }],
+};
+
+/// Main-process IPC listener absence baseline (GH-464; implementation GH-466).
+pub const IPC_V1: Registration = Registration {
+    corpus_id: "electron-ipc-v1",
+    fixture_dir: "fixtures/ipc-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/ipc.test.ts",
+        runner: Runner::Bun,
+    }],
+};
+
+/// GH-567 initial F07 renderer/preload conformance baseline. Pending macOS cells
+/// observe the Create admission request, not native renderer preload or argv.
+pub const RENDERER_PRELOAD_V1: Registration = Registration {
+    corpus_id: "electron-renderer-preload-v1",
+    fixture_dir: "fixtures/renderer-preload-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/renderer-preload.test.ts",
+        runner: Runner::Bun,
+    }],
+};
+
 /// Every committed corpus. A consumer appends one entry (gh566 §4.4).
-pub const REGISTRY: &[Registration] = &[LIFECYCLE_V0, WINDOW_V1, APP_V1, NATIVE_V1];
+pub const REGISTRY: &[Registration] = &[
+    LIFECYCLE_V0,
+    WINDOW_V1,
+    APP_V1,
+    NATIVE_V1,
+    SESSION_V1,
+    MAIN_BINDINGS_V1,
+    IPC_V1,
+    RENDERER_PRELOAD_V1,
+];
 
 /// Parent of the one doc-snapshot store, relative to `crates/keld-compat`. Every v1
 /// corpus reads its cited pages from `<SNAPSHOT_ROOT>/<SNAPSHOT_DIR>/<commit>/<page>`
@@ -360,12 +435,17 @@ mod error;
 pub use error::CorpusError;
 #[path = "corpus_citation.rs"]
 mod citation;
-// The child modules' public items; each including target uses a different subset.
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "each including target uses a different subset of the child modules' items"
+)]
 pub use citation::{DocCitation, SnapshotReader, check_checkout_attributes, check_normalisation};
 #[path = "corpus_runs.rs"]
 mod runs;
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "each including target uses a different subset of the child modules' items"
+)]
 pub use runs::{FailSplit, ProductReceipt, ProfileState, Run, validate_committed_runs};
 
 /// The frozen v0 manifest shape, moved unchanged from `lifecycle_corpus.rs`.

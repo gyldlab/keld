@@ -1,6 +1,7 @@
 /**
  * Main-role Electron `process.*` facts — the GH-570 source owner, with the
- * installed extension in docs/specs/macos-local-app-packaging.md §4.5.
+ * installed extension in
+ * docs/specs/gh1404-macos-local-app-packaging/design.md §4.5.
  *
  * Values Electron v44.4.5 defines in its main process and Keld can state
  * truthfully from the Bun role alone:
@@ -31,15 +32,6 @@ export const ELECTRON_VERSION_SHIM = "0.0.1";
 
 /** Electron's `process.type` in the main process. */
 export const MAIN_PROCESS_TYPE = "browser";
-
-/** Electron leaves these `undefined` in the main process; Keld never defines them. */
-export const MAIN_ROLE_UNDEFINED_FLAGS = Object.freeze([
-  "mas",
-  "windowsStore",
-  "sandboxed",
-  "contextIsolated",
-  "isMainFrame",
-] as const);
 
 /** The `process`-shaped object the installer writes to; `process` satisfies it. */
 export interface ProcessFactsTarget {

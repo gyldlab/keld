@@ -404,6 +404,16 @@ impl DenyReason {
                 format!("Add a grant at `{json_pointer}` in keld.permissions.jsonc.")
             }
             Self::NotGranted {
+                capability,
+                json_pointer,
+                ..
+            } if matches!(capability.as_str(), capability::DIALOG | capability::MENU) => {
+                let literal = system_literal(capability);
+                format!(
+                    "Set `{json_pointer}` in keld.permissions.jsonc to a list that contains \"{literal}\" once and nothing except \"dialog\" and \"menu\"; any other entry denies both."
+                )
+            }
+            Self::NotGranted {
                 json_pointer,
                 requested,
                 ..
@@ -416,7 +426,8 @@ impl DenyReason {
                 "Widen `{json_pointer}` in keld.permissions.jsonc so it includes `{requested}`."
             ),
             Self::ChannelForbidden { channel } => format!(
-                "Add `{channel}` to this principal's channels list in keld.permissions.jsonc."
+                "Add `{}` to this principal's channels list in keld.permissions.jsonc.",
+                channel.escape_debug()
             ),
             Self::NotAppProcess { principal } => format!(
                 "v0 keld-guard only evaluates AppProcess grants; `{}` principals are denied. \
@@ -448,7 +459,8 @@ impl fmt::Display for DenyReason {
             ),
             Self::ChannelForbidden { channel } => write!(
                 f,
-                "KELD-GUARD003: channel `{channel}` is not granted to this principal. {}",
+                "KELD-GUARD003: channel `{}` is not granted to this principal. {}",
+                channel.escape_debug(),
                 self.fix()
             ),
             Self::NotAppProcess { principal } => write!(
@@ -721,6 +733,15 @@ pub fn json_pointer_for(capability: &str) -> String {
     pointer
 }
 
+/// The one `app.system` literal that grants the native dialog or menu capability.
+fn system_literal(capability: &str) -> &'static str {
+    if capability == capability::DIALOG {
+        "dialog"
+    } else {
+        "menu"
+    }
+}
+
 /// Parses a `keld.permissions.jsonc` document (JSON with `//` and `/* */`).
 ///
 /// # Errors
@@ -911,11 +932,7 @@ pub fn evaluate(
         return Decision::Deny(DenyReason::NotAppProcess { principal });
     }
     if matches!(operation, capability::DIALOG | capability::MENU) {
-        let literal = if operation == capability::DIALOG {
-            "dialog"
-        } else {
-            "menu"
-        };
+        let literal = system_literal(operation);
         let Some(items) = manifest.app.get("system").and_then(Value::as_array) else {
             return deny_not_granted(operation, path);
         };
@@ -1126,7 +1143,10 @@ pub fn validate_windows_package_component(component: &str) -> Result<(), String>
 /// Returns a refusal for an invalid path, non-NFC component, case-insensitive
 /// path collision, or Windows API/allocation failure.
 #[cfg(windows)]
-#[allow(unsafe_code)] // SAFETY: FFI is limited to checked Win32 NLS calls on owned buffers below.
+#[allow(
+    unsafe_code,
+    reason = "FFI is limited to checked Win32 NLS calls on owned buffers below"
+)]
 pub fn validate_windows_package_paths(paths: &[&str]) -> Result<(), String> {
     use std::cmp::Ordering;
     use windows_sys::Win32::Globalization::{

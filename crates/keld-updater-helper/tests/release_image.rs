@@ -7,8 +7,15 @@
 //! that executable; each fails, never skips, when the variable is absent. The image is
 //! read by the PE format, independently of the build script that produced it.
 #![cfg(windows)]
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
-#![allow(clippy::disallowed_methods)] // test-only: Command::output runs a copy of the release helper, the product under test
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are assertion oracles"
+)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test-only: Command::output runs a copy of the release helper, the product under test"
+)]
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;

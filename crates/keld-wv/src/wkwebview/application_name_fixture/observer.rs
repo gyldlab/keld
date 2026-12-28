@@ -144,7 +144,7 @@ fn receive(listener: &TcpListener, prefix: &str) -> Result<Value, String> {
     let mut bytes = Vec::new();
     while !bytes.ends_with(b"\r\n\r\n") {
         if bytes.len() >= 12 * 1024 {
-            return Err(String::from("observer request exceeds12KiB"));
+            return Err(String::from("observer request exceeds 12 KiB"));
         }
         stream
             .set_read_timeout(Some(request_time_remaining(request_deadline)?))

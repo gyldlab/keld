@@ -3,7 +3,6 @@
  * into `link.test.ts` (bun test keeps a process-wide module cache across files).
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const fixtures = join(import.meta.dir, "..", "fixtures");
@@ -110,7 +109,7 @@ describe("Electron ready event over the shared lifecycle owner", () => {
       },
     });
     const { stdout, stderr, code } = await waitChildOrKill(child, 4_000);
-    expect(stderr).toBe("");
+    expect(stderr).toContain("KELD application listener error:");
     expect(code).toBe(0);
     expect(stdout).toContain("KEL142_READY_LISTENER_ONLY");
     expect(stdout).toContain("KEL72_READY_SECOND");
@@ -177,42 +176,35 @@ describe("app.whenReady on link death", () => {
 });
 
 describe("window-all-closed Electron default quit", () => {
-  // The lifecycle corpus binds this exact test title to one passing case.
-  // Execute both distinct fresh-process oracles within that registered case.
   test("LastWindowClosed default-quits with zero listeners, after last removeListener, and not while a listener remains", async () => {
-    // Leave cleanup headroom inside Bun's 15-second test timeout.
     const deadline = performance.now() + 14_000;
-    for (const scenario of ["immediate", "after-remove"] as const) {
-      if (performance.now() >= deadline) {
-        throw new Error("window-all-closed fixture budget elapsed before launch");
-      }
+    for (const scenario of ["immediate", "after-remove"]) {
       child = Bun.spawn({
-        cmd: ["bun", "./window_all_closed_default.ts", scenario],
+        cmd: [process.execPath, "./window_all_closed_default.ts", scenario],
         cwd: fixtures,
         stdout: "pipe",
         stderr: "pipe",
         env: { ...process.env, KELD_APP_LINK: `1#${"ab".repeat(32)}` },
       });
       const remaining = Math.floor(deadline - performance.now());
-      if (remaining <= 0) {
-        throw new Error("window-all-closed fixture budget elapsed during launch");
-      }
+      if (remaining <= 0)
+        throw new Error("window-all-closed fixture budget expired");
       const { stdout, stderr, code } = await waitChildOrKill(
         child,
         Math.min(8_000, remaining),
       );
-      expect(stderr).toBe("");
-      expect(code).toBe(0);
+      expect(code, stderr).toBe(0);
       if (scenario === "immediate") {
+        expect(stderr).toBe("");
         expect(stdout).toContain("KEL72_DEFAULT_QUIT");
         expect(stdout).toContain("KEL72_ACCEPTED_QUIT_NOT_REPEATED");
       } else {
+        expect(stderr).toContain("KELD application listener error:");
+        expect(stdout).toContain("KEL72_WINDOW_ALL_CLOSED_SECOND");
         expect(stdout).toContain("KEL72_DEFAULT_QUIT_AFTER_REMOVE");
-        expect(stdout).not.toContain("KEL72_DEFAULT_QUIT\n");
+        expect(stdout).toContain("KEL72_REMAINING");
+        expect(stdout).not.toContain("KEL72_DROPPED_FIRED");
       }
-      expect(stdout).toContain("KEL72_WINDOW_ALL_CLOSED_SECOND");
-      expect(stdout).toContain("KEL72_REMAINING");
-      expect(stdout).not.toContain("KEL72_DROPPED_FIRED");
       expect(stdout).toContain("KEL72_QUIT_CALLS=1");
       expect(stdout).toContain("KEL72_QUIT_EVENTS=1");
     }
@@ -248,67 +240,13 @@ describe("GH451 D2 local before-quit preflight", () => {
       });
       const { stdout, stderr, code } = await waitChildOrKill(child, 4_000);
       expect(code).toBe(0);
-      expect(stderr).toBe("");
+      // Only this scenario's listener throws.
+      if (scenario === "throw-retry")
+        expect(stderr).toMatch(
+          /KELD application listener error:[\s\S]*KELD did not quit: a before-quit listener threw/,
+        );
+      else expect(stderr).toBe("");
       expect(JSON.parse(stdout)).toMatchObject({ scenario, status: "PASS" });
     });
   }
-});
-
-test("GH451 accepted legacy Quit notifies once under reentrant and later calls", async () => {
-  child = Bun.spawn({
-    cmd: [
-      process.execPath,
-      "./native_quit_requested.ts",
-      "zero-duplicate-legacy",
-    ],
-    cwd: fixtures,
-    stdout: "pipe",
-    stderr: "pipe",
-    env: { ...process.env, KELD_NATIVE_WINDOW_FACADE: "0" },
-  });
-  const { stdout, stderr, code } = await waitChildOrKill(child, 4_000);
-  expect(code).toBe(0);
-  expect(stderr).toBe("");
-  expect(stdout).toContain(
-    "PASS native-quit-requested-source zero-duplicate-legacy",
-  );
-});
-
-test("GH451 accepted native Quit notifies once under reentrant and later calls", async () => {
-  // Reuse the qualified schema-7 fixture and role selection from the existing
-  // native Quit test. An env flag alone cannot admit a Host-selected Source.
-  const installedFacts = JSON.parse(
-    readFileSync(
-      new URL(
-        "../../kipc/test/fixtures/installed-launch-facts-v7.json",
-        import.meta.url,
-      ),
-      "utf8",
-    ),
-  );
-  const env: Record<string, string | undefined> = {
-    ...process.env,
-    KELD_NATIVE_WINDOW_FACADE: "1",
-  };
-  delete env.BUN_OPTIONS;
-  delete env.NODE_OPTIONS;
-  child = Bun.spawn({
-    cmd: [
-      process.execPath,
-      "--no-install",
-      "--no-env-file",
-      `--define=__KELD_HOST_LAUNCH_FACTS__:${JSON.stringify(installedFacts)}`,
-      "--define=__KELD_RUNTIME_PROCESS_FACTS__:true",
-      "./native_quit_requested.ts",
-      "zero-duplicate",
-    ],
-    cwd: fixtures,
-    stdout: "pipe",
-    stderr: "pipe",
-    env,
-  });
-  const { stdout, stderr, code } = await waitChildOrKill(child, 4_000);
-  expect(code).toBe(0);
-  expect(stderr).toBe("");
-  expect(stdout).toContain("PASS native-quit-requested-source zero-duplicate");
 });

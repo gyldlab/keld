@@ -58,7 +58,7 @@ pub struct MacosGeneratedFile {
 pub struct MacosPackageInput {
     /// Canonical invocation directory; there is no ancestor project search.
     pub project_root: PathBuf,
-    /// Shared closed platform metadata. Its Bun digest must equal the selected pin.
+    /// Shared closed platform metadata. Pack fills its digests from the sealed files.
     pub metadata: MacosBundleMetadata,
     /// Independently qualified shipping Host input.
     pub host: MacosExecutableInput,
@@ -121,7 +121,8 @@ impl fmt::Display for MacosPackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}: macOS local packaging failed during {}: {}",
+            "{}: macOS local packaging failed during {}: {}. \
+             Correct this, then run `keld build` again.",
             self.code(),
             self.phase,
             self.detail

@@ -21,8 +21,6 @@ pub(super) enum LifecycleEvent {
     Abort,
     Release,
     TaskStopped(usize),
-    ObserveFanout,
-    FanoutSnapshot(String),
 }
 
 pub(super) struct ReadGate {

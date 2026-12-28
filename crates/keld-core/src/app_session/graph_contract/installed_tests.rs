@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     AdmittedStageGraph, ApprovedGraphCaptureInput, GRAPH_FILE, SelectedRendererSource,
-    collect_census_children, make_graph_leaf_from_retained_root,
+    collect_census_children, graph_error, make_graph_leaf_from_retained_root, on_workers,
     read_bound_graph_leaf_from_retained_root,
 };
 
@@ -263,6 +263,25 @@ fn same_uid_in_place_preload_edit_revokes_even_restored_graph_bytes() {
     );
 }
 
+/// Opening a window reads one preload. Checking every file of the application
+/// belongs to admission and to each new Bun generation, not to each window.
+#[test]
+fn a_new_window_checks_its_own_files_and_not_the_whole_application() {
+    let fixture = Fixture::new();
+    let graph = fixture.admitted();
+    fs::write(fixture.root.join(MAIN), b"changed after admission").expect("other member");
+
+    assert_eq!(
+        graph
+            .read_selected_preload_bytes(&fixture.root.join(PRELOAD))
+            .expect("this window's own file is unchanged"),
+        PRELOAD_BYTES
+    );
+    graph
+        .recheck()
+        .expect_err("the next generation must refuse the changed member");
+}
+
 #[test]
 fn racing_same_uid_preload_writer_never_returns_unpinned_bytes() {
     let fixture = Fixture::new();
@@ -295,6 +314,10 @@ fn racing_same_uid_preload_writer_never_returns_unpinned_bytes() {
             if index == 0 {
                 ready_tx.send(()).expect("release native race reader");
             }
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "spreads the writes over the race; not synchronization"
+            )]
             std::thread::sleep(Duration::from_micros(100));
         }
         held.seek(SeekFrom::Start(0)).expect("restore seek");
@@ -425,6 +448,24 @@ fn retained_graph_binding_rejects_wrong_graph_main_and_selected_preload() {
 }
 
 #[test]
+fn a_finder_folder_settings_file_does_not_change_the_graph() {
+    let fixture = Fixture::new();
+    let graph = fixture.admitted();
+    let before = fixture.compile().expect("graph without Finder files");
+    fs::write(fixture.root.join(".DS_Store"), b"finder").expect("root settings");
+    fs::write(fixture.root.join("client/assets/.DS_Store"), b"finder").expect("nested settings");
+    graph
+        .recheck()
+        .expect("Finder settings are not app members");
+    assert_eq!(before, fixture.compile().expect("same producer graph"));
+
+    // Only a regular file with that exact name is ignored.
+    fs::remove_file(fixture.root.join(".DS_Store")).expect("remove settings");
+    symlink(fixture.root.join(MAIN), fixture.root.join(".DS_Store")).expect("alias");
+    assert!(graph.recheck().is_err());
+}
+
+#[test]
 fn retained_graph_refuses_unlisted_files_empty_directories_and_symlinks() {
     for mutation in [
         "file",
@@ -551,4 +592,73 @@ fn retained_graph_parser_requires_object_syntax_at_both_levels() {
         .expect_err("positional struct is not a JSON object");
         assert!(error.to_string().contains("closed graph JSON"), "{error}");
     }
+}
+
+#[test]
+fn file_hash_reads_exact_bytes_or_one_overrun_byte() {
+    let content = b"bounded regular input";
+    let exact = content.len() as u64;
+    let (digest, count) = super::read_hash_bounded(&content[..], exact).expect("exact digest");
+    assert_eq!(digest, <[u8; 32]>::from(Sha256::digest(content)));
+    assert_eq!(count, exact);
+
+    let mut longer = std::io::Cursor::new(content);
+    let allowed = exact - 2;
+    let (_, overrun) = super::read_hash_bounded(&mut longer, allowed).expect("overrun count");
+    assert_eq!(overrun, allowed + 1);
+    assert_eq!(longer.position(), overrun);
+}
+
+#[test]
+fn workers_keep_item_order_and_report_the_first_refusal() {
+    let items: Vec<usize> = (0..1000).collect();
+    let done = on_workers(&items, 3, || (), |(), item| Ok(item * 2)).expect("all items");
+    assert_eq!(done, items.iter().map(|item| item * 2).collect::<Vec<_>>());
+    let none: [usize; 0] = [];
+    let done = on_workers(&none, 3, || (), |(), item| Ok(*item)).expect("no items");
+    assert_eq!(done, none);
+    for _ in 0..50 {
+        let error = on_workers(
+            &items,
+            3,
+            || (),
+            |(), item| {
+                if *item >= 400 && item % 7 == 0 {
+                    return Err(graph_error("fixture", item));
+                }
+                Ok(())
+            },
+        )
+        .expect_err("refused items");
+        assert!(error.to_string().contains("406"), "{error}");
+    }
+}
+
+#[test]
+fn item_of_a_failed_worker_refuses_the_graph() {
+    let helper_failed = std::sync::atomic::AtomicBool::new(false);
+    // The caller works alone when the system starts no helper thread, and then
+    // nothing would ever set the flag.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let error = on_workers(
+        &[0, 1],
+        1,
+        || (),
+        |(), _| {
+            if std::thread::current().name() == Some("keld-graph-read") {
+                helper_failed.store(true, Ordering::Release);
+                panic!("fixture worker failure");
+            }
+            while !helper_failed.load(Ordering::Acquire) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no helper thread took an item within 10 seconds"
+                );
+                std::thread::yield_now();
+            }
+            Ok(())
+        },
+    )
+    .expect_err("one item was never verified");
+    assert!(error.to_string().contains("was not verified"), "{error}");
 }

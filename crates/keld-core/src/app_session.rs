@@ -41,8 +41,7 @@ mod launch_facts;
 #[cfg(target_os = "macos")]
 pub use self::graph_contract::{
     AdmittedStageGraph, ApprovedGraphCaptureInput, GRAPH_FILE, MAX_GRAPH_BYTES,
-    SelectedRendererSource, make_graph_leaf_from_retained_root,
-    read_bound_graph_leaf_from_retained_root, validate_graph_relative_path,
+    SelectedRendererSource, make_graph_leaf_from_retained_root, validate_graph_relative_path,
 };
 #[cfg(target_os = "macos")]
 pub use self::launch_facts::{
@@ -54,7 +53,9 @@ mod macos_installed;
 #[cfg(target_os = "macos")]
 mod macos_profile_selection;
 #[cfg(target_os = "macos")]
-pub use self::macos_installed::{MacLocalGuardianFacts, MacLocalIntegrityPins};
+pub use self::macos_installed::{
+    MacLocalGuardianAdmission, MacLocalGuardianFacts, MacLocalIntegrityPins,
+};
 #[cfg(all(test, target_os = "macos"))]
 use self::macos_profile_selection::MacValidatedAppIdentity;
 #[cfg(target_os = "macos")]
@@ -85,8 +86,6 @@ use std::fmt;
 use std::fs;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::fs::File;
-#[cfg(any(target_os = "linux", windows))]
-use std::io::Write as _;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::io::{self, Read};
 #[cfg(target_os = "macos")]
@@ -220,10 +219,9 @@ const GUARDIAN_OWNER_REPLY_DEADLINE: Duration = Duration::from_secs(6);
 const DEV_LEASE_ENV: &str = "KELD_DEV_LEASE";
 #[cfg(any(target_os = "macos", windows))]
 const NATIVE_WINDOW_FACADE_ENV: &str = "KELD_NATIVE_WINDOW_FACADE";
-/// Child-only test admission of a Windows schema-2 boot (GH-1188 D2): compiled out of
-/// product builds and removed from the Bun child's environment.
+/// Approved D16 host-only descendant: it is deliberately outside every Bun family.
 #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
-const TEST_WINDOWS_ADMIT_FACADE_BOOT_ENV: &str = "KELD_TEST_WINDOWS_ADMIT_FACADE_BOOT";
+const TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV: &str = "KELD_TEST_WINDOWS_ENVIRONMENT_DESCENDANT";
 #[cfg(windows)]
 const WINDOWS_DEV_STAGE_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
@@ -283,6 +281,9 @@ const fn is_forced_cause(cause: u8) -> bool {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 static LISTENER_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+/// Children this Host asked to run application code. The Guardian of a signed
+/// application counts from its launch hand-over; before that it is a second
+/// copy of this Host that only checks the application.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 static CHILD_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -449,6 +450,10 @@ struct AppBootSelection {
     auth_configuration: AuthConfiguration,
     #[cfg(target_os = "macos")]
     mac_origin: MacBootOrigin,
+    /// The Guardian of a signed application, which already checks it. It cannot
+    /// start Bun before this Host sends its launch; dropping it kills it.
+    #[cfg(target_os = "macos")]
+    waiting_guardian: Option<GuardianBootstrap>,
     #[cfg(windows)]
     mode: WindowsBootMode,
 }
@@ -462,10 +467,27 @@ enum MacBootOrigin {
     LocalDevelopment(Box<macos_installed::ValidatedMacLocalBundle>),
 }
 
+/// Whether `root` has the name `keld dev` gives a stage:
+/// `<project>/.keld/dev/<32 lowercase hex>`. A name grants no authority.
+#[must_use]
+pub fn is_dev_stage_root(root: &Path) -> bool {
+    let nonce = root.file_name().and_then(std::ffi::OsStr::to_str);
+    let dev = root.parent();
+    let keld = dev.and_then(Path::parent);
+    nonce.is_some_and(|nonce| {
+        nonce.len() == 32
+            && nonce
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }) && dev.and_then(Path::file_name) == Some(std::ffi::OsStr::new("dev"))
+        && keld.and_then(Path::file_name) == Some(std::ffi::OsStr::new(".keld"))
+}
+
 /// Side-effect-free lexical discriminator for macOS installed-app cleanup.
 ///
 /// This conservatively includes malformed executable layouts under any `.app`
-/// ancestor. It provides no admission or deletion right; callers must refuse
+/// ancestor, except the exact stage of a project below a directory with that
+/// name. It provides no admission or deletion right; callers must refuse
 /// an invalid candidate instead of falling back to developer stage handling.
 ///
 /// # Errors
@@ -1301,10 +1323,16 @@ impl ValidatedBootSelection {
         #[cfg(target_os = "macos")]
         {
             if macos_local_app_candidate()? {
+                // Host and Guardian each check the whole application. Started
+                // here, they do it at the same time.
+                let guardian = spawn_waiting_guardian()?;
                 let local = macos_installed::validate_current_exe_local_bundle()?;
                 Ok(Self {
                     schema: local.schema,
-                    app: local.app,
+                    app: AppBootSelection {
+                        waiting_guardian: Some(guardian),
+                        ..local.app
+                    },
                     permissions_file: local.permissions_file,
                     permissions_digest: local.permissions_digest,
                 })
@@ -1425,44 +1453,57 @@ struct RetainedMacSession {
     guard: Option<GuardSnapshot>,
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 fn facade_boot_platform_error() -> HostAppError {
     HostAppError::new(
         "KELD-CORE-034",
         "facade boot platform",
-        "schema 2 is supported on macOS only",
+        "schema 2 is supported on macOS and Windows only",
         "Remove initialWindow from keld.config.ts to use a renderer-declared boot on this platform.",
     )
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(target_os = "linux")]
 fn ensure_initial_window_supported(initial: &InitialWindow) -> Result<(), HostAppError> {
     if matches!(initial, InitialWindow::None) {
-        #[cfg(windows)]
-        if windows_facade_boot_admitted() {
-            return Ok(());
-        }
         return Err(facade_boot_platform_error());
     }
     Ok(())
 }
 
-/// The one predicate of both Windows facade-boot sites (GH-1188 D2). A product build
-/// answers no: it refuses a schema-2 boot until the release proof lands (T2, AC23).
-/// Only a debug `profile-test-hooks` host launched with
-/// [`TEST_WINDOWS_ADMIT_FACADE_BOOT_ENV`] set to `1` admits one, with every descriptor
-/// rule still applied.
+/// Neither native managed-window support nor a release witness implies the other.
 #[cfg(windows)]
-fn windows_facade_boot_admitted() -> bool {
-    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    {
-        std::env::var_os(TEST_WINDOWS_ADMIT_FACADE_BOOT_ENV).as_deref()
-            == Some(std::ffi::OsStr::new("1"))
+const fn windows_managed_support(engine: bool, witness: bool) -> bool {
+    engine && witness
+}
+
+/// The actual retained owners used by both admission and the UI-end release call.
+/// This is a borrow of authority installed by the Host, never a reconstructed PID.
+#[cfg(windows)]
+struct WindowsSessionRelease<'a> {
+    host: &'a keld_runtime::windows_job::WindowsHostDeathJob,
+    families: &'a keld_runtime::windows_job::WindowsPrimaryFamilies,
+}
+
+#[cfg(windows)]
+impl WindowsSessionRelease<'_> {
+    fn observe(
+        &self,
+        deadline: Instant,
+    ) -> Result<(), keld_runtime::windows_job::WindowsHostJobError> {
+        self.families.observe_non_family_exit(self.host, deadline)
     }
-    #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
-    {
-        false
-    }
+}
+
+#[cfg(windows)]
+fn windows_native_support(
+    trigger: AppReadyTrigger,
+    witness: Option<&WindowsSessionRelease<'_>>,
+) -> Option<bool> {
+    (trigger == AppReadyTrigger::HostInitialized).then_some(windows_managed_support(
+        WebView2Engine::supports_managed_windows(),
+        witness.is_some(),
+    ))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -1516,6 +1557,8 @@ fn validate_from_root(root: &Path) -> Result<ValidatedBootSelection, HostAppErro
             auth_configuration: parsed.auth_configuration,
             #[cfg(target_os = "macos")]
             mac_origin: MacBootOrigin::DevStage,
+            #[cfg(target_os = "macos")]
+            waiting_guardian: None,
         },
         permissions_file,
         permissions_digest: parsed.permissions_digest,
@@ -1563,7 +1606,6 @@ fn validate_windows_boot_files(
     let boot_file = open_relative_file_windows(&root, Path::new(BOOT_FILE), "boot descriptor")?;
     let boot_bytes = read_bounded(boot_file, MAX_BOOT_BYTES, "boot descriptor")?;
     let parsed = parse_boot_bytes(&boot_bytes)?;
-    ensure_initial_window_supported(&parsed.initial)?;
     let entry_file = open_relative_file_windows(&root, &parsed.entry, "entry")?;
     let initial_window = match parsed.initial {
         InitialWindow::Renderer(renderer) => {
@@ -1642,7 +1684,10 @@ impl WindowsDevStageCleanup {
     /// Returns `KELD-CORE-037` when the root is not the canonical nonce layout,
     /// its DACL is not the approved current-user policy, the PID cannot be
     /// opened, or the live process image is not this stage's `keld-host.exe`.
-    #[allow(unsafe_code)] // isolated Win32 process-handle acquisition and image readback
+    #[allow(
+        unsafe_code,
+        reason = "isolated Win32 process-handle acquisition and image readback"
+    )]
     pub fn prepare(root: &Path, host_pid: u32) -> Result<Self, HostAppError> {
         let root = root
             .canonicalize()
@@ -1697,7 +1742,10 @@ impl WindowsDevStageCleanup {
     ///
     /// Returns `KELD-CORE-037` if waiting, final ACL validation, or deletion
     /// fails. A concurrent orderly CLI deletion is accepted as idempotent.
-    #[allow(unsafe_code)] // read-only wait on the owned staged-host process handle
+    #[allow(
+        unsafe_code,
+        reason = "read-only wait on the owned staged-host process handle"
+    )]
     pub fn wait_and_delete_after_family_exit(
         self,
         attempt_job: &keld_runtime::windows_job::WindowsProcessJob,
@@ -1772,27 +1820,7 @@ fn remove_windows_dev_stage_with(
 
 #[cfg(windows)]
 fn validate_windows_cleanup_root(root: &Path) -> Result<(), HostAppError> {
-    let nonce = root
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| app_detail("Windows dev-stage cleanup root", "nonce is not UTF-8"))?;
-    let exact_nonce = nonce.len() == 32
-        && nonce
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    if !exact_nonce
-        || root
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            != Some("dev")
-        || root
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str())
-            != Some(".keld")
-    {
+    if !is_dev_stage_root(root) {
         return Err(app_detail(
             "Windows dev-stage cleanup root",
             "expected canonical .keld/dev/<32-lowerhex> nonce layout",
@@ -1802,7 +1830,10 @@ fn validate_windows_cleanup_root(root: &Path) -> Result<(), HostAppError> {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only Win32 process image query on an owned process handle
+#[allow(
+    unsafe_code,
+    reason = "read-only Win32 process image query on an owned process handle"
+)]
 fn windows_process_image(process: &OwnedHandle) -> Result<PathBuf, HostAppError> {
     use std::os::windows::io::AsRawHandle as _;
 
@@ -1953,10 +1984,12 @@ fn open_relative_file(
     let parent = opened_parent
         .as_ref()
         .map_or_else(|| root.as_fd(), std::os::fd::AsFd::as_fd);
+    // Type validation needs a retained handle; opening a nonregular leaf
+    // must not wait before we can refuse it. Regular-file reads are unchanged.
     let fd = openat(
         parent,
         *leaf,
-        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+        OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK,
         Mode::empty(),
     )
     .map_err(|source| target_error(kind, source.to_string()))?;
@@ -2008,6 +2041,7 @@ fn read_target(mut file: File, kind: &'static str) -> Result<Vec<u8>, HostAppErr
 pub fn run_unprivileged(
     boot: ValidatedBootSelection,
     #[cfg(any(target_os = "macos", windows))] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
 ) -> Result<(), HostRunFailure> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
@@ -2054,7 +2088,7 @@ pub fn run_unprivileged(
         )
         .map_err(HostAppError::manifest)?;
         profile_preflight::validate_profile(schema, &verified, true)?;
-        run_app_direct(app, None, pre_init_terminal).map_err(HostRunFailure::from)
+        run_app_direct(app, None, pre_init_terminal, host_death_job).map_err(HostRunFailure::from)
     }
     #[cfg(target_os = "linux")]
     {
@@ -2088,6 +2122,7 @@ pub fn run_unprivileged(
 pub fn run_guarded(
     boot: ValidatedBootSelection,
     #[cfg(any(target_os = "macos", windows))] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
 ) -> Result<(), HostRunFailure> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
@@ -2114,7 +2149,13 @@ pub fn run_guarded(
         profile_preflight::validate_profile(schema, &verified, false)?;
         let guard_snapshot =
             GuardSnapshot::prepare(verified).map_err(|source| HostAppError::fs_prepare(&source))?;
-        run_app_direct(app, Some(&guard_snapshot), pre_init_terminal).map_err(HostRunFailure::from)
+        run_app_direct(
+            app,
+            Some(&guard_snapshot),
+            pre_init_terminal,
+            host_death_job,
+        )
+        .map_err(HostRunFailure::from)
     }
     #[cfg(target_os = "macos")]
     {
@@ -2504,6 +2545,32 @@ impl SessionShutdownState {
     }
 }
 
+/// Private role argument of a Guardian that receives its launch from its Host.
+#[cfg(target_os = "macos")]
+pub const INSTALLED_GUARDIAN_ARG: &str = "local-bundle-await-launch";
+
+/// Starts the Guardian of a signed application before the Host has checked it.
+///
+/// It is this same executable with a fixed command line, so it can tell nothing
+/// about the application yet and can start nothing from it.
+#[cfg(target_os = "macos")]
+fn spawn_waiting_guardian() -> Result<GuardianBootstrap, HostAppError> {
+    let executable =
+        std::env::current_exe().map_err(|source| app_io("current executable", &source))?;
+    let mut command = Command::new(executable);
+    // The installed Guardian must not inherit Bun/Node/DYLD overrides, ambient
+    // Keld startup flags or a developer PATH. Runtime owns the exact allowlist
+    // and leaves the authenticated bootstrap injection to GuardianBootstrap
+    // after these launch defaults are cleared.
+    keld_runtime::primary::configure_local_macos_guardian_startup(&mut command);
+    command
+        .arg(keld_runtime::macos_guardian::SUPERVISED_GUARDIAN_ARG)
+        .arg(INSTALLED_GUARDIAN_ARG)
+        .stderr(Stdio::inherit());
+    GuardianBootstrap::spawn_awaiting_launch(command)
+        .map_err(|source| app_runtime("guardian bootstrap", &source))
+}
+
 #[cfg(target_os = "macos")]
 fn configure_guardian_boot_mode(
     command: &mut Command,
@@ -2556,7 +2623,10 @@ fn macos_lease_before_runtime(
 }
 
 #[cfg(target_os = "macos")]
-#[allow(clippy::too_many_lines)] // one startup/cleanup state machine keeps every owned handle transition contiguous
+#[allow(
+    clippy::too_many_lines,
+    reason = "one startup/cleanup state machine keeps every owned handle transition contiguous"
+)]
 fn run_app(
     boot: AppBootSelection,
     guard_snapshot: Option<&GuardSnapshot>,
@@ -2581,6 +2651,7 @@ fn run_app(
         initial_window,
         auth_configuration,
         mac_origin,
+        waiting_guardian,
     } = boot;
     let (html, ready_trigger) = match initial_window {
         ValidatedInitialWindow::Renderer(renderer_html) => {
@@ -2597,15 +2668,13 @@ fn run_app(
         ValidatedInitialWindow::None => (None, AppReadyTrigger::HostInitialized),
     };
     // Installed ad-hoc identity has no Apple publisher scope and can never
-    // receive a persistent KEL-135 profile or a developer lease. Revalidate
-    // retained signed roots before any child, listener or WebKit allocation.
+    // receive a persistent KEL-135 profile or a developer lease. Its admission has
+    // just checked the seal and every file; a second pass here would only add the
+    // time to read the whole bundle again to the application's start.
     // Developer stages keep their existing lease / Apple identity behavior.
     let profile_selection = match &mac_origin {
         MacBootOrigin::DevStage => macos_profile_selection(dev_lease.as_ref())?,
-        MacBootOrigin::LocalDevelopment(local) => {
-            local.revalidate_generation()?;
-            local_bundle_ephemeral_profile()?
-        }
+        MacBootOrigin::LocalDevelopment(_) => local_bundle_ephemeral_profile()?,
     };
 
     // Installed admission and immutable Guard preflight precede every native
@@ -2693,13 +2762,6 @@ fn run_app(
     let executable =
         std::env::current_exe().map_err(|source| app_io("current executable", &source))?;
     let mut guardian_command = Command::new(executable);
-    if matches!(&mac_origin, MacBootOrigin::LocalDevelopment(_)) {
-        // The installed Guardian must not inherit Bun/Node/DYLD overrides,
-        // ambient Keld startup flags or a developer PATH. Runtime owns the
-        // exact allowlist and leaves the authenticated bootstrap injection to
-        // GuardianBootstrap after these launch defaults are cleared.
-        keld_runtime::primary::configure_local_macos_guardian_startup(&mut guardian_command);
-    }
     guardian_command
         .arg(keld_runtime::macos_guardian::SUPERVISED_GUARDIAN_ARG)
         .arg(&root)
@@ -2751,8 +2813,25 @@ fn run_app(
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
     CHILD_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
-    let pending = GuardianBootstrap::spawn_supervised(guardian_command)
-        .map_err(|source| app_runtime("guardian bootstrap", &source))?;
+    let pending = match waiting_guardian {
+        // It gets the arguments of this command, and nothing else of it, over
+        // its authenticated registration.
+        Some(mut pending) => {
+            pending.set_launch(
+                guardian_command
+                    .get_args()
+                    .skip(1)
+                    .map(|argument| argument.to_str().map(str::to_owned))
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| {
+                        app_detail("guardian bootstrap", "the application path is not UTF-8")
+                    })?,
+            );
+            pending
+        }
+        None => GuardianBootstrap::spawn_supervised(guardian_command)
+            .map_err(|source| app_runtime("guardian bootstrap", &source))?,
+    };
     drop(entry_file);
     let registration_deadline = Instant::now() + APP_LINK_IO_DEADLINE;
     let mut guardian = if original_source.is_some() {
@@ -2762,14 +2841,38 @@ fn run_app(
     }
     .map_err(|source| app_runtime("guardian registration", &source))?;
     LISTENER_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
-    let Some(initial) = await_bound_generation(
+    if cancelled_by_lease_loss(&mut guardian, dev_lease.as_mut())? {
+        return Ok(());
+    }
+    // Bun starts in its own process now, so the main thread prepares the native
+    // event loop and the profile while it would otherwise only wait for it.
+    let mut engine = WkWebViewEngine::new_with_application_name_for_user_agent(
+        profile_selection,
+        application_name_for_user_agent,
+    )
+    .map_err(|source| {
+        let ended = guardian
+            .shutdown()
+            .map(drop)
+            .map_err(|source| app_runtime("guardian shutdown", &source));
+        append_app_cleanup(
+            app_webview_error("macOS profile store initialization", &source),
+            [ended],
+        )
+    })?;
+    let initial = match await_bound_generation(
         &mut guardian,
         dev_lease.as_mut(),
         Instant::now() + APP_LINK_IO_DEADLINE,
         "initial app-link authentication",
-    )?
-    else {
-        return Ok(());
+    ) {
+        Ok(Some(initial)) => initial,
+        Ok(None) => return Ok(()),
+        Err(primary) => {
+            // Bun ends before the native engine does.
+            drop(guardian);
+            return Err(primary.into());
+        }
     };
 
     // Consume the same prepared graph/source after canonical pre-entry capture.
@@ -2860,11 +2963,12 @@ fn run_app(
         .map_err(HostRunFailure::from);
     }
 
-    let renderer_dispatch = match start_renderer_dispatch(
-        renderer_requests_rx,
-        renderer_outcomes_tx,
-        router.handle(),
-    ) {
+    let renderer_dispatch = match router
+        .handle()
+        .install_lane_wake(renderer_requests_tx.clone())
+        .and_then(|()| {
+            start_renderer_dispatch(renderer_requests_rx, renderer_outcomes_tx, router.handle())
+        }) {
         Ok(dispatch) => dispatch,
         Err(primary) => {
             drop(renderer_requests_tx);
@@ -2882,27 +2986,6 @@ fn run_app(
         }
     };
 
-    let mut engine = match WkWebViewEngine::new_with_application_name_for_user_agent(
-        profile_selection,
-        application_name_for_user_agent,
-    ) {
-        Ok(engine) => engine,
-        Err(source) => {
-            let primary = app_webview_error("macOS profile store initialization", &source);
-            drop(renderer_requests_tx);
-            drop(renderer_outcomes_rx);
-            return cleanup_window_start_failure(
-                &primary,
-                guard_snapshot,
-                window_events_tx,
-                event_coordinator,
-                Some(renderer_dispatch),
-                (router, presentation_owner, main_thread),
-                guardian_owner,
-            )
-            .map_err(HostRunFailure::from);
-        }
-    };
     // Only renderer-declared boots create a host window. In a facade boot the
     // first window belongs to the application's later authenticated Create.
     // Do not fabricate an invisible anchor: a zero-window Init is observable.
@@ -3604,6 +3687,8 @@ struct DirectSessionInputs<'a> {
     windows_profile_mode: WindowsProfileMode,
     #[cfg(windows)]
     pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)]
+    host_death_job: &'a keld_runtime::windows_job::WindowsHostDeathJob,
     guard_snapshot: Option<&'a GuardSnapshot>,
 }
 
@@ -3847,7 +3932,8 @@ fn windows_primary_config(
     let config = config.env_remove(keld_wv::TEST_WINDOWS_BARRIER_GRACE_EXPIRY_ENV);
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     let config = config
-        .env_remove(TEST_WINDOWS_ADMIT_FACADE_BOOT_ENV)
+        .env_remove(TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV)
+        .env_remove(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV)
         .env_remove(keld_wv::TEST_STALL_BEFORE_INIT_ENV);
     #[cfg(debug_assertions)]
     let config = if std::env::var_os("KELD_TEST_WINDOWS_LEASE_CENSUS").as_deref()
@@ -3873,6 +3959,23 @@ fn windows_primary_config(
     Ok(config)
 }
 
+/// Spawns only the explicit debug fixture. The Host Job retains descendants;
+/// retaining this direct Child is not a second supervisor or an admission grant.
+#[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+fn spawn_windows_environment_descendant() -> Result<Option<std::process::Child>, HostAppError> {
+    let Some(path) = std::env::var_os(TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV) else {
+        return Ok(None);
+    };
+    let child = std::process::Command::new(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|source| app_io("Windows environment-descendant fixture", &source))?;
+    eprintln!("KELD_T2_ENVIRONMENT_DESCENDANT pid={}", child.id());
+    Ok(Some(child))
+}
+
 /// Runs the host's application sessions: a per-process prelude, then a loop of full
 /// sessions on the main thread (KEL-53 §5 `run_app_direct`). A session ends by the
 /// application's Quit, a fatal or CLI lease loss; `next_direct_session` decides whether
@@ -3882,6 +3985,7 @@ fn run_app_direct(
     boot: AppBootSelection,
     guard_snapshot: Option<&GuardSnapshot>,
     #[cfg(windows)] pre_init_terminal: fn(&HostAppError) -> !,
+    #[cfg(windows)] host_death_job: &keld_runtime::windows_job::WindowsHostDeathJob,
 ) -> Result<(), HostAppError> {
     let AppBootSelection {
         root,
@@ -3913,12 +4017,10 @@ fn run_app_direct(
         }
         ValidatedInitialWindow::None => {
             #[cfg(windows)]
-            if windows_facade_boot_admitted() {
+            {
                 None
-            } else {
-                return Err(facade_boot_platform_error());
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "linux")]
             return Err(facade_boot_platform_error());
         }
     };
@@ -3952,6 +4054,8 @@ fn run_app_direct(
         windows_profile_mode,
         #[cfg(windows)]
         pre_init_terminal,
+        #[cfg(windows)]
+        host_death_job,
         guard_snapshot,
     };
     let mut session = (shutdown, dev_lease);
@@ -3993,7 +4097,10 @@ fn run_app_direct(
 /// loop, then the ordered teardown. Every session of one process, the first and each
 /// one `run_app_direct` runs after it, is this same body.
 #[cfg(any(target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one shared direct-owner state machine keeps Linux/Windows lifecycle transitions identical
+#[allow(
+    clippy::too_many_lines,
+    reason = "one shared direct-owner state machine keeps Linux/Windows lifecycle transitions identical"
+)]
 fn run_direct_app_session(
     inputs: &DirectSessionInputs<'_>,
     shutdown: &SessionShutdownState,
@@ -4020,12 +4127,20 @@ fn run_direct_app_session(
     #[cfg(windows)]
     let ready_trigger = inputs.ready_trigger();
     #[cfg(windows)]
+    let primary_families = keld_runtime::windows_job::WindowsPrimaryFamilies::new();
+    #[cfg(windows)]
+    let release_witness = WindowsSessionRelease {
+        host: inputs.host_death_job,
+        families: &primary_families,
+    };
+    #[cfg(windows)]
     let config = windows_primary_config(
         inputs.root,
         inputs.entry_path,
         ready_trigger == AppReadyTrigger::HostInitialized,
         dev_lease.as_ref(),
-    )?;
+    )?
+    .windows_primary_families(primary_families.clone());
     LISTENER_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
     CHILD_ATTEMPTS.fetch_add(1, Ordering::AcqRel);
     let supervisor = run_direct_startup_if_session_running(shutdown, || {
@@ -4105,7 +4220,7 @@ fn run_direct_app_session(
         shutdown.clone(),
         inputs.guard_snapshot,
         #[cfg(windows)]
-        ready_trigger,
+        windows_native_support(ready_trigger, Some(&release_witness)),
     )?;
     primary_owner.attach_router(router.handle())?;
     let lease_errors = start_direct_dev_lease_tail(dev_lease, router.handle())?;
@@ -4151,6 +4266,8 @@ fn run_direct_app_session(
         initial: NavTarget::Html(html.to_owned()),
         ..WebviewSpec::default()
     });
+    #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+    let mut _environment_descendant = None;
     let engine = run_direct_startup_if_session_running(shutdown, || {
         #[cfg(windows)]
         let mut direct_engine = match inputs.windows_profile_mode {
@@ -4158,6 +4275,10 @@ fn run_direct_app_session(
             WindowsProfileMode::EphemeralDev => WebView2Engine::new_dev_ephemeral(),
         }
         .map_err(|source| app_detail("Windows WebView2 initialization", source.to_string()))?;
+        #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+        {
+            _environment_descendant = spawn_windows_environment_descendant()?;
+        }
         #[cfg(target_os = "linux")]
         let mut direct_engine = direct_engine;
         // A facade boot's first window belongs to the application's later
@@ -4205,13 +4326,32 @@ fn run_direct_app_session(
             ));
         }
     };
+    #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+    let observe_t2_release = std::env::var_os(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV).as_deref()
+        == Some(std::ffi::OsStr::new("1"));
     #[cfg(windows)]
-    let window_result =
-        engine.run_app_until_quit(window_commands_rx, window_events_tx, ready_trigger, || {
+    let window_result = engine.run_app_until_quit(
+        window_commands_rx,
+        window_events_tx,
+        ready_trigger,
+        || {
             if ready_trigger == AppReadyTrigger::HostInitialized {
                 let _ = init_deadline.set(Instant::now() + keld_wv::INITIAL_MILESTONE_DEADLINE);
             }
-        });
+        },
+        |deadline| {
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            if observe_t2_release {
+                eprintln!("KELD_T2_RELEASE_WITNESS entered");
+            }
+            let result = release_witness.observe(deadline);
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            if observe_t2_release {
+                eprintln!("KELD_T2_RELEASE_WITNESS completed={}", result.is_ok());
+            }
+            result
+        },
+    );
     #[cfg(target_os = "linux")]
     let window_result = engine.run_app_until_quit(window_commands_rx, window_events_tx);
     drop(window_commands_tx);
@@ -4594,7 +4734,10 @@ fn prepare_windows_dev_lease(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only state query on the borrowed stdin pipe handle
+#[allow(
+    unsafe_code,
+    reason = "read-only state query on the borrowed stdin pipe handle"
+)]
 fn windows_lease_pipe_is_live(handle: usize) -> io::Result<bool> {
     let handle = std::ptr::with_exposed_provenance_mut(handle);
     // SAFETY: the handle value comes from the live process stdin handle, which
@@ -4634,7 +4777,10 @@ fn publish_windows_lease_observation(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // one reviewed Win32 flag mutation on a live borrowed standard-input handle
+#[allow(
+    unsafe_code,
+    reason = "one reviewed Win32 flag mutation on a live borrowed standard-input handle"
+)]
 fn clear_windows_handle_inheritance(handle: HANDLE) -> io::Result<()> {
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return Err(io::Error::new(
@@ -4920,11 +5066,9 @@ fn start_renderer_dispatch(
                     .send(RendererBridgeOutcome::ControlCapacity)
                     .is_err()
                 {
-                    let _ = router.window_commands.send(AppWindowCommand::Fatal);
-                    return Err(app_detail(
-                        "renderer control capacity",
-                        "existing native outcome endpoint ended",
-                    ));
+                    // As with an ordinary outcome, a closed native endpoint
+                    // ends dispatch. The native loop reports its own result.
+                    return Ok(());
                 }
                 let request = match router.dispatch_renderer_request(request) {
                     Ok(Some(request)) => request,
@@ -5063,6 +5207,31 @@ fn cleanup_window_start_failure(
     })
 }
 
+/// Ends the Guardian in order when the development lease is already gone.
+#[cfg(target_os = "macos")]
+fn cancelled_by_lease_loss(
+    guardian: &mut GuardedPrimary,
+    dev_lease: Option<&mut DevHostLease>,
+) -> Result<bool, HostAppError> {
+    let Some(lease) = dev_lease else {
+        return Ok(false);
+    };
+    if !lease.poll_lost()? {
+        return Ok(false);
+    }
+    // Lease loss is a host shutdown, not a Bun-accepted Quit. Before the first
+    // generation exists the Guardian refuses Q; orderly S is acknowledged at
+    // every startup stage and denies recovery under the lock that orders it
+    // against initial PREPARE.
+    guardian.shutdown().map_err(|source| {
+        app_guardian_fatal(
+            "orderly shutdown after dev lease loss before Bound",
+            &source,
+        )
+    })?;
+    Ok(true)
+}
+
 #[cfg(target_os = "macos")]
 fn await_bound_generation(
     guardian: &mut GuardedPrimary,
@@ -5071,19 +5240,7 @@ fn await_bound_generation(
     phase: &'static str,
 ) -> Result<Option<BoundPrimaryGeneration>, HostAppError> {
     loop {
-        if let Some(lease) = dev_lease.as_deref_mut()
-            && lease.poll_lost()?
-        {
-            // Lease loss is a host shutdown, not a Bun-accepted Quit. Before
-            // the first generation exists the Guardian refuses Q; orderly S
-            // is acknowledged at every startup stage and denies recovery
-            // under the lock that orders it against initial PREPARE.
-            guardian.shutdown().map_err(|source| {
-                app_guardian_fatal(
-                    "orderly shutdown after dev lease loss before Bound",
-                    &source,
-                )
-            })?;
+        if cancelled_by_lease_loss(guardian, dev_lease.as_deref_mut())? {
             return Ok(None);
         }
         let now = Instant::now();
@@ -5396,6 +5553,10 @@ fn coordinate_window_events(
                 facts,
             ),
             #[cfg(target_os = "macos")]
+            AppWindowEvent::MacDialogPresentationReturned { attempt, nonce } => {
+                router.dialog_presentation_returned(attempt, nonce)
+            }
+            #[cfg(target_os = "macos")]
             AppWindowEvent::MacDialogFinished {
                 attempt,
                 nonce,
@@ -5519,7 +5680,10 @@ struct GuardianOwnerHandle {
 
 #[cfg(target_os = "macos")]
 impl GuardianOwner {
-    #[allow(clippy::too_many_lines)] // one thread serializes guardian commands, updates, lease loss and fatal observation
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one thread serializes guardian commands, updates, lease loss and fatal observation"
+    )]
     fn start(
         mut guardian: GuardedPrimary,
         window_commands: Sender<AppWindowCommand>,
@@ -6066,7 +6230,10 @@ struct DirectPrimaryOwner {
 
 #[cfg(any(target_os = "linux", windows))]
 impl DirectPrimaryOwner {
-    #[allow(clippy::too_many_lines)] // one owner loop keeps event/bound fan-in, recovery decisions, shutdown and terminal outcome causally ordered
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one owner loop keeps event/bound fan-in, recovery decisions, shutdown and terminal outcome causally ordered"
+    )]
     fn start(
         supervisor: PrimaryRoleSupervisor,
         recovery: PrimaryRecoveryGate,
@@ -6074,6 +6241,8 @@ impl DirectPrimaryOwner {
         shutdown: SessionShutdownState,
     ) -> Result<Self, HostAppError> {
         let (command_tx, command_rx) = mpsc::channel();
+        #[cfg(test)]
+        let mut shutdown_fault = tests::direct_primary_output::take_shutdown_fault();
         let handle = thread::Builder::new()
             .name("keld-core-direct-primary-owner".to_owned())
             .spawn(move || {
@@ -6166,8 +6335,12 @@ impl DirectPrimaryOwner {
                         if session_running {
                             let _ = window_commands.send(AppWindowCommand::Fatal);
                         }
-                        forward_direct_primary_output(&supervisor)?;
-                        return result;
+                        return finish_direct_primary_output(
+                            result,
+                            &supervisor.output(),
+                            &mut io::stdout(),
+                            &mut io::stderr(),
+                        );
                     }
                     match command_rx.recv_timeout(DIRECT_PRIMARY_OWNER_POLL) {
                         Ok(DirectPrimaryOwnerCommand::AttachRouter(attached, reply)) => {
@@ -6219,33 +6392,49 @@ impl DirectPrimaryOwner {
                         Ok(DirectPrimaryOwnerCommand::Shutdown(reply)) => {
                             let _ = recovery.deny();
                             supervisor.shutdown();
-                            let result = match supervisor.wait_for_outcome() {
+                            let outcome = supervisor.wait_for_outcome();
+                            #[cfg(test)]
+                            let outcome = tests::direct_primary_output::apply_shutdown_fault(
+                                &mut shutdown_fault, "requested shutdown", outcome,
+                            );
+                            let result = match outcome {
                                 keld_runtime::SupervisorOutcome::Stopped => Ok(()),
                                 keld_runtime::SupervisorOutcome::CrashLoop(error)
                                 | keld_runtime::SupervisorOutcome::Failed(error) => {
-                                    Err(error.to_string())
+                                    Err(app_runtime("primary shutdown", &error))
                                 }
                             };
-                            let result = result.and_then(|()| {
-                                forward_direct_primary_output(&supervisor)
-                                    .map_err(|error| error.to_string())
-                            });
-                            let _ = reply.send(result.clone());
-                            return result
-                                .map_err(|detail| app_detail("primary shutdown", detail));
+                            let result = finish_direct_primary_output(
+                                result,
+                                &supervisor.output(),
+                                &mut io::stdout(),
+                                &mut io::stderr(),
+                            );
+                            let _ = reply.send(result.as_ref().copied().map_err(ToString::to_string));
+                            return result;
                         }
                         Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => {
                             let _ = recovery.deny();
                             supervisor.shutdown();
-                            let result = match supervisor.wait_for_outcome() {
+                            let outcome = supervisor.wait_for_outcome();
+                            #[cfg(test)]
+                            let outcome = tests::direct_primary_output::apply_shutdown_fault(
+                                &mut shutdown_fault, "owner disconnect", outcome,
+                            );
+                            let result = match outcome {
                                 keld_runtime::SupervisorOutcome::Stopped => Ok(()),
                                 keld_runtime::SupervisorOutcome::CrashLoop(error)
                                 | keld_runtime::SupervisorOutcome::Failed(error) => {
                                     Err(app_runtime("direct primary owner", &error))
                                 }
                             };
-                            return result.and_then(|()| forward_direct_primary_output(&supervisor));
+                            return finish_direct_primary_output(
+                                result,
+                                &supervisor.output(),
+                                &mut io::stdout(),
+                                &mut io::stderr(),
+                            );
                         }
                     }
                 }
@@ -6462,27 +6651,54 @@ fn recover_retired_fs_generation(
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn forward_direct_primary_output(supervisor: &PrimaryRoleSupervisor) -> Result<(), HostAppError> {
-    let output = supervisor.output();
-    io::stdout()
-        .write_all(output.stdout.as_bytes())
-        .map_err(|source| app_io("primary stdout forwarding", &source))?;
-    if let Some(notice) = keld_runtime::CapturedOutput::elision_notice(output.stdout_dropped_bytes)
-    {
-        io::stdout()
-            .write_all(notice.as_bytes())
-            .map_err(|source| app_io("primary stdout forwarding", &source))?;
+fn finish_direct_primary_output(
+    result: Result<(), HostAppError>,
+    output: &keld_runtime::CapturedOutput,
+    stdout: &mut impl io::Write,
+    stderr: &mut impl io::Write,
+) -> Result<(), HostAppError> {
+    let forwarding = forward_direct_primary_output_to(output, stdout, stderr);
+    match result {
+        Ok(()) => forwarding,
+        Err(primary) => Err(append_app_cleanup(primary, [forwarding])),
     }
-    io::stderr()
-        .write_all(output.stderr.as_bytes())
-        .map_err(|source| app_io("primary stderr forwarding", &source))?;
-    if let Some(notice) = keld_runtime::CapturedOutput::elision_notice(output.stderr_dropped_bytes)
-    {
-        io::stderr()
-            .write_all(notice.as_bytes())
-            .map_err(|source| app_io("primary stderr forwarding", &source))?;
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn forward_direct_primary_output_to(
+    output: &keld_runtime::CapturedOutput,
+    stdout: &mut impl io::Write,
+    stderr: &mut impl io::Write,
+) -> Result<(), HostAppError> {
+    fn forward(
+        sink: &mut impl io::Write,
+        bytes: &str,
+        dropped: usize,
+        phase: &'static str,
+    ) -> Result<(), HostAppError> {
+        sink.write_all(bytes.as_bytes())
+            .map_err(|source| app_io(phase, &source))?;
+        if let Some(notice) = keld_runtime::CapturedOutput::elision_notice(dropped) {
+            sink.write_all(notice.as_bytes())
+                .map_err(|source| app_io(phase, &source))?;
+        }
+        Ok(())
     }
-    Ok(())
+
+    collapse_app_results([
+        forward(
+            stdout,
+            &output.stdout,
+            output.stdout_dropped_bytes,
+            "primary stdout forwarding",
+        ),
+        forward(
+            stderr,
+            &output.stderr,
+            output.stderr_dropped_bytes,
+            "primary stderr forwarding",
+        ),
+    ])
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -6868,6 +7084,15 @@ struct PrimaryEchoCall {
     reply: Receiver<Result<PrimaryEchoReply, HostAppError>>,
 }
 
+/// macOS gives a Unix socket 8 KiB, so one 1 MB message to the application took
+/// more than a hundred handovers between the two processes. The kernel uses the
+/// memory only while a message waits. A refusal keeps the default, which works.
+#[cfg(target_os = "macos")]
+fn enlarge_app_send_buffer(stream: &BootstrapStream) {
+    use nix::sys::socket::{setsockopt, sockopt::SndBuf};
+    let _ = setsockopt(stream, SndBuf, &(512 * 1024));
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 impl PrimaryRouterHandle {
     fn signal_ready(&self) -> Result<(), HostAppError> {
@@ -6888,6 +7113,8 @@ impl PrimaryRouterHandle {
             if self.recovery_armed.load(Ordering::Acquire) {
                 self.write_event_guarded(&LifecycleEvent::Ready)?;
                 self.window_ready.store(true, Ordering::Release);
+                #[cfg(target_os = "macos")]
+                self.flush_original_startup_open_guarded()?;
                 return Ok(());
             }
             if let Err(error) = self.write_event_guarded(&LifecycleEvent::Ready) {
@@ -6897,6 +7124,11 @@ impl PrimaryRouterHandle {
             // Publish Ready and enqueue its arm under the same transition as
             // accepted shutdown. A later tail cannot overtake this command.
             self.window_ready.store(true, Ordering::Release);
+            #[cfg(target_os = "macos")]
+            if let Err(error) = self.flush_original_startup_open_guarded() {
+                self.guardian.deny_recovery();
+                return Err(error);
+            }
             self.guardian.request_recovery_arm()
         };
         // The owner can process generation updates requiring the transition
@@ -6990,7 +7222,13 @@ impl PrimaryRouterHandle {
         }
     }
 
-    #[cfg_attr(not(target_os = "macos"), allow(clippy::unused_self))]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(
+            clippy::unused_self,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
+    )]
     fn pending_echo_corr_for(&self, attempt: u32) -> Option<CorrelationId> {
         #[cfg(target_os = "macos")]
         {
@@ -7152,7 +7390,11 @@ impl PrimaryRouterHandle {
     // generation owner keeps the same cleanup call sites as intentional no-ops.
     #[cfg_attr(
         not(target_os = "macos"),
-        allow(clippy::unused_self, clippy::unnecessary_wraps)
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
     )]
     fn fail_pending_echo_for_attempt(
         &self,
@@ -7172,7 +7414,11 @@ impl PrimaryRouterHandle {
 
     #[cfg_attr(
         not(target_os = "macos"),
-        allow(clippy::unused_self, clippy::unnecessary_wraps)
+        allow(
+            clippy::unused_self,
+            clippy::unnecessary_wraps,
+            reason = "macOS-only state; other platforms keep the same call sites as no-ops"
+        )
     )]
     fn fail_any_pending_echo(&self, detail: &'static str) -> Result<(), HostAppError> {
         #[cfg(target_os = "macos")]
@@ -7328,8 +7574,14 @@ impl PrimaryRouterHandle {
         let dialog_pending = self
             .dialog
             .as_ref()
-            .and_then(|dialog| dialog.pending_original_for(active.identity, attempt))
-            .map(|corr| (keld_ipc::channel_table::DIALOG.id(), corr));
+            .map_or(Ok([None; 2]), |dialog| {
+                dialog.claim_retirement_dialog_calls(active.identity, attempt)
+            })
+            .unwrap_or_else(|error| {
+                eprintln!("{error}");
+                let _ = self.window_commands.send(AppWindowCommand::Fatal);
+                [None; 2]
+            });
         #[cfg(target_os = "macos")]
         let menu_pending = match self
             .menu
@@ -7375,7 +7627,11 @@ impl PrimaryRouterHandle {
             pending.into_iter().flatten().chain(auth_pending).chain({
                 #[cfg(target_os = "macos")]
                 {
-                    dialog_pending.into_iter().chain(menu_pending)
+                    dialog_pending
+                        .into_iter()
+                        .flatten()
+                        .map(|corr| (keld_ipc::channel_table::DIALOG.id(), corr))
+                        .chain(menu_pending)
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -8153,11 +8409,9 @@ impl PrimaryRouterHandle {
                         );
                         return Err(append_app_cleanup(primary, [close]).into());
                     }
-                    self.install_prepared_generation_with_identity(
-                        attempt,
-                        bound.into_stream(),
-                        identity,
-                    )
+                    let stream = bound.into_stream();
+                    enlarge_app_send_buffer(&stream);
+                    self.install_prepared_generation_with_identity(attempt, stream, identity)
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -8433,6 +8687,39 @@ impl PrimaryRouterHandle {
         self.guardian.fail_generation(attempt)
     }
 
+    /// Hands a generation whose link is gone to its recovery owner. `false` means
+    /// that no owner takes it, so the caller's own error stands.
+    fn recover_lost_link(&self, attempt: u32) -> Result<bool, HostAppError> {
+        if !self.is_current(attempt) {
+            return Ok(true);
+        }
+        if !self.shutdown.is_running()
+            || !(PRE_READY_LINK_EOF_DEFERS_TO_OWNER || self.window_ready.load(Ordering::Acquire))
+        {
+            return Ok(false);
+        }
+        // Before the owner hears of it: the owner answers asynchronously, and a
+        // `Ready` published meanwhile would arm recovery for this failed
+        // generation.
+        if PRE_READY_LINK_EOF_DEFERS_TO_OWNER {
+            self.latch_pre_ready_link_failure();
+        }
+        self.fail_pending_echo_for_attempt(
+            attempt,
+            "application call ended because the app link disconnected",
+        )?;
+        // The KEL-75/KEL-78 owner decides whether this generation is
+        // recoverable. Its Revoked update retires this writer before a successor
+        // is installed; only its terminal outcome may close the already-ready
+        // window. Before Ready (Linux and Windows) the latch above refuses a
+        // later Ready, so the same update meets the closed recovery gate and
+        // startup fails with the gate's typed cause whether this end or the
+        // process exit is observed first; a late owner acknowledgment can only
+        // add a cleanup detail (GH-1182).
+        self.link_failed(attempt)?;
+        Ok(true)
+    }
+
     /// Records that the current generation's app link ended before the
     /// initial `Ready`, under the transition guard [`Self::signal_ready`]
     /// publishes `Ready` under. A `Ready` already published keeps the
@@ -8440,9 +8727,22 @@ impl PrimaryRouterHandle {
     /// recovery arm are refused, whether or not the owner has handled the
     /// failure yet.
     fn latch_pre_ready_link_failure(&self) {
-        let _transition = self.shutdown.transition_guard();
-        if !self.window_ready.load(Ordering::Acquire) {
-            self.pre_ready_link_failed.store(true, Ordering::Release);
+        let transition = self.shutdown.transition_guard();
+        if self.window_ready.load(Ordering::Acquire) {
+            return;
+        }
+        self.pre_ready_link_failed.store(true, Ordering::Release);
+        drop(transition);
+        // Same opt-in as the Linux supervisor-attempt witness. Emit only after
+        // the latch, so the fixture can release navigation in the right order.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", debug_assertions))]
+        if std::env::var_os("KELD_T3_SUPERVISOR_ATTEMPTS").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+        {
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr().lock(),
+                b"KELD_TEST_PRE_READY_LINK_FAILURE_LATCHED\n",
+            );
         }
     }
 
@@ -8674,7 +8974,7 @@ impl PrimaryRouter {
         shutdown: SessionShutdownState,
         fs: Option<&GuardSnapshot>,
         #[cfg(target_os = "macos")] mac_start: MacBoundStart,
-        #[cfg(windows)] ready_trigger: AppReadyTrigger,
+        #[cfg(windows)] window_native_support: Option<bool>,
     ) -> Result<Self, HostAppError> {
         Self::start_bound_with_fs_setup(
             bound,
@@ -8709,8 +9009,7 @@ impl PrimaryRouter {
             // renderer boot keeps no registry, so navigation still signals Ready.
             #[cfg(windows)]
             &BoundSetup {
-                window_native_support: (ready_trigger == AppReadyTrigger::HostInitialized)
-                    .then_some(false),
+                window_native_support,
             },
         )
     }
@@ -8746,6 +9045,8 @@ impl PrimaryRouter {
         let identity = PrimaryLinkIdentity::Role(bound.principal());
         let attempt = bound.attempt();
         let stream = bound.into_stream();
+        #[cfg(target_os = "macos")]
+        enlarge_app_send_buffer(&stream);
         let handle = PrimaryRouterHandle {
             current: Arc::new(Mutex::new(None)),
             readers: Arc::new(Mutex::new(HashMap::new())),
@@ -9195,9 +9496,30 @@ impl Drop for PrimaryRouter {
     }
 }
 
+/// Reads and dispatches one generation's frames. A child that dies after sending a
+/// CALL can fail the reply before the reader sees the end of file: the same crash,
+/// so the same recovery owner.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one reader owns the complete echo/lifecycle frame dispatch
 fn read_primary_frames(
+    reader: &mut BootstrapStream,
+    handle: &PrimaryRouterHandle,
+    caller: &PrimaryCallerContext,
+) -> Result<(), HostAppError> {
+    match dispatch_primary_frames(reader, handle, caller) {
+        Err(lost) if lost.link_lost && handle.recover_lost_link(caller.attempt)? => {
+            let _ = io::Write::write_fmt(&mut io::stderr().lock(), format_args!("{lost}\n"));
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one reader owns the complete echo/lifecycle frame dispatch"
+)]
+fn dispatch_primary_frames(
     reader: &mut BootstrapStream,
     handle: &PrimaryRouterHandle,
     caller: &PrimaryCallerContext,
@@ -9249,7 +9571,7 @@ fn read_primary_frames(
                 }
                 #[cfg(target_os = "macos")]
                 if entry.id() == keld_ipc::channel_table::COMPAT_CONTROL.id() {
-                    return GuardedCallAdmission::Admit;
+                    return handle.compat_call_admission(caller, corr);
                 }
                 #[cfg(target_os = "macos")]
                 if entry.id() == keld_ipc::channel_table::DIALOG.id() {
@@ -9285,34 +9607,7 @@ fn read_primary_frames(
                         | io::ErrorKind::ConnectionAborted
                 ) =>
             {
-                if !handle.is_current(attempt) {
-                    return Ok(());
-                }
-                if handle.shutdown.is_running()
-                    && (PRE_READY_LINK_EOF_DEFERS_TO_OWNER
-                        || handle.window_ready.load(Ordering::Acquire))
-                {
-                    // Before the owner hears of it: the owner answers
-                    // asynchronously, and a `Ready` published meanwhile would
-                    // arm recovery for this failed generation.
-                    if PRE_READY_LINK_EOF_DEFERS_TO_OWNER {
-                        handle.latch_pre_ready_link_failure();
-                    }
-                    handle.fail_pending_echo_for_attempt(
-                        attempt,
-                        "application call ended because the app link disconnected",
-                    )?;
-                    // The KEL-75/KEL-78 owner decides whether this generation
-                    // is recoverable. Its Revoked update retires this writer
-                    // before a successor is installed; only its terminal
-                    // outcome may close the already-ready window. Before
-                    // Ready (Linux and Windows) the latch above refuses a
-                    // later Ready, so the same update meets the closed
-                    // recovery gate and startup fails with the gate's typed
-                    // cause whether this EOF or the process exit is observed
-                    // first; a late owner acknowledgment can only add a
-                    // cleanup detail (GH-1182).
-                    handle.link_failed(attempt)?;
+                if handle.recover_lost_link(attempt)? {
                     return Ok(());
                 }
                 return Err(app_detail(
@@ -9341,7 +9636,7 @@ fn read_primary_frames(
                     header.corr(),
                     &CallError::admission_capacity(),
                 )
-                .map_err(|source| app_ipc("guarded call capacity refusal", &source))
+                .map_err(|source| app_reply_write("guarded call capacity refusal", &source))
             })?;
             continue;
         }
@@ -9488,7 +9783,7 @@ fn read_primary_frames(
                     header.corr(),
                     &[],
                 )
-                .map_err(|source| app_ipc("primary session Ping", &source))?;
+                .map_err(|source| app_reply_write("primary session Ping", &source))?;
             }
             (FrameKind::Call, _) if !handle.shutdown.is_running() => {
                 return Err(app_detail(
@@ -9620,7 +9915,7 @@ fn dispatch_primary_echo(
             correlation,
             &reply,
         )
-        .map_err(|source| app_ipc("primary session reply", &source))
+        .map_err(|source| app_reply_write("primary session reply", &source))
     })
 }
 
@@ -9740,6 +10035,15 @@ fn app_self_termination(record: keld_runtime::SelfTerminationRecord) -> HostAppE
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn app_ipc(phase: &'static str, source: &IpcError) -> HostAppError {
     app_detail(phase, source.to_string())
+}
+
+/// A failed reply write. A dead or silent peer is a lost link, which the primary
+/// reader recovers like an end of file; every other cause stays a session fault.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn app_reply_write(phase: &'static str, source: &IpcError) -> HostAppError {
+    let mut error = app_ipc(phase, source);
+    error.link_lost = matches!(source, IpcError::Io(_) | IpcError::Timeout);
+    error
 }
 
 #[cfg(test)]

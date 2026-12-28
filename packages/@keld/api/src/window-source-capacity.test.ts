@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { linkError } from "@keld/kipc";
-import { encodeWindowEvent, type WindowEvent } from "./window-codec.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
 import {
   PROPOSED_MAX_CUMULATIVE_WINDOW_IDS,
   WindowSource,
 } from "./window-source.ts";
+import type { WindowEvent } from "./types/wire.ts";
 
 const state = {
   bounds: { x: 37, y: 91, width: 320, height: 240 },

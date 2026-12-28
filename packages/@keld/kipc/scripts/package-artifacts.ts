@@ -1,6 +1,6 @@
 import {
-  mkdtempSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -260,7 +260,7 @@ async function pack(
         dependencies,
         peerDependencies: source.peerDependencies,
         devDependencies: source.devDependencies,
-        files: ["*.js", "*.d.ts"],
+        files: ["*.js", "*.d.ts", "types/*.d.ts"],
       };
     }
     const apiDist = distManifest(apiManifest, apiExports, {

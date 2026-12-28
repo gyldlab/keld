@@ -2,15 +2,15 @@
 import assert from "node:assert/strict";
 import { mock } from "bun:test";
 import { linkError } from "../../kipc/src/transport.ts";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-  type WindowRef,
-  type WindowRequest,
-  type WindowResponse,
-} from "../../api/src/window-codec.ts";
+import { encodeWindowEvent } from "../../api/src/window-codec.ts";
 import { WindowSource } from "../../api/src/window-source.ts";
 import { WindowCloseReceipts } from "../../api/src/window-close-receipts.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "../../api/src/types/wire.ts";
 
 const mode = process.argv[2];
 let ready = false;
@@ -67,7 +67,7 @@ function becomeReady(): void {
 
 // The mock is only the host transport; WindowSource's wire decode, apply and
 // dispatch remain real. The subprocess prevents mocks leaking into other tests.
-mock.module("../../api/src/app.ts", () => ({
+await mock.module("../../api/src/app.ts", () => ({
   // This role controls Host window facts, not lifecycle LastWindowClosed.
   // Native E1 `closed -> all-closed -> Destroy return` is tested separately
   // through the real shipping macOS Host and actual lifecycle applier.
@@ -120,8 +120,9 @@ mock.module("../../api/src/app.ts", () => ({
   },
 }));
 const creationEvents: { name: string; value: unknown }[] = [];
-mock.module("./app.ts", () => ({
+await mock.module("./app.ts", () => ({
   // This controlled window-fact role owns no original Quit handoff attempt.
+  cancelQuitAfterClose: () => {},
   joinOriginalQuitBeforeClose: () => false,
   emitNativeAppEvent: (name: string, _event: unknown, value: unknown) => {
     creationEvents.push({ name, value });

@@ -19,15 +19,17 @@ import {
   cargoDenyChecks,
   cargoDenyInstallStep,
   cargoDenyVersion,
-  webkitgtkAptJobs,
-  webkitgtkDebCachePath,
   checkPullRequestTargetWorkflow,
+  checkPythonToolchainPin,
+  checkRustToolchainPins,
+  checkWindowsJustControls,
+  checkWindowsJustExtractor,
   checkWindowsMediaOracle,
   checkWorkflowSecurity,
-  checkRustToolchainPins,
-  checkPythonToolchainPin,
   codeqlLanguages,
   codeqlRoute,
+  webkitgtkAptJobs,
+  webkitgtkDebCachePath,
 } from "./ci_workflow_security";
 
 type Step = Record<string, unknown>;
@@ -78,6 +80,9 @@ test("direct native formatter selects JS/TS, honors ignores and checks without w
           process.execPath,
           "fmt",
           "--no-script",
+          "--no-config",
+          "--no-editorconfig",
+          "--ignore-path=.gitignore",
           ...flags,
           "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
         ],
@@ -108,34 +113,12 @@ test("direct native formatter selects JS/TS, honors ignores and checks without w
     expect(readFileSync(join(root, "ignored.ts"), "utf8")).toBe(original);
     expect(native().exitCode).toBe(0);
     expect(native("--check").exitCode).toBe(0);
-    const nestedIgnore = "crates/keld-cli/templates/hello/.gitignore";
-    const nestedSource = "crates/keld-cli/templates/hello/keld.config.ts";
-    mkdirSync(dirname(join(root, nestedSource)), { recursive: true });
-    const templateIgnore = readFileSync(
-      join(import.meta.dir, "../", nestedIgnore),
-      "utf8",
-    );
-    writeFileSync(join(root, nestedSource), original);
-    writeFileSync(
-      join(root, nestedIgnore),
-      templateIgnore + "\nkeld.config.ts\n",
-    );
-    expect(
-      Bun.spawnSync(["git", "add", "-f", nestedSource], { cwd: root }).exitCode,
-    ).toBe(0);
-    expect(Bun.spawnSync(["git", "add", "."], { cwd: root }).exitCode).toBe(0);
-    expect(native("--check").exitCode).toBe(0);
-    // Only the real nested ignore path changes; the tracked TS bytes do not.
-    writeFileSync(join(root, nestedIgnore), templateIgnore);
-    const changed = Bun.spawnSync(["git", "diff", "--name-only"], {
-      cwd: root,
-    });
-    expect(changed.exitCode).toBe(0);
-    expect(changed.stdout.toString().trim()).toBe(nestedIgnore);
+    // Only the root ignore file counts: a nested one cannot hide a source.
+    mkdirSync(join(root, "packages"));
+    writeFileSync(join(root, "packages/.gitignore"), "value.ts\n");
+    writeFileSync(join(root, "packages/value.ts"), original);
     expect(native("--check").exitCode).toBe(1);
-    expect(readFileSync(join(root, nestedSource), "utf8")).toBe(original);
     expect(native().exitCode).toBe(0);
-    expect(native("--check").exitCode).toBe(0);
     const invalid = "export const broken={{{\n";
     writeFileSync(join(root, "syntax-error.ts"), invalid);
     expect(native("--check").exitCode).toBe(2);
@@ -145,109 +128,38 @@ test("direct native formatter selects JS/TS, honors ignores and checks without w
   }
 }, 30_000);
 
-test("native configuration alone can reject unchanged TypeScript", () => {
-  const cases = [
-    {
-      path: "packages/@keld/api/package.json",
-      before: "{}\n",
-      after: '{"prettier":{"semi":false}}\n',
-    },
-    {
-      path: "crates/keld-cli/templates/hello/package.json",
-      before: "{}\n",
-      after: '{"prettier":{"semi":false}}\n',
-    },
-    {
-      path: "crates/keld-cli/templates/hello/.editorconfig",
-      before: "[*]\nindent_size=2\n",
-      after: "[*]\nindent_size=4\n",
-    },
-    {
-      path: "crates/keld-cli/templates/hello/.prettierrc",
-      before: "{}\n",
-      after: '{"semi":false}\n',
-    },
-    {
-      path: "crates/keld-cli/templates/hello/.oxfmtrc.jsonc",
-      before: "{}\n",
-      after: '{"semi":false}\n',
-    },
-    {
-      path: "crates/keld-cli/templates/hello/package.yaml",
-      before: "{}\n",
-      after: "prettier:\n  semi: false\n",
-    },
-    {
-      path: ".prettierignore",
-      before: "packages/probe/src/value.ts\n",
-      after: "\n",
-    },
-  ];
-  // Windows resolves config basenames without regard to ASCII case.
-  if (process.platform === "win32")
-    cases.push(
-      {
-        path: "crates/keld-cli/templates/hello/.PrettierRC",
-        before: "{}\n",
-        after: '{"semi":false}\n',
-      },
-      { path: ".GITIGNORE", before: "src/value.ts\n", after: "\n" },
-      {
-        path: ".PRETTIERIGNORE",
-        before: "packages/probe/src/value.ts\n",
-        after: "\n",
-      },
+test("no other formatter config can change the result", () => {
+  const root = mkdtempSync(join(tmpdir(), "keld-format-config-"));
+  try {
+    // Unformatted, so a config that hides it or accepts it would pass the check.
+    writeFileSync(join(root, "value.ts"), "export const answer={value:42}\n");
+    writeFileSync(join(root, ".prettierignore"), "value.ts\n");
+    const check = () =>
+      Bun.spawnSync(
+        [
+          process.execPath,
+          "fmt",
+          "--no-script",
+          "--no-config",
+          "--no-editorconfig",
+          "--ignore-path=.gitignore",
+          "--check",
+          "**/*.ts",
+        ],
+        { cwd: root },
+      ).exitCode;
+    expect(check()).toBe(1);
+    // Formatted, so a config that changes the style would fail the check.
+    writeFileSync(join(root, "value.ts"), "if (true) {\n  run();\n}\n");
+    writeFileSync(
+      join(root, "package.json"),
+      '{"prettier":{"semi":false,"tabWidth":8}}\n',
     );
-  for (const config of cases) {
-    const root = mkdtempSync(join(tmpdir(), "keld-native-config-"));
-    try {
-      const prettierIgnore = config.path.toLowerCase() === ".prettierignore";
-      const ignored =
-        prettierIgnore || config.path.toLowerCase() === ".gitignore";
-      const source = prettierIgnore
-        ? "packages/probe/src/value.ts"
-        : join(dirname(config.path), "src/value.ts").replaceAll("\\", "/");
-      mkdirSync(dirname(join(root, source)), { recursive: true });
-      const bytes = ignored
-        ? "export const answer={value:42};\n"
-        : "export const answer = {\n  value: 42,\n};\n";
-      writeFileSync(join(root, source), bytes);
-      cpSync(
-        join(import.meta.dir, "../bunfig.toml"),
-        join(root, "bunfig.toml"),
-      );
-      writeFileSync(join(root, config.path), config.before);
-      for (const args of [
-        ["init", "--quiet"],
-        ["config", "maintenance.auto", "false"],
-        ["add", "-f", "."],
-      ])
-        expect(Bun.spawnSync(["git", ...args], { cwd: root }).exitCode).toBe(0);
-      const check = () =>
-        Bun.spawnSync(
-          [
-            process.execPath,
-            "fmt",
-            "--no-script",
-            "--check",
-            "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
-          ],
-          { cwd: root },
-        );
-      expect(check().exitCode, config.path).toBe(0);
-      writeFileSync(join(root, config.path), config.after);
-      const changed = Bun.spawnSync(["git", "diff", "--name-only"], {
-        cwd: root,
-      });
-      expect(changed.exitCode).toBe(0);
-      expect(changed.stdout.toString().trim()).toBe(config.path);
-      const rejected = check();
-      expect(rejected.exitCode, config.path).toBe(1);
-      expect(rejected.stdout.toString(), config.path).toContain(source);
-      expect(readFileSync(join(root, source), "utf8")).toBe(bytes);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
+    writeFileSync(join(root, ".prettierrc"), '{"semi":false,"tabWidth":8}\n');
+    writeFileSync(join(root, ".editorconfig"), "[*]\nindent_size=8\n");
+    expect(check()).toBe(0);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }, 30_000);
 
@@ -311,9 +223,7 @@ const requiredRustInstallerJobs = [
   "macos-gui",
   "macos-router",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
   "hygiene",
   "mermaid",
@@ -337,14 +247,14 @@ function check(f: Fixture): void {
 
 test("Python installers and developer pin select the same exact stable version", () => {
   const pin = readFileSync(join(import.meta.dir, "../.python-version"), "utf8");
-  expect(pin).toBe("3.15.2\n");
+  expect(pin).toBe("3.15.3\n");
   expect(() => checkPythonToolchainPin(pin)).not.toThrow();
   for (const bad of [
     "3.15",
-    "3.15.2",
-    "3.15.2rc1\n",
-    "3.15.1\n",
-    "3.15.2\n3.14.10\n",
+    "3.15.3",
+    "3.15.3rc1\n",
+    "3.15.2\n",
+    "3.15.3\n3.14.10\n",
   ]) {
     expect(() => checkPythonToolchainPin(bad)).toThrow(".python-version");
   }
@@ -352,6 +262,7 @@ test("Python installers and developer pin select the same exact stable version",
   const jobs = [
     "changes",
     "router-contracts",
+    "check",
     "workspace-contracts",
     "hygiene",
     "macos-gui",
@@ -378,6 +289,7 @@ test("Python installation cannot drift, disappear, move, or accept extra control
   for (const jobName of [
     "changes",
     "router-contracts",
+    "check",
     "workspace-contracts",
     "hygiene",
     "macos-gui",
@@ -410,12 +322,12 @@ test("Python installation cannot drift, disappear, move, or accept extra control
       },
       (steps: Step[], index: number) => {
         steps[index]!.with = {
-          "python-version": "3.15.2",
+          "python-version": "3.15.3",
           mirror: "https://example.invalid",
         };
       },
       (steps: Step[], index: number) => {
-        steps[index]!.with = { "python-version": "3.15.2", cache: "pip" };
+        steps[index]!.with = { "python-version": "3.15.3", cache: "pip" };
       },
     ]) {
       const workflow = fixture();
@@ -824,6 +736,7 @@ test("change router output bindings cannot forge native OS or selected test inve
     ["check_os", '["windows-latest"]'],
     ["rust_documentation_only", "true"],
     ["rust", "false"],
+    ["rustfmt", "false"],
     ["packages", "keld-wv"],
     ["codeql_rust", "false"],
     ["deny", "false"],
@@ -924,7 +837,7 @@ test("CI rejects unreviewed external actions, including mutable Docker image tag
 
 test("selected native and MSRV checks cannot become false-green via continue-on-error", () => {
   const msrv = fixture();
-  const selected = step(msrv, "msrv", "cargo check on MSRV toolchain");
+  const selected = step(msrv, "check", "cargo check on MSRV toolchain");
   selected.run = "exit 1";
   selected["continue-on-error"] = true;
   expect(() => check(msrv)).toThrow(
@@ -932,13 +845,13 @@ test("selected native and MSRV checks cannot become false-green via continue-on-
   );
 
   const job = fixture();
-  job.jobs.msrv!["continue-on-error"] = true;
+  job.jobs.check!["continue-on-error"] = true;
   expect(() => check(job)).toThrow(
     "CI workflow jobs and steps must not tolerate failures",
   );
 
   const harmlessLookingFalse = fixture();
-  step(harmlessLookingFalse, "msrv", "cargo check on MSRV toolchain")[
+  step(harmlessLookingFalse, "check", "cargo check on MSRV toolchain")[
     "continue-on-error"
   ] = false;
   expect(() => check(harmlessLookingFalse)).toThrow(
@@ -948,7 +861,7 @@ test("selected native and MSRV checks cannot become false-green via continue-on-
   // GitHub YAML accepts inline flow mappings, which the older line-oriented
   // Rust scanner missed. This must fail against parsed effects, not styling.
   const start = source.indexOf("      - name: cargo check on MSRV toolchain\n");
-  const end = source.indexOf("\n  deny:\n", start);
+  const end = source.indexOf("      - name: cargo test --doc\n", start);
   expect(start).toBeGreaterThan(0);
   expect(end).toBeGreaterThan(start);
   const flow =
@@ -1050,6 +963,9 @@ test("rustfmt Cargo command and changed-Rust routing preserve executable failure
   const skipped = fixture();
   skipped.jobs.fmt!.if = false;
   expect(() => check(skipped)).toThrow("rustfmt job must preserve");
+  const oldRoute = fixture();
+  oldRoute.jobs.fmt!.if = "needs.changes.outputs.rust == 'true'";
+  expect(() => check(oldRoute)).toThrow("rustfmt job must preserve");
   const hiddenCache = fixture();
   hiddenCache.jobs.fmt!.steps.splice(2, 0, {
     uses: "sWatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
@@ -1171,7 +1087,7 @@ test("required job must still run when an upstream required lane fails", () => {
   }
 });
 
-test("required evaluator runs exactly the reviewed 35-argument blocking script", () => {
+test("required evaluator runs exactly the reviewed 36-argument blocking script", () => {
   const original = String(
     step(fixture(), "required", "Verify required CI results").run,
   );
@@ -1715,7 +1631,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     );
     expect(installer).toBeDefined();
     expect(installer!.uses).toBe(
-      "taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
+      "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
     );
     expect((installer!.with as Step).tool).toBe(reviewed);
     expect((installer!.with as Step).fallback).toBe("none");
@@ -1725,6 +1641,8 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     for (const staleSha of [
       "8cca0918f8471c33515202b73f56ab27f2bed283",
       "ab49d3c64680143e184118bed66a46419fc15519",
+      "fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
+      "062d82859d20a0f57c83c675991076a8024f2d02",
     ]) {
       const oldAction = fixture();
       const staleInstaller = oldAction.jobs[jobName]!.steps.find((candidate) =>
@@ -1757,7 +1675,7 @@ test("Nextest version verifier is mandatory on both native runner jobs", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     const clean = fixture();
     const steps = clean.jobs[jobName]!.steps;
-    const installer = steps.findIndex((step) =>
+    const installer = steps.findLastIndex((step) =>
       String(step.uses ?? "").startsWith("taiki-e/install-action@"),
     );
     const verifier = steps[installer + 1];
@@ -1920,6 +1838,21 @@ test("required native main gates cannot skip, swallow failures or inherit unsafe
   }
 });
 
+test("native receipt loop must capture and export its fresh invocation identity", () => {
+  for (const line of [
+    'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
+    "export KELD_TIA_HOSTED_INVOCATION",
+  ]) {
+    const f = fixture();
+    const native = step(f, "check", "test");
+    const script = String(native.run);
+    const changed = script.replace(line + "\n", "");
+    expect(changed).not.toBe(script);
+    native.run = changed;
+    expect(() => check(f)).toThrow("exact reviewed native commands");
+  }
+});
+
 test("native check rejects unreviewed steps or environment writers before Clippy and Nextest", () => {
   for (const variable of ["GITHUB_PATH", "GITHUB_ENV", "BASH_ENV"]) {
     const f = fixture();
@@ -1942,6 +1875,24 @@ test("native check rejects unreviewed steps or environment writers before Clippy
   expect(() => check(changed)).toThrow("native check reviewed step inventory");
 });
 
+test("KELD TIA native adapter validates compiler input observations on every OS", () => {
+  const f = fixture();
+  const selected = step(f, "check", "KELD TIA native adapter fixtures");
+  expect(selected.shell).toBe("bash");
+  expect(selected.run).toBe(
+    [
+      "set -euo pipefail",
+      "python_command=python3",
+      'if [ "${{ matrix.os }}" = windows-latest ]; then',
+      "  python_command=python",
+      "fi",
+      '"$python_command" -B tools/test_ci_validation_native.py',
+      '"$python_command" -B tools/test_ci_validation_build_inputs.py',
+      "",
+    ].join("\n"),
+  );
+});
+
 test("native jobs reject missing, duplicate or delayed reviewed Nextest installers", () => {
   for (const jobName of ["check", "windows-media"] as const) {
     for (const kind of ["missing", "duplicate", "delayed"] as const) {
@@ -1961,8 +1912,12 @@ test("native jobs reject missing, duplicate or delayed reviewed Nextest installe
       }
       const reason =
         kind === "delayed"
-          ? "reviewed taiki installer must precede"
-          : "must contain exactly one reviewed taiki installer";
+          ? jobName === "check"
+            ? "installer routes must be complementary and adjacent"
+            : "reviewed taiki installer must precede"
+          : "must contain exactly " +
+            (jobName === "check" ? 2 : 1) +
+            " reviewed taiki installer";
       expect(() => check(altered), `${jobName}: ${kind}`).toThrow(reason);
     }
   }
@@ -2092,6 +2047,7 @@ for (const language of codeqlLanguages) {
     for (const unreviewedSha of [
       "0".repeat(40),
       "33d7b85da1a04171e211befe2c739303b9a4c066",
+      "819595899d1cfe1cc8699600736abce75d59edb3",
     ]) {
       const f = fixture();
       const init = step(f, job, "Initialize CodeQL");
@@ -2298,7 +2254,7 @@ test("B3 Bun setup ownership rejects duplicated and rogue post-cache savers", ()
 });
 
 const gh502NodeAction =
-  "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+  "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
 
 function gh502NodeStep(f: Fixture): Step {
   const matches = f.jobs["bun-test"]!.steps.filter(
@@ -2511,9 +2467,7 @@ test("GH502 Node oracle freezes Bun lane routing and inherited environment", () 
 const b3RustCacheJobs = [
   "check",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
 ] as const;
 
@@ -2564,6 +2518,49 @@ test("B3 Cargo cache writes are restricted to trusted protected-main pushes", ()
   expect(() => check(moved)).toThrow(
     "rustfmt must not restore or save a compiled Cargo cache",
   );
+});
+
+test("Mac fallback Cargo cache keeps a dedicated key and protected-main writes", () => {
+  const job = "macos-router";
+  const fallback = "macOS documentation-only doctests";
+  const fixed = fixture();
+  const cache = b3CacheStep(fixed, job);
+  expect(cache.uses).toBe(
+    "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0",
+  );
+  expect(cache.if).toBe(step(fixed, job, fallback).if);
+  expect(cache.with).toEqual({
+    key: "docs-only-fallback-v1",
+    "cache-bin": false,
+    "save-if": b3MainSaveIf,
+  });
+  expect(fixed.jobs[job]!.steps.indexOf(cache) + 1).toBe(
+    fixed.jobs[job]!.steps.indexOf(step(fixed, job, fallback)),
+  );
+  expect(() => check(fixed)).not.toThrow();
+
+  for (const mutate of [
+    (steps: Step[], item: Step) => steps.splice(steps.indexOf(item), 1),
+    (steps: Step[], item: Step) => steps.push(structuredClone(item)),
+    (_steps: Step[], item: Step) => delete item.if,
+    (_steps: Step[], item: Step) =>
+      (item.if = "needs.changes.outputs.workspace == 'true'"),
+    (_steps: Step[], item: Step) => delete (item.with as Step)["save-if"],
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step)["save-if"] = b3MainSaveIf.replace(
+        "refs/heads/main",
+        "refs/heads/docs-preview",
+      )),
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step).key = "different-docs-scope"),
+    (_steps: Step[], item: Step) => ((item.with as Step)["cache-bin"] = true),
+    (_steps: Step[], item: Step) =>
+      ((item.with as Step)["shared-key"] = "other-docs-job"),
+  ]) {
+    const workflow = fixture();
+    mutate(workflow.jobs[job]!.steps, b3CacheStep(workflow, job));
+    expect(() => check(workflow)).toThrow("B3 macOS docs-only Cargo cache");
+  }
 });
 
 test("B3 signed WebKitGTK caches save only on a miss during protected-main push", () => {
@@ -3587,4 +3584,311 @@ test("macOS required evaluation binds and checks one inventory per shard", () =>
     command.run = String(command.run).replace(' "$' + name + '"', "");
     expect(() => check(noArgument)).toThrow("CI required evaluator");
   }
+});
+
+test("Ubuntu workspace execution follows only the workspace route", () => {
+  const jobs = fixture().jobs;
+  const runs = jobs.hygiene!.steps.filter((item) =>
+    String(item.run).includes("tools/test_workspace.py"),
+  );
+  expect(runs).toHaveLength(1);
+  expect(runs[0]!.if).toBe("needs.changes.outputs.workspace == 'true'");
+  expect(runs[0]!.run).toBe("python3 -B tools/test_workspace.py");
+});
+
+test("consolidated native checks preserve all selected commands and routes", () => {
+  for (const name of ["cargo check on MSRV toolchain", "cargo test --doc"]) {
+    const skipped = fixture();
+    step(skipped, "check", name).if = "false";
+    expect(() => check(skipped), name).toThrow();
+    const removed = fixture();
+    removed.jobs.check!.steps = removed.jobs.check!.steps.filter(
+      (item) => item.name !== name,
+    );
+    expect(() => check(removed), name).toThrow();
+    const noOp = fixture();
+    step(noOp, "check", name).run = "echo passed";
+    expect(() => check(noOp), name).toThrow();
+  }
+  for (const name of [
+    "Native macOS workspace path and process contracts",
+    "macOS documentation-only doctests",
+    "Router and formatter-order contracts with system Bash",
+  ]) {
+    const skipped = fixture();
+    step(skipped, "macos-router", name).if = "false";
+    expect(() => check(skipped), name).toThrow();
+  }
+  const missingMac = fixture();
+  missingMac.jobs["macos-router"]!.if = "false";
+  expect(() => check(missingMac)).toThrow();
+  const wrongUbuntu = fixture();
+  wrongUbuntu.jobs.hygiene!["runs-on"] = "windows-latest";
+  expect(() => check(wrongUbuntu)).toThrow("Ubuntu workspace");
+  const duplicateHygiene = fixture();
+  duplicateHygiene.jobs.hygiene!.strategy = { matrix: { run: [1, 2] } };
+  expect(() => check(duplicateHygiene)).toThrow("Ubuntu workspace");
+  const duplicateUbuntu = fixture();
+  duplicateUbuntu.jobs["workspace-contracts"]!.strategy = {
+    "fail-fast": false,
+    matrix: { os: ["ubuntu-latest", "windows-latest"] },
+  };
+  expect(() => check(duplicateUbuntu)).toThrow();
+});
+
+test("Mac router installers run exactly when their native contract is selected", () => {
+  const expected =
+    "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+  const router = "Router and formatter-order contracts with system Bash";
+  const job = "macos-router";
+
+  function installer(f: Fixture, tool: "bun" | "just"): Step {
+    if (tool === "bun") return b3BunAction(f, job);
+    const matches = f.jobs[job]!.steps.filter(
+      (s) =>
+        s.uses ===
+        "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
+    );
+    expect(matches.length).toBe(1);
+    return matches[0]!;
+  }
+
+  const admitted = fixture();
+  expect(step(admitted, job, router).if).toBe(expected);
+  expect(() => check(admitted)).not.toThrow();
+  for (const tool of ["bun", "just"] as const) {
+    expect(installer(admitted, tool).if).toBe(expected);
+    for (const wrong of [
+      undefined,
+      "false",
+      "needs.changes.outputs.workspace == 'true'",
+    ]) {
+      const f = fixture();
+      const s = installer(f, tool);
+      if (wrong === undefined) delete s.if;
+      else s.if = wrong;
+      expect(() => check(f)).toThrow("exact macOS router installer condition");
+    }
+  }
+});
+
+test("Windows just ZIP provisioning and verification cannot be skipped or changed", () => {
+  for (const name of [
+    "Install pinned Windows just 1.58.0",
+    "Verify installed Windows just 1.58.0",
+    "Confirm verified Windows just is reused without replacement",
+  ]) {
+    for (const mutation of ["removed", "skip", "ignore", "command"] as const) {
+      const f = fixture();
+      const steps = f.jobs.check!.steps;
+      const i = steps.findIndex((s) => s.name === name);
+      expect(i).toBeGreaterThan(0);
+      if (mutation === "removed") steps.splice(i, 1);
+      else if (mutation === "skip") steps[i]!.if = false;
+      else if (mutation === "ignore") steps[i]!["continue-on-error"] = true;
+      else steps[i]!.run = "echo unverified";
+      expect(() => check(f), name + "/" + mutation).toThrow();
+    }
+  }
+});
+
+test("Windows just ZIP extractor matches its exact reviewed bytes", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.ps1"),
+  );
+  expect(() => checkWindowsJustExtractor(source)).not.toThrow();
+  expect(() =>
+    checkWindowsJustExtractor(
+      Buffer.concat([source, Buffer.from("\n# drift")]),
+    ),
+  ).toThrow("reviewed SHA-256 owner");
+});
+
+test("Windows just ZIP regression controls match their reviewed bytes", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.test.ps1"),
+  );
+  expect(() => checkWindowsJustControls(source)).not.toThrow();
+  expect(() =>
+    checkWindowsJustControls(Buffer.concat([source, Buffer.from("\n# drift")])),
+  ).toThrow("reviewed SHA-256 owner");
+});
+
+test("Windows just ZIP install reports its verified disposition", () => {
+  const source = readFileSync(
+    join(import.meta.dir, "ci_windows_just_unzip.ps1"),
+    "utf8",
+  );
+  const install = source
+    .split("} elseif ($Mode -ceq 'Install') {")[1]
+    ?.split("} elseif ($Mode -ceq 'Verify') {")[0];
+  if (install === undefined)
+    throw new Error("Expected Windows ZIP Install mode");
+  const steps = [
+    "$disposition = 'reused'",
+    "if (-not (Test-Path -LiteralPath $expected)) {",
+    "[IO.FileMode]::CreateNew",
+    "$output.Flush($true)",
+    "$null = Read-PinnedRegular $staged $ExeSize $ExeSha",
+    "[IO.File]::Move($staged,$expected,$false)",
+    "$disposition = 'published'",
+    "$null = Read-PinnedRegular $expected $ExeSize $ExeSha",
+    'Write-Output "KELD_JUST_ZIP: disposition=$disposition executable_sha256=$ExeSha"',
+  ];
+  let previous = -1;
+  for (const step of steps) {
+    const position = install.indexOf(step);
+    expect(position, step).toBeGreaterThan(previous);
+    previous = position;
+  }
+  expect(install.match(/KELD_JUST_ZIP: disposition=/g)).toHaveLength(1);
+});
+
+const zipContractIsHosted =
+  process.platform !== "win32" && process.env.GITHUB_ACTIONS === "true";
+const zipContractPwsh = process.platform === "win32" ? null : Bun.which("pwsh");
+const zipPublicationSourceTest =
+  zipContractIsHosted || zipContractPwsh ? test : test.skip;
+
+// Required on hosted non-Windows CI. Parse the shipped extractor without
+// executing it. This asserts the source contract, not a filesystem receipt.
+zipPublicationSourceTest(
+  "Windows ZIP publication has one exclusive output boundary",
+  () => {
+    if (!zipContractPwsh) {
+      throw new Error("Hosted ZIP publication source contract requires pwsh");
+    }
+    const contract = String.raw`
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+if ($IsWindows) { throw 'ZIP publication source contract requires non-Windows PowerShell' }
+
+function Require-Contract([bool]$Condition, [string]$Reason) {
+    if (-not $Condition) { throw "ZIP publication source contract: $Reason" }
+}
+
+$tokens = $null
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile($env:KELD_ZIP_CONTRACT_SOURCE, [ref]$tokens, [ref]$errors)
+Require-Contract ($errors.Count -eq 0) 'production installer does not parse'
+$extract = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -ceq 'Extract-PinnedJust'
+})
+Require-Contract ($extract.Count -eq 1) 'expected one production extractor'
+$route = @($ast.EndBlock.Statements | Where-Object {
+    $_ -is [Management.Automation.Language.IfStatementAst]
+} | ForEach-Object { $_.Clauses } | Where-Object { $_.Item1.Extent.Text -ceq '$Mode -ceq ''Extract''' })
+Require-Contract ($route.Count -eq 1) 'expected one Extract mode branch'
+$dispatch = @($route[0].Item2.FindAll({
+    param($node) $node -is [Management.Automation.Language.CommandAst]
+}, $true) | ForEach-Object { $_.GetCommandName() })
+Require-Contract (($dispatch -join '|') -ceq 'Require|Extract-PinnedJust') 'Extract mode must call the checked production function'
+$commands = @($extract[0].Body.FindAll({
+    param($node) $node -is [Management.Automation.Language.CommandAst]
+}, $true) | ForEach-Object { $_.GetCommandName() })
+Require-Contract (($commands -join '|') -ceq 'Read-PinnedRegular|Join-Path|Get-Location|Where-Object|Require|Require|Require|Join-Path|Get-Location|Write-Output') 'unexpected command or publication fallback'
+$calls = @($extract[0].Body.FindAll({
+    param($node) $node -is [Management.Automation.Language.InvokeMemberExpressionAst]
+}, $true))
+$members = @($calls | ForEach-Object { $_.Member.Extent.Text })
+Require-Contract (($members -join '|') -ceq 'new|new|Open|new|ReadExactly|ReadByte|Dispose|ToLowerInvariant|ToHexString|HashData|Open|Write|Flush|Dispose|Dispose|Dispose') 'unexpected member call or publication fallback'
+$open = $calls[10]
+Require-Contract ($open.Static -and $open.Expression.Extent.Text -ceq '[IO.File]' -and $open.Arguments.Count -eq 4) 'write boundary is not the reviewed file API'
+Require-Contract ($open.Parent.Parent -is [Management.Automation.Language.AssignmentStatementAst] -and $open.Parent.Parent.Left.Extent.Text -ceq '$output') 'exclusive handle must bind the output writer'
+$writer = @($calls[11..13] | ForEach-Object { $_.Expression.Extent.Text })
+Require-Contract (($writer -join '|') -ceq '$output|$output|$output') 'write, flush and disposal must use the same handle'
+$gate = @($open.Arguments | ForEach-Object { $_.Extent.Text })
+Require-Contract (($gate -join '|') -ceq '(Join-Path (Get-Location).ProviderPath ''just.exe'')|[IO.FileMode]::CreateNew|[IO.FileAccess]::Write|[IO.FileShare]::None') 'expected one fixed output with exclusive no-replace creation'
+Write-Output 'PASS Windows ZIP publication source contract'
+`;
+    const result = Bun.spawnSync(
+      [
+        zipContractPwsh,
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        contract,
+      ],
+      {
+        // This correctness check launches PowerShell. Its hosted execution
+        // exceeded Bun's default 5s budget; retain a finite child deadline.
+        timeout: 20_000,
+        killSignal: "SIGKILL",
+        env: {
+          ...process.env,
+          KELD_ZIP_CONTRACT_SOURCE: join(
+            import.meta.dir,
+            "ci_windows_just_unzip.ps1",
+          ),
+        },
+      },
+    );
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(result.stdout.toString().trim()).toBe(
+      "PASS Windows ZIP publication source contract",
+    );
+  },
+  30_000,
+);
+
+test("Windows Nextest action and Unix combined action have exact complementary routes", () => {
+  for (const mutation of [
+    "condition",
+    "checksum",
+    "tool",
+    "fallback",
+    "missing",
+    "duplicate",
+  ] as const) {
+    const f = fixture();
+    const steps = f.jobs.check!.steps;
+    const i = steps.findIndex(
+      (s) =>
+        s.if === "matrix.os == 'windows-latest'" &&
+        String(s.uses ?? "").startsWith("taiki-e/install-action@"),
+    );
+    expect(i).toBeGreaterThan(0);
+    const selected = steps[i]!;
+    if (mutation === "condition") selected.if = "matrix.os != 'windows-latest'";
+    else if (mutation === "checksum") (selected.with as Step).checksum = false;
+    else if (mutation === "tool")
+      (selected.with as Step).tool = "nextest@0.9.148";
+    else if (mutation === "fallback")
+      (selected.with as Step).fallback = "cargo-install";
+    else if (mutation === "missing") steps.splice(i, 1);
+    else steps.splice(i, 0, structuredClone(selected));
+    expect(() => check(f), mutation).toThrow();
+  }
+});
+
+test("Mac GUI restores the check cache without a writer", () => {
+  const f = fixture();
+  expect(b3CacheStep(f, "macos-gui").with).toEqual({
+    "shared-key": "check",
+    "save-if": "false",
+  });
+  expect(() => check(f)).not.toThrow();
+  for (const field of ["save-if", "shared-key"]) {
+    const changed = fixture();
+    (b3CacheStep(changed, "macos-gui").with as Step)[field] = "true";
+    expect(() => check(changed)).toThrow("read-only check cache");
+  }
+});
+
+test("PR impact identity and test focus cannot be supplied by a caller", () => {
+  const name = fixture();
+  (name as unknown as Step)["run-name"] =
+    "${{ github.event.pull_request.title }}";
+  expect(() => check(name)).toThrow("impact identity");
+  const f = fixture();
+  (step(f, "check", "test").env as Step).KELD_CI_FOCUS = "echo";
+  expect(() => check(f)).toThrow("reviewed native environment");
+});
+
+test("router lookup credential stays scoped to same-repository synchronize events", () => {
+  const f = fixture();
+  const env = step(f, "changes", "Classify changed-path ownership").env as Step;
+  env.KELD_CI_LOOKUP_TOKEN = "${{ github.token }}";
+  expect(() => check(f)).toThrow("change router classifier");
 });

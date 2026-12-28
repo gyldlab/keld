@@ -78,7 +78,6 @@ pub fn admit_s1_fixture_source(
         String::from("keld-resource"),
         hex(&nonce),
     )
-    .map_err(failure)
 }
 
 /// Run only in a dedicated debug child with trusted first-party fixture inputs.
@@ -109,10 +108,19 @@ pub fn run_s1_resource_fixture_child(
             | "blocked-destroy"
             | "blocked-quit"
             | "native-task-stop"
-            | "resource-fanout"
             | "preload-origin"
             | "preload-preflight-facts"
             | "preload-postbind-burst"
+            | "preload-send-backpressure"
+            | "preload-event-retired"
+            | "preload-event-page-killed"
+            | "preload-event-page-stuck"
+            | "preload-page-stuck"
+            | "preload-call-flood"
+            | "preload-call-flood-loading"
+            | "preload-resource-budget"
+            | "preload-page-reload"
+            | "preload-resource-fanout"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -139,6 +147,16 @@ pub fn run_s1_resource_fixture_child(
         "preload-origin"
             | "preload-preflight-facts"
             | "preload-postbind-burst"
+            | "preload-send-backpressure"
+            | "preload-event-retired"
+            | "preload-event-page-killed"
+            | "preload-event-page-stuck"
+            | "preload-page-stuck"
+            | "preload-call-flood"
+            | "preload-call-flood-loading"
+            | "preload-resource-budget"
+            | "preload-page-reload"
+            | "preload-resource-fanout"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -156,7 +174,7 @@ pub fn run_s1_resource_fixture_child(
     }
     if matches!(
         case,
-        "blocked-destroy" | "blocked-quit" | "native-task-stop" | "resource-fanout"
+        "blocked-destroy" | "blocked-quit" | "native-task-stop"
     ) {
         return super::s1_resource_lifecycle::run(source, case);
     }
@@ -241,7 +259,8 @@ impl<'a> SourceFixture<'a> {
     ) -> Result<Self, WvError> {
         let (events, incoming) = mpsc::channel();
         let deadline = Instant::now() + Duration::from_secs(20);
-        let query = OriginalEntryQuery::new(&format!("case={case}")).map_err(failure)?;
+        let query = OriginalEntryQuery::new(&format!("case={case}"))
+            .map_err(|error| failure(error.to_string()))?;
         Ok(Self {
             bridges: BTreeMap::new(),
             views: BTreeMap::new(),
@@ -284,6 +303,7 @@ impl<'a> SourceFixture<'a> {
             )?;
         }
         self.consume_platform_event(event)?;
+        managed_windows::dispatch_waiting_reads(&self.views, &mut 0);
         self.consume_application_events(native)?;
         self.advance_observation(native)
     }
@@ -306,7 +326,7 @@ impl<'a> SourceFixture<'a> {
                     }
                     self.observation.reads.push(json!({
                         "bytes": bytes.bytes.len(), "mime": bytes.mime,
-                        "sha256": hex(&Sha256::digest(&bytes.bytes)),
+                        "sha256": hex(&Sha256::digest(bytes.bytes.as_slice())),
                     }));
                 }
                 if let Some(resource) = self
@@ -550,7 +570,8 @@ impl<'a> SourceFixture<'a> {
                     .map_err(|error| failure(error.to_string()))?;
                 let operation = std::num::NonZeroU64::new(2)
                     .ok_or_else(|| failure("fixture operation absent"))?;
-                let oversize = OriginalEntryQuery::new(&"x".repeat(2048)).map_err(failure)?;
+                let oversize = OriginalEntryQuery::new(&"x".repeat(2048))
+                    .map_err(|error| failure(error.to_string()))?;
                 managed_windows::command(
                     AppWindowCommand::LoadAdmittedOriginal {
                         context: NativeNavigationContext::new(operation, id),
@@ -672,9 +693,15 @@ impl<'a> SourceFixture<'a> {
         if custody_retained_to_child_exit {
             // Dedicated child only: retain actual unproved owners until exit.
             // A missing reader-termination wake is reported, never bypassed.
-            std::mem::forget(self.views);
-            std::mem::forget(self.bridges);
-            std::mem::forget(engine);
+            #[allow(
+                clippy::mem_forget,
+                reason = "a failed test child keeps its native owners until it exits"
+            )]
+            {
+                std::mem::forget(self.views);
+                std::mem::forget(self.bridges);
+                std::mem::forget(engine);
+            }
         }
         if let Some(error) = self.retirement.problem {
             let released = self.retirement.released;

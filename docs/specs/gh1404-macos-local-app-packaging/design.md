@@ -108,8 +108,8 @@ installed paths are derived afresh from the verified bundle after relocation.
 A project-relative source `assets/icons/a.svg` is always installed as
 `Contents/Resources/app/assets/icons/a.svg`; selecting `assets` does not flatten
 its children. Reject duplicate or ancestor/descendant overlaps among explicit
-resource roots. An implicit entry/renderer already covered by a declared root is
-included once. The existing qualified producer owns provider and generated leaves;
+resource roots. A selected `node_modules` loses its declarations and source maps, except
+`@keld`, `electron` and `typescript`. An implicit entry/renderer covered by a declared root is included once. The existing qualified producer owns provider and generated leaves;
 user resources cannot overwrite its boot, exact policy, graph or canonical preload
 destinations. Reject different sources mapping to one destination, including
 case-equivalent names on the output filesystem, before copying. The existing graph
@@ -163,13 +163,18 @@ values and validate with `plutil`. Do not advertise document types, URL schemes,
 background modes or entitlements whose consumers are not implemented.
 
 The generated, sealed Info.plist also contains one closed `KELDLocalBundle`
-dictionary. Its exact fields are `schema` (integer `1`), `target` (string
-`macos-arm64`) and `bunSha256` (64 lowercase hexadecimal characters). Pack derives
-the Bun digest from the verified, independently pinned input bytes; it is not a
-free-form installed configuration or an external receipt. Missing, duplicate,
-unknown or wrongly typed dictionary fields refuse. This small platform-specific
-record supplies the local-origin discriminator and exact runtime pin; it is not a
-second boot, permission or application-metadata language. The fixed Bun path stays
+dictionary. Its exact fields are `schema` (integer `2`), `target` (string
+`macos-arm64`), and digests of 64 lowercase hexadecimal characters: `bunTreeSha256`,
+`bootSha256`, and `iconSha256` exactly when the bundle has an icon. `bootSha256` and
+`iconSha256` are the SHA-256 of `keld.boot.json` and `app.icns`. `bunTreeSha256` is
+the SHA-256 over the SHA-256 digests of Bun's 4 MiB pieces in file order, so that
+several cores can check the largest file of the bundle together. Pack computes all
+of them from the files in the bundle it is about to sign, and separately compares
+that Bun with the independently pinned input; the external receipt keeps Bun's plain
+SHA-256. Missing, duplicate, unknown or wrongly typed dictionary fields refuse, and
+so does schema `1`, which no published artifact uses. This small platform-specific
+record supplies the local-origin discriminator and starts the digest chain below; it
+is not a second boot, permission or application-metadata language. The fixed Bun path stays
 code-owned, not manifest-controlled. No final Host self-hash is stored in the bundle.
 
 The shipping Host is the native launcher and event-loop owner. Extend the existing
@@ -196,14 +201,42 @@ signature or Team Identifier cannot establish the outer app's provenance. Existi
 development-stage and Apple publisher selection remain separate; this schema does
 not activate a new Developer ID application path.
 
-Use Apple's dynamic validation for the running executable and full static validation
-of the enclosing bundle, including nested code, resources, strict structure and every
-present architecture. Do not use resource/executable-skip flags. Validate the expected
-fixed Host/Bun relationship, `CFBundleExecutable`, canonical equality of the outer
-signing identifier and `CFBundleIdentifier`, and supported target/version. Compare
-the opened Bun bytes with sealed `bunSha256`, even when its signature validates.
-Apple's nested-code identity is not a substitute for that exact digest. Complete
-these checks before a listener, child or app window exists. A naked copied Host refuses.
+Use Apple's dynamic validation for the running executable and Apple's strict static
+validation of the Host executable in every present architecture and of `Info.plist`.
+Validate the expected fixed Host/Bun relationship, `CFBundleExecutable`, canonical
+equality of the outer signing identifier and `CFBundleIdentifier`, and supported
+target/version. A naked copied Host refuses.
+
+**Amendment (2026-12-28), one digest chain.** The first version also ran Apple's
+validation of every resource (`kSecCSDoNotValidateResources` was forbidden). Every
+file of the bundle was then read and hashed twice in each of the two processes,
+which was the largest part of an application's start. The sealed `Info.plist` now
+starts one chain that covers every file exactly once:
+
+1. Apple's signature seals the Host executable and `Info.plist`.
+2. `Info.plist` names the digests of Bun, `keld.boot.json` and the icon.
+3. `keld.boot.json` names the digests of the permissions and of the file list.
+4. The file list names the size and digest of every application file, and its census
+   refuses every item that it does not list.
+5. Outside `Contents/Resources/app` the package layout is fixed. Any other item, and
+   any symlink, refuses. So does a `keld-host` inside `app`, which only a development
+   stage has. Two files that Finder writes are allowed, as Apple's own validation
+   allows them: `.DS_Store` in any folder, and `Icon\r` beside `Contents`.
+
+One file has no digest: `Contents/_CodeSignature/CodeResources`, Apple's own list of
+digests, which `codesign` writes after `Info.plist`. It must be a regular file, but
+this check does not read it and nothing else in Keld does. An application whose list
+was damaged therefore starts although `codesign --verify` refuses it.
+
+A boot without a file list has nothing at step 4, so that bundle still gets Apple's
+validation of every resource. What the chain gives up, beside that list, is Apple's
+second, independent reading of the same files. For every file that Keld uses the two
+prove the same: both start at the same ad-hoc signature, and neither identifies a
+publisher.
+
+Complete these checks before a listener accepts the application, Bun runs, or an app
+window exists. The Host starts its Guardian, which is the same signed executable,
+before its own check ends, so that both processes check at the same time (section 4.5).
 
 Then feed the existing closed boot parser, exact opened permission bytes and existing
 GuardSnapshot path. Do not define a second boot or permission language. A minimal
@@ -237,6 +270,21 @@ cannot run to reject itself: Launch Services refusal is its installed oracle.
 Keep the existing one-use Guardian registration, host-retention acknowledgement,
 Bun process group, generation owner, link revocation, recovery and shutdown ordering.
 No new supervisor or launcher process is added.
+
+For an installed application the Host starts the Guardian first and then checks the
+bundle. The Guardian's command line carries only the closed `local-bundle-await-launch`
+marker. The Guardian checks the bundle for itself at once, but it learns what to launch
+only from the Host, over its authenticated registration, once the Host's own check has
+passed: `KGL1`, a big-endian 32-bit length of at most 32 KiB, then the same arguments
+the `local-bundle-v1` or `local-bundle-v2` command line would have, each ended by a NUL
+byte, within five seconds. Before the first Bun the Guardian also confirms that Bun, the
+Host, `Info.plist`, the boot and permission files, the entry and the preloads are still
+the files that it checked. The Host has checked every other listed file just before the
+hand-over. A Host that refuses kills the waiting Guardian. A Guardian
+whose Host dies ends by itself. Neither has started Bun at that point. The private
+registration listener and this Guardian are the only resources that exist before the
+Host's check ends. The `[startup-resource-attempts …]` receipt does not count them: it
+counts a child from the hand-over, when the child can first run application code.
 
 After authenticating its bootstrap, the Guardian independently derives the same
 validated local bundle, checks the parent-selected entry/runtime identities, and
@@ -293,21 +341,22 @@ mixed kinds and missing installed fields; it does not reinterpret those records.
 
 The authenticated Guardian derives and retains this record from its independently
 validated local bundle. The existing private 7-argument development and 11-argument
-`local-bundle-v1` Guardian shapes remain unchanged. The existing parse-time
+`local-bundle-v1` Guardian shapes remain unchanged; the installed one arrives in the
+hand-over of this section, and an installed Guardian refuses it on its command line. The existing parse-time
 `__KELD_HOST_LAUNCH_FACTS__` constant carries data to Bun. The historical macOS
 development path explicitly defines its absence. No environment authority or
 application IPC channel is added.
 
-One Core source list supplies three fixed generated files below
-`keld-launch-facts/`: the intact KIPC launch-fact codec, the intact Electron
-process-facts owner and their tiny preload composition, with their relative package
-layout preserved. Installed admission compares all three against the Host's compiled
-owner bytes, retains their file identities and repeats validation before each Bun
-generation. The existing transport generator embeds the same standalone codec into
-the stamped canonical transport, so development/template sidecar layout stays
-standalone. The installed preload invokes the process-property owner before app
-imports; a later facade import is idempotent. This slice does not provide the original
-application graph or installed draw.io workflow acceptance.
+One Core source list supplies the fixed generated files below `keld-launch-facts/`: the
+intact KIPC launch-fact codec, the intact Electron process-facts owner and their tiny
+preload composition, with their relative package layout preserved. In an original-graph
+bundle, a fourth file selects the original main module. Installed admission compares
+every one against the Host's compiled owner bytes, retains their file identities and
+repeats validation before each Bun generation. The existing transport generator embeds
+the same standalone codec into the stamped canonical transport, so development/template
+sidecar layout stays standalone. The installed preload invokes the process-property
+owner before app imports; a later facade import is idempotent. This slice does not
+provide the original application graph or installed draw.io workflow acceptance.
 
 Known existing limitations include simultaneous Host+Guardian death and detached
 descendants outside the owned process group. Qualify actual owned-family cleanup
@@ -376,7 +425,10 @@ publish success from a partial output. No global shell interpolation of metadata
 
 Use a new task-owned DMG staging directory with the final app and an `Applications`
 symlink to `/Applications`. That external symlink is outside the signed app.
-Use native `hdiutil create -srcfolder ... -format UDZO`, verify with
+Use native `hdiutil create -srcfolder ... -format UDRO` with an explicit `-size` taken
+from the exact file lengths (its own estimate counts occupied blocks), then `convert` to
+ULMO. Repeat the creation, three times at most, only on "Resource busy" without an image:
+another process then held its working volume. Verify with
 `hdiutil verify -nocache`, attach read-only with plist output and verify, copy with
 `ditto`, and detach the exact observed device. Never guess a disk number, use
 `-ov` to overwrite user artifacts, or delete a caller-chosen existing directory.

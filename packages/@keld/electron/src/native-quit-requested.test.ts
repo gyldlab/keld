@@ -60,21 +60,42 @@ const installedFacts = JSON.parse(
 const modes = [
   "request",
   "request-error",
+  "closed-after-quit",
+  "kept-after-quit",
   "veto",
   "zero",
-  "zero-will-veto",
-  "zero-will-retry",
-  "zero-will-throw",
-  "zero-will-create",
+  "zero-veto-retry",
+  "zero-throw-retry",
+  "zero-replace",
+  "zero-duplicate",
   "multi",
   "missing-selection",
   "pre-ready",
   "same-drain",
   "same-drain-retired",
+  "late-observer",
+  "late-observer-duplicate",
+  "late-observer-retired",
+  "late-observer-quit",
   "same-drain-intents",
   "same-drain-intents-retired",
   "same-drain-intents-replaced",
   "same-drain-intents-observer-retires",
+  "same-drain-intents-late-listener",
+  "same-drain-intents-replay-gap",
+  "same-drain-intents-ended-after-ready",
+  "same-drain-intents-quit-veto",
+  "same-drain-intents-overflow",
+  "same-drain-intents-will-finish-launching",
+  "same-drain-intents-will-finish-launching-after-ready",
+  "optional-file-missing",
+  "optional-reopen-missing",
+  "capacity-byte-quit-veto",
+  "capacity-record-quit-veto",
+  "full-data-quit-before-live-activate",
+  "listener-enroll-during-flush",
+  "listener-reenroll-during-flush",
+  "listener-continuous-during-flush",
   "retired",
   "ended",
   "wrong-session",
@@ -85,6 +106,7 @@ const modes = [
   "scope-noncurrent-document",
   "scope-unfinished-document",
   "scope-destroyed-window",
+  "scope-refused-close",
   "scope-retired",
   "scope-ended",
   "scope-replaced-session",
@@ -105,7 +127,7 @@ cases.push({
 });
 
 for (const { facts, mode } of cases) {
-  test(`simulated Host Quit intent exercises the Source/app.quit route: schema ${facts.schema}, ${mode}`, () => {
+  test(`qualified native Quit intent uses the existing Source/app.quit owner: schema ${facts.schema}, ${mode}`, () => {
     const selected =
       mode === "missing-selection"
         ? {
@@ -147,7 +169,11 @@ for (const { facts, mode } of cases) {
       expect(child.stderr.toString()).toContain(
         "KELD-IPC-006: controlled original RequestClose failure",
       );
-    } else if (mode === "zero-will-create" || mode === "multi") {
+    } else if (mode === "zero-throw-retry") {
+      expect(child.stderr.toString()).toContain("controlled will-quit throw");
+    } else if (mode === "zero-replace") {
+      expect(child.stderr.toString()).toContain("KELD-COMPAT-012");
+    } else if (mode === "multi") {
       expect(child.stderr.toString()).toContain(
         "KELD native menu Quit failed;",
       );
@@ -156,5 +182,5 @@ for (const { facts, mode } of cases) {
     expect(child.stdout.toString()).toBe(
       `PASS native-quit-requested-source ${mode}\n`,
     );
-  });
+  }, 5_000);
 }

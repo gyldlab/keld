@@ -2,9 +2,12 @@
 """Portable actual-census oracle controls, not native installed acceptance."""
 import errno
 from pathlib import Path
+import subprocess
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import macos_graph_package_security as graph_security
 import macos_local_package_security as security
 
 
@@ -94,6 +97,55 @@ class ExactCensusTests(unittest.TestCase):
             self.assertEqual(security.exact_census(self.root), [])
         executable.assert_not_called()
         kill.assert_not_called()
+
+
+class GraphRefusalTests(unittest.TestCase):
+    def observe(self, expected, text, status, timeout=False, census=None):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            app = root / 'Example [1].app'
+            host = Mock()
+            host.poll.return_value = None if timeout or expected == graph_security.STARTED else status
+            host.wait.return_value = status
+            if timeout:
+                host.wait.side_effect = [subprocess.TimeoutExpired('host', 40), -9]
+
+            def launch(*args, stdout, **kwargs):
+                stdout.write(text.encode())
+                stdout.flush()
+                return host
+
+            with patch.object(graph_security.subprocess, 'Popen', side_effect=launch), \
+                    patch.object(security, 'exact_census', return_value=[],
+                                 side_effect=census) as observed, \
+                    patch.object(graph_security.time, 'sleep'):
+                result = graph_security.start(app, root / 'home', root / 'log', expected)
+            observed.assert_called_once_with(app)
+            return result, host
+
+    def test_negative_row_requires_natural_ordinary_nonzero_exit(self):
+        for status, timeout, passed in ((7, False, True), (0, False, False),
+                                        (-9, False, False), (-9, True, False)):
+            with self.subTest(status=status, timeout=timeout):
+                (text, actual), host = self.observe('graph digest', 'graph digest', status, timeout)
+                self.assertIn('graph digest', text)
+                self.assertEqual(actual, passed)
+                self.assertEqual(host.kill.call_count, int(timeout))
+        (text, passed), _ = self.observe('graph digest', 'graph digest\nbound primary', 7)
+        self.assertFalse(passed)
+
+    def test_positive_row_allows_controlled_kill_after_start(self):
+        (text, passed), host = self.observe(graph_security.STARTED, graph_security.STARTED, -9)
+        self.assertTrue(passed)
+        self.assertIn(graph_security.STARTED, text)
+        host.kill.assert_called_once_with()
+
+    def test_census_error_or_surviving_unknown_role_cannot_pass(self):
+        with self.assertRaisesRegex(OSError, 'unreadable census'):
+            self.observe('graph digest', 'graph digest', 1, census=OSError('unreadable census'))
+        with self.assertRaisesRegex(RuntimeError, 'outlived its Host'):
+            self.observe('graph digest', 'graph digest', 1,
+                         census=[[{'identity': 'unknown'}]] * 100)
 
 
 if __name__ == '__main__':

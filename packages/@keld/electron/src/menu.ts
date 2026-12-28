@@ -2,33 +2,22 @@
 import { invokeMenuInstall } from "@keld/api/internal/app";
 import { stateWeakMap } from "@keld/kipc";
 import {
-  MENU_ROLES,
-  MENU_FAULTS,
   encodeMenuRequest,
-  type MenuRoleName,
+  MENU_FAULTS,
+  MENU_ROLES,
   type MenuNodeV1,
   type MenuRequestV1,
+  type MenuRoleName,
 } from "@keld/api/internal/menu-codec";
 import { readSessionFact } from "./app-session-facts.ts";
-import { refuse } from "./unsupported.ts";
+import { optionName, refuse } from "./unsupported.ts";
 import type { BrowserWindow } from "./browser-window.ts";
+import type {
+  MenuItemClick,
+  MenuItemConstructorOptions,
+  MenuItemType,
+} from "./types/menu.ts";
 
-export type MenuItemType = "normal" | "separator" | "submenu" | "checkbox";
-export type MenuItemClick = (
-  item: MenuItem,
-  window: BrowserWindow | undefined,
-  event: unknown,
-) => void;
-/** The deliberately bounded macOS first-proof construction grammar. */
-export interface MenuItemConstructorOptions {
-  readonly type?: MenuItemType;
-  readonly label?: string;
-  readonly role?: string;
-  readonly enabled?: boolean;
-  readonly checked?: boolean;
-  readonly click?: MenuItemClick;
-  readonly submenu?: readonly (MenuItemConstructorOptions | MenuItem)[] | Menu;
-}
 interface ItemState {
   type: MenuItemType;
   label: string;
@@ -202,7 +191,7 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     }
     for (const key of Reflect.ownKeys(fields)) {
       if (typeof key !== "string" || !FIELDS.has(key))
-        return invalid("menu item has an unsupported own key");
+        return invalid(`menu item has an unsupported field ${optionName(key)}`);
       if (!("value" in fields[key]!))
         return invalid("menu item accessors are unsupported");
     }
@@ -424,10 +413,27 @@ export class Menu {
   static getApplicationMenu(): never {
     return refuse("method", "Menu.getApplicationMenu", "GH-556");
   }
-  static sendActionToFirstResponder(..._action: unknown[]): never {
-    return refuse("method", "Menu.sendActionToFirstResponder", "GH-476");
-  }
+  declare static sendActionToFirstResponder:
+    ((...action: unknown[]) => never) | undefined;
   get items(): readonly MenuItem[] {
     return children(this);
   }
 }
+
+// Keep the upstream own static key, including its undefined value on non-macOS.
+Object.defineProperty(Menu, "sendActionToFirstResponder", {
+  value:
+    process.platform === "darwin"
+      ? {
+          sendActionToFirstResponder(..._action: unknown[]): never {
+            return refuse(
+              "method",
+              "Menu.sendActionToFirstResponder",
+              "GH-476",
+            );
+          },
+        }.sendActionToFirstResponder
+      : undefined,
+  writable: true,
+  configurable: true,
+});

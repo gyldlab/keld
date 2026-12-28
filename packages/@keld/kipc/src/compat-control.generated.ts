@@ -3,12 +3,12 @@
 
 import {
   decodePostcardStringAt,
-  decodeVarint,
   decodeU64Varint,
+  decodeVarint,
   encodeCallError,
   encodePostcardString,
-  encodeVarint,
   encodeU64Varint,
+  encodeVarint,
   kipcError,
   stateByteLength,
   stateIsUint8Array,
@@ -20,9 +20,9 @@ export type CompatDiagnostic = {
   readonly message: string;
 };
 
-const DATA_MAX = 16384;
-const CONTROL_MAX = 4096;
-const VALUE_MAX = 4096;
+const DATA_MAX = 8_400_896;
+const CONTROL_MAX = 4_096;
+const VALUE_MAX = 8_388_608;
 
 // Capture the allocator while the trusted module initializes.
 const OwnedPayloadBytes = Uint8Array;
@@ -178,12 +178,6 @@ export type TerminalDisposition =
   | { variant: "RouteRetired"; certainty: DispatchCertainty };
 
 export type CompatControlRequest =
-  | {
-      variant: "DeliverToCurrentMain";
-      webview: number;
-      topic: string;
-      payload: Uint8Array;
-    }
   | {
       variant: "DeliverToOriginalDocument";
       webview: number;
@@ -375,20 +369,10 @@ function encodeCompatControlRequestVariant(
   if (!value || typeof value !== "object")
     return invalid("compat variant is not an object");
   switch (value.variant) {
-    case "DeliverToCurrentMain":
-      return concat(
-        [
-          encodeVarint(0),
-          checkedIdentity(value.webview, "webview"),
-          checkedText(value.topic, 256),
-          checkedBytes(value.payload),
-        ],
-        DATA_MAX,
-      );
     case "DeliverToOriginalDocument":
       return concat(
         [
-          encodeVarint(1),
+          encodeVarint(0),
           checkedIdentity(value.webview, "webview"),
           checkedIdentity(value.navigation, "navigation"),
           checkedText(value.topic, 256),
@@ -399,7 +383,7 @@ function encodeCompatControlRequestVariant(
     case "ReleaseConsumed":
       return concat(
         [
-          encodeVarint(2),
+          encodeVarint(1),
           checkedIdentity(value.webview, "webview"),
           checkedIdentity(value.navigation, "navigation"),
           checkedIdentity(value.message, "message"),
@@ -425,19 +409,6 @@ function decodeCompatControlRequestAt(
       const decoded_webview = readIdentity(wireBytes, at);
       const webview = decoded_webview[0];
       at = decoded_webview[1];
-      const decoded_topic = readText(wireBytes, at, 256);
-      const topic = decoded_topic[0];
-      at = decoded_topic[1];
-      const decoded_payload = readBytes(wireBytes, at);
-      const payload = decoded_payload[0];
-      at = decoded_payload[1];
-      return [{ variant: "DeliverToCurrentMain", webview, topic, payload }, at];
-    }
-    case 1: {
-      let at = afterTag;
-      const decoded_webview = readIdentity(wireBytes, at);
-      const webview = decoded_webview[0];
-      at = decoded_webview[1];
       const decoded_navigation = readIdentity(wireBytes, at);
       const navigation = decoded_navigation[0];
       at = decoded_navigation[1];
@@ -458,7 +429,7 @@ function decodeCompatControlRequestAt(
         at,
       ];
     }
-    case 2: {
+    case 1: {
       let at = afterTag;
       const decoded_webview = readIdentity(wireBytes, at);
       const webview = decoded_webview[0];
