@@ -1,22 +1,24 @@
-//! An externally reaped Guardian cannot authorize a numeric process kill.
+//! An externally reaped Guardian cannot authorize a numeric process kill, and
+//! a refused kill cannot block shutdown on the Guardian or its worker.
 use std::cell::Cell;
 use std::io;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::{Pid, getpgid};
 
-use super::super::super::guarded_primary::trap_shutdown_error_kill_for_test;
 use super::super::super::process_group::{
     GroupIdentity, TestGroupSignalPoint, install_test_group_signal_hook, observe_group_identity,
+    refuse_guardian_kill_for_test, trap_guardian_kill_for_test,
 };
 use super::super::super::{
-    GuardedPrimary, GuardianCleanupCauses, RecoveryState, RegisteredPrimaryGeneration,
-    RuntimeError, lock_generation,
+    GUARDIAN_SHUTDOWN_DEADLINE, GuardedPrimary, GuardianCleanupCauses, RecoveryState,
+    RegisteredPrimaryGeneration, RuntimeError, lock_generation,
 };
 use super::super::test_support::{
     NativeChildOwner, await_held_zombie_group, reap_owned_child_with_deadline,
@@ -59,7 +61,7 @@ fn externally_reaped_guardian_shutdown_never_kills_stale_pid() {
         shutdown_denial_fence: None,
     };
     // Without the guard this panics before Child::kill reaches the kernel.
-    let _kill_trap = trap_shutdown_error_kill_for_test();
+    let _kill_trap = trap_guardian_kill_for_test();
     let error = primary
         .shutdown()
         .expect_err("externally reaped child is fatal");
@@ -83,6 +85,70 @@ fn externally_reaped_guardian_shutdown_never_kills_stale_pid() {
             if source.kind() == io::ErrorKind::NotConnected),
         "the terminal error cannot be retried as a success"
     );
+}
+
+#[test]
+fn refused_guardian_kill_returns_without_waiting_for_guardian_or_worker() {
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("own unresponsive Guardian stand-in");
+    let writer = child.stdin.take().expect("owned liveness writer");
+    let ack = child.stdout.take().expect("owned acknowledgment reader");
+    // The real worker reads the control link until the Guardian closes it.
+    // This one ends when the test does; its own limit only bounds a failure.
+    let (guardian_ended, control_eof) = mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        let _ = control_eof.recv_timeout(Duration::from_secs(30));
+        Ok(())
+    });
+    let (_, updates_rx) = mpsc::channel();
+    let mut primary = GuardedPrimary {
+        child,
+        liveness_writer: Some(writer),
+        quit_ack_reader: ack,
+        current_generation: Arc::new(Mutex::new(None)),
+        recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
+        updates_rx,
+        worker: Some(worker),
+        shutdown_attributed: true,
+        shutdown_failed: false,
+        orderly_acknowledged: false,
+        shutdown_sent: None,
+        shutdown_denial_fence: None,
+    };
+    let started = Instant::now();
+    let outcome = {
+        let _refused = refuse_guardian_kill_for_test();
+        primary.shutdown()
+    };
+    let elapsed = started.elapsed();
+    let still_live = primary.child.try_wait();
+    let worker_retained = primary.worker.is_some();
+    // Retire the test's own processes before any assertion can unwind.
+    let _ = primary.child.kill();
+    let _ = primary.child.wait();
+    drop(guardian_ended);
+    let _ = primary.join_worker();
+
+    let report = outcome
+        .expect_err("a refused Guardian kill stays fatal")
+        .to_string();
+    assert!(
+        elapsed < GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(5),
+        "shutdown waited for a Guardian that was never killed: {elapsed:?}"
+    );
+    assert!(report.contains("generation shutdown deadline"), "{report}");
+    assert!(report.contains("generation process kill"), "{report}");
+    assert!(
+        still_live.expect("inspect the owned Child").is_none(),
+        "the owner must still hold the exact live Child"
+    );
+    assert!(worker_retained, "the unfinished worker keeps its owner");
+    assert!(primary.shutdown_failed, "the failure stays sticky");
 }
 
 // Prerequisite: both members belong to one fresh test-owned group, and the
@@ -204,7 +270,7 @@ fn externally_reaped_guardian_shutdown_retires_enrolled_group_once() {
     // second host signal or permission to abandon an unreaped zombie group.
     let leader_reaper = reap_owned_child_with_deadline(leader);
     let member_reaper = reap_owned_child_with_deadline(member);
-    let _stale_pid_trap = trap_shutdown_error_kill_for_test();
+    let _stale_pid_trap = trap_guardian_kill_for_test();
     let error = primary
         .shutdown()
         .expect_err("ECHILD remains fatal despite group cleanup");
@@ -354,7 +420,7 @@ fn externally_reaped_guardian_shutdown_keeps_held_member_until_exact_reap() {
     // Reap only the exact leader. The second child stays owned and unreaped
     // across shutdown and its native absence deadline.
     let leader_reaper = reap_owned_child_with_deadline(leader);
-    let _stale_guardian_pid_trap = trap_shutdown_error_kill_for_test();
+    let _stale_guardian_pid_trap = trap_guardian_kill_for_test();
     let error = primary
         .shutdown()
         .expect_err("ECHILD plus unreaped group member is terminal and fatal");

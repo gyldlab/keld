@@ -10,7 +10,8 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::{Pid, getpgid, getpgrp};
 
 use super::super::process_group::{
-    install_test_group_signal_counter, require_attested_group_absence, terminate_registered_group,
+    install_test_group_signal_counter, refuse_guardian_kill_for_test,
+    require_attested_group_absence, terminate_registered_group,
 };
 use super::super::{GUARDIAN_SHUTDOWN_DEADLINE, GuardianCleanupCauses, HostGuardian, RuntimeError};
 use super::test_support::{NativeChildOwner, await_held_zombie_group, test_group_identity};
@@ -225,6 +226,29 @@ fn legacy_shutdown_timeout_retains_failed_group_cleanup_witness() {
         "native cleanup failure must not be swallowed: {error}"
     );
     assert_retained_after_native_failure(&guardian, &mut group, expected);
+}
+
+#[test]
+fn legacy_shutdown_returns_when_the_guardian_kill_is_refused() {
+    let (mut group, mut guardian, expected) =
+        make_owned_group_and_guardian("exec /bin/sleep 30", true);
+    let started = Instant::now();
+    let error = {
+        let _refused = refuse_guardian_kill_for_test();
+        guardian
+            .shutdown_until(started)
+            .expect_err("a refused Guardian kill stays fatal")
+    };
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "shutdown waited for a Guardian that was never killed"
+    );
+    let report = error.to_string();
+    assert!(report.contains("shutdown deadline"), "{report}");
+    assert!(report.contains("shutdown-timeout process kill"), "{report}");
+    assert_retained_after_native_failure(&guardian, &mut group, expected);
+    // The retained Child was never reaped, so its PID is still this Guardian.
+    kill_known_guardian(&guardian);
 }
 
 #[test]

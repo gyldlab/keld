@@ -1,5 +1,5 @@
 //! Authenticated macOS guardian bootstrap and registration ownership.
-use super::process_group::validate_guardian_child_group;
+use super::process_group::{kill_and_reap_guardian, validate_guardian_child_group};
 use super::{
     BootstrapAdmission, BootstrapListener, BootstrapRejection, BootstrapRejectionObserver, Child,
     ChildStdin, ChildStdout, Command, GuardedPrimary, HOST_GROUP_RETAINED_ACK, HostGuardian,
@@ -68,20 +68,12 @@ impl GuardianBootstrap {
                 "macOS guardian host-liveness writer provisioning",
                 io::Error::other("spawned guardian has no piped stdin"),
             )];
-            if let Err(source) = child.kill()
-                && source.kind() != io::ErrorKind::InvalidInput
-            {
-                failures.push(lifecycle_error(
-                    "macOS guardian bootstrap process kill",
-                    source,
-                ));
-            }
-            if let Err(source) = child.wait() {
-                failures.push(lifecycle_error(
-                    "macOS guardian bootstrap process wait",
-                    source,
-                ));
-            }
+            kill_and_reap_guardian(
+                &mut child,
+                "macOS guardian bootstrap process kill",
+                "macOS guardian bootstrap process wait",
+                &mut failures,
+            );
             return Err(collapse_failures(failures));
         };
         let quit_ack_reader = if supervised {
