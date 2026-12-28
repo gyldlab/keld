@@ -33,7 +33,8 @@ nix = { workspace = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 # `dir` lists an installed application's directories through their retained
 # handles; std can only list a path, which then needs extra checks per directory.
-nix = { workspace = true, features = ["dir"] }
+# `socket` enlarges the app socket's 8 KiB default send buffer; std cannot set it.
+nix = { workspace = true, features = ["dir", "socket"] }
 # GH-1404: producer and installed admission share one closed metadata codec.
 # keld-pack is Core-independent; this adds no third-party package or version.
 keld-pack = { workspace = true }

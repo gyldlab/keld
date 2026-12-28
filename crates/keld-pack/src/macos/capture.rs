@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{FileExt as _, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{Dir, Mode, OFlags, open, openat};
+use rustix::fs::{Dir, FileType, Mode, OFlags, open, openat};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -234,6 +234,49 @@ fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
         }
     }
     Ok(())
+}
+
+/// Type declarations and source maps of installed packages. Bun never reads them, so
+/// they would only be downloaded, stored and checked at every start. The SDK's own
+/// packages stay whole: their trees are pinned by digest.
+fn is_development_only(directory: &str, name: &str) -> bool {
+    let mut parts = directory.split('/');
+    if !parts.any(|part| part == "node_modules") || parts.next() == Some("@keld") {
+        return false;
+    }
+    let source = name.strip_suffix(".map").unwrap_or(name);
+    let declaration = [".d.ts", ".d.mts", ".d.cts"]
+        .into_iter()
+        .any(|suffix| source.ends_with(suffix));
+    let map = source != name
+        && [".js", ".mjs", ".cjs", ".css", ".ts", ".mts", ".cts"]
+            .into_iter()
+            .any(|suffix| source.ends_with(suffix));
+    declaration || map
+}
+
+#[cfg(test)]
+#[test]
+fn only_declarations_and_source_maps_of_installed_packages_are_left_out() {
+    for (directory, name) in [
+        ("node_modules/a", "index.d.ts"),
+        ("node_modules/a/dist", "index.js.map"),
+        ("node_modules/@scope/a", "index.d.cts.map"),
+        ("node_modules/a/node_modules/b", "index.d.mts"),
+    ] {
+        assert!(is_development_only(directory, name), "{directory}/{name}");
+    }
+    for (directory, name) in [
+        ("src", "index.d.ts"),
+        ("page", "app.js.map"),
+        ("node_modules/a", "index.ts"),
+        ("node_modules/a", "world.map"),
+        ("node_modules/a", "LICENSE"),
+        ("node_modules/@keld/api", "index.d.ts"),
+        ("node_modules/@keld/api/dist", "index.js.map"),
+    ] {
+        assert!(!is_development_only(directory, name), "{directory}/{name}");
+    }
 }
 
 fn app_relative(path: &str) -> Result<(), MacosPackError> {
@@ -504,7 +547,11 @@ impl Capture {
                             "resource member limit exceeded during enumeration",
                         ));
                     }
-                    names.push(name.to_owned());
+                    if entry.file_type() != FileType::RegularFile
+                        || !is_development_only(path, name)
+                    {
+                        names.push(name.to_owned());
+                    }
                 }
             }
             names.sort();

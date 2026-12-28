@@ -106,11 +106,16 @@ where
     symlink("/Applications", dmg_source.join("Applications"))
         .map_err(|error| MacosPackError::new("Applications shortcut", error))?;
     let dmg = publish.join(&dmg_name);
-    let created = match create_image(&dmg_source, &input.metadata.name, &assembly.signed, &dmg) {
+    let full = staging.path().join("uncompressed.dmg");
+    let created = match create_image(&dmg_source, &input.metadata.name, &assembly.signed, &full) {
         Ok(output) => output,
         Err(failure) => return Err(failure.finish(staging)),
     };
     assembly.tools.insert("dmg-create", created);
+    assembly
+        .tools
+        .insert("dmg-compress", compress_image(&full, &dmg)?);
+    fs::remove_file(&full).map_err(|error| MacosPackError::new("owned staging", error))?;
     assembly.tools.insert(
         "dmg-verify",
         run(
@@ -378,7 +383,7 @@ fn normalize_generated_file_mode(path: &Path) -> Result<(), MacosPackError> {
     Ok(())
 }
 
-/// Compresses one staged folder into a disk image.
+/// Writes one staged folder to an uncompressed disk image.
 ///
 /// Left alone, `hdiutil` sizes its working volume from the disk blocks the
 /// files occupy at that moment. A file with fewer blocks than its length then
@@ -429,7 +434,7 @@ fn create_image_once(
         command("/usr/bin/hdiutil")
             .args(["create", "-srcfolder"])
             .arg(source)
-            .args(["-format", "UDZO", "-volname"])
+            .args(["-format", "UDRO", "-volname"])
             .arg(volume)
             .arg("-size")
             .arg(format!("{}k", image_kib(members)))
@@ -437,6 +442,21 @@ fn create_image_once(
         "DMG creation",
     )
     .map_err(|error| cleanup_early_attachment(error, image, image))
+}
+
+/// Compresses a finished image with LZMA, which every supported macOS can open.
+///
+/// `hdiutil create` compresses while it still writes the volume, so its result keeps
+/// what was overwritten: 16 MB of draw.io's image. A separate step has none of it.
+fn compress_image(full: &Path, image: &Path) -> Result<ToolOutput, MacosPackError> {
+    run(
+        command("/usr/bin/hdiutil")
+            .arg("convert")
+            .arg(full)
+            .args(["-format", "ULMO", "-o"])
+            .arg(image),
+        "DMG compression",
+    )
 }
 
 /// Working volume size from exact file lengths: whole 4 KiB blocks, one more

@@ -105,7 +105,7 @@ const weakSetAdd = WeakSet.prototype.add;
 const weakMapHas = WeakMap.prototype.has;
 const mapHas = Map.prototype.has;
 const setHas = Set.prototype.has;
-const charCodeAt = String.prototype.charCodeAt;
+const isWellFormed = String.prototype.isWellFormed;
 const regexpExec = RegExp.prototype.exec;
 const regexpGlobal = ownDescriptor(RegExp.prototype, "global")!.get!;
 const dateTime = Date.prototype.getTime;
@@ -331,18 +331,8 @@ function knownExoticName(value: object): string | undefined {
 function scalarString(value: string): void {
   if (value.length > ENDPOINT_VALUE_LIMIT)
     reject("CodecLimit", "string exceeds the bounded UTF-8 domain");
-  for (let i = 0; i < value.length; i++) {
-    const unit = apply(charCodeAt, value, [i]);
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      if (++i >= value.length)
-        reject("MalformedValue", "unpaired high surrogate");
-      const low = apply(charCodeAt, value, [i]);
-      if (low < 0xdc00 || low > 0xdfff)
-        reject("MalformedValue", "unpaired high surrogate");
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
-      reject("MalformedValue", "unpaired low surrogate");
-    }
-  }
+  if (!apply(isWellFormed, value, []))
+    reject("MalformedValue", "unpaired surrogate");
 }
 
 function utf8(value: string): Uint8Array {
@@ -688,7 +678,13 @@ class ValueReader {
     const length = this.u16();
     const start = this.require(length);
     const raw = new NativeUint8Array(length);
-    for (let i = 0; i < length; i++) raw[i] = this.bytes[start + i];
+    apply(byteSet, raw, [
+      new NativeUint8Array(
+        apply(byteBuffer, this.bytes, []),
+        apply(byteOffset, this.bytes, []) + start,
+        length,
+      ),
+    ]);
     let value: string;
     try {
       value = apply(decodeText, decoder, [raw]);

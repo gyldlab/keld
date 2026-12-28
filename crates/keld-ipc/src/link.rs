@@ -887,8 +887,15 @@ pub fn write_frame<S: Write>(
         corr,
         len,
     };
-    stream.write_all(&header.encode())?;
-    if !payload.is_empty() {
+    // One write for a small frame, so its reader wakes once and not twice.
+    let mut small = [0u8; 1_024];
+    let total = HEADER_LEN + payload.len();
+    if let Some(frame) = small.get_mut(..total) {
+        frame[..HEADER_LEN].copy_from_slice(&header.encode());
+        frame[HEADER_LEN..].copy_from_slice(payload);
+        stream.write_all(frame)?;
+    } else {
+        stream.write_all(&header.encode())?;
         stream.write_all(payload)?;
     }
     stream.flush()?;
