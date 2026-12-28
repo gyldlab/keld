@@ -1973,7 +1973,8 @@ manifest decoder.
 
 - **`windows` is now checked (GH-1404).** Each `channels` entry is one exact `el:`
   name; wildcards are refused. `web.csp` accepts only `original-editor-offline` and
-  `original-editor-offline-empty-style`. The wildcard form and the `default` and
+  `original-editor-offline-empty-style`, which also admits style attributes and an empty
+  `<style>` element. The wildcard form and the `default` and
   `static-only` policies below are targets, not values the parser accepts. Earlier
   versions ignored this whole block, so a manifest that uses those values now stops
   with `KELD-GUARD005`. An accepted value is not yet active everywhere: `web.csp` takes
