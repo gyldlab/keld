@@ -41,7 +41,7 @@ numbered research is not.
 
 | File | What's in it | When you read it |
 |---|---|---|
-| [`AGENTS.md`](../../AGENTS.md) | **The compact binding invariant floor.** Ground truth, atomic/engineering rules, crate map, verification floor, language/security constraints, review gates, and universal working invariants. [`.agents/index.md`](../../.agents/index.md) routes conditional process, CI, docs, research, and PR details. | Read the root before work, then load only index rows matching the task. |
+| [`AGENTS.md`](../../AGENTS.md) | **The rules that bind every task.** Engineering principles, atomic problem solving, ground truth, verification, language and security rules, review gates. [`.agents/index.md`](../../.agents/index.md) routes conditional process, CI, docs, research, and PR details. | Read the root before work, then load only index rows matching the task. |
 | [`README.md`](../../README.md) | The 30-second pitch, the intended `migrate → dev → build` flow, the workspace layout, and the two commands that work today. | First five minutes. |
 | [`ROADMAP.md`](../../ROADMAP.md) | Public planning narrative and evidence-based exit criteria. It is deliberately outside the curated `llms` source allowlist and does not replace the product-status ledger. | When following prerequisites and future work after checking current status. |
 | [`docs/engineering/product-status.md`](../engineering/product-status.md) | Generated Current/Target/Evidence tables for crates, packages, phases, and platform slices. | When you need repository status rather than normative design or live Linear execution state. |
@@ -177,20 +177,13 @@ recalled material or a memory result appears unexpectedly. Ordinary Keld work wi
 memory material does not load it. Surprise recall is quarantined and does not expand the
 task; the playbook does not authorize installing, starting, or authenticating a service.
 
-### The self-improvement rule (mandatory)
+### The learnings rule
 
-[`AGENTS.md`](../../AGENTS.md) § Self-improvement makes this an obligation, not a courtesy:
-
-> Non-obvious gotcha (>10 min saved) → append ONE line to `docs/agents/learnings.md` same PR:
-> `- YYYY-MM-DD [area] fact. (evidence: path, issue, or command)`
-> Grep first (no dupes/opinions). Stale rule here → fixing it *is* the task.
-
-In practice: one line, newest last, `[area]` is a crate short name or `ts`/`build`/`ci`/`process`,
-and it must carry evidence — a path, an issue, or a command. Facts only, no opinions, no
-duplicates. Maintainers compact the file past roughly 40 entries by promoting stable
-learnings into `AGENTS.md` or the relevant spec. The last clause matters as much as the
-first: if a rule in an `AGENTS.md` has gone stale, correcting it *is* the task, not a
-distraction from it.
+[`AGENTS.md`](../../AGENTS.md) § Working invariants asks for one line in
+`docs/agents/learnings.md` when a fact would save the next person more than ten minutes:
+`- YYYY-MM-DD [area] fact. (evidence: path, issue, or command)`. Search the file first.
+Write facts, not opinions. Maintainers move stable entries to the spec or playbook that
+owns the topic. If a rule is out of date, correct the rule.
 
 ## `docs/engineering/` — error registry, decision log, and dated audits
 

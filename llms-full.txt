@@ -5113,8 +5113,7 @@ Counsel reviews the first external distribution.
 ## 6. Nested crate `AGENTS.md` only for invariants
 
 **Chose.** Four crate files exist: `keld-wv`, `keld-ipc`, `keld-guard`,
-`keld-compat`. Root `AGENTS.md` § Repo map: crate `AGENTS.md` only where invariants
-exist. Skeletons (`keld-core`, `keld-native`, `keld-runtime`, `keld-update`,
+`keld-compat`. A crate gets an `AGENTS.md` only where invariants exist. Skeletons (`keld-core`, `keld-native`, `keld-runtime`, `keld-update`,
 `keld-pack`, `keld-host`) and `keld-cli` get a spec pointer in the repo-map table,
 not a hollow file. `keld-cli` `expect` is already sanctioned in root § Rust, TypeScript,
 and naming.
@@ -5238,7 +5237,7 @@ hygiene check fails if `/.github/` is ignored (`tools/ci_hygiene.rs`).
 | Action pins | Full 40-char SHAs; tag in the trailing comment (`tools/ci_hygiene.rs` rejects unpinned `uses:`) |
 | Gitleaks | OSS CLI 8.30.1 tarball + `sha256sum -c` (`551f6fc8…`). **Not** `gitleaks/gitleaks-action` (that Action needs `GITLEAKS_LICENSE` on org repos, per the gitleaks-action README) |
 | `.github/CODEOWNERS` | `Cargo.toml` / `Cargo.lock` / `rust-toolchain.toml` / `.github/` / `keld-guard` / `keld-ipc`. Owners are named users until `@gyldlab/keld-maintainers` exists (file header: unknown teams make CODEOWNERS a no-op) |
-| `.github/PULL_REQUEST_TEMPLATE.md` | Summary, spec refs, the five review gates, gate commands, platforms, perf |
+| `.github/PULL_REQUEST_TEMPLATE.md` | Summary, spec refs, the five review gates, tests, platforms, perf |
 | `.github/ISSUE_TEMPLATE/` | bug.yml, feature.yml, config.yml (Linear link for implementation work) |
 | `.github/dependabot.yml` | `github-actions` weekly. Cargo is **not** auto-bumped: each crate dep is a review gate; deny already alerts on advisories |
 
@@ -5257,7 +5256,8 @@ the same change as an unrelated in-flight review.
 
 ## 10. First-principles and YAGNI tests
 
-Quoted from `AGENTS.md` § Working invariants (these **do** bind agents):
+The tests that we chose at the time. The rules that bind today are in `AGENTS.md`
+§ Engineering principles and § Working invariants:
 
 1. Decompose every design to OS / process / memory / trust-boundary facts across
    host / Bun child / webview. If it does not change who owns a handle, who can

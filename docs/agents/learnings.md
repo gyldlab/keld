@@ -2,7 +2,7 @@
 
 Evidence log of non-obvious facts. Before implementation/review, query only
 the relevant area(s); do not load this file in full. Append a deduped entry in the same
-PR when the root self-improvement threshold applies.
+PR when it saves the next person more than 10 minutes (root `AGENTS.md`).
 
 Format — one line each, newest last:
 
