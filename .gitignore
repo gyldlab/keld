@@ -4,6 +4,7 @@
 dist/
 .DS_Store
 *.log
+__pycache__/
 
 # ── Proprietary / local-only ─────────────────────────────────────────────────
 # Large competitor checkouts stay on maintainer machines (never commit).

@@ -79,12 +79,6 @@ const PR_NEEDLES: &[&str] = &[
     "## Tests",
     "## Platforms",
     "## Perf impact",
-    "No boundary change",
-    "agent/kel-",
-    "cargo fmt",
-    "clippy",
-    "nextest",
-    "mermaid-render-check",
 ];
 
 const WORKFLOW_TEXT_NEEDLES: &[&str] = &[
@@ -2750,8 +2744,7 @@ fn check_pr_template(root: &Path) -> Result<(), String> {
         if !text.contains(needle) {
             return Err(format!(
                 "CI-HYGIENE: `{PR_TEMPLATE}` is missing `{needle}`. \
-                 Restore the six required PR headings from .agents/ci.md § KeldBot \
-                 and the verification-gate commands from the justfile `ci` recipe."
+                 Restore the six required PR headings from .agents/ci.md § KeldBot."
             ));
         }
     }

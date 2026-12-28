@@ -5,6 +5,9 @@
 - Branch from `origin/main` as `agent/kel-<n>-<slug>` or `agent/gh-<n>-<slug>`.
 - MUST NOT force-push `main`. Use `--force-with-lease` only on your feature branch.
 - The PR title and the six body headings follow [`ci.md`](ci.md) § KeldBot.
+- Base a PR on `main`. Stack only on a parent that is green and has no open change request.
+- Above about 1,500 added lines, divide the PR or say why you cannot.
+- After the first review, put added scope in a new PR.
 - State in the Summary what you deleted or reused, and why the new code is necessary.
 - Before you delete a large part, list what the user or CI loses with it.
 - Do not add an AI co-author line to a commit.
@@ -23,26 +26,54 @@ If CodeRabbit did not review the final commit, use a reviewer with a fresh conte
    - **Simplicity:** What can be deleted? Which code has no present caller or failure?
      Does Bun, Cargo or existing code already do it?
    - **Correctness:** Which input or state breaks it? Do the tests fail without the change?
-   - **Boundaries:** Does it touch a review gate, a permission or another crate's rule?
-4. The reviewer tries to disprove each finding before the report. The report has at most 500
-   words.
+   - **Boundaries:** Does it touch a review gate, a permission or another crate's rule? Try
+     to pass each new refusal with another spelling, letter case, link, worktree or caller.
+4. The reviewer first lists every possible finding, then tries to disprove each one. The
+   report has at most 500 words.
 5. Give each remaining finding one result:
    - **Fixed**, with the smallest change. If the fix needs a new guard, script or layer, look
      for a simpler cause first.
    - **Declined**, because the code costs more than the risk. State the risk in one line. A
      security, data-loss or permission finding cannot be declined by an agent.
 
-Fix a defect of this PR in this PR. Do not open a new issue for it.
+## Write a review
 
-After a full review, review only the later changes. Together they cover the final commit.
-A finding blocks the merge only if it occurs on the current code. A possible future problem
-gets one line in the PR and no code. A simplicity finding blocks the merge like a bug.
+- Read the full diff before the first verdict. Put every blocking finding in that review. If
+  you did not read a file, name it. If the PR is too large to read, ask for smaller PRs.
+- Request changes only for a finding that occurs on the current code. A simplicity finding
+  counts like a bug. A possible future problem gets one line and no code.
+- These are not findings: a CI failure that the PR did not cause, a missing approval,
+  another PR, and wording that does not change the meaning. Comment instead.
+- Post one change request for each commit. Add later findings to it.
+- Search for the same cause elsewhere. List every place in one thread.
+- After a full review, review only the later changes. Together they cover the final commit.
+  A new finding on old code says "missed before".
+- If a finding is about a checker, first try to delete or narrow it. A checker catches an
+  ordinary mistake. It does not stop a determined author.
 
-If a finding is about a checker, first try to delete or narrow it. A checker catches
-an ordinary mistake. It does not stop a determined author.
+```text
+**Blocks: <what goes wrong, in plain words>**
+- When: <input or state>. Proof: ran it | read only, <link>
+- Fix: <smallest change, or Delete>. Same cause: <other places>
+- Done when: <observable result>
+```
+
+The verdict is one line and a table of finding, fix and proof. End with `Waiting:` for
+everything that is not a finding.
+
+## Fix a review
+
+1. Collect all findings before you edit. Fix a defect of this PR in this PR. Do not open a
+   new issue for it.
+2. Fix the cause in every place where it occurs, not only in the reported example.
+3. Read your fix as a reviewer. Prove its test ([`testing.md`](testing.md)).
+4. Push one time. Then reply with one word and one line: **Fixed** in `<commit>`,
+   **Declined** with the risk, or **Wrong** with the proof.
+5. Resolve a thread after the fix is pushed or the finding is declined or disproved. For a
+   security, data-loss or permission finding, the reviewer confirms **Wrong** first.
+
+If a third review still finds a new blocking defect, stop patching. Simplify the design,
+divide the PR or ask the user.
 
 Do not wait for CodeRabbit when it is rate-limited. Watch the review threads as well as the
 checks.
-
-Resolve a review thread only after the fix is pushed. If the PR is too large to review,
-divide it.

@@ -20,8 +20,16 @@ and `tools/ci_changes.sh` are the source of truth.
 
 - Merge-critical jobs MUST NOT use `continue-on-error`, retries or a wrapper that hides an
   exit status.
-- A run for a fork PR MUST NOT get secrets.
+- A run that executes fork code MUST NOT get secrets. KeldBot runs none.
 - Pin each action to a commit SHA. Disable checkout credentials unless a step writes.
+
+## When a job fails
+
+1. Compare the failure with `main`. If `main` has the fix, merge `main` and stop there.
+2. If `main` fails too, claim one PR that repairs `main`. Do not repair it again in each
+   branch.
+3. If the job got no runner, rerun that job: `gh run rerun --job <job-id>`. Do not change code.
+4. Otherwise find the cause in your change.
 
 ## Before you add a check
 

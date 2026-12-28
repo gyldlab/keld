@@ -15,7 +15,7 @@ merge rules apply only to maintainers and their agents.
 | Branch, PR or review | [`review.md`](review.md) |
 | Fix CodeRabbit findings | [`autofix/SKILL.md`](skills/autofix/SKILL.md) |
 | Review with the CodeRabbit CLI | [`code-review/SKILL.md`](skills/code-review/SKILL.md) |
-| Write or change a spec | [`specs.md`](specs.md), [`spec-template.md`](../docs/agents/spec-template.md) |
+| Write, change or review a spec | [`specs.md`](specs.md), [`spec-template.md`](../docs/agents/spec-template.md) |
 | Tests, bug fixes, fuzzing, platform behavior | [`testing.md`](testing.md) |
 | Move or split test files | [`test-layout.md`](test-layout.md) |
 | GitHub Actions, CI router, KeldBot | [`ci.md`](ci.md) |

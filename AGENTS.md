@@ -67,7 +67,17 @@ report.
 
 ## Reports
 
-- Start with the result in plain words. Add details only if the reader needs them to act.
+These rules apply to every PR, issue, review and chat text. The reader is a person who must
+decide.
+
+- Start with the result or the question, in plain words.
+- Use a table to compare two or more things. Use a Mermaid diagram only for a branch or a
+  changed structure.
+- Link the evidence one time. Leave out logs, hashes, old status and what the diff or the
+  checks tab shows. A verdict, a fix or a handoff names its commit.
+- Update your last status comment. Do not post a new one.
+- Aim for these limits in words: PR body 200, finding 90, reply 50, other comment 100. MUST
+  NOT drop a finding, a blocker or a check that you did not run to meet a limit.
 - Separate facts from inference. MUST NOT claim a check, OS or path that you did not run.
 - For a blocker, say what failed, the evidence, who can act, and the next step.
 

@@ -69,7 +69,8 @@ Agents run on more than one machine, so the tracker shows who owns the work.
 - OS acceptance owned: real:<OS + observable> | none
 ```
 
-1. Take only an issue that is `Todo` and unassigned, or that a human assigned to you.
+1. Take only an issue that is `Todo` and unassigned, or that a human assigned to you. On
+   GitHub, `Todo` means open with the label `ready-for-agent`.
 2. Post the claim. Then read the comments again. The earliest claim by creation time wins.
 3. If another claim wins, or two claims have the same time, stop before you edit. Tell the
    user.
@@ -93,8 +94,11 @@ Use this one time, at the end of work that changes the repository or the tracker
    removes an item.
 2. Before you finish, give each item and each finding a result: done with evidence,
    tracked on an issue, disproved, or blocked with an owner.
-3. Write the result in one comment on the tracker or the PR. No other record is necessary.
+3. Write the result in one comment on the tracker or the PR. Only step 5 needs another record.
 4. If work remains, write a handoff. MUST NOT call the work complete.
+5. If the work is complete, release a `just work-start` task before you remove its worktree:
+   `just work-finish <task> --session <id> --receipt <path>`. `tools/session_closeout.py`
+   checks the receipt.
 
 ## Failure etiquette
 

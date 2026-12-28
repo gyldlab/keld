@@ -508,9 +508,7 @@ fn valid_codeowners() -> &'static str {
 }
 
 fn valid_pr() -> &'static str {
-    "## Summary\n## Spec refs\nNo boundary change\n## Review gates\n\
-         ## Tests\nRun cargo fmt, clippy, nextest, and mermaid-render-check.\n\
-         ## Platforms\n## Perf impact\nagent/kel-\n"
+    "## Summary\n## Spec refs\n## Review gates\n## Tests\n## Platforms\n## Perf impact\n"
 }
 
 fn complete_fixture() -> TempDir {

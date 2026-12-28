@@ -11,8 +11,9 @@ behavior.
   improve it or delete it.
 - Compare with an independent result: exact bytes, an error code, an exit status, an OS
   effect or upstream behavior. Do not copy the production algorithm into the test.
-- For protocol, permission and process-lifetime code, break the guarded line one time and
-  confirm that a test fails. Then restore the line.
+- Break the guarded line one time. Confirm that the new test fails at its own assertion, not
+  at an earlier error. Then restore the line.
+- For each input that you refuse, also test a similar valid input that passes.
 
 ## Cases and test shape
 

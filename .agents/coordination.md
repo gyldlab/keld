@@ -49,8 +49,8 @@ of these conditions pass:
 1. The PR has only the claimed scope, and your claim is the winning claim.
 2. Every acceptance criterion passed, including each one that needs a real OS.
 3. Each required GitHub check passed on the final commit.
-4. A review covered the final commit (`.agents/review.md`). Every finding is fixed or
-   declined under that file.
+4. A review covered the final commit (`.agents/review.md`). Every finding is fixed,
+   declined or disproved under that file.
 5. Each review gate in root `AGENTS.md` has a named independent review of the final diff.
 6. GitHub reports the PR as mergeable.
 7. GitHub reports `0monish` or `amishabenramani` as both author and merger. Any other case
