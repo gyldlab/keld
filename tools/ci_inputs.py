@@ -178,10 +178,10 @@ def membership_changed(root: Path, changed: list[str], patterns: list[str], base
                for path in candidates)
 
 
-def regular_file_at_base(root: Path, base: str, path: str) -> bool:
-    """A prior symlink or missing file cannot establish a known reader change."""
+def regular_file_at_revision(root: Path, revision: str, path: str) -> bool:
+    """A symlink or missing file cannot establish a regular source change."""
     try:
-        entries = subprocess.check_output(["git", "ls-tree", "-z", base, "--", path], cwd=root).split(b"\0")
+        entries = subprocess.check_output(["git", "ls-tree", "-z", revision, "--", path], cwd=root).split(b"\0")
         if len(entries) != 2 or entries[1]:
             return False
         metadata, name = entries[0].split(b"\t", 1)
@@ -287,19 +287,21 @@ def classify(root: Path, changed: list[str], *, comparison_unknown=False, paths_
         widened = uncertain or selected["input_all"] or "tools/ci-inputs.json" in changed
         for key, value in narrowing.items():
             selected[key] = value and not widened
-        # Preserve all readers and package coverage on drift. Only an already
-        # tracked, regular Rust reader can later use the independent CodeQL and
-        # Mermaid owners; unknown or direct full-fallback inputs never can.
+        # All Rust and Bun tests stay fresh on reader drift. Every changed
+        # source must be regular in both trees. With core.symlinks=false a
+        # symlink in the tested merge can look like a regular file on disk.
         rust_readers = contract["reader_sets"].get("rust-readers", {}).get("patterns", [])
         direct_all = any("input_all" in consumer["outputs"] and any(
             matches(path, consumer["inputs"] + consumer.get("test_inputs", [])
                     + consumer.get("documentation_inputs", [])) for path in changed)
             for consumer in contract["consumers"])
         selected["input_verified_reader_drift_only"] = bool(
-            len(changed) == 1 and base and not paths_only and not uncertain and not census_changed
+            base and not paths_only and not uncertain and not census_changed
             and not direct_all and not mermaid_relevant
-            and changed[0].startswith("crates/") and changed[0].endswith(".rs")
-            and matches(changed[0], rust_readers) and regular_file_at_base(root, base, changed[0]))
+            and any(matches(path, rust_readers) for path in changed)
+            and all(path.startswith("crates/") and path.endswith(".rs") for path in changed)
+            and all(regular_file_at_revision(root, base, path)
+                    and regular_file_at_revision(root, "HEAD", path) for path in changed))
     except (KeyError, TypeError, ValueError, OSError, subprocess.CalledProcessError) as error:
         raise ValueError(f"input contract unavailable: {error}") from error
     return selected
