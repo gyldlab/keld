@@ -1904,6 +1904,7 @@ describe("original preload runtime only", () => {
         () => {},
         (error: unknown) => errors.push(error),
       );
+      expect(errors).toHaveLength(0);
       await nextTask();
       expect(errors).toHaveLength(1);
     } finally {
@@ -1926,7 +1927,7 @@ describe("original preload runtime only", () => {
       page.request!(
         data,
         (value: unknown) => heard.push(value),
-        () => {},
+        (error: unknown) => heard.push(error),
       );
       data.action = "changed after the call";
       expect(f.pageMessages).toHaveLength(0);
