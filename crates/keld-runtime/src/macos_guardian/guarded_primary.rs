@@ -4,8 +4,8 @@ use super::generation_host::{
     GenerationHostAdmission, is_initial_recovery_denied, is_post_shutdown_spawn_refused,
 };
 use super::process_group::{
-    AttestedGroupTermination, GroupIdentity, require_attested_group_absence,
-    terminate_attested_group_until,
+    AttestedGroupTermination, GroupIdentity, kill_and_reap_guardian,
+    require_attested_group_absence, terminate_attested_group_until,
 };
 #[cfg(test)]
 use super::terminate_registered_group;
@@ -276,40 +276,6 @@ pub(super) fn terminate_and_release_generation_with_for_test(
     terminate_and_release_generation_with(registered, terminate, prove_absence)
 }
 
-// A test traps an attempted post-ECHILD direct-child kill before it reaches
-// the kernel. The trap is absent from shipping builds.
-#[cfg(test)]
-thread_local! {
-    static SHUTDOWN_ERROR_KILL_TRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(super) struct TestShutdownErrorKillTrap;
-
-#[cfg(test)]
-impl Drop for TestShutdownErrorKillTrap {
-    fn drop(&mut self) {
-        SHUTDOWN_ERROR_KILL_TRAP.with(|trap| trap.set(false));
-    }
-}
-
-#[cfg(test)]
-pub(super) fn trap_shutdown_error_kill_for_test() -> TestShutdownErrorKillTrap {
-    SHUTDOWN_ERROR_KILL_TRAP.with(|trap| {
-        assert!(!trap.replace(true), "only one shutdown kill trap");
-    });
-    TestShutdownErrorKillTrap
-}
-
-fn kill_after_shutdown_inspection_error(child: &mut Child) -> io::Result<()> {
-    #[cfg(test)]
-    assert!(
-        !SHUTDOWN_ERROR_KILL_TRAP.with(std::cell::Cell::get),
-        "attempted numeric Guardian PID kill after external reap"
-    );
-    child.kill()
-}
-
 impl GuardedPrimary {
     pub(super) fn start(
         mut child: Child,
@@ -578,20 +544,17 @@ impl GuardedPrimary {
                     if let Err(error) = self.fail_safe_current_group() {
                         failures.push(error);
                     }
-                    if let Err(source) = self.child.kill()
-                        && source.kind() != io::ErrorKind::InvalidInput
-                    {
-                        failures.push(lifecycle_error(
-                            "macOS guardian generation process kill",
-                            source,
-                        ));
-                    }
-                    match self.child.wait() {
-                        Ok(observed) => status = Some(observed),
-                        Err(source) => failures.push(lifecycle_error(
-                            "macOS guardian generation process wait",
-                            source,
-                        )),
+                    status = kill_and_reap_guardian(
+                        &mut self.child,
+                        "macOS guardian generation process kill",
+                        "macOS guardian generation process wait",
+                        &mut failures,
+                    );
+                    if status.is_none() {
+                        // The generation worker ends only when the Guardian
+                        // closes the control link, so joining it here could
+                        // block the host as long as the refused wait would.
+                        return Err(collapse_failures(failures));
                     }
                     break;
                 }
@@ -606,8 +569,15 @@ impl GuardedPrimary {
                         failures.push(error);
                     }
                     if !child_was_reaped {
-                        let _ = kill_after_shutdown_inspection_error(&mut self.child);
-                        let _ = self.child.wait();
+                        let reaped = kill_and_reap_guardian(
+                            &mut self.child,
+                            "macOS guardian generation process kill",
+                            "macOS guardian generation process wait",
+                            &mut failures,
+                        );
+                        if reaped.is_none() {
+                            return Err(collapse_failures(failures));
+                        }
                     }
                     break;
                 }

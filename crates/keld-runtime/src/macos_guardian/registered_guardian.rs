@@ -1,7 +1,8 @@
 //! Registered guardian host-side lifecycle and owned shutdown handling.
 use super::error::typed_cleanup_io_error;
 use super::process_group::{
-    GroupIdentity, observe_group_identity, terminate_attested_group_and_prove_absence,
+    GroupIdentity, kill_and_reap_guardian, observe_group_identity,
+    terminate_attested_group_and_prove_absence,
 };
 use super::{
     Child, ChildStdin, ChildStdout, ExitStatus, GUARDIAN_SHUTDOWN_DEADLINE, GuardianReport,
@@ -224,20 +225,12 @@ impl HostGuardian {
                     if let Err(error) = self.terminate_owned_group_until(deadline) {
                         failures.push(error);
                     }
-                    if let Err(source) = self.child.kill()
-                        && source.kind() != io::ErrorKind::InvalidInput
-                    {
-                        failures.push(lifecycle_error(
-                            "macOS guardian shutdown-timeout process kill",
-                            source,
-                        ));
-                    }
-                    if let Err(source) = self.child.wait() {
-                        failures.push(lifecycle_error(
-                            "macOS guardian shutdown-timeout process wait",
-                            source,
-                        ));
-                    }
+                    kill_and_reap_guardian(
+                        &mut self.child,
+                        "macOS guardian shutdown-timeout process kill",
+                        "macOS guardian shutdown-timeout process wait",
+                        &mut failures,
+                    );
                     return Err(collapse_failures(failures));
                 }
                 Err(source) => {
@@ -319,20 +312,12 @@ impl HostGuardian {
             failures.push(error);
         }
         if !child_is_reaped {
-            if let Err(source) = self.child.kill()
-                && source.kind() != io::ErrorKind::InvalidInput
-            {
-                failures.push(lifecycle_error(
-                    "macOS guardian fail-safe process kill",
-                    source,
-                ));
-            }
-            if let Err(source) = self.child.wait() {
-                failures.push(lifecycle_error(
-                    "macOS guardian fail-safe process wait",
-                    source,
-                ));
-            }
+            kill_and_reap_guardian(
+                &mut self.child,
+                "macOS guardian fail-safe process kill",
+                "macOS guardian fail-safe process wait",
+                &mut failures,
+            );
         }
         collapse_failures(failures)
     }

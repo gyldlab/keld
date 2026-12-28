@@ -873,40 +873,97 @@ pub(super) fn retire_own_child_group(
     (retired, reap)
 }
 
-// Registration has not yet transferred ownership. A rejected or dropped
-// bootstrap must not block the host forever waiting for uncooperative EOF.
+/// What a test makes of the next Guardian `Child` kills on its own thread.
 #[cfg(test)]
-thread_local! {
-    static PENDING_GUARDIAN_KILL_TRAP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+#[derive(Clone, Copy)]
+enum GuardianKillFault {
+    /// Fail the test before a numeric PID could be signalled.
+    Trap,
+    /// Report a kernel refusal without signalling.
+    Refuse,
 }
 
 #[cfg(test)]
-pub(super) struct TestPendingGuardianKillTrap;
+thread_local! {
+    static GUARDIAN_KILL_FAULT: std::cell::Cell<Option<GuardianKillFault>> =
+        const { std::cell::Cell::new(None) };
+}
 
 #[cfg(test)]
-impl Drop for TestPendingGuardianKillTrap {
-    fn drop(&mut self) {
-        PENDING_GUARDIAN_KILL_TRAP.with(|trap| trap.set(false));
+pub(super) struct TestGuardianKillFault;
+
+#[cfg(test)]
+impl TestGuardianKillFault {
+    fn install(fault: GuardianKillFault) -> Self {
+        GUARDIAN_KILL_FAULT.with(|slot| {
+            assert!(
+                slot.replace(Some(fault)).is_none(),
+                "only one Guardian kill fault"
+            );
+        });
+        Self
     }
 }
 
 #[cfg(test)]
-pub(super) fn trap_pending_guardian_kill_for_test() -> TestPendingGuardianKillTrap {
-    PENDING_GUARDIAN_KILL_TRAP.with(|trap| {
-        assert!(!trap.replace(true), "only one pending Guardian kill trap");
-    });
-    TestPendingGuardianKillTrap
+impl Drop for TestGuardianKillFault {
+    fn drop(&mut self) {
+        GUARDIAN_KILL_FAULT.with(|slot| slot.set(None));
+    }
 }
 
-fn kill_pending_guardian(child: &mut Child) -> io::Result<()> {
+#[cfg(test)]
+pub(super) fn trap_guardian_kill_for_test() -> TestGuardianKillFault {
+    TestGuardianKillFault::install(GuardianKillFault::Trap)
+}
+
+#[cfg(test)]
+pub(super) fn refuse_guardian_kill_for_test() -> TestGuardianKillFault {
+    TestGuardianKillFault::install(GuardianKillFault::Refuse)
+}
+
+fn kill_guardian(child: &mut Child) -> io::Result<()> {
     #[cfg(test)]
-    assert!(
-        !PENDING_GUARDIAN_KILL_TRAP.with(std::cell::Cell::get),
-        "attempted numeric PID kill after externally reaped Child"
-    );
+    {
+        let fault = GUARDIAN_KILL_FAULT.with(std::cell::Cell::get);
+        assert!(
+            !matches!(fault, Some(GuardianKillFault::Trap)),
+            "attempted numeric PID kill after externally reaped Child"
+        );
+        if matches!(fault, Some(GuardianKillFault::Refuse)) {
+            return Err(Errno::EPERM.into());
+        }
+    }
     child.kill()
 }
 
+/// Kills and reaps the host's exact, still unreaped Guardian `Child`.
+///
+/// Only a delivered `SIGKILL` bounds a blocking wait. After a refused signal
+/// the Guardian may run on, so this only collects a status that already
+/// exists. `None` means that no exit was observed: the caller still holds the
+/// `Child` and must not wait for anything that ends with the Guardian.
+pub(super) fn kill_and_reap_guardian(
+    child: &mut Child,
+    kill_phase: &'static str,
+    wait_phase: &'static str,
+    failures: &mut Vec<RuntimeError>,
+) -> Option<ExitStatus> {
+    let reaped = match kill_guardian(child) {
+        Ok(()) => child.wait().map(Some),
+        Err(source) => {
+            failures.push(lifecycle_error(kill_phase, source));
+            child.try_wait()
+        }
+    };
+    reaped.unwrap_or_else(|source| {
+        failures.push(lifecycle_error(wait_phase, source));
+        None
+    })
+}
+
+// Registration has not yet transferred ownership. A rejected or dropped
+// bootstrap must not block the host forever waiting for uncooperative EOF.
 pub(super) fn reap_pending_guardian(child: &mut Child) -> Result<ExitStatus, RuntimeError> {
     let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
     loop {
@@ -921,20 +978,12 @@ pub(super) fn reap_pending_guardian(child: &mut Child) -> Result<ExitStatus, Run
                         "guardian did not exit after host EOF",
                     ),
                 )];
-                if let Err(source) = kill_pending_guardian(child)
-                    && source.kind() != io::ErrorKind::InvalidInput
-                {
-                    failures.push(lifecycle_error(
-                        "macOS guardian rejected-registration process kill",
-                        source,
-                    ));
-                }
-                if let Err(source) = child.wait() {
-                    failures.push(lifecycle_error(
-                        "macOS guardian rejected-registration process wait",
-                        source,
-                    ));
-                }
+                kill_and_reap_guardian(
+                    child,
+                    "macOS guardian rejected-registration process kill",
+                    "macOS guardian rejected-registration process wait",
+                    &mut failures,
+                );
                 return Err(collapse_failures(failures));
             }
             Err(source) if source.raw_os_error() == Some(libc::ECHILD) => {
@@ -951,20 +1000,12 @@ pub(super) fn reap_pending_guardian(child: &mut Child) -> Result<ExitStatus, Run
                     "macOS guardian rejected-registration process inspection",
                     source,
                 )];
-                if let Err(source) = kill_pending_guardian(child)
-                    && source.kind() != io::ErrorKind::InvalidInput
-                {
-                    failures.push(lifecycle_error(
-                        "macOS guardian rejected-registration process kill",
-                        source,
-                    ));
-                }
-                if let Err(source) = child.wait() {
-                    failures.push(lifecycle_error(
-                        "macOS guardian rejected-registration process wait",
-                        source,
-                    ));
-                }
+                kill_and_reap_guardian(
+                    child,
+                    "macOS guardian rejected-registration process kill",
+                    "macOS guardian rejected-registration process wait",
+                    &mut failures,
+                );
                 return Err(collapse_failures(failures));
             }
         }
