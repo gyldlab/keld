@@ -147,12 +147,11 @@ pub(super) fn reject_spawn(
             {
                 failures.push(error);
             }
-            if let Some(own) = own {
-                if let Err(source) =
+            if let Some(own) = own
+                && let Err(source) =
                     reap_owned_child_within_deadline(own, original_cleanup_deadline)
-                {
-                    failures.push(lifecycle_error("macOS guardian direct-child wait", source));
-                }
+            {
+                failures.push(lifecycle_error("macOS guardian direct-child wait", source));
             }
         }
     }
