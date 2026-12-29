@@ -65,8 +65,13 @@ mod macos_resource_native;
 mod macos_resource_source;
 mod macos_termination;
 mod managed_windows;
+mod page_collection;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 pub use application_name_fixture::run_application_name_fixture_child;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod page_collection_fixture;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub use page_collection_fixture::run_page_collection_fixture_child;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 mod preload_native_fixture;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]

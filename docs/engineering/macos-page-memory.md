@@ -29,8 +29,8 @@ The test host, the steps and the single runs of the heap growth settings are in
 | Option | Status | API |
 |---|---|---|
 | Heap growth settings | in use: `MACOS_PAGE_ENVIRONMENT` | undocumented environment names |
+| Collection when a page loses the focus | in use: `page_collection.js` | public |
 | Cleanup of a visible page when idle | tested in the test host only | private `WKWebView` methods |
-| Collection through page script when idle | tested in the test host only | public |
 | Early cleanup of a hidden window | tested in the test host only | public call, undocumented key |
 | One page process for several windows | tested in the test host and a patched sample | private, or a public workaround |
 
@@ -58,6 +58,40 @@ The test host, the steps and the single runs of the heap growth settings are in
 - Not tested on a Mac with less than 16 GB or on another macOS version. Such a Mac already
   has the growth rule of the first setting, and the second makes it collect more often.
 
+### Collection when a page loses the focus
+
+A script of the Host allocates buffers until JavaScriptCore collects the whole heap.
+
+| Page in the test host | Growth settings | Without | With |
+|---|---|---|---|
+| 50 MB JSON file, opened and closed | on | 303 to 304 | 17 to 18 |
+| the same | off | 303 to 304 | 17 to 18 |
+| 2 million live records, 500,000 released | on | 405 to 406 | 347 |
+| 1 million records released, strict CSP | on | 331 | 17 |
+| Clip that plays, 1 million records released | on | 149 | 20 |
+
+- In a packaged application, a page that closed 60 MB of JSON fell from
+  385 MB to 16 to 17 within 2.1 seconds. Without the script it stayed at 384 to 385.
+- It helps a page that released much. Compiled code stays in memory. draw.io and the React
+  sample changed by less than 35 MB, the same as with the private call of WebKit.
+- The buffers are never touched, so the highest use stays the same. With ordinary buffers
+  it rose by about 30 MB on a blank page.
+- The page did not answer for at most 35 ms in the test pages. The script stops when the user
+  comes back, and the garbage then waits for the next time.
+- The script allocates 1 MB for each millisecond. A faster version raised the next limit of the
+  engine: the later peak of a page with 350 MB of live data rose from 550 MB to about 830.
+  With the rate it was 478 to 509 in 5 runs and 687 in one, against 472 to 526 without the script.
+- A hidden window needs about 6 seconds, because WebKit slows its timers.
+- It does not reach the heap of a Web Worker.
+- A page that releases its data after it lost the focus keeps it until the next time.
+- A page that is in front and never loses the focus gets no collection. The same is true while
+  the focus is in a frame of another origin, so an application whose interface is in such a
+  frame gets none.
+- With 2.5 GB of live data it took 1.2 to 2.7 seconds. Larger heaps are **not tested**.
+- Calls, protected content and live streams are **not tested**, and nobody listened for a
+  gap in the sound.
+- The [specification](../specs/gh1722-macos-page-collection.md) has the evidence.
+
 ### Cleanup of a visible page when idle
 
 | Page | Without | With |
@@ -78,12 +112,6 @@ The test host, the steps and the single runs of the heap growth settings are in
 - Typing focus, inner scroll position, video and audio survived. VoiceOver, input methods,
   drag and drop, and open dialogs are **not tested**.
 - A second call does nothing until a page has entered a window again.
-
-### Collection through page script when idle
-
-- It uses public API only and freed as much as the cleanup on the JSON page (472 to 18).
-- It takes 200 to 580 ms, and it does almost nothing for draw.io or the React sample,
-  because it cannot drop compiled code or join spread blocks.
 
 ### Early cleanup of a hidden window
 
@@ -144,6 +172,8 @@ process ran on Bun, not as a compiled program.
 
 | Option | Reason |
 |---|---|
+| Private WebKit call for one collection | the same memory as the page script, but Apple does not allow it in the Mac App Store |
+| Host evaluates the page script | WebKit then treats the page as used by the user |
 | No JIT, or the small-device mode of JavaScriptCore | about two to five times slower in allocation or number work |
 | Earlier removal of compiled code | about 20% slower in Speedometer 3 |
 | Memory limit for the page process | WebKit ends the page when it passes the limit |
