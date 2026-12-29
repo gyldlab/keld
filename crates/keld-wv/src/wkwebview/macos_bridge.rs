@@ -2089,7 +2089,7 @@ mod compat_ingress_tests {
         let script = local_send_refusal(document, 17, "native send credit occupied")
             .expect("typed local refusal")
             .expect("one current terminal script");
-        assert_eq!(script.text, APP_TERMINAL);
+        assert_eq!(script.code, APP_TERMINAL);
         let encoded = script
             .data
             .as_deref()
@@ -2121,7 +2121,7 @@ mod compat_ingress_tests {
             local_send_refusal(document, 19, "original function already forwarded its Send")
                 .expect("typed same-admission refusal")
                 .expect("a second forwarded Send has its own terminal script");
-        assert_eq!(already_forwarded.text, APP_TERMINAL);
+        assert_eq!(already_forwarded.code, APP_TERMINAL);
         let encoded = already_forwarded
             .data
             .as_deref()
@@ -2382,7 +2382,7 @@ fn reply_immediate_error(
 
 /// For the bridge without a document owner: no completion block is retained.
 fn evaluate_in_world(webview: &WKWebView, world: &WKContentWorld, script: &PageScript) {
-    run_page_script(webview, world, script, None, None);
+    run_page_script(webview, world, script, None);
 }
 
 fn lock_state(state: &Arc<Mutex<BridgeState>>) -> std::sync::MutexGuard<'_, BridgeState> {
@@ -2880,13 +2880,13 @@ fn handle_app_call(
         }
         Err(error) => {
             if state.retiring_at.is_none() && state.authentic(&credential, HandlerRole::App) {
-                let token = serde_json::to_string(&credential)
+                let refusal = serde_json::to_string(&(&credential, call_id))
                     .map_err(|_| bridge_error("private ingress refusal serialization failed"))?;
                 drop(state);
                 evaluate_owned(
                     webview,
                     &ivars.world,
-                    format!("globalThis.__keldAppNativeRefusal({token},{call_id});"),
+                    PageScript::with_data(APP_REFUSAL, refusal),
                     std::rc::Rc::clone(app),
                     EvaluationPurpose::Control,
                 );
@@ -3686,6 +3686,22 @@ mod postbind_queue_limits {
     /// Whatever the page accepts must fit here, or its callbacks never run: the
     /// page allows 448 KiB beside the doubled document, in one call or in 64.
     #[test]
+    fn the_text_that_webkit_keeps_is_the_same_for_every_message() {
+        for code in [
+            super::APP_EVENT,
+            super::APP_TERMINAL,
+            super::APP_REFUSAL,
+            super::APP_CALL,
+            APP_EFFECT_CALL,
+            super::TRUSTED_RESULT,
+            super::DEV_RESULT,
+        ] {
+            let script = |json: &str| PageScript::with_data(code, json.to_owned());
+            assert_eq!(script(r#""first""#).text(), script(r#""second""#).text());
+        }
+    }
+
+    #[test]
     fn every_call_the_page_accepts_fits_the_native_queue() {
         const PAGE_TEXT: usize = 2 * crate::wv_link::MAX_COMPAT_PAYLOAD_LEN + 448 * 1024;
         let token = format!("\"{}\"", "0".repeat(32));
@@ -4146,13 +4162,9 @@ impl AppNativeState {
         if self.original_current(&local.invocation.lease, &local.credential) {
             // Only unentered page-copy slots are released. The original
             // Function is not invoked, and its bookkeeping is never faked.
-            let token = serde_json::to_string(&local.credential)
+            let refusal = serde_json::to_string(&(&local.credential, local.invocation.id))
                 .map_err(|_| bridge_error("cancelled call credential serialization failed"))?;
-            local.invocation.script = format!(
-                "globalThis.__keldAppNativeRefusal({token},{});",
-                local.invocation.id
-            )
-            .into();
+            local.invocation.script = PageScript::with_data(APP_REFUSAL, refusal);
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             {
                 self.fixture.refused_before_entry =
@@ -4434,90 +4446,93 @@ struct NativeControlFailure {
 
 /// What the Host runs in a page. `WebKit` keeps the text of every script that ran,
 /// also after a full collection, so what differs in each message is `data` and never
-/// part of `text`. The data is one JSON text, because a page object of Foundation
+/// part of the text. The data is one JSON text, because a page object of Foundation
 /// values could change a number.
 #[derive(Debug)]
 struct PageScript {
-    text: std::borrow::Cow<'static, str>,
+    /// The statements to run. With `data`, they read its value as `data`.
+    code: std::borrow::Cow<'static, str>,
     data: Option<Box<str>>,
 }
 
-const APP_EVENT: &str = "globalThis.__keldAppNativeEvent(globalThis.__keldAppParse(data));";
-const APP_TERMINAL: &str = "globalThis.__keldAppNativeTerminal(globalThis.__keldAppParse(data));";
-const APP_CALL: &str = "globalThis.__keldAppNativeCall(globalThis.__keldAppParse(data));";
-const APP_EFFECT_CALL: &str = "const request = globalThis.__keldAppParse(data);
-globalThis.__keldAppRouteState(request.document, true);
-globalThis.__keldAppNativeCall(request);";
-const TRUSTED_RESULT: &str = "globalThis.__keldBridgeV2Result(JSON.parse(data));";
-const DEV_RESULT: &str = "globalThis.__keldBridgeNativeResult(JSON.parse(data));";
+const APP_EVENT: &str = "globalThis.__keldAppNativeEvent(data);";
+const APP_TERMINAL: &str = "globalThis.__keldAppNativeTerminal(data);";
+const APP_REFUSAL: &str = "globalThis.__keldAppNativeRefusal(...data);";
+const APP_CALL: &str = "globalThis.__keldAppNativeCall(data);";
+const APP_EFFECT_CALL: &str = "globalThis.__keldAppRouteState(data.document, true);
+globalThis.__keldAppNativeCall(data);";
+const TRUSTED_RESULT: &str = "globalThis.__keldBridgeV2Result(data);";
+const DEV_RESULT: &str = "globalThis.__keldBridgeNativeResult(data);";
 
 impl PageScript {
     /// The box gives back what the JSON writer reserved: this can hold a whole document.
-    fn with_data(text: &'static str, json: String) -> Self {
+    fn with_data(code: &'static str, json: String) -> Self {
         Self {
-            text: text.into(),
+            code: code.into(),
             data: Some(json.into_boxed_str()),
         }
     }
 
     fn retained_bytes(&self) -> usize {
-        self.text.len() + self.data.as_ref().map_or(0, |data| data.len())
+        self.code.len() + self.data.as_ref().map_or(0, |data| data.len())
+    }
+
+    /// The text that `WebKit` keeps. A document that replaced the one with the data
+    /// finds none and does nothing.
+    fn text(&self) -> std::borrow::Cow<'_, str> {
+        let code = &self.code;
+        if self.data.is_none() {
+            return code.as_ref().into();
+        }
+        format!(
+            "{{ const text = globalThis.__keldData;
+globalThis.__keldData = undefined;
+if (text) {{ const data = (globalThis.__keldAppParse ?? JSON.parse)(text);
+{code} }} }}"
+        )
+        .into()
     }
 }
 
 /// A script with nothing that differs in each message.
 impl<T: Into<std::borrow::Cow<'static, str>>> From<T> for PageScript {
-    fn from(text: T) -> Self {
+    fn from(code: T) -> Self {
         Self {
-            text: text.into(),
+            code: code.into(),
             data: None,
         }
     }
 }
 
-/// `caller` makes the script answer `true` only if it released exactly that call.
+/// Two calls, which the page receives in this order. Only the first takes arguments,
+/// but its completion waits for a promise: a navigation can delay that for seconds,
+/// and app code can replace `then`. The second one completes when the script ends.
 fn run_page_script(
     webview: &WKWebView,
     world: &WKContentWorld,
     script: &PageScript,
-    caller: Option<u32>,
     completion: Option<&block2::DynBlock<dyn Fn(*mut AnyObject, *mut objc2_foundation::NSError)>>,
 ) {
-    let Some(data) = &script.data else {
-        // SAFETY: live native view and world on the AppKit UI thread. WebKit copies
-        // the completion block and calls it once.
+    if let Some(data) = &script.data {
+        let data = NSString::from_str(data);
+        let arguments: Retained<NSDictionary<NSString, AnyObject>> =
+            NSDictionary::from_slices(&[&*NSString::from_str("data")], &[data.as_ref()]);
+        // SAFETY: live native view and world on the AppKit UI thread. WebKit accepts
+        // a string as an argument and copies it. There is no completion block.
         unsafe {
-            webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
-                &NSString::from_str(&script.text),
+            webview.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str("globalThis.__keldData = data;"),
+                Some(&arguments),
                 None,
                 world,
-                completion,
+                None,
             );
         }
-        return;
-    };
-    let data = NSString::from_str(data);
-    let (body, arguments): (_, Retained<NSDictionary<NSString, AnyObject>>) = match caller {
-        Some(caller) => (
-            format!(
-                "return {} === caller ? true : undefined;",
-                script.text.trim_end_matches(';')
-            ),
-            NSDictionary::from_slices(
-                &[&*NSString::from_str("data"), &*NSString::from_str("caller")],
-                &[data.as_ref(), NSNumber::new_u32(caller).as_ref()],
-            ),
-        ),
-        None => (
-            script.text.to_string(),
-            NSDictionary::from_slices(&[&*NSString::from_str("data")], &[data.as_ref()]),
-        ),
-    };
-    // SAFETY: as above. The arguments are a string and a number, which WebKit accepts.
+    }
+    // SAFETY: as above. WebKit copies the completion block and calls it once.
     unsafe {
-        webview.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
-            &NSString::from_str(&body),
-            Some(&arguments),
+        webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str(&script.text()),
             None,
             world,
             completion,
@@ -4545,15 +4560,8 @@ fn evaluate_owned(
         }
         state.evaluations += 1;
     }
-    // A successful evaluation by itself also covers stale and duplicate
-    // terminals. A value is returned only for the exact caller whose private
-    // wrapper copy was released. No application callback or acknowledgement.
-    let caller = match &purpose {
-        EvaluationPurpose::Send { trace, .. } => Some(trace.call),
-        _ => None,
-    };
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    let control_kind = control_observation_kind(&script.text);
+    let control_kind = control_observation_kind(&script.code);
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     if control_kind == "app-terminal" {
         app.borrow_mut().fixture.observe_send_terminal(&script);
@@ -4564,8 +4572,15 @@ fn evaluate_owned(
                 purpose: purpose.clone(),
                 completed: error.is_null(),
             };
-            let released = receipt.completed && !value.is_null();
+            // A successful evaluation by itself also covers stale and duplicate
+            // terminals. Only the terminal that released the private wrapper copy of
+            // this exact call returns its number.
+            let mut released = false;
             if let EvaluationPurpose::Send { trace, outcome } = &purpose {
+                // SAFETY: null or an object that WebKit keeps live in this callback.
+                released = unsafe { value.as_ref() }
+                    .and_then(|value| value.downcast_ref::<NSNumber>())
+                    .is_some_and(|call| call.as_u32() == trace.call);
                 trace.report(*outcome, receipt.completed, released);
             }
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -4636,7 +4651,7 @@ fn evaluate_owned(
     );
     // WebKit copies this owned completion block until actual success/failure. Same-view
     // release retains the concrete view/image until every completion arrives.
-    run_page_script(webview, world, &script, caller, Some(&completion));
+    run_page_script(webview, world, &script, Some(&completion));
 }
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
