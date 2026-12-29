@@ -322,8 +322,6 @@ enum WkUserEvent {
     Renderer(RendererBridgeOutcome),
     // An AppKit Quit intent is never an accepted terminal command.
     NativeQuitRequested,
-    // Another application is active now.
-    ApplicationLeft,
     RendererCustody,
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     PreloadFixtureSnapshot {
@@ -740,8 +738,6 @@ impl WkWebViewEngine {
         };
         let proxy = event_loop.create_proxy();
         let native_quit = macos_termination::NativeQuitBridge::bind(main_thread, proxy.clone())?;
-        let _application_left =
-            page_collection::ApplicationLeftObserver::new(main_thread, proxy.clone());
         let resource_wake = proxy.clone();
         let stop_bridge = Arc::new(AtomicBool::new(false));
         let stop_for_bridge = Arc::clone(&stop_bridge);
@@ -974,9 +970,6 @@ impl WkWebViewEngine {
                             terminal_requested = true;
                             destroy_renderer_bridges(&mut renderer_bridges);
                         }
-                    }
-                    Event::UserEvent(WkUserEvent::ApplicationLeft) => {
-                        page_collection::collect_garbage(views.values().map(|view| &view.webview));
                     }
                     Event::UserEvent(WkUserEvent::Renderer(outcome)) => {
                         // Untargeted capacity notices have their own service

@@ -84,13 +84,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("running {} tests", cases.len());
     if let ([case], true) = (cases.as_slice(), exact) {
-        return if *case == "page-collection" {
+        let driven = std::env::var_os(DRIVEN).is_some();
+        return if driven && *case == "page-collection" {
             println!(
                 "{}",
                 keld_wv::wkwebview::run_page_collection_fixture_child()?
             );
             Ok(())
-        } else if case.starts_with("preload-") || std::env::var_os(DRIVEN).is_some() {
+        } else if case.starts_with("preload-") || driven {
             run(case)
         } else {
             // These hold a real file read open, so they take commands as they go.
@@ -120,6 +121,8 @@ fn drive(case: &str) -> Result<(), Box<dyn std::error::Error>> {
     let mut child = Command::new(std::env::current_exe()?)
         .args([case, "--exact"])
         .env(DRIVEN, "1")
+        // For page-collection: WebKit's own timer would free the same garbage.
+        .env("__XPC_JSC_percentCPUPerMBForFullTimer", "0.000000001")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
