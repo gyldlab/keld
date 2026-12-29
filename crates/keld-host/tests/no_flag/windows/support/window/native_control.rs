@@ -265,7 +265,7 @@ pub(crate) fn pump() {
     // SAFETY: remove only this test thread's own queued messages into a live,
     // initialized MSG; the null HWND selects this thread's queue.
     while unsafe { PeekMessageW(&raw mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-        // SAFETY: drain only this test thread's queue into a live initialized MSG.
+        // SAFETY: translate and dispatch the message just removed from this test thread's queue.
         // Dispatch uses the existing system class procedure, never a new WndProc.
         unsafe {
             TranslateMessage(&raw const message);

@@ -9079,8 +9079,8 @@ impl PrimaryRouter {
             &BoundSetup {
                 window_native_support: None,
             },
-            // A Windows facade session answers its Subscribe and refuses every
-            // Create `KELD-CORE-042` until managed windows land (GH-1188 D1); a
+            // A Windows facade session gets managed windows when the engine and
+            // the borrowed release witness both support them (GH-1188); a
             // renderer boot keeps no registry, so navigation still signals Ready.
             #[cfg(windows)]
             &BoundSetup {

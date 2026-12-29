@@ -3719,7 +3719,7 @@ impl WebView2Engine {
             events.clone(),
             proxy.clone(),
             Rc::clone(&self.activation_observer),
-            std::sync::Weak::clone(&self.browser_exit_sender),
+            Weak::clone(&self.browser_exit_sender),
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.managed_test_control.take(),
         )));

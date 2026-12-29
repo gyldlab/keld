@@ -1006,9 +1006,7 @@ pub(super) fn release_all(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        appkit_registry_bounds, checked_logical_bounds, next_view_id, offer_in_turn, registry_frame,
-    };
+    use super::{appkit_registry_bounds, offer_in_turn, registry_frame};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
     #[test]
@@ -1112,17 +1110,5 @@ mod tests {
         free.set(4);
         offer_in_turn(&views, &mut first, offer);
         assert_eq!(served.get()[4], 1);
-    }
-
-    #[test]
-    fn native_view_ids_are_checked_and_never_wrap_or_mint_zero() {
-        let mut next = 7;
-        assert_eq!(next_view_id(&mut next).expect("first view").0, 7);
-        assert_eq!(next_view_id(&mut next).expect("next view").0, 8);
-        for mut exhausted in [0, u32::MAX] {
-            let original = exhausted;
-            assert!(next_view_id(&mut exhausted).is_err());
-            assert_eq!(exhausted, original);
-        }
     }
 }

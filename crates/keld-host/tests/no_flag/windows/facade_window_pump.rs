@@ -224,7 +224,7 @@ fn backpressure_case(single_hold: bool) {
         if index == 0 || !single_hold {
             #[allow(
                 clippy::disallowed_methods,
-                reason = "only elapsed time can pass the deadline under test"
+                reason = "the approved backlog schedule: each build holds 12 s of its 15 s budget; not synchronization"
             )]
             thread::sleep(Duration::from_secs(12));
         }
