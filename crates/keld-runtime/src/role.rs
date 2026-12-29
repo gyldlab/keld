@@ -2355,6 +2355,30 @@ mod lifecycle_tests {
     }
 
     #[test]
+    #[cfg(unix)]
+    fn peer_eof_without_revocation_still_fails_runtime_facts_admission() {
+        let listener = BootstrapListener::bind().expect("bootstrap owner");
+        let cancellation = listener.cancellation();
+        let retained = Mutex::new(None);
+        let (stream, peer) = connected_stream_pair();
+        drop(peer);
+        let result = AdmissionResult::from_authenticated(
+            stream,
+            true,
+            Instant::now() + Duration::from_secs(10),
+            &retained,
+            &cancellation,
+            RoleOwner::Primary,
+        );
+        assert!(matches!(
+            result,
+            AdmissionResult::Failed(RuntimeError::Lifecycle { source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert!(!cancellation.is_cancelled());
+    }
+
+    #[test]
     fn bound_runtime_versions_are_optional_owned_generation_metadata() {
         for runtime_versions in [
             None,
