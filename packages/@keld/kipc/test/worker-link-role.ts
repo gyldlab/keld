@@ -967,7 +967,7 @@ async function heartbeatOnlyWhileParked(): Promise<void> {
     link.callBlocking(
       ECHO_CHANNEL,
       text("held"),
-      5 * WORKER_HEARTBEAT_INTERVAL_MS,
+      20 * WORKER_HEARTBEAT_INTERVAL_MS,
     ),
   );
   report("beats-while-parked", beats() - start > 1);

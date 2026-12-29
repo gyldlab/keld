@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:b045f7329ea729bdcb4ed2719277998f52cea796fc45ae5842b92dbf8bffe56d
+// @keld/kipc-transport sha256:53b7024a278702e758f78829975303fd5771e1c079a36b8dfd782bd07eced388
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -4330,8 +4330,10 @@ class TransportWorker {
     this.#ringWrite(w, this.#header);
     if (detached) {
       // Posted before W_BYTES publishes the record, as a cause is before STATE.
-      const owned = frame.payload.slice();
-      this.#causePort.postMessage(owned, [owned.buffer]);
+      // FrameReader allocated this payload at its exact size and nothing in the
+      // Worker reads it again, so its buffer moves to main without a copy.
+      const { payload } = frame;
+      this.#causePort.postMessage(payload, [payload.buffer as ArrayBuffer]);
       this.#detachedEnd = (w + envelope) >>> 0;
     } else {
       this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);

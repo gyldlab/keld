@@ -65,8 +65,13 @@ mod macos_resource_native;
 mod macos_resource_source;
 mod macos_termination;
 mod managed_windows;
+mod page_collection;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 pub use application_name_fixture::run_application_name_fixture_child;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod page_collection_fixture;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub use page_collection_fixture::run_page_collection_fixture_child;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 mod preload_native_fixture;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -643,7 +648,8 @@ impl WkWebViewEngine {
     ///
     /// `commands` is bridged through tao's [`tao::event_loop::EventLoopProxy`],
     /// so I/O threads never touch a window handle and the UI thread does not
-    /// poll. Its sender only wakes the bridge when the loop ends.
+    /// poll. Its sender wakes the bridge when the loop ends, so the channel stays
+    /// connected: a producer that ends must send Quit or Fatal itself.
     /// Closing the last window emits [`AppWindowEvent::LastWindowClosed`]
     /// but keeps the event loop alive until the app sends Quit. The engine is
     /// borrowed so its profile owner and exclusive locks outlive Core's ordered
@@ -685,10 +691,10 @@ impl WkWebViewEngine {
     /// only the current live Wry-owned
     /// `NSWindow`; neither accepts a native pointer or creates a window. It
     /// returns (actual owner drained, next original absolute deadline), or an
-    /// owned-custody failure. `retains_main_custody` is set on that failed cut,
-    /// requiring the caller to retain this engine and the concrete service.
-    /// A pending
-    /// owner keeps its view and the main loop alive through terminal commands.
+    /// owned-custody failure. `retains_main_custody` remains true, including
+    /// setup failure, until native presentation and view release is proved.
+    /// The caller retains this engine and service while custody is unproved.
+    /// A pending owner keeps its view and the loop alive through terminal commands.
     ///
     /// # Errors
     ///
@@ -721,7 +727,9 @@ impl WkWebViewEngine {
     {
         let (ready_trigger, original_lifecycle_admitted) = composition;
         let (retains_main_custody, on_loop_entry) = startup;
-        *retains_main_custody = false;
+        // Core already owns native presentation and may own a live view.
+        // Setup errors precede any proof of physical release.
+        *retains_main_custody = true;
         let Some(main_thread) = MainThreadMarker::new() else {
             return Err(WvError::EventLoop(String::from(
                 "presentation requires the main thread",
@@ -749,14 +757,16 @@ impl WkWebViewEngine {
             terminal_intent_for_bridge,
             fatal_for_bridge,
         )?;
-        let renderer_bridge = self
+        let renderer_start = self
             .renderer_outcomes
             .take()
             .map(|(outcome_wake, outcomes)| {
                 spawn_renderer_outcome_bridge(outcomes, proxy.clone(), Arc::clone(&stop_bridge))
                     .map(|bridge| (outcome_wake, bridge))
             })
-            .transpose()?;
+            .transpose();
+        let (bridge, renderer_bridge) =
+            finish_wake_startup((command_wake, bridge), renderer_start, &stop_bridge)?;
         let navigation_timed_out = Arc::new(AtomicBool::new(false));
         let navigation_timed_out_in_loop = Arc::clone(&navigation_timed_out);
         let navigation_deadline = Instant::now() + crate::INITIAL_NAVIGATION_DEADLINE;
@@ -1355,17 +1365,12 @@ impl WkWebViewEngine {
             }
         }
         if !drained {
-            *retains_main_custody = true;
             self.views = views;
             self.renderer_bridges = renderer_bridges;
         }
-        // Each bridge drops what it receives after the stop, so any value wakes it.
         stop_bridge.store(true, Ordering::Release);
-        let _ = command_wake.send(AppWindowCommand::Quit);
-        let _ = bridge.join();
-        if let Some((outcome_wake, renderer_bridge)) = renderer_bridge {
-            let _ = outcome_wake.send(RendererBridgeOutcome::ControlCapacity);
-            let _ = renderer_bridge.join();
+        if let Err(error) = retire_app_wake_workers(bridge, renderer_bridge) {
+            tail_failure.get_or_insert(error);
         }
         if !drained {
             // Returning this failure is not a drain receipt. Core still owns
@@ -1376,6 +1381,9 @@ impl WkWebViewEngine {
                 ))
             }));
         }
+        // Physical release is proved. Wake-worker and profile failures still
+        // determine the ordinary result, independently of native custody.
+        *retains_main_custody = false;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         if let Some(probe) = self.media_prompt_probe.take() {
             probe.finish();
@@ -1626,6 +1634,55 @@ fn spawn_renderer_outcome_bridge(
         })
 }
 
+/// A wake thread, and a sender that ends its blocking receive.
+type WakeWorker<T> = (Sender<T>, thread::JoinHandle<()>);
+type AppWakeWorkers = (
+    WakeWorker<AppWindowCommand>,
+    Option<WakeWorker<RendererBridgeOutcome>>,
+);
+
+// Startup of the optional renderer worker must not strand an existing command
+// worker. Keep the original failure and any failed retirement.
+fn finish_wake_startup(
+    command: WakeWorker<AppWindowCommand>,
+    renderer_start: Result<Option<WakeWorker<RendererBridgeOutcome>>, WvError>,
+    stop: &AtomicBool,
+) -> Result<AppWakeWorkers, WvError> {
+    match renderer_start {
+        Ok(renderer) => Ok((command, renderer)),
+        Err(primary) => {
+            stop.store(true, Ordering::Release);
+            match retire_app_wake_workers(command, None) {
+                Ok(()) => Err(primary),
+                Err(cleanup) => Err(WvError::EventLoop(format!("{primary}; {cleanup}"))),
+            }
+        }
+    }
+}
+
+// Consume both real wake handles even when the first worker panicked. The caller
+// has set the stop: a worker then drops what it receives, so any value wakes it.
+fn retire_app_wake_workers(
+    (command_wake, command): WakeWorker<AppWindowCommand>,
+    renderer: Option<WakeWorker<RendererBridgeOutcome>>,
+) -> Result<(), WvError> {
+    let _ = command_wake.send(AppWindowCommand::Quit);
+    let command_panicked = command.join().is_err();
+    let renderer_panicked = renderer.is_some_and(|(outcome_wake, worker)| {
+        let _ = outcome_wake.send(RendererBridgeOutcome::ControlCapacity);
+        worker.join().is_err()
+    });
+    let owner = match (command_panicked, renderer_panicked) {
+        (false, false) => return Ok(()),
+        (true, false) => "command wake owner",
+        (false, true) => "renderer wake owner",
+        (true, true) => "command and renderer wake owners",
+    };
+    Err(WvError::EventLoop(format!(
+        "{owner} did not retire cleanly"
+    )))
+}
+
 fn destroy_renderer_bridges(bridges: &mut BTreeMap<u32, MacRendererBridge>) {
     for bridge in bridges.values() {
         bridge.destroy();
@@ -1827,6 +1884,97 @@ mod startup_tests {
     use crate::AppWindowCommand;
     use crate::startup::{PageLoad, StartupPhase, StartupTrace, phase_for_page_load};
     use tao::event::{Event, StartCause};
+
+    #[test]
+    fn partial_wake_startup_failure_stops_and_joins_actual_command_worker() {
+        use super::{WvError, finish_wake_startup};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::{sync::mpsc, thread};
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let (commands, received) = mpsc::channel();
+        let (done, observed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let (terminal, fatal) = (AtomicBool::new(false), AtomicBool::new(false));
+            super::run_app_wake_bridge(&received, &worker_stop, &terminal, &fatal, |_| {
+                panic!("a stopped worker forwards nothing")
+            });
+            done.send(()).expect("worker completion witness");
+        });
+        let result = finish_wake_startup(
+            (commands, worker),
+            Err(WvError::EventLoop(String::from("renderer startup failure"))),
+            &stop,
+        );
+        assert!(matches!(result, Err(WvError::EventLoop(message))
+            if message == "renderer startup failure"));
+        assert!(stop.load(Ordering::Acquire));
+        observed
+            .try_recv()
+            .expect("command worker completed before return");
+    }
+
+    #[test]
+    fn partial_wake_startup_preserves_join_failure() {
+        use super::{WvError, finish_wake_startup};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::thread;
+
+        let stop = AtomicBool::new(false);
+        let result = finish_wake_startup(
+            (
+                std::sync::mpsc::channel().0,
+                thread::spawn(|| panic!("isolated command worker failure")),
+            ),
+            Err(WvError::EventLoop(String::from("renderer startup failure"))),
+            &stop,
+        );
+        assert!(stop.load(Ordering::Acquire));
+        assert!(matches!(result, Err(WvError::EventLoop(message))
+            if message.contains("renderer startup failure") && message.contains("command wake owner did not retire")));
+    }
+
+    #[test]
+    fn wake_retirement_observes_all_worker_exits() {
+        use super::{WvError, retire_app_wake_workers};
+        use std::sync::mpsc::channel;
+        use std::thread;
+
+        assert!(retire_app_wake_workers((channel().0, thread::spawn(|| {})), None).is_ok());
+        for (command_fails, renderer_fails, expected) in [
+            (false, false, None),
+            (
+                true,
+                false,
+                Some("command wake owner did not retire cleanly"),
+            ),
+            (
+                false,
+                true,
+                Some("renderer wake owner did not retire cleanly"),
+            ),
+            (
+                true,
+                true,
+                Some("command and renderer wake owners did not retire cleanly"),
+            ),
+        ] {
+            let command =
+                thread::spawn(move || assert!(!command_fails, "isolated command failure"));
+            let renderer =
+                thread::spawn(move || assert!(!renderer_fails, "isolated renderer failure"));
+            let retired =
+                retire_app_wake_workers((channel().0, command), Some((channel().0, renderer)));
+            match (retired, expected) {
+                (Ok(()), None) => {}
+                (Err(WvError::EventLoop(message)), Some(expected)) => assert_eq!(message, expected),
+                (result, expected) => {
+                    panic!("unexpected wake retirement: {result:?}; expected {expected:?}")
+                }
+            }
+        }
+    }
 
     #[test]
     fn installed_original_lifecycle_is_independent_of_initial_view_resources() {
