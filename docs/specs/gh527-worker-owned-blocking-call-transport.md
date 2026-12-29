@@ -453,7 +453,7 @@ word  name        writer   meaning
 5     R_BYTES     main     dispatch cursor: records before it are dispatched; frees ring space
 6     W_RECS      Worker   monotonic record counter (u32, modular)
 7     R_RECS      main     records released by the dispatch cursor
-8     HEARTBEAT   Worker   bumped every WORKER_HEARTBEAT_INTERVAL_MS and after every frame
+8     HEARTBEAT   Worker   bumped every WORKER_HEARTBEAT_INTERVAL_MS of a parked call, and after every frame
 9     BLOCKING    both     correlation id of the waiting blocking call, 0 when none; the
                            Worker claims a reply by CAS id->0, main abandons by CAS id->0
 10    REPLY_READY both     Worker stores 1 after filling the reply slot; main stores 0 after copying
@@ -706,7 +706,9 @@ Worker liveness. This is the mechanism #418 risk 1 requires:
   `uncaughtException` and `unhandledRejection` handler; no `exit` listener is
   registered, so `process.exit` stays the abrupt arm (b) of criterion 8.
 - *Abrupt death or a wedge*: the Worker bumps `HEARTBEAT` on a
-  `WORKER_HEARTBEAT_INTERVAL_MS` timer and after each frame it handles. A parked main
+  `WORKER_HEARTBEAT_INTERVAL_MS` timer and after each frame it handles. The timer runs
+  from a blocking CALL until the Worker publishes its reply or handles its `abandon`,
+  so an idle link has no timer (GH-1710). A parked main
   wakes at least once per heartbeat interval and throws `KELD-IPC-025` once the
   heartbeat has not moved for `WORKER_LIVENESS_WINDOW_MS`. The wake is bounded by the
   liveness window and does not depend on the call deadline.
