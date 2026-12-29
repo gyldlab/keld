@@ -64,19 +64,19 @@ A script of the Host allocates buffers until JavaScriptCore collects the whole h
 
 | Page in the test host | Growth settings | Without | With |
 |---|---|---|---|
-| 50 MB JSON file, opened and closed | on | 301 to 304 | 64 to 65 |
-| the same | off | 304 | 65 |
-| 2 million live records, 500,000 released | on | 405 | 346 |
-| 1 million records released, strict CSP | on | 331 to 332 | 18 |
-| Clip that plays, 1 million records released | on | 148 | 21 to 22 |
+| 50 MB JSON file, opened and closed | on | 302 to 303 | 17 |
+| the same | off | 304 | 17 |
+| 2 million live records, 500,000 released | on | 405 to 406 | 346 to 347 |
+| 1 million records released, strict CSP | on | 332 | 18 to 19 |
+| Clip that plays, 1 million records released | on | 148 to 149 | 21 to 22 |
 
 - In a packaged application, a page that closed 60 MB of JSON fell from
   386 MB to 17 to 18 within 1.5 seconds. Without the script it stayed at 363 to 382.
 - It helps a page that released much. Compiled code stays in memory. draw.io and the React
   sample changed by less than 35 MB, the same as with the private call of WebKit.
 - The buffers are never touched, so the highest use stays the same. With ordinary buffers
-  it rose by up to 150 MB.
-- The page did not answer for 10 to 33 ms with the settings and for up to 53 ms without.
+  it rose by about 30 MB on a blank page.
+- The page did not answer for 9 to 49 ms with the settings and for up to 105 ms without.
   A user who comes back at once can notice it.
 - It does not reach the heap of a Web Worker.
 - A page that releases its data after it lost the focus keeps it until the next time.

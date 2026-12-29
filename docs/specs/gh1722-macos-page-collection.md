@@ -136,7 +136,7 @@ time of a collection, which JavaScript cannot rely on.
 |---|---|
 | Private `_garbageCollectJavaScriptObjectsForTesting` | same memory in 0.4 s, but no Mac App Store and no promise of Apple |
 | Host observes the application, then evaluates the script | WebKit marks the page as used by the user (AC-4) |
-| Ordinary buffers | the highest use rises by up to 150 MB (E-4) |
+| Ordinary buffers | the peak of a small page rises by about 30 MB (E-4) |
 | Timer after the last input | a new wake-up while idle, against #1710 |
 
 Compatibility fallback: not required.
@@ -165,42 +165,45 @@ Compatibility fallback: not required.
 
 ### E-1: Memory and pause
 - **Run:** a test host with one `WKWebView` runs the script of the Host. The page releases
-  data, waits, and sends itself a `blur` event. Footprint before and 3 seconds after, in MB.
-- **n:** 1 to 2 runs for each page, with and without the settings of #1724.
-- **Environment:** macOS 26.7.3, M4, 16 GB.
-- **Limits:** not a packaged application. The peak did not rise.
+  data, waits, and sends itself a `blur` event. The table has the footprint before and 3 seconds after.
+- **n:** 2 runs for each cell.
+- **Environment:** macOS 26.7.3, M4, 16 GB. Two test hosts ran at a time.
+- **Limits:** not a packaged application. The peak did not rise in any run.
 
-| Page | With the settings | Longest pause | Without the settings |
-|---|---|---|---|
-| 50 MB JSON file, opened and closed | 301 to 304, then 64 to 65 | 23 ms | 304, then 65 |
-| 2 million live records, 500,000 released | 405, then 346 | 33 ms | 410, then 345 to 346 (53 ms) |
-| 1 million records released, strict CSP | 331 to 332, then 18 | 20 ms | 471, then 17 |
-| Clip that plays, 1 million records released | 148, then 21 to 22 | 17 ms | 148, then 21 |
-| Blank page | 14, then 14 | 10 ms | 14, then 14 |
+| Page, MB | With the settings of #1724 | Longest pause | Without them | Longest pause |
+|---|---|---|---|---|
+| 50 MB JSON file, opened and closed | 302 to 303, then 17 | 33 ms | 304, then 17 | 33 ms |
+| 2 million live records, 500,000 released | 405 to 406, then 346 to 347 | 49 ms | 410, then 346 to 347 | 105 ms |
+| 1 million records released, strict CSP | 332, then 18 to 19 | 30 ms | 472, then 18 to 19 | 37 ms |
+| Clip that plays, 1 million records released | 148 to 149, then 21 to 22 | 12 ms | 148 to 149, then 21 to 22 | 16 ms |
+| Blank page | 14, then 14 | 9 ms | 14, then 15 | 9 ms |
 
 ### E-2: Focus inside a page (AC-2)
 - **Run:** the test host of E-1 with real focus changes. 1,000 released objects show whether
   the page collected. The control has the script without its focus check.
 - **n:** 9 runs with the check, 4 control runs. A focus change counts only if the application was in front.
 - **Environment:** as E-1, with the collection timer of WebKit off.
-- **Limits:** with the check, the page kept all 1,000 objects each time the focus moved to the
-  frame in a focused window. Without the check, it lost them at the first such move in the 3 control
+- **Limits:** with the check, the page kept all 1,000 objects at the first move to the frame in
+  the 3 earlier runs that count. Without the check, it lost them at the first such move in the 3 control
   runs that count. One of these runs kept them at the second move, for an unknown reason.
-  In some runs another program took the focus first. An event log of 5 runs shows that each
-  collection then followed a real loss of the focus. A change to another window, and to Finder
+  One of the first 4 runs with the check lost them at the second such move. The next 5 runs had an
+  event log. There, each collection followed a real loss of the focus, and 6 of 6 moves in a
+  focused window collected nothing. With the check, a change to another window, and to Finder
   from inside the frame, collected each time.
 
 ### E-3: A hidden window
-- **Run:** as E-1, but the window leaves the screen, and that takes its focus.
+- **Run:** as E-1 with the JSON page, but the window leaves the screen 2 seconds before the event.
 - **n:** 2 runs.
 - **Environment:** as E-1.
-- **Limits:** 304 MB fell to 65 to 66 within about 3 seconds.
+- **Limits:** 303 to 304 MB fell to 16 to 17. The event was sent: this does not prove that a
+  hidden window loses the focus.
 
 ### E-4: Ordinary buffers instead of resizable ones
 - **Run:** as E-1, with the buffers changed.
-- **n:** 1 run for each of two pages.
+- **n:** 2 runs for each of three pages.
 - **Environment:** as E-1.
-- **Limits:** the peak rose from 15 to 43 MB on a blank page, and from 445 to 592 MB with live records.
+- **Limits:** the peak of a blank page rose from 15 to 19 MB to 47. It did not rise for the
+  JSON page and the page with live records, because their peak was already higher.
 
 ### E-5: A packaged application (AC-1)
 - **Run:** a packaged application whose page opens and closes 60 MB of JSON, then a switch to
@@ -220,7 +223,7 @@ Compatibility fallback: not required.
 
 ### E-7: Very large live heaps
 - **Run:** as E-1, by the independent reviewer, with 0 to 3.5 GB of live buffers in the page.
-- **n:** 2 runs for each size from 2.5 GB, 24 runs below.
+- **n:** 2 runs for each size and setting from 2.5 GB, 24 runs below.
 - **Environment:** as E-1, with the collection timer of WebKit off.
 - **Limits:** without the settings, the script reached 4 GB with 2.5 and 3.5 GB live, and the
   garbage stayed. With the settings it was freed. Up to 1.5 GB it was freed in every run.
