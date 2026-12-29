@@ -60,6 +60,16 @@ FACT: `packages/@keld/api/src/app.ts:94` requires Host-selected entry loading af
   - **At-risk precondition:** Make a distinct edit. The unmodified ordinary control persists its exact bytes.
   - **Expected RED:** Reopening original bytes fails the candidate even if startup or image size improved.
 
+### AC-5: Preserve the actual entry contract
+
+- **Given:** An entry guards startup with `import.meta.main`. Its earliest dependency records entry facts before importing the facade.
+- **When:** Build with the option, then move and launch the package.
+- **Then:** The compiled entry must still run its startup branch. Require truthful entry identity, resources, executable path and argument shape per GH-1404 §4.5. If this contract cannot hold, select the ordinary package at build time.
+- **Negative control:**
+  - **Single fault:** Route the fixture through a wrapper that dynamically imports the entry instead of preserving its entry identity.
+  - **At-risk precondition:** The ordinary control reaches startup with `import.meta.main` true. The dependency records facts before startup.
+  - **Expected RED:** A reported compiled success with a false entry flag, synthetic module path or wrong argument shape fails the paired fixture.
+
 ## 4. Design
 
 ### D-1: Build once; do not retry admission
@@ -74,7 +84,11 @@ Proposal: add one opt-in `keld build --compile-main` for the supported target. W
 | Installed rejection, timeout, child crash or cancel | Existing Host and Guardian rules apply. Never select a different executable. |
 | Supervised restart | Re-admit the same mode and identity. Obtain fresh launch facts before the new generation evaluates user code. |
 
-Use the existing packager and its ordinary resource roots. Preserve module-relative paths after relocation. Do not copy the prototype's text rewriting or enable runtime imports from arbitrary disk paths. Do not treat a compiler warning, a successful exit or a passing trim report as proof of graph completeness.
+Use the existing packager and its ordinary resource roots. Preserve module-relative paths after relocation.
+
+Preserve the truthful installed entry contract (AC-5). If the compiler cannot preserve the observed entry identity or invocation facts, select the ordinary build. Do not add general emulation or change the ordinary contract.
+
+Do not copy the prototype's text rewriting or enable runtime imports from arbitrary disk paths. Do not treat a compiler warning, a successful exit or a passing trim report as proof of graph completeness.
 
 ### D-2: Bind the output separately from its compiler
 
@@ -102,7 +116,7 @@ Implement AC-1 and AC-2 with existing fixtures. Keep the user-facing build path 
 
 - **Blocked by:** T-1
 
-Prove AC-3 and AC-4 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose the single opt-in only after the untrimmed candidate meets the acceptance criteria.
+Prove AC-3 through AC-5 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose the single opt-in only after the untrimmed candidate meets the acceptance criteria.
 
 ## 7. Test plan & evidence
 
@@ -127,6 +141,13 @@ Prove AC-3 and AC-4 on the named Mac target. Qualify untrimmed compilation first
 - **n:** Two fixtures, interpreted and compiled. Also compare ordinary bundling with `--target=bun --reject-unresolved`.
 - **Environment:** Same Bun revision and Linux architecture as E-2.
 - **Limits:** FACT: the opaque entry worked interpreted. AOT built with warning TS100064 but could not load the module. Ordinary strict bundling rejected the opaque input and accepted the literal twin. Passing `--reject-unresolved` directly to AOT failed with TS100050. This pair does not prove general eligibility.
+
+### E-4: Literal deferred imports can change entry identity
+
+- **Run:** Run `identity.mjs` directly. Compile a loader containing `await Promise.resolve(); await import("./identity.mjs");`. The entry reports `import.meta.main`, URL and argv. A conditional startup marker runs only when main is true.
+- **n:** One paired direct and compiled launch.
+- **Environment:** Same Bun revision and Linux architecture as E-2.
+- **Limits:** FACT: the direct entry printed the marker and reported its real file URL and arguments. The compiled import reported main=false, a `/$bunfs/root/` URL and `["bun","/$bunfs/root/identity-loader.mjs"]`. This is a compiler fixture, not installed macOS proof. The compiled candidate must prove AC-5 or use the ordinary builder.
 
 ## 8. Review gates triggered
 
