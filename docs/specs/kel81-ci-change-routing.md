@@ -76,7 +76,8 @@ authority, process ownership, permissions, wire bytes, or performance claims.
 - For a PR, compare the event base with the checked-out merge after verifying its
   identity and ordered base and source parents. An unverified preview selects all lanes.
   If main advanced after the event, [KEL-313 D-1](kel313-tia-validation-units.md#d-1-reuse-existing-owners)
-  governs verification. Keep intervening changes in the comparison. Do not focus or reuse tests for this range.
+  governs verification (#1729 `docs/specs/kel313-tia-validation-units.md:124@6c3b9d4420a9b725c704287c55342756b24a178d`).
+  Keep intervening changes in the comparison. Do not focus or reuse tests for this range.
   A push compares the before and after commits.
   For follow-up builds and tests, [KEL-313](kel313-tia-validation-units.md) permits
   a verified previous merge on the same base. Security checks keep the whole PR comparison.

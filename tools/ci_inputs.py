@@ -363,6 +363,7 @@ def disjoint_advance(base: str, main: str, merge: str) -> bool:
     """A newer main can be included only when no PR path can undo its edit."""
     reserved = getattr(ntpath, "isreserved", None)
     if reserved is None:
+        print("ci router: ntpath.isreserved unavailable; selecting all lanes", file=sys.stderr)
         return False
     snapshots = []
     for revision in (base, main, merge):

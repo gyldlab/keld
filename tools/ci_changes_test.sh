@@ -1177,6 +1177,13 @@ expect_codeql "docs-only pull request selects no CodeQL language" "$codeql_none"
             exit 1
         fi
     }
+    printf 'import ntpath\nntpath.isreserved = None\n' > fake-bin/sitecustomize.py
+    got="$(PYTHONPATH="$temp_dir/fake-bin" "$router" github 2>target/advance.err)"
+    expect_full_preview "missing Windows name check" "$got"
+    if ! grep -Fq 'ntpath.isreserved' target/advance.err; then
+        echo "FAIL: missing Windows name check was not diagnosed" >&2
+        exit 1
+    fi
     expect_full_preview "wrong merge ref" "$(GITHUB_REF=refs/pull/9/merge "$router" github)"
     expect_full_preview "wrong checkout" "$(GITHUB_SHA="$source" "$router" github)"
     expect_full_preview "other target branch" "$(GITHUB_BASE_REF=feature "$router" github)"
