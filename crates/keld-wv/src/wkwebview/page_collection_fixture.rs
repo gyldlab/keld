@@ -1,4 +1,4 @@
-//! Debug-only GH-1722 observation: which of two real pages keeps its old garbage.
+//! Debug-only GH-1722 observation: a real page loses its old garbage after a `blur`.
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -11,26 +11,37 @@ use super::WkWebViewEngine;
 use crate::{NavTarget, WebEngine, WebviewSpec, WvError};
 
 /// Releases 1,000 objects that outlived one collection, so only a full collection
-/// frees them. The test turns the timer of `WebKit` for that off.
+/// frees them. The test turns the timer of `WebKit` for that off. The page counts reports:
+/// `WeakRef.deref` in a poll would keep the objects alive in a collection of that moment.
 const PAGE: &str = "<!doctype html><title>Collection</title><script>
-let keep = Array.from({ length: 1000 }, () => ({}));
-const released = keep.map((item) => new WeakRef(item));
+let keep, round;
+const released = new FinalizationRegistry((of) => { of.left -= 1; });
 const freed = new FinalizationRegistry(() => { keep = undefined; });
-freed.register({});
 const allocate = () => {
   if (!keep) return;
   Array.from({ length: 100000 }, () => ({}));
   setTimeout(allocate, 1);
 };
-allocate();
-const left = () => (keep ? null : released.filter((item) => item.deref()).length);
+const renew = () => {
+  keep = Array.from({ length: 1000 }, () => ({}));
+  round = { left: keep.length };
+  keep.forEach((item) => released.register(item, round));
+  freed.register({});
+  allocate();
+};
+renew();
+const left = () => (keep ? null : round.left);
 </script>";
 /// Runs the script of the Host with a focus, tasks and object reports that this test
-/// controls. The first attempt ends because the focus is back. A late report for it does
+/// controls. Without a `blur` it starts nothing. The first attempt ends because the focus is back. A late report for it does
 /// not end the second one, a new `blur` does. The report of the third one ends it.
+/// The last one gets no report. Its first step is short, so the 4 GB limit falls inside a
+/// later step, and it stops at exactly 1,024 buffers.
 const ATTEMPTS: &str = concat!(
     "(() => {
-let focus = false, blur;
+let focus = false, blur, now = 0, buffers = 0;
+const performance = { now: () => now };
+class ArrayBuffer { constructor() { buffers += 1; } get resizable() { return true; } }
 const reports = [], tasks = [];
 const top = { document: { hasFocus: () => focus } };
 const addEventListener = (_, listener) => { blur = listener; };
@@ -39,6 +50,7 @@ const setTimeout = (task) => tasks.push(task);
 ",
     include_str!("page_collection.js"),
     "
+const idle = tasks.length;
 const started = () => { blur(); return tasks.length === 1; };
 const goesOn = () => { tasks.shift()(); return tasks.length === 1; };
 const first = started();
@@ -51,10 +63,13 @@ const afterLateReport = goesOn();
 blur();
 const replaced = goesOn();
 reports[2]('old');
-return [first, afterReturn, second, afterLateReport, replaced, goesOn()].join();
+const reported = goesOn();
+blur();
+for (now += 4; tasks.length === 1 && now < 100000; now += 64) goesOn();
+return [idle, first, afterReturn, second, afterLateReport, replaced, reported, buffers, tasks.length].join();
 })()"
 );
-const ATTEMPTS_RESULT: &str = "\"true,false,true,true,true,false\"";
+const ATTEMPTS_RESULT: &str = "\"0,true,false,true,true,true,false,1024,0\"";
 const OBJECTS: u64 = 1000;
 const TURN: Duration = Duration::from_millis(100);
 
@@ -63,12 +78,14 @@ fn failure(detail: impl Into<String>) -> WvError {
 }
 
 /// Opens two windows whose pages hold old garbage, takes the focus from the first
-/// page, and reports what each has left when the first one is clean.
+/// page, and reports what each has left when the first one is clean. `WebKit` also collects
+/// by itself, for example when memory is low. If the second page loses its garbage, or the
+/// first one before its `blur`, the round shows nothing, and both pages start a new one.
 /// Run in a fresh child on the `AppKit` main thread.
 ///
 /// # Errors
-/// Refuses a native build failure, a page that kept its garbage, and a page that lost
-/// it without losing the focus.
+/// Refuses a native build failure, a script that works without a `blur` or past its
+/// limits, and a first page that kept its garbage.
 pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
     let mut engine = WkWebViewEngine::new_dev_ephemeral()?;
     for _ in 0..2 {
@@ -112,10 +129,19 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
             }
         }
         // The engine reads the stack conservatively, so a few objects can stay.
-        let clean = blurred && left[0].is_some_and(|left| left < OBJECTS / 10);
+        let lost = |page: usize| left[page].is_some_and(|left| left < OBJECTS);
+        let void = lost(1) || (!blurred && lost(0));
+        let clean = blurred && !void && left[0].is_some_and(|left| left < OBJECTS / 10);
         if clean || Instant::now() >= deadline {
             *control = ControlFlow::Exit;
             return;
+        }
+        if void {
+            blurred = false;
+            left = [None; 2];
+            for view in engine.views.values() {
+                let _ = view.webview.evaluate_script("renew()");
+            }
         }
         for (page, webview) in engine.views.values().map(|view| &view.webview).enumerate() {
             let send = send.clone();

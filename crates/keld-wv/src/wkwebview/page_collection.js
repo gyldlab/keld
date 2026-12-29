@@ -45,7 +45,7 @@
         // come faster raise its next limit. The page could then keep far more garbage later.
         // WebKit can slow the timer to one in a second, so a step has up to 64 MB.
         const now = performance.now();
-        for (let ms = Math.min(now - last, 64); ms >= 4; ms -= 4) {
+        for (let ms = Math.min(now - last, 64); ms >= 4 && bytes < LIMIT; ms -= 4) {
           const buffer = new ArrayBuffer(SIZE, { maxByteLength: SIZE + 65536 });
           bytes += SIZE;
           if (holding) held.push(buffer);

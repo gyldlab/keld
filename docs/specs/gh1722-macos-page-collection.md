@@ -1,9 +1,9 @@
 # Spec: collect a page's garbage when the page loses the focus (macOS)
 
-- Status: draft
+- Status: approved
 - Tracker: GH-1722
 - Owner: @0monish
-- Updated: 2026-12-29
+- Updated: 2026-12-30
 - Pin: a92b30befe24f4ba77db2c98ca2e2e09ed09eefe
 
 ## 1. Goal & non-goals
@@ -47,23 +47,25 @@ No deviation.
 
 The limit of 60 MB is for this fixture. A page with more live data keeps more (E-1).
 
-### AC-2: Focus that moves inside one page collects nothing
+### AC-2: Focus that moves inside one page starts no collection by Keld
 - **Given:** an active application, and a page with garbage and one frame of its own origin.
 - **When:** the focus moves from the page to the frame, or back.
-- **Then:** the page keeps its garbage.
+- **Then:** Keld causes no collection in the page. WebKit can still collect by itself.
 - **Negative control:**
   - **Single fault:** the focus check of the script always answers no.
-  - **At-risk precondition:** the window that loses the focus gets a `blur` event.
+  - **At-risk precondition:** the window that loses the focus gets a `blur` event, and the
+    collection timer of WebKit is off.
   - **Expected RED:** the page loses its garbage.
 
-### AC-3: Only the page that lost the focus collects
+### AC-3: Keld starts a collection only in the page that lost the focus
 - **Given:** two windows, and each page released objects that outlived one collection.
 - **When:** the first page gets a `blur` event.
-- **Then:** the first page loses its garbage, and the second page keeps all of it.
+- **Then:** the first page loses its garbage. Keld causes no collection in the second page.
+  WebKit can still collect there by itself.
 - **Negative control:**
   - **Single fault:** remove the installation of the script.
-  - **At-risk precondition:** the collection timer of WebKit is off. WebKit can still clean
-    both idle pages about 3 seconds after load. The second page then fails the test.
+  - **At-risk precondition:** the second page still has its garbage. WebKit can clean both
+    pages, for example when memory is low. That round shows nothing, and a new one starts.
   - **Expected RED:** the first page keeps its garbage.
 
 ### AC-4: The script gives the page no sign of a user
@@ -177,14 +179,16 @@ Compatibility fallback: not required.
 
 - AC-3: one native test with two real pages. A `blur` event that the test sends starts it,
   because CI cannot make an application active. The test turns the collection timer of
-  WebKit off. Without the script it failed in each run.
+  WebKit off. Without the script it failed in each run. The same test shows that the script
+  starts nothing without a `blur` and stops at 4 GB.
 - AC-5: the same native test runs the script with a focus, tasks and reports that it
   controls. It fails for each single fault. E-9 has the real focus changes.
 - AC-1: E-5, with the real Host on a real Mac.
 - AC-2: E-2. AC-4: E-6. A test host with one `WKWebView` runs the script of the Host.
 
 The script of commit cee00a10a4 is the subject of all runs, except E-4 and the first two
-rows of E-8. The logs, the SHA-256 of both Hosts and the test pages are on
+rows of E-8. A later commit moved the check of the 4 GB limit into the allocation loop. No
+measured run came near that limit (E-7). The logs, the SHA-256 of both Hosts and the test pages are on
 [#1727](https://github.com/gyldlab/keld/pull/1727).
 
 ### E-1: Memory and pause
@@ -295,10 +299,11 @@ one small script more in each frame. No budget of architecture 01 §5 moves.
 ## 10. Open questions, blockers & unknowns
 
 ### B-1: The owner did not approve this specification
-- **Status:** open
+- **Status:** closed
 - **Owner:** @0monish
-- **Impact:** the change cannot merge.
-- **Check:** the owner approves one exact commit of this file on the pull request. After that commit, only the `Status` line changes.
+- **Impact:** none. The owner approved the design at 05c5b251c6 on 2026-12-30, with one
+  condition: AC-2 and AC-3 promise no collection by Keld, not that WebKit never collects.
+- **Check:** #1727 has the record of the approval.
 
 ### B-2: The page heap settings are not on main
 - **Status:** open

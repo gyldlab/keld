@@ -118,11 +118,13 @@ fn drive(case: &str) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(std::env::current_exe()?)
-        .args([case, "--exact"])
-        .env(DRIVEN, "1")
-        // For page-collection: WebKit's own timer would free the same garbage.
-        .env("__XPC_JSC_percentCPUPerMBForFullTimer", "0.000000001")
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args([case, "--exact"]).env(DRIVEN, "1");
+    if case == "page-collection" {
+        // WebKit's own timer would free the same garbage.
+        command.env("__XPC_JSC_percentCPUPerMBForFullTimer", "0.000000001");
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
