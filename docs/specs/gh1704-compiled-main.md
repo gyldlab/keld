@@ -46,9 +46,9 @@ FACT: `packages/@keld/api/src/app.ts:94` requires Host-selected entry loading af
 - **When:** Host grants the authenticated Init acknowledgement and required subscriptions finish.
 - **Then:** The sentinel appears once in that generation, after the barrier. Normal cold start and supervised restart both satisfy this order.
 - **Negative control:**
-  - **Single fault:** Hold the Init acknowledgement at its existing boundary.
-  - **At-risk precondition:** The child reached the handshake. The same signed app writes the sentinel with the acknowledgement released.
-  - **Expected RED:** Any sentinel before release fails the test. Denial or timeout must end the attempt without evaluating user code.
+  - **Single fault:** Hold the Init acknowledgement at its existing boundary. Repeat with Init released and the final required subscription reply held. Reuse the held-reply probe in `packages/@keld/api/src/runtime-packed-startup.test.ts:626` against the actual compiled executable.
+  - **At-risk precondition:** The child reached the selected handshake or subscription boundary. The same signed app writes the sentinel after release.
+  - **Expected RED:** Any sentinel before either release fails the test. Release yields exactly one sentinel. Denial or timeout must end the attempt without evaluating user code.
 
 ### AC-4: Preserve real application behavior before admitting trim
 
@@ -74,7 +74,7 @@ FACT: `packages/@keld/api/src/app.ts:94` requires Host-selected entry loading af
 
 ### D-1: Build once; do not retry admission
 
-Proposal: add one opt-in `keld build --compile-main` for the supported target. Without it, use today's ordinary build. For unsupported targets retain their existing behavior; an explicit unsupported option reports that fact.
+Proposal: add one `--aot` flag: `keld build --target macos-arm64 --aot`. Help: “Compile the app’s main process ahead of time.” Keep the explicit target requirement and ordinary build as the default. Reject an unsupported target or host with a nonzero exit. Do not add a separate trim flag.
 
 | Build or launch event | Result |
 |---|---|
@@ -94,7 +94,7 @@ Do not copy the prototype's text rewriting or enable runtime imports from arbitr
 
 Proposal: extend the existing signed package metadata with a versioned compiled variant. Bind the variant to the expected bytes at the installed supervised executable path and the existing boot/resource identities. Keep exact input Bun provenance and final app-specific executable identity distinct in the build receipt. The receipt never grants authority.
 
-Reuse the existing entry barrier, one app instance, process role, permission policy, teardown and generation checks. The app entry goes inside the verified loader callback. No user module may run through an eager top-level import before that callback. Never select a loader from mutable arguments or environment.
+Reuse the existing entry barrier, one app instance, process role, permission policy, teardown and generation checks. Complete authenticated Init and required subscriptions before Bun evaluates the original as its genuine main. If the entry contract cannot hold, select the ordinary package at build time. Never select a loader from mutable arguments or environment.
 
 ### D-3: Leave trimming off until it earns its place
 
@@ -116,7 +116,7 @@ Implement AC-1 and AC-2 with existing fixtures. Keep the user-facing build path 
 
 - **Blocked by:** T-1
 
-Prove AC-3 through AC-5 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose the single opt-in only after the untrimmed candidate meets the acceptance criteria.
+Prove AC-3 through AC-5 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose the single opt-in only after the untrimmed candidate meets the acceptance criteria. Require a repeatable improvement beyond observed run variation in a named installed size, startup, or memory metric. Otherwise retain the ordinary build and keep the option unexposed.
 
 ## 7. Test plan & evidence
 
