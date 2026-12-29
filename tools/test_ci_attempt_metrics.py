@@ -1,6 +1,11 @@
 """Failure-preserving controls for the GitHub Actions attempt reporter."""
 
 import datetime as dt
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
 
 from ci_attempt_metrics import analyse_run
@@ -59,10 +64,32 @@ class AttemptMetricTests(unittest.TestCase):
         attempt = report["attempts"][0]
         self.assertEqual(attempt["observed_runner_seconds"], 780)
         self.assertEqual(attempt["observed_parallel_wall_seconds"], 540)
+        self.assertEqual(attempt["observed_runner_active_wall_seconds"], 480)
         self.assertEqual(attempt["observed_queued_seconds"], 120)
         self.assertEqual(report["latest_time_to_ci_required_seconds"], 540)
         self.assertTrue(report["first_attempt_ci_required_success_observed"])
         self.assertEqual(attempt["timing_anomalies"], 0)
+
+    def test_active_wall_unions_nested_touching_and_separate_intervals(self):
+        rows = page(
+            job(1, "build", 0, 10, 80),
+            job(2, "test", 0, 20, 30),
+            job(3, "docs", 0, 80, 100),
+            job(4, "final", 100, 130, 140),
+            job(5, "not run", 0, 100, 130, conclusion="skipped"),
+        )
+        attempt = analyse_run(run(), {1: [rows]})["attempts"][0]
+        self.assertEqual(attempt["observed_runner_seconds"], 110)
+        self.assertEqual(attempt["observed_parallel_wall_seconds"], 140)
+        self.assertEqual(attempt["observed_runner_active_wall_seconds"], 100)
+
+    def test_active_wall_distinguishes_no_observations_from_zero_duration(self):
+        skipped = page(job(1, "not run", 0, 1, 2, conclusion="skipped"))
+        attempt = analyse_run(run(), {1: [skipped]})["attempts"][0]
+        self.assertIsNone(attempt["observed_runner_active_wall_seconds"])
+        instantaneous = page(job(2, "instant", 0, 2, 2))
+        attempt = analyse_run(run(), {1: [instantaneous]})["attempts"][0]
+        self.assertEqual(attempt["observed_runner_active_wall_seconds"], 0)
 
     def test_rerun_carryover_job_does_not_become_negative_queue_or_new_work(self):
         initial = page(
@@ -271,6 +298,73 @@ class AttemptMetricTests(unittest.TestCase):
         self.assertIsNone(report["attempts"][1]["ci_required_result_observed"])
         self.assertIsNone(report["attempts"][1]["ci_required_success_observed"])
         self.assertIsNone(report["latest_time_to_ci_required_seconds"])
+
+    def test_nonobject_snapshot_rows_raise_actionable_value_errors(self):
+        valid_job = job(1, "build", 0, 10, 20)
+        valid_pages = {1: [page(valid_job)]}
+        cases = (([], valid_pages, "run must be an object"),
+                 (None, valid_pages, "run must be an object"),
+                 (run(), [], "jobs pages by attempt must be an object"),
+                 (run(), {1: [None]}, "attempt 1: jobs page must be an object"),
+                 (run(), {1: [page("missing job object")]}, "attempt 1: job must be an object"))
+        for snapshot, pages, message in cases:
+            with self.subTest(message=message, snapshot_type=type(snapshot).__name__):
+                with self.assertRaisesRegex(ValueError, message):
+                    analyse_run(snapshot, pages)
+
+    def test_cli_invalid_snapshot_has_no_traceback_or_report(self):
+        tool = Path(__file__).with_name("ci_attempt_metrics.py").resolve()
+        with tempfile.TemporaryDirectory(prefix="metrics-shape-") as temporary:
+            root = Path(temporary)
+            run_path = root / "run.json"
+            jobs_path = root / "jobs.json"
+            output_path = root / "report.json"
+            run_path.write_text(json.dumps([]), encoding="utf-8")
+            jobs_path.write_text(json.dumps(page()), encoding="utf-8")
+            output_path.write_bytes(b"preserve previous report")
+            result = subprocess.run([sys.executable, "-B", str(tool), "--run", str(run_path),
+                                     "--jobs", "1:" + str(jobs_path), "--output", str(output_path)],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("run must be an object", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(output_path.read_bytes(), b"preserve previous report")
+
+    def test_cli_output_io_error_has_no_traceback(self):
+        tool = Path(__file__).with_name("ci_attempt_metrics.py").resolve()
+        with tempfile.TemporaryDirectory(prefix="metrics-output-") as temporary:
+            root = Path(temporary)
+            run_path = root / "run.json"
+            jobs_path = root / "jobs.json"
+            snapshot = run()
+            jobs = page(job(1, "build", 0, 10, 20))
+            run_path.write_text(json.dumps(snapshot), encoding="utf-8")
+            jobs_path.write_text(json.dumps(jobs), encoding="utf-8")
+            command = [sys.executable, "-B", str(tool), "--run", str(run_path),
+                       "--jobs", "1:" + str(jobs_path)]
+            expected = analyse_run(snapshot, {1: [jobs]})
+            stdout = subprocess.run(command, capture_output=True, text=True, timeout=20)
+            self.assertEqual(stdout.returncode, 0, stdout.stderr)
+            self.assertEqual(json.loads(stdout.stdout), expected)
+            report_path = root / "report.json"
+            saved = subprocess.run(command + ["--output", str(report_path)],
+                                   capture_output=True, text=True, timeout=20)
+            self.assertEqual(saved.returncode, 0, saved.stderr)
+            self.assertEqual(saved.stdout, "")
+            self.assertEqual(report_path.read_text(encoding="utf-8"), stdout.stdout)
+            # A directory is not a report file on any supported OS. The same
+            # validated input already succeeded via both output routes above.
+            output_path = root / "directory"
+            output_path.mkdir()
+            result = subprocess.run(command + ["--output", str(output_path)],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("error:", result.stderr)
+            self.assertIn(output_path.name, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(list(output_path.iterdir()), [])
 
     def test_invalid_step_payload_fails_cleanly_and_boolean_attempt_keys_are_refused(self):
         invalid = job(1, "CI required", 0, 10, 20)

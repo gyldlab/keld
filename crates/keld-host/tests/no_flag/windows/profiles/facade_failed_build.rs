@@ -188,10 +188,10 @@ fn failed_native_construction(trace: &str, point: &str) -> (usize, u32) {
 }
 
 fn assert_failed_hwnd_retired(hwnd: usize) {
-    // SAFETY: this is an independent query after the retained Host has exited.
-    // It does not signal a possibly recycled HWND or infer window authority.
-    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindow
     assert_eq!(
+        // SAFETY: this is an independent query after the retained Host has exited.
+        // It does not signal a possibly recycled HWND or infer window authority.
+        // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindow
         unsafe { IsWindow(hwnd as HWND) },
         0,
         "failed-build HWND survived native teardown"

@@ -664,7 +664,9 @@ mod deadline_tests {
 
     #[test]
     fn native_until_observed_rejects_late_state_before_its_predicate() {
-        let deadline = Instant::now() - Duration::from_nanos(1);
+        let deadline = Instant::now()
+            .checked_sub(Duration::from_nanos(1))
+            .expect("an already-expired deadline");
         assert_native_loop_rejects_late_state(deadline);
     }
 

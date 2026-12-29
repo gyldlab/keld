@@ -121,7 +121,10 @@ fn windows_ready_zero_then_first_browser_window_has_a_native_controller() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep ordered native stimuli, oracles and cleanup auditable together.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep ordered native stimuli, oracles and cleanup auditable together"
+)]
 fn windows_electron_browser_window_uses_native_host_and_vetoes_wm_close() {
     let fixture = FacadeFixture::new();
     let (mut run, ready) = fixture.spawn(&[("KELD_TEST_WINDOWS_HANG_GUARD_SECS", "3".to_owned())]);
@@ -172,6 +175,10 @@ fn windows_electron_browser_window_uses_native_host_and_vetoes_wm_close() {
 
     // AC7 and AC10 NC2 duration oracles: neither the legacy navigation deadline nor
     // an incorrectly armed shortened release guard may retire either managed view.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only elapsed time can pass the deadline under test"
+    )]
     thread::sleep(keld_wv::INITIAL_MILESTONE_DEADLINE + Duration::from_secs(1));
     // WebView2 may add hosting children during startup. Preserve every original
     // HWND through the duration oracle, then freeze the complete current tree

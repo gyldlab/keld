@@ -64,7 +64,10 @@ pub(super) struct ManagedBuild<'a> {
 impl NativeBuild {
     /// Every build owns one absolute deadline, including every nested pump.
     /// Content cannot run before the existing guarded media/popup installer.
-    #[allow(clippy::too_many_lines)] // One deadline and partial-resource custody span all build stages.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one deadline and partial-resource custody span all build stages"
+    )]
     pub(super) fn build(
         &mut self,
         target: &EventLoopWindowTarget<WindowsLoopEvent>,
@@ -186,7 +189,7 @@ impl NativeBuild {
                 .and_then(|()| {
                     build.release.install_process_failed(
                         &webview,
-                        build.sender.clone(),
+                        std::sync::Weak::clone(&build.sender),
                         proxy.clone(),
                     )
                 });

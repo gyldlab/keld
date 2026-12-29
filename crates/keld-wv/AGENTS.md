@@ -1,34 +1,19 @@
-# keld-wv — adds root AGENTS.md
+# keld-wv — extends root AGENTS.md
 
-Spec: `docs/architecture/05-webview-and-native.md`; platform truth: `docs/research/library/host-platforms/06-webview-reality.md`; v0 trait: `src/engine.rs`.
+Owner/load: webview/always. Spec: architecture 05; API src/engine.rs. macOS: src/wkwebview/.
 
-- FFI follows root's unsafe rules. Windows: folders/files/volumes/windows/ACL/WebView2/process; `OpenProcess` is SYNCHRONIZE-only. At most one live `RegisterWaitForSingleObject`, replaced only after checked `UnregisterWaitEx` success; pool callbacks only post tao `EventLoopProxy`. GH1188 `src/webview2/{mod,browser_instance,controller_custody,managed_windows,view_build,view_build/resources,view_host}.rs`: `WaitForSingleObject`/`ProcessFailed`, controller creation/settings/`Close`, `IsWindow`, focus subscriptions/activation, visibility/bounds. macOS `wkwebview/{macos_profile,macos_bridge}.rs` only (KEL-142 bridge): WK store/config, CFRunLoop, boot sysctl, self-PID proc info, Keld metadata and parent ACL reads (`acl_get_fd_np`, `acl_get_entry`, `acl_get_tag_type`, `acl_free`), rejecting `ACL_EXTENDED_ALLOW` and read errors. Debug `profile-test-hooks`: host camera/mic reads, public-sheet observation with owned UI-thread blocks; GH1188 `src/webview2/managed_test_control/page_readback.rs` fixed `ExecuteScript` reads only. No module-wide allow. Core SecCode FFI: `keld-core/AGENTS.md`.
-- Engine/window mutations MUST stay on tao UI thread; I/O/pool threads MUST NOT touch platform handles.
-- `WebEngine` trait changes require design review. Backends MUST use it; new methods need a live backend in the same PR.
-- Platform quirks MUST cite OS/version/source; revert uncited workarounds.
-- Linux MUST probe and apply GPU safe-mode before GTK/WebKit; never ask users to export env vars. `detect_gpu_safe_mode` is pure; `prepare_gpu_safe_mode_process` exact-self-reexecs before non-repeatable state with explicit argv/envp for NVIDIA proprietary + Wayland on WebKitGTK ≤2.54 (`WEBKIT_DISABLE_DMABUF_RENDERER=1`). Engine init fails closed if skipped. Emit `degraded-rendering`; `gpu_safe_mode().is_degraded()` reports applied state. Upstream: [#9394](https://github.com/tauri-apps/tauri/issues/9394), [#14924](https://github.com/tauri-apps/tauri/issues/14924).
-- Cross-engine diffs MUST enter the baseline matrix; polyfill pack + doctor smooth them. No silent workarounds.
-- Tests MUST follow `.agents/testing.md`.
-- Camera/microphone MUST use `keld-guard` (`web.camera`/`web.microphone`)
-  as the host-minted requesting `Principal::Webview`.
-  MUST NOT use `Principal::AppProcess`: `/app` grants would reach other windows.
-  No minted principal: deny `KELD-GUARD007`, with no AppProcess fallback.
-  v0 `evaluate` MUST keep `KELD-GUARD006` denial of webview principals until
-  window grants exist. Per backend:
-  - macOS 12+ (wry interim): agents MUST NOT omit wry `with_permission_handler`;
-    wry auto-grants new media requests when absent. Older debug hosts lose
-    that delegate; oldest-OS proof is open (`src/media.rs`).
-  - Linux (wry interim): WebKitGTK 2.52.6 and wry 0.56.1 default-deny an
-    unhandled new request, but that fallback is not proof Keld evaluated the
-    right principal/manifest ([source](https://webkitgtk.org/reference/webkit2gtk/stable/class.UserMediaPermissionRequest.html)); explicit callback provenance stays mandatory.
-  - Windows (direct COM, KEL-65): agents MUST register guarded
-    `add_PermissionRequested` and deny-all `add_NewWindowRequested` before
-    minting `GuardInstalled`; first navigation MUST require that proof. WebView2
-    defaults to media prompts and unguarded popups. Agents MUST NOT bypass
-    either handler or the first-navigation proof (KEL-168).
-- Architecture 01 section 5 **first paint** is KEL-64's external double-rAF image
-  beacon on a pre-spawn monotonic clock, never `PageLoadEvent::Finished`,
-  `WindowBuilder::build`, titled HWND or `window-visible` (KEL-62/KEL-64).
-  `PageLoadEvent::Finished` means navigation completion. macOS `startup`
-  records `nav_finished` for construction diagnostics; dump with
-  `KELD_STARTUP_TRACE=1`. Never compile `startup` on Linux/Windows (CodeRabbit #10).
+- Production unsafe: only listed paths/operations. No module-wide allow, general ObjC escape, unlisted delegate swaps, arbitrary JS, second loop or new wire.
+- Windows: existing folders/files/volumes/windows/ACL/WebView2/process FFI, OpenProcess SYNCHRONIZE, WaitForSingleObject, one RegisterWaitForSingleObject/UnregisterWaitEx exit wake. Pool callback only posts EventLoopProxy. GH1188 webview2/{mod,browser_instance,controller_custody,managed_windows,view_build,view_build/resources,view_host}.rs: WaitForSingleObject/ProcessFailed, controller creation/settings/Close, IsWindow, focus subscriptions/activation, visibility/bounds.
+- macos_profile.rs: WK store/config, CFRunLoop, boot sysctl, self-PID proc info, Keld metadata/parent ACL (acl_get_fd_np, acl_get_entry, acl_get_tag_type, acl_free); deny ACL_EXTENDED_ALLOW/read failure. configuration_for_view may set applicationNameForUserAgent only per GH476.
+- macos_bridge.rs: NSObject/MainThreadOnly KeldScriptMessageHandler/WKScriptMessageHandler callbacks; page/app WKContentWorld, controller scripts/handlers, document-start WKUserScript: fixed admitted app/facade/bootstrap scripts only. evaluateJavaScript:inFrame:inContentWorld:completionHandler: fixed KEL-142 __keldBridgeNativeResult replies: no completion; original-app evaluations: current Host document/native lease, private main frame/world, retained completion owner. Message data: callAsyncJavaScript arguments, no completion. Stuck retiring view: _killWebContentProcessAndResetState. Main CFRunLoop::perform_block, common/default modes.
+- macos_resource_native.rs: sole WKURLSchemeHandler class/delegate; selected private scheme: setURLSchemeHandler pre-WK; live matching WKWebView, bounded WKURLSchemeTask getters; didReceiveResponse/Data/Finish/Fail require ticket/document lease, no RefCell borrow across WebKit reentry; fixed NSError. No extra reader/UI open. macos_resource_body.rs: private anon mmap/munmap, slices, Send, no-copy NSData.
+- macos_navigation_owner.rs: main-owned WKNavigationDelegate proxy via setNavigationDelegate; retain Wry delegate/WKNavigation/committed+pending URL; forward 7 Wry policy/finish/download callbacks; didStart/didFail(Provisional): current attempt only; WKNavigationAction getters: cancel page-made main-frame loads. No fake success.
+- macos_termination.rs: class_addMethod ONLY to override TaoApp's inherited terminate:, exact ABI; keep Tao class/delegate/ivars. Main weak session callback: cancelable NSWindow.performClose; unknown/retired: ignore. No live-window termination, forged Quit reply or veto bypass.
+- page_collection.rs: only its .js as WKUserScript.
+- Debug + profile-test-hooks only: camera/mic status, public sheets/native fixture observations, owned UI blocks; GH1188 webview2/managed_test_control/page_readback.rs fixed ExecuteScript reads; callback-local NSError scalar code only, never retained. No release hooks.
+- Engine/window/native mutations: Tao UI only; no AppKit/WebKit handles on I/O/pool threads. WebEngine trait changes: owner review + live backend in same PR.
+- Quirks: no workaround without OS/version/source; update baseline matrix; keep polyfill/doctor.
+- Linux: detect_gpu_safe_mode is pure; prepare_gpu_safe_mode_process exact-self reexec: explicit argv/envp before threads/nonrepeatable state/GTK/WebKit. NVIDIA proprietary + Wayland + WebKitGTK <=2.54: WEBKIT_DISABLE_DMABUF_RENDERER=1; skip denies startup. No user env export. Emit structured degraded-rendering from applied gpu_safe_mode().is_degraded().
+- Camera/mic: Guard web.camera/web.microphone as Host-minted Principal::Webview only, never AppProcess/fallback. Before mint deny KELD-GUARD007; v0 Webview denies KELD-GUARD006. macOS 12+: wry with_permission_handler mandatory; older debug delegate unproved. Linux WebKitGTK2.52.6 default deny is not requester/manifest proof. Windows: guarded add_PermissionRequested and deny-all add_NewWindowRequested before GuardInstalled; first navigation requires that proof.
+- First paint: external double-rAF image beacon on pre-spawn monotonic clock only; never PageLoadEvent::Finished, window build/title/visibility. KELD_STARTUP_TRACE=1: macOS-only nav_finished; never build on Linux/Windows.
+- Unsafe/native: independent exact-diff review + real Mac acceptance before ship claims.

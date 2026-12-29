@@ -109,13 +109,13 @@ impl View {
             );
         }
         if minimized {
-            // SAFETY: BOOL by value; controller remains owned on this UI thread.
-            // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#get_isvisible
             #[cfg(all(feature = "media-acceptance", test))]
             test_control::before(test_control::Step::Hide)?;
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.trace_host_step("hide.enter", None);
             // SAFETY: unchanged visibility value on the same retained UI-thread controller.
+            // BOOL by value; controller remains owned on this UI thread.
+            // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#get_isvisible
             let result = unsafe { self.controller.SetIsVisible(false) };
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.trace_host_step("hide.return", Some(&result));
@@ -125,13 +125,13 @@ impl View {
         }
         self.set_controller_bounds(size)?;
         if self.hidden_for_minimize.get() {
-            // Bounds must be restored before the compositor is made visible.
-            // SAFETY: same retained UI-thread controller; no asynchronous result borrow.
             #[cfg(all(feature = "media-acceptance", test))]
             test_control::before(test_control::Step::Show)?;
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.trace_host_step("show.enter", None);
             // SAFETY: unchanged visibility value on the same retained UI-thread controller.
+            // Bounds must be restored before the compositor is made visible.
+            // Same retained UI-thread controller; no asynchronous result borrow.
             let result = unsafe { self.controller.SetIsVisible(true) };
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.trace_host_step("show.return", Some(&result));
@@ -152,13 +152,13 @@ impl View {
             right: i32::try_from(size.width).unwrap_or(i32::MAX),
             bottom: i32::try_from(size.height).unwrap_or(i32::MAX),
         };
-        // SAFETY: plain RECT value and controller retained on its UI thread.
-        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#put_bounds
         #[cfg(all(feature = "media-acceptance", test))]
         test_control::before(test_control::Step::Bounds)?;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         self.trace_host_step("bounds.enter", None);
         // SAFETY: the same retained UI-thread controller and plain initialized RECT.
+        // plain RECT value and controller retained on its UI thread.
+        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#put_bounds
         let result = unsafe { self.controller.SetBounds(rect) };
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         self.trace_host_step("bounds.return", Some(&result));
@@ -167,7 +167,7 @@ impl View {
     }
 
     pub(super) fn return_focus_if_active(&self) -> windows::core::Result<()> {
-        // SAFETY: thread-local activation query. A queued Focused(true) is not
+        // Thread-local activation query. A queued Focused(true) is not
         // authority to activate this window after a different HWND became active.
         // Keyboard focus may be on the WebView child without deactivating its parent.
         // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getactivewindow
@@ -183,14 +183,14 @@ impl View {
         if !active {
             return Ok(());
         }
-        // SAFETY: controller, top-level window and active-window query belong to
-        // this UI thread. MoveFocus returns keyboard focus, never calls activation.
-        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#movefocus
         #[cfg(all(feature = "media-acceptance", test))]
         test_control::before(test_control::Step::Focus)?;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         self.trace_host_step("focus.enter", None);
         // SAFETY: the same retained UI-thread controller and unchanged focus reason.
+        // controller, top-level window and active-window query belong to
+        // this UI thread. MoveFocus returns keyboard focus, never calls activation.
+        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#movefocus
         let result = unsafe {
             self.controller
                 .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)

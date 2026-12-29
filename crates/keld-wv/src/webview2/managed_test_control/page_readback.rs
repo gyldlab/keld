@@ -174,15 +174,14 @@ fn request(id: u32, webview: &ICoreWebView2) -> Result<Reply, WvError> {
         let _ = sender.send(status.map(|()| value));
         Ok(())
     }));
+    if observing {
+        eprintln!("KELD_D16_PAGE_REQUEST_ENTER view={id}");
+    }
     // SAFETY: the caller lends a live view on its creating UI/STA thread.
     // The fixed HSTRING lives through the call; the completion owns its sender
     // and returns without pumping. No COM interface escapes to another thread.
     // https://learn.microsoft.com/microsoft-edge/webview2/concepts/threading-model
     // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2#executescript
-    if observing {
-        eprintln!("KELD_D16_PAGE_REQUEST_ENTER view={id}");
-    }
-    // SAFETY: the same borrowed UI-thread webview, fixed string and existing callback owner.
     let accepted = unsafe { webview.ExecuteScript(&HSTRING::from(SCRIPT), &handler) };
     if observing {
         let code = accepted.as_ref().err().map_or(0, |error| error.code().0);

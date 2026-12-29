@@ -31,7 +31,10 @@ mod rejected_registration_deadline;
 pub(super) mod retained_ack;
 
 mod active_generation_shutdown;
+mod awaited_launch;
 mod guarded_primary_shutdown;
+mod guarded_primary_uncertain_status;
+mod startup_selection;
 mod worker_outcome;
 
 pub(super) mod bootstrap_shutdown_race;

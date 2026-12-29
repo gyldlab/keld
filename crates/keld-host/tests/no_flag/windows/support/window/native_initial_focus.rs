@@ -33,9 +33,9 @@ pub(crate) fn read(hwnd: usize, pid: u32) -> ThreadFocus {
         cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).expect("GUI info size"),
         ..GUITHREADINFO::default()
     };
-    // SAFETY: read the Host's actual UI queue, not the foreground thread (0).
-    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getguithreadinfo
     assert_ne!(
+        // SAFETY: read the Host's actual UI queue, not the foreground thread (0).
+        // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getguithreadinfo
         unsafe { GetGUIThreadInfo(thread, &raw mut gui) },
         0,
         "Host GUI thread state"

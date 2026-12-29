@@ -80,6 +80,10 @@ impl NativeHold {
                 return Ok(());
             }
             // No nested pump: the actual WM_DESTROY stack remains incomplete.
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "debug-only native hold polls its operator release file without pumping; not synchronization"
+            )]
             std::thread::sleep(
                 FILE_RECHECK.min(deadline.saturating_duration_since(Instant::now())),
             );

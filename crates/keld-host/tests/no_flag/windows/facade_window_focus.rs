@@ -94,7 +94,10 @@ struct InitialTrial {
     inactive_foreground_after: usize,
 }
 
-#[allow(clippy::too_many_lines)] // Keep the native preconditions, snapshot interval and normal cleanup ordered.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep the native preconditions, snapshot interval and normal cleanup ordered"
+)]
 fn initial_trial() -> InitialTrial {
     let _coordinates = PhysicalCoordinates::enter();
     let fixture = FacadeFixture::new();

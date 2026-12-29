@@ -35,16 +35,16 @@ impl FocusComparator {
         let point = caption_point(self);
         require_caption(self, point);
         require_released_input();
-        // SAFETY: ordinary cursor motion to the verified owned caption. No
-        // clipping, desktop switch, attachment, foreground grant or policy edit.
         assert_ne!(
+            // SAFETY: ordinary cursor motion to the verified owned caption. No
+            // clipping, desktop switch, attachment, foreground grant or policy edit.
             unsafe { SetCursorPos(point.x, point.y) },
             0,
             "INVALID owned-caption cursor motion"
         );
         let mut actual = POINT::default();
-        // SAFETY: synchronous read into initialized stack storage.
         assert_ne!(
+            // SAFETY: synchronous read into initialized stack storage.
             unsafe { GetCursorPos(&raw mut actual) },
             0,
             "cursor readback"
@@ -123,9 +123,9 @@ impl<'a> CaptionPlacement<'a> {
     }
 
     fn finish(mut self) {
-        // SAFETY: numeric readback only. The completed tagged click, not either
-        // positioning call, must have made this retained helper foreground.
         assert_eq!(
+            // SAFETY: numeric readback only. The completed tagged click, not either
+            // positioning call, must have made this retained helper foreground.
             unsafe { GetForegroundWindow() },
             self.helper.0,
             "INVALID caption click lost foreground before demotion"
@@ -137,9 +137,9 @@ impl<'a> CaptionPlacement<'a> {
             restored,
             "INVALID owned-caption demotion or foreground changed before Restore"
         );
-        // SAFETY: final numeric readback also rejects a foreground change between
-        // the pre-demotion eligibility check and the position helper's sample.
         assert_eq!(
+            // SAFETY: final numeric readback also rejects a foreground change between
+            // the pre-demotion eligibility check and the position helper's sample.
             unsafe { GetForegroundWindow() },
             self.helper.0,
             "INVALID comparator is not foreground after normal-band restoration"
@@ -233,9 +233,9 @@ fn live_on_owner_thread(helper: &FocusComparator) -> bool {
 fn caption_point(helper: &FocusComparator) -> POINT {
     assert!(live_on_owner_thread(helper), "INVALID comparator identity");
     let mut rect = RECT::default();
-    // SAFETY: the retained comparator was just matched to this process/thread;
-    // the initialized rectangle is borrowed only for this synchronous query.
     assert_ne!(
+        // SAFETY: the retained comparator was just matched to this process/thread;
+        // the initialized rectangle is borrowed only for this synchronous query.
         unsafe { GetWindowRect(helper.0, &raw mut rect) },
         0,
         "helper frame"

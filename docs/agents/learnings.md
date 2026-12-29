@@ -2,7 +2,7 @@
 
 Evidence log of non-obvious facts. Before implementation/review, query only
 the relevant area(s); do not load this file in full. Append a deduped entry in the same
-PR when the root self-improvement threshold applies.
+PR when it saves the next person more than 10 minutes (root `AGENTS.md`).
 
 Format — one line each, newest last:
 
@@ -198,3 +198,5 @@ agents MUST use bounded area queries rather than a full read.
 - 2026-10-31 [ci] ci-inputs digests stayed fresh on main (`--check` gated CI) and never widened a later diff; v2 routes from diff + base tree. (evidence: GH-1275)
 - 2026-11-05 [wv/windows] Ramani Windows 11 26H2/Tao 0.35.3: SW_MINIMIZE left public focus stale while independent Host-thread activation/focus were null. The no-page-readback-timer regression failed at2330c10e; shared outer-message observation passed at434c0f71 without another WndProc/timer. (evidence: PR1403; facade_window_minimized_focus.rs)
 - 2026-11-05 [test/windows] WindowFromPoint skipped STATIC; its caption returned HTTRANSPARENT. BUTTON gave HTCAPTION but was occluded in the normal band. Temporary owned TOPMOST, actual tagged caption delivery and checked NOTOPMOST before literal SW_RESTORE passed at2cff6cc6. SetWindowPos success is not visibility/activation proof. (evidence: PR1403; native_caption_click.rs; https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-windowfrompoint)
+- 2026-12-29 [docs] In the 25 Keld PRs with the most review rounds, 21 of 334 rounds (6%) were an original defect reported at the first review; 36% were original defects reported late and 34% were defects made by the previous fix. `.agents/review.md` now asks for all blockers at once and every place with one cause; the effect is not yet measured (compare the share of second "request changes" on one commit, 14% before). (evidence: GH-1217 review study 2026-12-28 over 1,095 PRs, one labeller; PR #1705)
+- 2026-12-29 [docs] In a 100-item sample of Keld PR and issue text, a reader needed about 29% of the words, and findings under 60 words were resolved as often as long ones. Lead with the result, do not repeat the checks tab or old status, and keep the `AGENTS.md` word limits. (evidence: GH-1217 text study 2026-12-28, one reader; PR #1705)

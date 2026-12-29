@@ -35,7 +35,7 @@ impl ManagedWindows {
             Some(&ManagedBuild {
                 create,
                 release,
-                sender: self.receipt_sender.clone(),
+                sender: std::sync::Weak::clone(&self.receipt_sender),
             }),
             None,
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]

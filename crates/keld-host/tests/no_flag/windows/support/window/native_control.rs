@@ -76,9 +76,9 @@ pub(crate) fn read(hwnd: usize, pid: u32) -> NativeState {
         NativeWindowSnapshot::capture(hwnd as u64, pid).expect("live fixture native state");
     let raw = hwnd as HWND;
     let mut client = RECT::default();
-    // SAFETY: read the retained fixture's client rectangle into this initialized
-    // stack value. It neither posts messages nor changes the window.
     assert_ne!(
+        // SAFETY: read the retained fixture's client rectangle into this initialized
+        // stack value. It neither posts messages nor changes the window.
         unsafe { GetClientRect(raw, &raw mut client) },
         0,
         "native client rectangle"
@@ -130,9 +130,9 @@ pub(crate) fn move_by(hwnd: usize, pid: u32, dx: i32, dy: i32) {
     let y = before.outer_rect[1]
         .checked_add(dy)
         .expect("move Y fits Win32 coordinate");
-    // SAFETY: the scenario retains this known live window. Pointer-free movement
-    // changes neither size nor activation/z-order, as required by AC26(a).
     assert_ne!(
+        // SAFETY: the scenario retains this known live window. Pointer-free movement
+        // changes neither size nor activation/z-order, as required by AC26(a).
         unsafe {
             SetWindowPos(
                 raw,
@@ -161,9 +161,9 @@ pub(crate) fn resize_by(hwnd: usize, pid: u32, dw: i32, dh: i32) {
         .and_then(|value| value.checked_add(dh))
         .expect("native height");
     assert!(width > 0 && height > 0, "positive native resize");
-    // SAFETY: pointer-free size change to the original retained fixture window;
-    // no move, activation, monitor setting, or foreign resource is changed.
     assert_ne!(
+        // SAFETY: pointer-free size change to the original retained fixture window;
+        // no move, activation, monitor setting, or foreign resource is changed.
         unsafe {
             SetWindowPos(
                 raw,
@@ -262,9 +262,11 @@ impl Drop for FocusComparator {
 
 pub(crate) fn pump() {
     let mut message = MSG::default();
-    // SAFETY: drain only this test thread's queue into a live initialized MSG.
-    // Dispatch uses the existing system class procedure, never a new WndProc.
+    // SAFETY: remove only this test thread's own queued messages into a live,
+    // initialized MSG; the null HWND selects this thread's queue.
     while unsafe { PeekMessageW(&raw mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+        // SAFETY: drain only this test thread's queue into a live initialized MSG.
+        // Dispatch uses the existing system class procedure, never a new WndProc.
         unsafe {
             TranslateMessage(&raw const message);
             DispatchMessageW(&raw const message);

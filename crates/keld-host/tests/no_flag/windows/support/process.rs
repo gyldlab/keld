@@ -96,9 +96,8 @@ pub(crate) fn open_process_for_wait(pid: u32, terminate: bool) -> OwnedHandle {
 }
 
 pub(crate) fn terminate_test_process(process: &OwnedHandle) {
-    // SAFETY: this is the retained, independently validated fixture-owned process
-    // handle opened with terminate access; no name-wide or unretained PID kill.
     assert_ne!(
+        // SAFETY: this is the live test-owned host handle opened with terminate access.
         unsafe { TerminateProcess(process.as_raw_handle().cast(), 1) },
         0,
         "terminate only the retained fixture-owned process: {}",

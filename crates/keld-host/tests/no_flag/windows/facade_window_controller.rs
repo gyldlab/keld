@@ -67,7 +67,10 @@ fn geometry_matches(state: &Value, native: &NativeState) -> bool {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep ordered native stimuli, oracles and cleanup auditable together.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep ordered native stimuli, oracles and cleanup auditable together"
+)]
 fn windows_host_window_obligations_reach_the_controller() {
     let _physical_coordinates = PhysicalCoordinates::enter();
     let fixture = FacadeFixture::new();
@@ -295,7 +298,9 @@ mod state_observation_tests {
 
     #[test]
     fn state_until_with_rejects_late_state_before_its_predicate() {
-        let deadline = Instant::now() - Duration::from_nanos(1);
+        let deadline = Instant::now()
+            .checked_sub(Duration::from_nanos(1))
+            .expect("an already-expired deadline");
         assert_late_state_rejected(deadline);
     }
 

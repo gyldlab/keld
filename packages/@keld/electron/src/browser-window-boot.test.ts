@@ -47,7 +47,15 @@ for (const [scenario, boot] of [
       );
       assert.equal(exit, 0, `${scenario}: ${stdout}\n${stderr}`);
       assert.equal(stdout.trim(), `PASS ${scenario}`);
-      assert.equal(stderr, "");
+      if (scenario.startsWith("legacy")) assert.equal(stderr, "");
+      else {
+        // The role throws in one listener on purpose; nothing else is reported.
+        assert.match(
+          stderr,
+          /^KELD application listener error:[\s\S]*error: application creation listener\n/,
+        );
+        assert.equal(stderr.split("KELD").length, 2, stderr);
+      }
     } finally {
       if (child.exitCode === null) child.kill();
       await child.exited;

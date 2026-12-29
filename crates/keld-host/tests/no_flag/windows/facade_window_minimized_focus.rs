@@ -147,7 +147,10 @@ fn observe_focus(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep native stimulus, frozen oracle and normal cleanup in one cell.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep native stimulus, frozen oracle and normal cleanup in one cell"
+)]
 fn windows_minimized_native_deactivation_reaches_public_focus_before_cleanup() {
     let _physical_coordinates = PhysicalCoordinates::enter();
     let fixture = FacadeFixture::new();
@@ -261,7 +264,10 @@ fn background_restore_matches(
 
 /// One restore bound covers admission, both native brackets and every STATE.
 /// An early null is retained only until a later eligible sample replaces it.
-#[allow(clippy::too_many_lines)] // Keep admission and the frozen public oracle in one bounded loop.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep admission and the frozen public oracle in one bounded loop"
+)]
 fn observe_background_restore_focus(
     run: &mut FacadeRun,
     records: &mut CapturedRecords,
@@ -361,7 +367,10 @@ fn observe_background_restore_focus(
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep the native split, frozen last sample and normal cleanup ordered.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep the native split, frozen last sample and normal cleanup ordered"
+)]
 fn windows_restore_while_external_helper_foreground_keeps_public_focus_null() {
     let _physical_coordinates = PhysicalCoordinates::enter();
     let fixture = FacadeFixture::new();

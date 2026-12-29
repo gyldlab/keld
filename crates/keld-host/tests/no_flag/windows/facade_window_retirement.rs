@@ -32,7 +32,10 @@ impl Drop for HeldNativeRelease {
     }
 }
 
-#[allow(clippy::too_many_lines)] // Keep reply-time observations and post-cleanup assertions in one auditable sequence.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep reply-time observations and post-cleanup assertions in one auditable sequence"
+)]
 pub(super) fn case(release: &str) {
     let fixture = FacadeFixture::new();
     let hold = fixture.project.root.path().join("native-hold");
