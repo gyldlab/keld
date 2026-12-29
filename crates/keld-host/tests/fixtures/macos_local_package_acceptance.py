@@ -629,6 +629,10 @@ def inspect_package(evidence: Evidence, output: pathlib.Path, project: pathlib.P
                 "bunTreeSha256": bun_tree_hash(app / "Contents/Helpers/bun"),
                 "bootSha256": file_hash(app / "Contents/Resources/app/keld.boot.json")},
             "local boot seal metadata differs from exact closed contract")
+    require(info.get("LSEnvironment") == {
+                "__XPC_JSC_aggressiveHeapThresholdInMB": "1000000",
+                "__XPC_JSC_smallHeapGrowthFactor": "1.5"},
+            "page process settings differ from exact closed contract")
     require_signed_inventory(app, receipt.get("signedApplicationFiles"))
     host = app / "Contents/MacOS/keld-host"
     bun = app / "Contents/Helpers/bun"
