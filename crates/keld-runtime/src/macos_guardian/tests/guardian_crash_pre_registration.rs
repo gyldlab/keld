@@ -45,13 +45,15 @@ setInterval(() => {}, 1000);
     let bun = std::env::var_os(CRASH_BUN_ENV).expect("verified real Bun executable path");
     if let Err(error) = run_guarded_primary(
         io::stdin().lock(),
-        move |_| {
-            let mut command = Command::new(&bun);
-            command
-                .args(["-e", script])
-                .env(CRASH_MARKER_ENV, &marker)
-                .stdin(Stdio::null());
-            Ok(command)
+        move || {
+            Ok(move |_app_link: &str| {
+                let mut command = Command::new(&bun);
+                command
+                    .args(["-e", script])
+                    .env(CRASH_MARKER_ENV, &marker)
+                    .stdin(Stdio::null());
+                Ok(command)
+            })
         },
         io::stdout(),
     ) {
@@ -145,6 +147,10 @@ fn group_and_child_gone(group: i32, descendant: Option<i32>) {
             Instant::now() < deadline,
             "Bun group or descendant survived Guardian SIGKILL"
         );
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
         thread::sleep(Duration::from_millis(3));
     }
 }

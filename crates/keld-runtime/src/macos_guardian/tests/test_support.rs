@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{self, Read as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,67 +12,9 @@ use nix::fcntl::{FcntlArg, FdFlag, fcntl};
 use nix::sys::signal::kill;
 use nix::unistd::{Pid, pipe};
 
-/// Await the real kernel state in which every remaining member of `group` is
-/// a killed but unreaped zombie (`kill(-PGID, 0) == EPERM`). SIGKILL delivery
-/// does not mean the member has already exited, so fixtures must observe this
-/// state rather than assert it immediately. The three-second bound is only a
-/// kill switch; the loop ends on the observed condition.
-pub(super) fn await_held_zombie_group(group: Pid) {
-    let signal_deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        match kill(Pid::from_raw(-group.as_raw()), None) {
-            Err(Errno::EPERM) => break, // zombie-only process group, not absent
-            Err(Errno::ESRCH) => panic!("whole group disappeared before direct Child reap"),
-            Ok(()) if Instant::now() < signal_deadline => std::thread::yield_now(),
-            probe => panic!("host did not create a held zombie group: {probe:?}"),
-        }
-    }
-}
-
-/// Join a test worker, failing with the fixed `expectation` instead of
-/// hanging when it is still running at `deadline`. The loop ends on the
-/// observed `is_finished`; the deadline is only a kill switch, so a mutation
-/// that leaves the worker blocked turns the test red rather than stalling it.
-pub(super) fn join_before<T>(
-    worker: thread::JoinHandle<T>,
-    deadline: Instant,
-    expectation: &'static str,
-) -> thread::Result<T> {
-    while !worker.is_finished() {
-        assert!(Instant::now() < deadline, "{expectation}");
-        thread::yield_now();
-    }
-    worker.join()
-}
-
 /// Tests construct a real owned native group before installing a host owner.
 pub(super) fn test_group_identity(pid: u32) -> GroupIdentity {
     observe_group_identity(pid).expect("live native group leader has a kernel birth identity")
-}
-
-/// Model the Guardian's exclusive exact-child reaper for host fail-safe
-/// tests. In production the Guardian, not the Host, owns Bun's wait status.
-/// Without this concurrent test-only reap, a SIGKILL leaves a zombie process
-/// group and the Host correctly refuses its stricter dual-ESRCH absence gate.
-/// A bounded negative-control timeout rescues only this original owned Child.
-pub(super) fn reap_owned_child_with_deadline(
-    mut child: NativeChildOwner,
-) -> thread::JoinHandle<ExitStatus> {
-    thread::spawn(move || {
-        let deadline = Instant::now() + super::super::GUARDIAN_SHUTDOWN_DEADLINE;
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return status,
-                Ok(None) if Instant::now() < deadline => thread::yield_now(),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    panic!("test-owned process was not signalled before native reap deadline");
-                }
-                Err(error) => panic!("test-owned child reap failed: {error}"),
-            }
-        }
-    })
 }
 
 /// Own one actual direct OS child from the instant spawn returns. Tests that
@@ -146,7 +88,7 @@ pub(super) fn assert_gone(pid: Option<u32>) {
 
 /// Resolve the actual Bun executable for multiple native Guardian crash cuts.
 /// No shell stand-in can prove the pre-exec/descendant security contract.
-pub(in crate::macos_guardian) fn verified_real_bun() -> std::path::PathBuf {
+pub(super) fn verified_real_bun() -> std::path::PathBuf {
     let explicit = std::env::var_os("BUN_BIN").map(std::path::PathBuf::from);
     let on_path = std::env::var_os("PATH").and_then(|paths| {
         std::env::split_paths(&paths)
@@ -176,20 +118,64 @@ pub(in crate::macos_guardian) fn verified_real_bun() -> std::path::PathBuf {
 /// authenticated KGR1/KGC1 registration exchange. Both crash scenarios use
 /// this observer; the product still owns the pre-exec child and permit.
 pub(super) fn await_spawned_gate(listener: &UnixListener) -> (UnixStream, i32, u32) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    await_spawned_gate_until(listener, Instant::now() + Duration::from_secs(10), |_| {})
+}
+
+/// Private native fixture observation only; no alternate registration owner.
+#[derive(Clone, Copy, Debug)]
+enum SpawnedGateStage {
+    BeforeAccept,
+    AfterAccept,
+    BeforeByte { received: usize },
+    AfterByte { byte: u8 },
+}
+
+fn await_spawned_gate_until(
+    listener: &UnixListener,
+    deadline: Instant,
+    mut observe: impl FnMut(SpawnedGateStage),
+) -> (UnixStream, i32, u32) {
     loop {
+        assert!(
+            Instant::now() < deadline,
+            "Guardian never reached pre-exec gate before original deadline"
+        );
+        observe(SpawnedGateStage::BeforeAccept);
         match listener.accept() {
             Ok((mut stream, _)) => {
+                observe(SpawnedGateStage::AfterAccept);
+                // The native accept can complete after the original caller's
+                // ten-second deadline even when its last poll began in time.
+                assert!(
+                    Instant::now() < deadline,
+                    "native gate accept completed after original deadline"
+                );
                 stream
                     .set_nonblocking(true)
                     .expect("bounded record observer");
-                let record_deadline = Instant::now() + Duration::from_secs(5);
                 let mut bytes = Vec::with_capacity(80);
                 loop {
+                    assert!(
+                        Instant::now() < deadline,
+                        "pre-exec PID receipt exceeded original deadline before native byte"
+                    );
+                    observe(SpawnedGateStage::BeforeByte {
+                        received: bytes.len(),
+                    });
                     let mut byte = [0_u8; 1];
                     match stream.read(&mut byte) {
-                        Ok(1) if byte[0] == b'\n' => break,
+                        Ok(1) if byte[0] == b'\n' => {
+                            observe(SpawnedGateStage::AfterByte { byte: byte[0] });
+                            // A successful LF read is still a native operation
+                            // and must not bypass the original shared clock.
+                            assert!(
+                                Instant::now() < deadline,
+                                "native pre-exec LF completed after original deadline"
+                            );
+                            break;
+                        }
                         Ok(1) => {
+                            observe(SpawnedGateStage::AfterByte { byte: byte[0] });
                             bytes.push(byte[0]);
                             assert!(bytes.len() <= 80, "bounded native PID record");
                         }
@@ -203,8 +189,8 @@ pub(super) fn await_spawned_gate(listener: &UnixListener) -> (UnixStream, i32, u
                         Ok(_) => unreachable!("one-byte receipt read"),
                     }
                     assert!(
-                        Instant::now() < record_deadline,
-                        "pre-exec PID receipt exceeded its total deadline"
+                        Instant::now() < deadline,
+                        "native pre-exec byte poll exceeded original deadline"
                     );
                     thread::yield_now();
                 }
@@ -216,6 +202,10 @@ pub(super) fn await_spawned_gate(listener: &UnixListener) -> (UnixStream, i32, u
                 assert!(words.next().is_none(), "unexpected gate receipt: {receipt}");
                 assert!(pid > 1 && pid != nix::unistd::getpgrp().as_raw());
                 assert!(guardian > 1);
+                assert!(
+                    Instant::now() < deadline,
+                    "native pre-exec PID record parsed after original deadline"
+                );
                 return (stream, pid, guardian);
             }
             Err(source) if source.kind() == io::ErrorKind::WouldBlock => {
@@ -223,12 +213,20 @@ pub(super) fn await_spawned_gate(listener: &UnixListener) -> (UnixStream, i32, u
                     Instant::now() < deadline,
                     "Guardian never reached pre-exec gate"
                 );
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 thread::sleep(Duration::from_millis(3));
             }
             Err(source) => panic!("accept pre-exec PID: {source}"),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "test_support/spawned_gate_deadline_tests.rs"]
+mod spawned_gate_deadline_tests;
 
 /// Native process-image oracle, independent of JS startup and marker writes.
 /// Used only with a previously observed, test-owned live child PID.

@@ -1700,10 +1700,10 @@ chrome.webview.postMessage('{nonce}:{phase}:'+prior+':resolved:{track}:'+matchin
             let id = engine.create(&blank_spec())?;
             observe_com_phase("successor-create-ready");
             let window = &engine.view(id)?.window;
+            observe_com_phase("post-wm-close-start");
             // SAFETY: this fixture owns the live HWND. Posting the actual Close
             // message exercises Tao's normal close event and browser exit wait.
             // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-postmessagew
-            observe_com_phase("post-wm-close-start");
             unsafe {
                 PostMessageW(
                     Some(windows::Win32::Foundation::HWND(window.hwnd() as _)),

@@ -12,7 +12,6 @@ pub use self::guarded_primary::{GuardedPrimary, GuardedPrimaryUpdate};
 use self::guarded_primary::{RegisteredPrimaryGeneration, lock_generation};
 
 mod error;
-pub use self::error::GuardianCleanupCauses;
 use self::error::{collapse_failures, lifecycle_error, nix_io_error};
 
 mod recovery_state;
@@ -27,7 +26,6 @@ mod generation_wire;
 mod host_control;
 
 mod process_group;
-pub(crate) use self::process_group::clone_unproven_denied_signal;
 #[cfg(test)]
 use self::process_group::terminate_registered_group;
 use self::process_group::{
@@ -58,13 +56,13 @@ mod bootstrap;
 pub use self::bootstrap::GuardianBootstrap;
 
 mod supervision_runner;
-pub use self::supervision_runner::run_guarded_primary;
 #[cfg(test)]
 use self::supervision_runner::run_with_registration;
 use self::supervision_runner::{
     connect_guardian_registration, fail_before_child, run_supervised_with_registration,
     write_group_registration,
 };
+pub use self::supervision_runner::{run_guarded_primary, run_guarded_primary_awaiting_launch};
 
 mod generation_host;
 use self::generation_host::run_generation_host;
@@ -120,7 +118,7 @@ use keld_ipc::{
 
 use crate::role::{
     BoundRoleGeneration, DEFAULT_ADMISSION_TIMEOUT, RoleEvent, RoleGenerationLease,
-    RoleGenerationOwner, RoleOwner,
+    RoleGenerationOwner, RoleOwner, RolePrincipal, RoleProcessDrained,
 };
 use crate::{
     CapturedOutput, ChildPreparer, CrashLedger, GenerationLease, PreparedChild, RestartPolicy,

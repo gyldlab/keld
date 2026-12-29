@@ -10,8 +10,8 @@ use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::sys::stat::{SFlag, fstat};
 
 use super::{
-    GENERATION_CONTROL_POLL, SUPERVISED_ORDERLY_ACK, SUPERVISED_ORDERLY_SHUTDOWN,
-    SUPERVISED_QUIT_ACCEPTED, SUPERVISED_QUIT_ACK, Supervisor, lifecycle_error, nix_io_error,
+    SUPERVISED_ORDERLY_ACK, SUPERVISED_ORDERLY_SHUTDOWN, SUPERVISED_QUIT_ACCEPTED,
+    SUPERVISED_QUIT_ACK, Supervisor, lifecycle_error, nix_io_error,
 };
 use crate::RuntimeError;
 
@@ -272,6 +272,22 @@ fn acknowledge_pre_generation_orderly_shutdown(
     liveness: &mut impl Read,
     acknowledgment: &mut impl Write,
 ) -> Result<(), RuntimeError> {
+    acknowledge_pre_generation_orderly_shutdown_with_hook(
+        liveness,
+        acknowledgment,
+        super::GUARDIAN_SHUTDOWN_DEADLINE,
+        |_| {},
+    )
+}
+
+// Original post-KSA clock for the actual nonblocking Host pipe. The private
+// native-EOF receipt is a test seam only; the shipping invocation is a no-op.
+fn acknowledge_pre_generation_orderly_shutdown_with_hook(
+    liveness: &mut impl Read,
+    acknowledgment: &mut impl Write,
+    timeout: std::time::Duration,
+    mut on_native_eof: impl FnMut(std::time::Instant),
+) -> Result<(), RuntimeError> {
     acknowledgment
         .write_all(&SUPERVISED_ORDERLY_ACK)
         .and_then(|()| acknowledgment.flush())
@@ -281,10 +297,25 @@ fn acknowledge_pre_generation_orderly_shutdown(
                 source,
             )
         })?;
-    let deadline = std::time::Instant::now() + super::GUARDIAN_SHUTDOWN_DEADLINE;
+    let deadline = std::time::Instant::now() + timeout;
     loop {
         match poll_host_liveness(liveness)? {
-            HostLiveness::Dead => return Ok(()),
+            HostLiveness::Dead => {
+                on_native_eof(deadline);
+                // The final native read is part of this SAME absolute clock.
+                // An EOF observed or acted on after the post-KSA deadline
+                // cannot retroactively turn an expired shutdown into Ok.
+                if std::time::Instant::now() >= deadline {
+                    return Err(lifecycle_error(
+                        "macOS guardian pre-generation host EOF deadline",
+                        io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "host EOF was not confirmed inside acknowledged initial shutdown budget",
+                        ),
+                    ));
+                }
+                return Ok(());
+            }
             HostLiveness::Live if std::time::Instant::now() < deadline => {
                 thread::yield_now();
             }
@@ -403,7 +434,16 @@ pub(super) fn await_guarded_primary_liveness(
                 break;
             }
         }
-        match supervisor.recv_event(GENERATION_CONTROL_POLL) {
+        let event = match supervisor.recv_event_or_readable(liveness) {
+            Ok(event) => event,
+            Err(source) => {
+                liveness_result = Err(lifecycle_error("macOS guardian liveness wait", source));
+                host_unavailable.store(true, Ordering::Release);
+                supervisor.shutdown();
+                break;
+            }
+        };
+        match event {
             Some(crate::SupervisorEvent::Stopped) if quit_accepted => {
                 // Supervisor stop does not terminate this persistent guardian.
                 // Core may still own real native retirement before host EOF.
@@ -418,8 +458,7 @@ pub(super) fn await_guarded_primary_liveness(
                 | crate::SupervisorEvent::CrashLoopTripped
                 | crate::SupervisorEvent::Stopped,
             ) => break,
-            None => thread::yield_now(),
-            Some(_) => {}
+            None | Some(_) => {}
         }
     }
 
@@ -446,3 +485,7 @@ pub(super) fn require_close_on_exec(writer: &impl AsFd) -> Result<(), RuntimeErr
         ))
     }
 }
+
+#[cfg(test)]
+#[path = "host_liveness/deadline_tests.rs"]
+mod deadline_tests;

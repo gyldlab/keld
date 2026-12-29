@@ -42,9 +42,7 @@ impl DescendantQuit {
                 true
             }
             Err(std::env::VarError::NotPresent) => false,
-            Err(std::env::VarError::NotUnicode(_)) => {
-                panic!("negative-control oracle configuration is not valid Unicode")
-            }
+            Err(_) => panic!("negative-control oracle configuration must be Unicode"),
         };
         let owned = tempfile::Builder::new()
             .prefix("keld-118-")
@@ -70,8 +68,8 @@ impl DescendantQuit {
             .expect("select existing installed Python fixture interpreter");
         assert!(
             output.status.success(),
-            "Python fixture interpreter lookup failed: {}",
-            output.status
+            "{}",
+            super::output_summary(&output)
         );
         let python = PathBuf::from(
             std::str::from_utf8(&output.stdout)
@@ -80,7 +78,7 @@ impl DescendantQuit {
         );
         assert!(
             python.is_absolute() && python.is_file(),
-            "Python fixture interpreter must be an existing absolute file"
+            "Python fixture interpreter path must be absolute and exist"
         );
         let token = fresh_nonce();
         Self {
@@ -115,32 +113,23 @@ impl DescendantQuit {
         self.writer = Some(stream.try_clone().expect("fixture control writer"));
         let mut reader = BufReader::new(stream);
         let ready = read_record(&mut reader).expect("actual descendant ready record");
-        assert!(ready["phase"] == "child-ready", "child-ready phase missing");
-        assert!(
-            ready["token"] == self.token,
-            "descendant ready token mismatch"
-        );
-        assert!(ready["pid"] == family.descendant, "child identity mismatch");
-        assert!(ready["ppid"] == family.bun, "child parent mismatch");
-        assert!(ready["pgid"] == family.bun, "child group mismatch");
-        assert!(
-            parent_process(family.descendant) == family.bun,
-            "child kernel parent mismatch"
-        );
-        assert!(
-            process_group(family.descendant) == family.bun,
-            "child kernel group mismatch"
-        );
+        assert!(ready["phase"] == "child-ready", "expected child-ready phase");
+        assert!(ready["token"] == self.token, "descendant ready token mismatch");
+        assert!(ready["pid"] == family.descendant, "descendant ready identity mismatch");
+        assert!(ready["ppid"] == family.bun, "descendant ready parent mismatch");
+        assert!(ready["pgid"] == family.bun, "descendant ready group mismatch");
+        assert_eq!(parent_process(family.descendant), family.bun);
+        assert_eq!(process_group(family.descendant), family.bun);
         assert!(
             fs::canonicalize(ready["python"].as_str().expect("actual Python image"))
                 .expect("canonical Python peer image")
                 == self.python,
-            "child interpreter identity mismatch",
+            "descendant Python image mismatch"
         );
         let bun_pipe = pipe_identity(family.bun, "1");
         let child_pipe = pipe_identity(family.descendant, "1");
-        assert!(
-            bun_pipe == child_pipe,
+        assert_eq!(
+            bun_pipe, child_pipe,
             "descendant must inherit exact Bun stdout endpoint"
         );
         self.bun_exit = Some(ProcessExitObserver::arm(family.bun));
@@ -188,12 +177,12 @@ impl DescendantQuit {
         let observed = writer.write_all(&encoded).and_then(|()| read_record(peer));
         let alive_after_parent = match observed {
             Ok(reply) => {
-                assert!(reply["phase"] == "child-alive", "child-alive phase missing");
+                assert!(reply["phase"] == "child-alive", "expected child-alive phase");
                 assert!(
                     reply["pid"] == self.child_pid.expect("exact descendant"),
-                    "child identity changed after Bun exit"
+                    "descendant reply identity mismatch"
                 );
-                assert!(reply["nonce"] == nonce, "descendant ack nonce mismatch");
+                assert!(reply["nonce"] == nonce, "descendant reply nonce mismatch");
                 assert!(reply["stdout"] == "written" || reply["stdout"] == "broken-pipe");
                 eprintln!("KEL118_PRODUCT_AFTER_EXIT0 alive=true fresh_ack=child-alive");
                 true

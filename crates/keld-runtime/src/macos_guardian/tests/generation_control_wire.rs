@@ -4,12 +4,87 @@
 use std::io::{self, Read};
 use std::time::{Duration, Instant};
 
+use super::super::generation_wire::{read_launch, write_launch};
 use super::super::{
     CONTROL_PREPARED, CONTROL_REGISTERED, CONTROL_REVOKE, CONTROL_SPAWNED,
     GENERATION_CONTROL_RECORD_LEN, GUARDIAN_SHUTDOWN_DEADLINE, GenerationControlReader,
     GenerationControlRecord, RevocationCause, decode_revocation_cause, read_generation_control,
     validate_control_response, write_generation_control,
 };
+
+fn launch_bytes(arguments: &[&str]) -> Vec<u8> {
+    let arguments: Vec<String> = arguments.iter().map(|&text| text.to_owned()).collect();
+    let mut bytes = Vec::new();
+    write_launch(&mut bytes, &arguments).expect("encode launch");
+    bytes
+}
+
+#[test]
+fn launch_hand_over_is_exact_bounded_and_complete() {
+    let bytes = launch_bytes(&["/a b/app", "", "0"]);
+    assert_eq!(bytes, b"KGL1\0\0\0\x0c/a b/app\0\x000\0");
+    assert_eq!(
+        read_launch(&mut bytes.as_slice()).expect("decode launch"),
+        ["/a b/app", "", "0"]
+    );
+    // The first generation record follows on the same stream.
+    let mut stream = [bytes.as_slice(), b"KGC1"].concat();
+    let mut reader = stream.as_slice();
+    read_launch(&mut reader).expect("decode launch");
+    assert_eq!(reader, b"KGC1");
+
+    for cut in [0, 3, 7, 8, bytes.len() - 1] {
+        assert!(read_launch(&mut &bytes[..cut]).is_err(), "cut at {cut}");
+    }
+    stream[3] = b'2';
+    assert!(read_launch(&mut stream.as_slice()).is_err(), "other magic");
+    let mut open_ended = bytes.clone();
+    *open_ended.last_mut().expect("last NUL") = b'x';
+    assert!(read_launch(&mut open_ended.as_slice()).is_err());
+    let mut not_text = bytes;
+    not_text[9] = 0xff;
+    assert!(read_launch(&mut not_text.as_slice()).is_err());
+    assert!(read_launch(&mut &b"KGL1\0\0\0\0"[..]).is_err(), "nothing");
+
+    let limit = 32 * 1024;
+    let largest = "x".repeat(limit - 1);
+    let bytes = launch_bytes(&[&largest]);
+    assert_eq!(
+        read_launch(&mut bytes.as_slice()).expect("largest"),
+        [largest.as_str()]
+    );
+    let mut oversized = b"KGL1".to_vec();
+    oversized.extend(u32::try_from(limit + 1).expect("small").to_be_bytes());
+    oversized.extend(vec![0; limit + 1]);
+    assert!(read_launch(&mut oversized.as_slice()).is_err());
+    for refused in [format!("{largest}x"), "a\0b".to_owned()] {
+        let mut written = Vec::new();
+        assert!(write_launch(&mut written, &[refused]).is_err());
+        assert_eq!(written, b"");
+    }
+}
+
+#[test]
+fn launch_hand_over_that_never_completes_ends_at_its_deadline() {
+    struct Stalled(&'static [u8]);
+    impl Read for Stalled {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "a peer that stays silent until the deadline under test"
+                )]
+                std::thread::sleep(Duration::from_millis(5));
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            self.0.read(bytes)
+        }
+    }
+    let started = Instant::now();
+    let error = read_launch(&mut Stalled(b"KGL1\0\0")).expect_err("late launch");
+    assert!(error.to_string().contains("in time"), "{error}");
+    assert!(started.elapsed() >= GUARDIAN_SHUTDOWN_DEADLINE);
+}
 
 #[test]
 fn generation_control_codec_is_fixed_bounded_and_rejects_nonzero_padding() {
@@ -193,6 +268,10 @@ struct AlwaysReadySlowByte {
 
 impl Read for AlwaysReadySlowByte {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "slow reader fixture for the deadline under test"
+        )]
         std::thread::sleep(Duration::from_millis(1));
         output[0] = b'K';
         self.reads += 1;
@@ -206,6 +285,10 @@ struct DelayedCompleteFrame {
 
 impl Read for DelayedCompleteFrame {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "slow reader fixture for the deadline under test"
+        )]
         std::thread::sleep(Duration::from_millis(25));
         output[..self.encoded.len()].copy_from_slice(&self.encoded);
         Ok(self.encoded.len())

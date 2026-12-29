@@ -90,27 +90,36 @@ fn immediate_shutdown_guardian_role() {
     let post_s_spawn_denial = std::env::var_os(POST_S_SPAWN_DENIAL_ENV);
     let result = run_guarded_primary(
         io::stdin().lock(),
-        move |_link| {
-            if factory_fault {
-                // Only reached after the real host minted and replied to
-                // initial KGC1 PREPARE. Release once the host sent real S.
-                hold_guardian_at_stage_gate(FACTORY_ERROR_GATE_ENV, "PREPARED")?;
-                return Err(super::super::lifecycle_error(
-                    "test native factory failure after PREPARED",
-                    // A local factory can also return UnexpectedEof. Its I/O
-                    // kind must never be confused with the host-rejected
-                    // first PREPARE transport EOF after valid PREPARED.
-                    io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "intentional native factory startup failure",
-                    ),
-                ));
-            }
-            let mut command = Command::new(&bun);
-            command
+        move || {
+            let selection_marker = std::path::Path::new(&marker).with_extension("selection");
+            let mut receipt = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(selection_marker)
+                .expect("selection occurs exactly once after authenticated bootstrap");
+            receipt.write_all(b"SELECTED").expect("selection observer");
+            Ok(move |_link: &str| {
+                if factory_fault {
+                    // Only reached after the real host minted and replied to
+                    // initial KGC1 PREPARE. Release once the host sent real S.
+                    hold_guardian_at_stage_gate(FACTORY_ERROR_GATE_ENV, "PREPARED")?;
+                    return Err(super::super::lifecycle_error(
+                        "test native factory failure after PREPARED",
+                        // A local factory can also return UnexpectedEof. Its I/O
+                        // kind must never be confused with the host-rejected
+                        // first PREPARE transport EOF after valid PREPARED.
+                        io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "intentional native factory startup failure",
+                        ),
+                    ));
+                }
+                let mut command = Command::new(&bun);
+                command
                 .args(["-e", "require('node:fs').writeFileSync(process.env.KELD_TEST_GUARDED_EARLY_BUN_MARKER, 'EXECUTED')"])
                 .env(BUN_MARKER_ENV, &marker);
-            Ok(command)
+                Ok(command)
+            })
         },
         ack,
     );
@@ -162,19 +171,68 @@ fn immediate_shutdown_guardian_role() {
 }
 
 fn receive_held_milestone(listener: &UnixListener, marker: &str) -> (UnixStream, u32) {
-    let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
+    receive_held_milestone_with_hook(
+        listener,
+        marker,
+        Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE,
+        |_| {},
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MilestoneReadStage {
+    AfterNativeAccept,
+    AcceptedWithinDeadline,
+    BeforeNativeRead(usize),
+    AfterNativeByte(u8),
+}
+
+// This is a private native test fixture, never a shipping Guardian listener.
+// The callback allows a separate owned peer to witness a genuine accept or
+// kernel read BEFORE the original absolute clock is checked again.
+fn receive_held_milestone_with_hook(
+    listener: &UnixListener,
+    marker: &str,
+    deadline: Instant,
+    mut observe: impl FnMut(MilestoneReadStage),
+) -> (UnixStream, u32) {
     loop {
+        assert!(
+            Instant::now() < deadline,
+            "Guardian authentication notice missed original accept deadline"
+        );
         match listener.accept() {
             Ok((mut stream, _)) => {
+                observe(MilestoneReadStage::AfterNativeAccept);
+                assert!(
+                    Instant::now() < deadline,
+                    "Guardian authentication notice accepted after original deadline"
+                );
+                observe(MilestoneReadStage::AcceptedWithinDeadline);
                 stream
                     .set_nonblocking(true)
                     .expect("bounded test-only receipt");
                 let mut bytes = Vec::with_capacity(36);
                 loop {
+                    assert!(
+                        Instant::now() < deadline,
+                        "partial authentication notice timed out before native read"
+                    );
+                    observe(MilestoneReadStage::BeforeNativeRead(bytes.len()));
                     let mut byte = [0_u8; 1];
                     match stream.read(&mut byte) {
-                        Ok(1) if byte[0] == b'\n' => break,
                         Ok(1) => {
+                            observe(MilestoneReadStage::AfterNativeByte(byte[0]));
+                            // The last successful kernel byte, including LF,
+                            // cannot convert an expired original event into
+                            // a timely authenticated milestone.
+                            assert!(
+                                Instant::now() < deadline,
+                                "authentication notice byte arrived after original deadline"
+                            );
+                            if byte[0] == b'\n' {
+                                break;
+                            }
                             bytes.push(byte[0]);
                             assert!(bytes.len() <= 64, "bounded native authentication receipt");
                         }
@@ -194,7 +252,12 @@ fn receive_held_milestone(listener: &UnixListener, marker: &str) -> (UnixStream,
                 let raw = receipt
                     .strip_prefix(&format!("{marker} "))
                     .expect("native authenticated milestone");
-                return (stream, raw.parse().expect("actual Guardian process ID"));
+                let pid = raw.parse().expect("actual Guardian process ID");
+                assert!(
+                    Instant::now() < deadline,
+                    "authenticated milestone was parsed after original deadline"
+                );
+                return (stream, pid);
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 assert!(
@@ -207,6 +270,10 @@ fn receive_held_milestone(listener: &UnixListener, marker: &str) -> (UnixStream,
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bootstrap_shutdown_race/milestone_deadline_tests.rs"]
+mod milestone_deadline_tests;
 
 fn assert_native_held_shutdown(gate_env: &str, marker: &str) {
     let temp = tempfile::tempdir().expect("private immediate-shutdown witness");
@@ -276,6 +343,19 @@ fn assert_native_held_shutdown(gate_env: &str, marker: &str) {
         !bun_marker.exists(),
         "early shutdown permitted the Bun JavaScript marker"
     );
+    let selection_marker = bun_marker.with_extension("selection");
+    if gate_env == GATE_ENV {
+        assert!(
+            !selection_marker.exists(),
+            "shutdown accepted before selection must not capture startup inputs"
+        );
+    } else {
+        assert_eq!(
+            std::fs::read(selection_marker).expect("selection after admitted idle probe"),
+            b"SELECTED",
+            "the existing post-probe race still reaches the one-shot selector"
+        );
+    }
 }
 
 #[test]
@@ -327,13 +407,16 @@ fn pre_generation_duplicate_orderly_control_cannot_acknowledge_twice() {
 
 #[test]
 fn malformed_pre_auth_liveness_has_priority_over_private_registration() {
+    type CommandFactory = fn(&str) -> Result<Command, RuntimeError>;
     let (reader, writer) = nix::unistd::pipe().expect("native host-only liveness pipe");
     rustix::io::write(&writer, &[SUPERVISED_ORDERLY_SHUTDOWN])
         .expect("attempt S before authenticated KGC1");
     let reader = File::from(reader);
     let result = run_guarded_primary(
         reader,
-        |_link| panic!("no private auth or Bun factory may start for malformed bootstrap"),
+        || -> Result<CommandFactory, RuntimeError> {
+            panic!("no selection or Bun factory may start for malformed bootstrap")
+        },
         io::sink(),
     );
     let error = result.expect_err("unattributed pre-auth S cannot become valid shutdown");

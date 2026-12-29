@@ -453,7 +453,7 @@ word  name        writer   meaning
 5     R_BYTES     main     dispatch cursor: records before it are dispatched; frees ring space
 6     W_RECS      Worker   monotonic record counter (u32, modular)
 7     R_RECS      main     records released by the dispatch cursor
-8     HEARTBEAT   Worker   bumped every WORKER_HEARTBEAT_INTERVAL_MS and after every frame
+8     HEARTBEAT   Worker   bumped by the liveness timer and after every frame
 9     BLOCKING    both     correlation id of the waiting blocking call, 0 when none; the
                            Worker claims a reply by CAS id->0, main abandons by CAS id->0
 10    REPLY_READY both     Worker stores 1 after filling the reply slot; main stores 0 after copying
@@ -494,8 +494,8 @@ two from 65,536 to `MAX_RING_BYTES`, and `ringRecords` a positive integer. Any o
 value makes `WorkerLink.open` throw `KELD-IPC-005` before the Worker spawns
 (criterion 25). A frame whose envelope
 is larger than the ring's byte capacity can never be retained, so it is an overflow
-(§4.7). A role that needs larger inline frames opens with a larger
-`ringBytes`, up to `MAX_RING_BYTES`. Bulk payloads stay on the bulk plane (arch 02 §3).
+(§4.7), except compat EVENTs over 64 KiB, whose payload is beside the
+[ring](gh545-document-sized-messages.md). Bulk stays on the bulk plane (arch 02 §3).
 INFERENCE: the defaults hold #418's 704,000-byte, 11,000-record park with headroom.
 The real event rate during a modal is UNKNOWN (#418 risk 2), so the defaults are open
 question 1.
@@ -705,11 +705,11 @@ Worker liveness. This is the mechanism #418 risk 1 requires:
   `process.on("exit")` listeners. The exit handler is therefore the Worker's
   `uncaughtException` and `unhandledRejection` handler; no `exit` listener is
   registered, so `process.exit` stays the abrupt arm (b) of criterion 8.
-- *Abrupt death or a wedge*: the Worker bumps `HEARTBEAT` on a
-  `WORKER_HEARTBEAT_INTERVAL_MS` timer and after each frame it handles. A parked main
-  wakes at least once per heartbeat interval and throws `KELD-IPC-025` once the
-  heartbeat has not moved for `WORKER_LIVENESS_WINDOW_MS`. The wake is bounded by the
-  liveness window and does not depend on the call deadline.
+- *Abrupt death or a wedge*: the Worker bumps `HEARTBEAT` after each frame it handles,
+  and on a `WORKER_HEARTBEAT_INTERVAL_MS` timer from a blocking CALL until that call is
+  settled (GH-1710). A parked main wakes at least once per interval and throws
+  `KELD-IPC-025` once the heartbeat has not moved for `WORKER_LIVENESS_WINDOW_MS`. The
+  wake does not depend on the call deadline.
 - *Not parked*: main also listens for the Worker's `error` and `close` events. On
   either, main runs `Atomics.compareExchange(ctrl, STATE, 0, 25)`, which keeps any
   code recorded first, and the link is terminal. Pending asynchronous calls then

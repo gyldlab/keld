@@ -16,7 +16,10 @@
 //! elevated `runas` launch (KEL-53 §4 "Helper launch and self-anchor") within
 //! the existing crate's KEL-270 FFI whitelist.
 
-#![allow(unsafe_code)] // isolated Win32 Job/loader/shell ABI; every call has a local handle/pointer proof
+#![allow(
+    unsafe_code,
+    reason = "isolated Win32 Job/loader/shell ABI; every call has a local handle/pointer proof"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::io;
@@ -987,7 +990,10 @@ impl WindowsLaunchedProcess {
     /// released candidate but a suspended process this record still owns, so
     /// the record drops with the refusal and terminates it, as it does on every
     /// other unwind today. That check reads the spent resume, not the type.
-    #[allow(clippy::needless_pass_by_value)] // the witness is spent by the move: through a reference one census would admit any number of detaches
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the witness is spent by the move: through a reference one census would admit any number of detaches"
+    )]
     pub fn detach(
         self,
         census: WindowsExitCensus,
@@ -2685,7 +2691,7 @@ mod process_id_snapshot;
 #[cfg(test)]
 use self::process_id_snapshot::{
     JOB_PROCESS_ID_LIST_GROWTH_LIMIT, JOB_PROCESS_ID_LIST_HEADER_WORDS,
-    JOB_PROCESS_ID_LIST_INITIAL_IDS,
+    JOB_PROCESS_ID_LIST_INITIAL_IDS, JOB_PROCESS_ID_LIST_MAX_IDS,
 };
 use self::process_id_snapshot::{WindowsJobProcessIdSnapshot, list_job_process_ids};
 #[cfg(test)]
@@ -3292,8 +3298,15 @@ pub use updater_helper::{
 };
 
 #[cfg(test)]
-#[allow(unsafe_code)] // test-only Job, COM, loader and process-handle probes, each with a local ABI proof
-#[allow(clippy::expect_used, clippy::panic)] // subprocess contract failures abort the proof
+#[allow(
+    unsafe_code,
+    reason = "test-only Job, COM, loader and process-handle probes, each with a local ABI proof"
+)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "subprocess contract failures abort the proof"
+)]
 mod tests {
     use super::*;
     use crate::windows_lpac::{WindowsLpacProfile, WindowsLpacStdio};
@@ -3340,8 +3353,8 @@ mod tests {
     fn pipe_peer_observation_pins_exact_process_and_rejects_wrong_session() {
         let process_id = std::process::id();
         let mut session_id = 0_u32;
-        // SAFETY: `process_id` is this live test process and the output is writable.
         assert_ne!(
+            // SAFETY: `process_id` is this live test process and the output is writable.
             unsafe { ProcessIdToSessionId(process_id, &raw mut session_id) },
             0
         );
@@ -3362,8 +3375,8 @@ mod tests {
     fn pipe_peer_observation_rejects_an_exited_process() {
         let mut child = spawn_blocked_child();
         let mut session_id = 0_u32;
-        // SAFETY: child is live and its PID came from std::process::Child.
         assert_ne!(
+            // SAFETY: child is live and its PID came from std::process::Child.
             unsafe { ProcessIdToSessionId(child.id(), &raw mut session_id) },
             0
         );
@@ -3414,8 +3427,8 @@ mod tests {
 
         let mut coordinator = spawn_blocked_child();
         let mut coordinator_session = 0_u32;
-        // SAFETY: coordinator is live and the session output is writable.
         assert_ne!(
+            // SAFETY: coordinator is live and the session output is writable.
             unsafe { ProcessIdToSessionId(coordinator.id(), &raw mut coordinator_session) },
             0
         );
@@ -3448,8 +3461,8 @@ mod tests {
         let endpoint = listener.endpoint().to_owned();
         let server_pid = std::process::id();
         let mut server_session = 0_u32;
-        // SAFETY: this live keeper PID and writable session output are valid.
         assert_ne!(
+            // SAFETY: this live keeper PID and writable session output are valid.
             unsafe { ProcessIdToSessionId(server_pid, &raw mut server_session) },
             0
         );
@@ -3631,8 +3644,8 @@ mod tests {
             .expect("assign child before keeper transfer");
         let mut coordinator = spawn_blocked_child();
         let mut session_id = 0_u32;
-        // SAFETY: the spawned coordinator is live and the output is writable.
         assert_ne!(
+            // SAFETY: the spawned coordinator is live and the output is writable.
             unsafe { ProcessIdToSessionId(coordinator.id(), &raw mut session_id) },
             0
         );
@@ -3668,9 +3681,9 @@ mod tests {
         );
 
         let mut full_access = std::ptr::null_mut();
-        // SAFETY: this test duplicates the exact original Job into itself to
-        // verify that adoption attenuates an accidentally broad incoming handle.
         assert_ne!(
+            // SAFETY: this test duplicates the exact original Job into itself to
+            // verify that adoption attenuates an accidentally broad incoming handle.
             unsafe {
                 DuplicateHandle(
                     GetCurrentProcess(),
@@ -3920,9 +3933,9 @@ mod tests {
     /// A query-only duplicate of one Job handle, for independent flag read-backs.
     fn job_query_duplicate(job: HANDLE) -> OwnedHandle {
         let mut duplicate = std::ptr::null_mut();
-        // SAFETY: the source Job handle is retained by its owner through the
-        // call; the duplicate is non-inheritable and receives only query rights.
         assert_ne!(
+            // SAFETY: the source Job handle is retained by its owner through the
+            // call; the duplicate is non-inheritable and receives only query rights.
             unsafe {
                 DuplicateHandle(
                     GetCurrentProcess(),
@@ -3950,11 +3963,11 @@ mod tests {
     /// §7 d5, taken on each side of the one detach.
     fn own_handle_count() -> u32 {
         let mut count = 0_u32;
-        // SAFETY: the pseudo-handle from `GetCurrentProcess` is always valid and
-        // carries full access, which covers the `PROCESS_QUERY_INFORMATION`
-        // right `GetProcessHandleCount` needs; the count is writable storage
-        // for the call.
         assert_ne!(
+            // SAFETY: the pseudo-handle from `GetCurrentProcess` is always valid and
+            // carries full access, which covers the `PROCESS_QUERY_INFORMATION`
+            // right `GetProcessHandleCount` needs; the count is writable storage
+            // for the call.
             unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) },
             0,
             "count this process's handles: {}",
@@ -4244,7 +4257,10 @@ mod tests {
     /// record included, drops.
     #[test]
     #[ignore = "private subprocess entry point"]
-    #[allow(clippy::too_many_lines)] // one host fixture whose modes share launch and reporting
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one host fixture whose modes share launch and reporting"
+    )]
     fn release_host_fixture() {
         assert_eq!(
             std::env::var(HELPER_ENV).as_deref(),
@@ -5099,9 +5115,9 @@ mod tests {
         let occupants: Vec<Child> = (0..2).map(|_| spawn_blocking_descendant()).collect();
         for occupant in &occupants {
             for job in [&outer, &inner] {
-                // SAFETY: both handles are live; the occupant is a test-owned
-                // fixture assigned to test-owned Jobs for the duration of the test.
                 assert_ne!(
+                    // SAFETY: both handles are live; the occupant is a test-owned
+                    // fixture assigned to test-owned Jobs for the duration of the test.
                     unsafe {
                         AssignProcessToJobObject(
                             job.handle.as_raw_handle().cast(),
@@ -5363,8 +5379,8 @@ mod tests {
     /// connected pipe reports.
     fn claimant_by_pid(process_id: u32) -> WindowsProcessPeer {
         let mut session_id = 0_u32;
-        // SAFETY: the PID names a live test-owned process; the output is writable.
         assert_ne!(
+            // SAFETY: the PID names a live test-owned process; the output is writable.
             unsafe { ProcessIdToSessionId(process_id, &raw mut session_id) },
             0,
             "query claimant session: {}",

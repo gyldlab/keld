@@ -22,26 +22,6 @@ pub(in crate::public_fs) struct Observation {
     thread: Option<JoinHandle<()>>,
 }
 
-fn page_observation_stage(report: &Value) -> &'static str {
-    match report["phase"].as_str() {
-        Some("page-click-start") => "page_click_start",
-        Some("page-result") => "page_result",
-        _ => "unrecognized",
-    }
-}
-
-#[test]
-fn page_observer_logs_only_known_stages() {
-    for (phase, expected) in [
-        ("page-click-start", "page_click_start"),
-        ("page-result", "page_result"),
-        ("fixture-other-stage", "unrecognized"),
-    ] {
-        let report = serde_json::json!({"phase": phase, "body": "fixture-body"});
-        assert_eq!(page_observation_stage(&report), expected);
-    }
-}
-
 impl Observation {
     pub(in crate::public_fs) fn await_page_result(&self, journal: &mut Vec<Value>) {
         let deadline = std::time::Instant::now() + EVENT_DEADLINE;
@@ -52,8 +32,8 @@ impl Observation {
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                 .expect("actual page FS outcomes");
             eprintln!(
-                "KELD_KEL140_OBSERVATION phase={}",
-                page_observation_stage(&report)
+                "KELD_KEL140_OBSERVATION stage={}",
+                crate::public_fs::observation_stage(&report)
             );
             let click_start = report["phase"] == "page-click-start";
             journal.push(report);
@@ -300,7 +280,7 @@ impl ObserverServer {
                         self.send.send(report).expect("pending handler observation");
                     }
                 }
-                None => panic!("KELD_KEL140_OBSERVER_UNEXPECTED_ROUTE"),
+                None => panic!("unexpected public FS observation route"),
             },
         }
     }

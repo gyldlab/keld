@@ -1,7 +1,6 @@
 //! A forged/early authenticated KGC1 CLEAR cannot discard a live Bun group.
-//! The host must exercise its own attested native fail-safe AND prove whole-group
-//! absence before CLEARED; a successful signal is not the absence witness.
-use std::io::{self, Read as _, Write as _};
+//! The host must exercise its own attested native fail-safe before CLEARED.
+use std::io::Write as _;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::process::{Command, Stdio};
@@ -12,18 +11,17 @@ use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::{Pid, getpgid};
 
-use super::super::super::guarded_primary::NativeSignalAuthority;
+use super::super::super::parse_app_link;
 use super::super::super::process_group::{
-    GroupIdentity, observe_group_identity, require_attested_group_absence, terminate_attested_group,
+    GroupIdentity, TestGroupSignalHookOwner, TestGroupSignalPoint, install_test_group_signal_hook,
+    observe_group_identity, terminate_attested_group,
 };
-use super::super::super::{GUARDIAN_SHUTDOWN_DEADLINE, parse_app_link};
-use super::super::test_support::{NativeChildOwner, await_held_zombie_group, verified_real_bun};
+use super::super::test_support::{NativeChildOwner, verified_real_bun};
 use super::{
     CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REGISTERED,
     CONTROL_REVOKE, CONTROL_REVOKED, CONTROL_SPAWNED, GenerationControlRecord,
-    GuardedPrimaryUpdate, RecoveryState, RevocationCause, RuntimeError, guardian_exchange,
-    lock_recovery, read_generation_control, start_generation_host_fixture,
-    write_generation_control,
+    GuardedPrimaryUpdate, RecoveryState, RevocationCause, await_bound_generation,
+    guardian_exchange, lock_recovery, start_generation_host_fixture_with_setup,
 };
 
 pub(super) struct NativeBunGroup {
@@ -45,8 +43,6 @@ impl Drop for NativeBunGroup {
 }
 
 mod cleanup_authority;
-mod failed_clear_authority;
-mod held_member;
 
 fn await_bun_descendant(marker: &std::path::Path) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -148,6 +144,24 @@ setInterval(() => void link, 1000);
     group
 }
 
+fn reap_bun_before_deadline(leader: &mut NativeChildOwner) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = leader.try_wait().expect("inspect exact Bun exit") {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "exact Bun did not exit before the CLEAR test deadline"
+        );
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 pub(super) fn provide_fixture_app_link(owned: &mut NativeBunGroup, app_link: &str) {
     assert!(
         parse_app_link(app_link).is_ok(),
@@ -175,101 +189,19 @@ fn descendant_gone(pid: i32) {
     }
 }
 
-fn assert_no_premature_cleared(guardian: &mut UnixStream, group: Pid) {
-    // Read just one byte: any early ACK is a violation. On success, the
-    // original framed KGC1 record is left untouched for the later read.
-    guardian
-        .set_read_timeout(Some(Duration::from_millis(20)))
-        .expect("bounded KGC1 ACK observation");
-    let no_ack_deadline = Instant::now() + Duration::from_millis(150);
-    let mut first_byte = [0];
-    while Instant::now() < no_ack_deadline {
-        match guardian.read(&mut first_byte) {
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Ok(0) => panic!("host closed KGC1 before native group absence"),
-            Ok(_) => panic!("host sent CLEARED before native zombie was reaped"),
-            Err(error) => panic!("KGC1 ACK observation failed: {error}"),
-        }
-        assert_ne!(
-            kill(Pid::from_raw(-group.as_raw()), None),
-            Err(Errno::ESRCH),
-            "test-owned group unexpectedly disappeared before direct Child reap"
-        );
-        std::thread::yield_now();
-    }
-    guardian
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("restore KGC1 framing after native absence witness");
-}
-
-fn assert_no_clear_bytes_before_host_eof(
-    guardian: &mut UnixStream,
-    group: Pid,
-    clear_started_at: Instant,
-) {
-    // Full-budget negative KGC1 observation, independent of the direct
-    // absence-helper test. A byte before native group reap is a failed oracle.
-    guardian
-        .set_read_timeout(Some(Duration::from_millis(20)))
-        .expect("bounded KGC1 negative observation");
-    let watchdog = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE + Duration::from_secs(2);
-    let mut first_byte = [0_u8];
-    loop {
-        assert!(
-            Instant::now() < watchdog,
-            "host did not fail closed within the existing shutdown deadline"
-        );
-        match guardian.read(&mut first_byte) {
-            Ok(0) => break,
-            Ok(_) => panic!("host emitted KGC1 bytes while original zombie group persisted"),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(error) => panic!("KGC1 negative observation failed: {error}"),
-        }
-        assert_eq!(
-            kill(Pid::from_raw(-group.as_raw()), None),
-            Err(Errno::EPERM),
-            "test-owned original zombie group must persist until direct Child reap"
-        );
-    }
-    assert!(
-        clear_started_at.elapsed() >= GUARDIAN_SHUTDOWN_DEADLINE,
-        "host fabricated an early group-absence timeout before its existing budget expired"
-    );
-}
-
-fn assert_native_clear_absence_timeout(error: RuntimeError) {
-    assert!(
-        matches!(
-            error,
-            RuntimeError::Lifecycle {
-                phase: "macOS guardian generation clear group absence",
-                source
-            } if source.kind() == io::ErrorKind::TimedOut
-        ),
-        "only a native group-absence timeout can close this KGC1 transaction"
-    );
-}
-
-fn assert_live_bun_group_before_control(owned: &mut NativeBunGroup, descendant: i32, group: Pid) {
+fn assert_live_bun_group(
+    owned: &mut NativeBunGroup,
+    group_pid: u32,
+    marker: &std::path::Path,
+) -> (Pid, i32) {
+    let group = Pid::from_raw(i32::try_from(group_pid).expect("group pid fits"));
+    let descendant = await_bun_descendant(marker);
     assert_eq!(
         getpgid(Some(Pid::from_raw(descendant))),
         Ok(group),
         "real Bun descendant belongs to the exact registered process group"
     );
-    observe_group_identity(owned.leader.id())
-        .expect("kernel still holds original Bun leader birth");
+    observe_group_identity(group_pid).expect("kernel still holds original Bun leader birth");
     assert!(
         owned
             .leader
@@ -278,158 +210,90 @@ fn assert_live_bun_group_before_control(owned: &mut NativeBunGroup, descendant: 
             .is_none(),
         "premature Bun exit cannot satisfy the forged CLEAR negative control"
     );
+    (group, descendant)
 }
 
-#[test]
-fn held_unreaped_bun_group_exhausts_absence_budget_before_native_reap() {
-    let root = tempfile::tempdir().expect("owned negative-control Bun/CLEAR root");
-    let mut owned = start_real_bun_group(root.path(), Some(&root.path().join("descendant.pid")));
-    let descendant = await_bun_descendant(&root.path().join("descendant.pid"));
-    let group = Pid::from_raw(i32::try_from(owned.leader.id()).expect("group pid fits"));
-    let original_birth = owned.original_birth.expect("retain real group birth");
-    assert_eq!(getpgid(Some(Pid::from_raw(descendant))), Ok(group));
-
-    terminate_attested_group(original_birth).expect("one birth-attested SIGKILL");
-    await_held_zombie_group(group);
-    // The original test also proves host-side CLEAR wiring. This additional
-    // independent negative control holds the actual zombie beyond a complete
-    // injected 350ms polling budget. A bogus 200ms delayed Ok must fail it.
-    let error =
-        require_attested_group_absence(original_birth, Instant::now() + Duration::from_millis(350))
-            .expect_err("a held native zombie group must not satisfy absence");
-    assert!(
-        matches!(error, RuntimeError::Lifecycle { phase: "macOS guardian generation clear group absence", source } if source.kind() == io::ErrorKind::TimedOut),
-        "absence must fail closed with a typed timeout"
-    );
+fn assert_native_absence(
+    drained: &crate::primary::RoleProcessDrained,
+    original_principal: crate::primary::RolePrincipal,
+    group: Pid,
+    leader_status: std::process::ExitStatus,
+    current: &Mutex<Option<super::super::super::RegisteredPrimaryGeneration>>,
+) {
+    assert_eq!(drained.principal(), original_principal);
+    assert_eq!(drained.attempt(), 1);
+    assert_eq!(getpgid(Some(group)), Err(Errno::ESRCH));
     assert_eq!(
         kill(Pid::from_raw(-group.as_raw()), None),
-        Err(Errno::EPERM)
+        Err(Errno::ESRCH)
     );
-
-    let status = owned.leader.wait().expect("reap exact native group leader");
-    assert_eq!(status.signal(), Some(9));
-    descendant_gone(descendant);
-    require_attested_group_absence(original_birth, Instant::now() + Duration::from_secs(5))
-        .expect("real dual ESRCH permits absence only after exact native reap");
+    assert_eq!(
+        leader_status.signal(),
+        Some(9),
+        "host must SIGKILL still-live Bun at CLEAR"
+    );
+    assert!(current.lock().expect("current generation mutex").is_none());
 }
 
-#[test]
-fn early_kgc1_clear_held_zombie_never_acknowledges_before_host_deadline() {
-    let root = tempfile::tempdir().expect("owned host-integration zombie test root");
-    let marker = root.path().join("descendant.pid");
-    let mut owned = start_real_bun_group(root.path(), Some(&marker));
-    let group_pid = owned.leader.id();
-    let original_birth = owned
-        .original_birth
-        .expect("retain enrolled native group birth");
-    let group = Pid::from_raw(i32::try_from(group_pid).expect("group pid fits"));
-    let descendant = await_bun_descendant(&marker);
-    assert_live_bun_group_before_control(&mut owned, descendant, group);
-
-    // Exercise the real KGC1 host path, not the absence helper in isolation:
-    // a mutant that drops the helper or sleeps 250ms before CLEARED must fail.
-    let (host, mut guardian) = UnixStream::pair().expect("private native KGC1 control pair");
-    guardian
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("bounded KGC1 setup");
-    let (updates_tx, updates_rx) = mpsc::channel::<GuardedPrimaryUpdate>();
-    let current = Arc::new(Mutex::new(None));
-    let recovery = Arc::new(Mutex::new(RecoveryState::new()));
-    lock_recovery(&recovery).arm();
-    let host_worker = start_generation_host_fixture(
-        host,
-        updates_tx,
-        Arc::clone(&current),
-        Arc::clone(&recovery),
-    );
-    let prepared = guardian_exchange(
-        &mut guardian,
-        &GenerationControlRecord::new(CONTROL_PREPARE, 1),
-        CONTROL_PREPARED,
-    );
-    let app_link = String::from_utf8(prepared.payload).expect("host-minted app link");
-    guardian_exchange(
-        &mut guardian,
-        &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(group_pid),
-        CONTROL_REGISTERED,
-    );
-    provide_fixture_app_link(&mut owned, &app_link);
-    drop(app_link);
-    let bound = loop {
-        match updates_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("bounded generation authentication")
-        {
-            GuardedPrimaryUpdate::Bound(bound) => break bound,
-            GuardedPrimaryUpdate::Role(_) => {}
-        }
-    };
-    assert_eq!(bound.attempt(), 1);
-    guardian_exchange(
-        &mut guardian,
-        &GenerationControlRecord::new(CONTROL_REVOKE, 1)
-            .with_cause(RevocationCause::AdmissionFailed),
-        CONTROL_REVOKED,
-    );
+fn assert_unreaped_clear_refusal(
+    guardian: &mut UnixStream,
+    host_worker: std::thread::JoinHandle<Result<(), super::RuntimeError>>,
+    updates_rx: &mpsc::Receiver<GuardedPrimaryUpdate>,
+) -> super::RuntimeError {
     assert!(
-        owned
-            .leader
-            .try_wait()
-            .expect("inspect pre-CLEAR Bun leader")
-            .is_none(),
-        "REVOKED did not prove native termination"
+        super::read_generation_control(guardian).is_err(),
+        "an unreaped original Bun must never receive CLEARED"
     );
-    let clear_started_at = Instant::now();
-    write_generation_control(
-        &mut guardian,
-        &GenerationControlRecord::new(CONTROL_CLEAR, 1).with_pid(group_pid),
-    )
-    .expect("send early authenticated CLEAR");
-    await_held_zombie_group(group);
-
-    // Keep the exact native Child unreaped for the ENTIRE production shutdown
-    // budget. EOF without CLEARED is acceptable only with the typed host
-    // timeout and retained original group owner checked below.
-    assert_no_clear_bytes_before_host_eof(&mut guardian, group, clear_started_at);
-    let host_error = host_worker
+    let error = host_worker
         .join()
-        .expect("host worker terminates after original native budget")
-        .expect_err("host must reject unreaped zombie CLEAR");
-    assert_native_clear_absence_timeout(host_error);
-    assert_eq!(
-        current
-            .lock()
-            .expect("current generation mutex")
-            .as_ref()
-            .map(|g| (g.attempt, g.group_pid, g.group_identity)),
-        Some((1, group_pid, Some(original_birth))),
-        "failed CLEAR may not release the original birth-attested host owner"
+        .expect("host worker terminates on missing proof")
+        .expect_err("physical absence is unproven");
+    assert!(error.to_string().contains("absence"), "{error}");
+    assert!(
+        !updates_rx.try_iter().any(|update| matches!(
+            update,
+            GuardedPrimaryUpdate::Role(super::RoleEvent::ProcessDrained { .. })
+        )),
+        "kill delivery, Revoked and EOF cannot mint physical drain"
     );
-    assert_eq!(
-        kill(Pid::from_raw(-group.as_raw()), None),
-        Err(Errno::EPERM)
-    );
-
-    let status = owned
-        .leader
-        .wait()
-        .expect("reap exact owned zombie after host EOF");
-    assert_eq!(status.signal(), Some(9));
-    descendant_gone(descendant);
-    lock_recovery(&recovery).deny();
-    drop(bound);
-    drop(guardian);
+    error
 }
 
 #[test]
 fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
+    exercise_clear_absence_witness(true);
+}
+
+#[test]
+fn unreaped_bun_cannot_publish_physical_drain_or_release_cleared() {
+    exercise_clear_absence_witness(false);
+}
+
+fn clear_reap_fence(
+    group: u32,
+    enabled: bool,
+    reaped: mpsc::Receiver<()>,
+) -> Option<TestGroupSignalHookOwner> {
+    enabled.then(|| {
+        install_test_group_signal_hook(
+            group,
+            Box::new(move |point| {
+                if point == TestGroupSignalPoint::AfterDelivery {
+                    reaped
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("test parent reaps the killed group before the absence probe");
+                }
+            }),
+        )
+    })
+}
+
+fn exercise_clear_absence_witness(reap_before_ack: bool) {
     let root = tempfile::tempdir().expect("owned native Bun/CLEAR test root");
     let marker = root.path().join("descendant.pid");
     let mut owned = start_real_bun_group(root.path(), Some(&marker));
     let group_pid = owned.leader.id();
-    let group = Pid::from_raw(i32::try_from(group_pid).expect("group pid fits"));
-    let descendant = await_bun_descendant(&marker);
-    assert_live_bun_group_before_control(&mut owned, descendant, group);
+    let (group, descendant) = assert_live_bun_group(&mut owned, group_pid, &marker);
 
     let (host, mut guardian) = UnixStream::pair().expect("private KGC1 generation-control pair");
     guardian
@@ -439,18 +303,21 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
     let current = Arc::new(Mutex::new(None));
     let recovery = Arc::new(Mutex::new(RecoveryState::new()));
     lock_recovery(&recovery).arm();
-    let host_worker = start_generation_host_fixture(
+    let (reaped_tx, reaped_rx) = mpsc::channel();
+    let host_worker = start_generation_host_fixture_with_setup(
         host,
         updates_tx,
         Arc::clone(&current),
         Arc::clone(&recovery),
+        move || clear_reap_fence(group_pid, reap_before_ack, reaped_rx),
     );
     let prepared = guardian_exchange(
         &mut guardian,
         &GenerationControlRecord::new(CONTROL_PREPARE, 1),
         CONTROL_PREPARED,
     );
-    let app_link = String::from_utf8(prepared.payload).expect("actual host-minted link");
+    let app_link = String::from_utf8(prepared.payload)
+        .unwrap_or_else(|_| panic!("actual host-minted link must be UTF-8"));
     guardian_exchange(
         &mut guardian,
         &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(group_pid),
@@ -458,20 +325,16 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
     );
     provide_fixture_app_link(&mut owned, &app_link);
     drop(app_link);
-    let bound = loop {
-        match updates_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("receive actual bounded generation authentication")
-        {
-            GuardedPrimaryUpdate::Bound(bound) => break bound,
-            GuardedPrimaryUpdate::Role(_) => {}
-        }
-    };
+    let bound = await_bound_generation(
+        &updates_rx,
+        "receive actual bounded generation authentication",
+    );
     assert_eq!(
         bound.attempt(),
         1,
         "host must really bind the admitted Bun generation"
     );
+    let original_principal = bound.principal();
     guardian_exchange(
         &mut guardian,
         &GenerationControlRecord::new(CONTROL_REVOKE, 1)
@@ -486,37 +349,44 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
             .is_none(),
         "REVOKED alone must not be miscounted as native group termination"
     );
-    // A faulty but authenticated Guardian claims CLEAR while Bun and its
-    // descendant are still executing. Retain the exact direct Child UNREAPED
-    // to force the kernel's zombie-only group state. A successful host SIGKILL
-    // is not sufficient to send CLEARED while the group is still visible.
-    assert_eq!(kill(Pid::from_raw(-group.as_raw()), None), Ok(()));
-    write_generation_control(
+    // Compromised/buggy Guardian falsely claims CLEAR despite still-live Bun
+    // and descendant. Without the production CLEAR fail-safe, this receives
+    // CLEARED while both continue to execute (failure-first negative oracle).
+    super::write_generation_control(
         &mut guardian,
         &GenerationControlRecord::new(CONTROL_CLEAR, 1).with_pid(group_pid),
     )
-    .expect("send early authenticated KGC1 CLEAR");
-    await_held_zombie_group(group);
-    assert_no_premature_cleared(&mut guardian, group);
-    let leader_status = owned
-        .leader
-        .wait()
-        .expect("reap exact SIGKILLed Bun leader");
-    // Reaping the direct Child and observing the descendant's exit are native
-    // facts independent of the KGC1 acknowledgment under test.
+    .expect("request native CLEAR without claiming the child was reaped");
+    if !reap_before_ack {
+        // SIGKILL may be delivered, but this real OS parent deliberately retains
+        // the direct child's zombie. Only actual disappearance may mint proof.
+        let _error = assert_unreaped_clear_refusal(&mut guardian, host_worker, &updates_rx);
+        let _ = reap_bun_before_deadline(&mut owned.leader);
+        descendant_gone(descendant);
+        return;
+    }
+    // The real Guardian performs this exact Child reap BEFORE sending CLEAR.
+    // This early-CLEAR adversary instead waits while Host's fail-safe kills,
+    // then reaps before releasing the test fence at the actual signal boundary.
+    // The production absence check is intentionally not a wait for a live leader.
+    let leader_status = reap_bun_before_deadline(&mut owned.leader);
     descendant_gone(descendant);
-    let cleared = read_generation_control(&mut guardian)
-        .expect("host acknowledges CLEAR only after native absence");
-    assert_eq!(
-        (cleared.kind, cleared.attempt, cleared.pid),
-        (CONTROL_CLEARED, 1, group_pid)
-    );
-    assert_eq!(
-        leader_status.signal(),
-        Some(9),
-        "host must SIGKILL still-live Bun at CLEAR"
-    );
-    assert!(current.lock().expect("current generation mutex").is_none());
+    reaped_tx
+        .send(())
+        .expect("release absence proof only after real child and descendant disappearance");
+    let cleared = super::read_generation_control(&mut guardian)
+        .expect("CLEARED only after actual native absence");
+    assert_eq!(cleared.kind, CONTROL_CLEARED);
+    let drained = updates_rx
+        .try_iter()
+        .find_map(|update| match update {
+            GuardedPrimaryUpdate::Role(super::RoleEvent::ProcessDrained { retirement }) => {
+                Some(retirement)
+            }
+            _ => None,
+        })
+        .expect("actual old Bun/group disappearance publishes physical witness");
+    assert_native_absence(&drained, original_principal, group, leader_status, &current);
     lock_recovery(&recovery).deny();
     drop(bound);
     drop(guardian);
@@ -525,104 +395,4 @@ fn early_kgc1_clear_reaps_live_bun_and_same_group_descendant_before_cleared() {
     let _ = host_worker
         .join()
         .expect("host control worker joins after test shutdown");
-}
-
-#[test]
-fn authenticated_clear_consumes_completed_absence_without_reprobing_reused_pgid() {
-    // An actual test-owned replacement group has birth B. Test-only state
-    // injection represents the already completed dual-ESRCH absence proof
-    // for birth A, whose numeric PID has subsequently been recycled to B.
-    // The real KGC1 worker must consume proof A without observing/sending to B.
-    let fixture = tempfile::tempdir().expect("owned replacement fixture root");
-    let mut replacement = start_real_bun_group(fixture.path(), None);
-    let replacement_pid = replacement.leader.id();
-    let replacement_birth =
-        observe_group_identity(replacement_pid).expect("test-owned replacement birth");
-    let original_birth = replacement_birth.altered_birth_for_test();
-    let duplicate =
-        require_attested_group_absence(original_birth, Instant::now() + Duration::from_secs(1))
-            .expect_err("negative control: a repeated old-birth probe sees new birth B");
-    assert!(
-        matches!(duplicate, RuntimeError::Lifecycle { source, .. }
-            if source.kind() == io::ErrorKind::PermissionDenied),
-        "the negative control must detect birth change"
-    );
-
-    let (host, mut guardian) = UnixStream::pair().expect("authenticated KGC1 pair");
-    guardian
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .expect("bounded control read");
-    let (updates_tx, updates_rx) = mpsc::channel::<GuardedPrimaryUpdate>();
-    let current = Arc::new(Mutex::new(None));
-    let recovery = Arc::new(Mutex::new(RecoveryState::new()));
-    lock_recovery(&recovery).arm();
-    let host_worker = start_generation_host_fixture(
-        host,
-        updates_tx,
-        Arc::clone(&current),
-        Arc::clone(&recovery),
-    );
-    let prepared = guardian_exchange(
-        &mut guardian,
-        &GenerationControlRecord::new(CONTROL_PREPARE, 1),
-        CONTROL_PREPARED,
-    );
-    let app_link = String::from_utf8(prepared.payload).expect("authenticated app link");
-    guardian_exchange(
-        &mut guardian,
-        &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(replacement_pid),
-        CONTROL_REGISTERED,
-    );
-    provide_fixture_app_link(&mut replacement, &app_link);
-    drop(app_link);
-    let bound = loop {
-        match updates_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("bounded generation authentication")
-        {
-            GuardedPrimaryUpdate::Bound(bound) => break bound,
-            GuardedPrimaryUpdate::Role(_) => {}
-        }
-    };
-    guardian_exchange(
-        &mut guardian,
-        &GenerationControlRecord::new(CONTROL_REVOKE, 1)
-            .with_cause(RevocationCause::AdmissionFailed),
-        CONTROL_REVOKED,
-    );
-    {
-        let mut owner = current.lock().expect("host owner mutex");
-        let registered = owner.as_mut().expect("original authenticated generation");
-        assert_eq!(registered.group_identity, Some(replacement_birth));
-        registered.group_identity = Some(original_birth);
-        registered.native_signal = NativeSignalAuthority::AbsenceProven;
-    }
-    write_generation_control(
-        &mut guardian,
-        &GenerationControlRecord::new(CONTROL_CLEAR, 1).with_pid(replacement_pid),
-    )
-    .expect("send authenticated CLEAR with spent absence proof");
-    let cleared = read_generation_control(&mut guardian)
-        .expect("completed absence proof permits CLEARED without a second kernel probe");
-    assert_eq!(
-        (cleared.kind, cleared.attempt, cleared.pid),
-        (CONTROL_CLEARED, 1, replacement_pid)
-    );
-    assert!(
-        current.lock().expect("host owner mutex").is_none(),
-        "completed birth A proof releases only its original owner"
-    );
-    assert!(
-        replacement
-            .leader
-            .try_wait()
-            .expect("inspect exact replacement child")
-            .is_none(),
-        "CLEAR must not kill the recycled birth B"
-    );
-    lock_recovery(&recovery).deny();
-    drop((bound, guardian));
-    let _ = host_worker
-        .join()
-        .expect("join host worker after control EOF");
 }

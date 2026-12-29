@@ -1,21 +1,18 @@
 //! Host-owned persistent guardian and exact registered-generation lifecycle.
-use super::error::typed_cleanup_io_error;
 use super::generation_host::{
-    GenerationHostAdmission, is_initial_recovery_denied, is_post_shutdown_spawn_refused,
+    GenerationChanges, GenerationHostAdmission, WorkerEnd, is_initial_recovery_denied,
+    is_post_shutdown_spawn_refused,
 };
-use super::process_group::{
-    AttestedGroupTermination, GroupIdentity, kill_and_reap_guardian,
-    require_attested_group_absence, terminate_attested_group_until,
-};
+use super::process_group::{GroupIdentity, terminate_attested_group};
 #[cfg(test)]
 use super::terminate_registered_group;
 use super::{
     Arc, BoundRoleGeneration, Child, ChildStdin, ChildStdout, Duration, ExitStatus,
-    GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE, Instant, JoinHandle, Mutex, Receiver,
-    RecoveryState, RoleEvent, RuntimeError, SUPERVISED_ORDERLY_SHUTDOWN, SUPERVISED_QUIT_ACCEPTED,
-    Write, collapse_failures, io, lifecycle_error, lock_recovery, mpsc,
-    read_supervised_orderly_ack, read_supervised_quit_ack, reject_host_registration,
-    run_generation_host, set_liveness_nonblocking, thread,
+    GUARDIAN_SHUTDOWN_DEADLINE, Instant, JoinHandle, Mutex, Receiver, RecoveryState, RoleEvent,
+    RuntimeError, SUPERVISED_ORDERLY_SHUTDOWN, SUPERVISED_QUIT_ACCEPTED, Write, collapse_failures,
+    io, lifecycle_error, lock_recovery, mpsc, read_supervised_orderly_ack,
+    read_supervised_quit_ack, reject_host_registration, run_generation_host,
+    set_liveness_nonblocking, thread,
 };
 
 /// One host-visible update from the guarded primary-generation owner.
@@ -40,6 +37,7 @@ pub struct GuardedPrimary {
     pub(super) current_generation: Arc<Mutex<Option<RegisteredPrimaryGeneration>>>,
     pub(super) recovery_decision: Arc<Mutex<RecoveryState>>,
     pub(super) updates_rx: Receiver<GuardedPrimaryUpdate>,
+    pub(super) changes: Arc<GenerationChanges>,
     pub(super) worker: Option<JoinHandle<Result<(), RuntimeError>>>,
     pub(super) shutdown_attributed: bool,
     /// An earlier shutdown returned a fatal error after consuming OS/worker
@@ -62,51 +60,6 @@ pub(super) struct RegisteredPrimaryGeneration {
     pub(super) attempt: u32,
     pub(super) group_pid: u32,
     pub(super) group_identity: Option<GroupIdentity>,
-    pub(super) native_signal: NativeSignalAuthority,
-}
-
-/// Host-side signal authority carried WITH one retained generation.
-///
-/// One native group signal per generation. A retained birth is custody, not
-/// repeated signal authority: the numeric PGID may be recycled once the
-/// leader is gone, and after a delivered SIGKILL a second group-wide kill
-/// could only reach processes that joined later or a recycled group. So the
-/// first host-side attempt spends the authority whether it was delivered or
-/// failed. The owner also retains an already-proven absence outcome so a
-/// terminal path does not inspect a recycled PGID a second time. Other spent
-/// states may only run the read-only dual-ESRCH absence probe, never `killpg`.
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub(super) enum NativeSignalAuthority {
-    /// No host-side signal has been attempted for this generation.
-    Armed,
-    /// The original group was already absent at the first attested observation.
-    /// Terminal cleanup must not repeat that completed proof against a recycled PGID.
-    AbsenceProven,
-    /// The one signal was delivered; the group is not yet proven absent.
-    Delivered {
-        /// Absolute end of the attempt's reap budget.
-        reap_deadline: Instant,
-    },
-    /// The one attempt failed or was refused.
-    ProbeOnly {
-        /// Absolute end of the attempt's reap budget.
-        reap_deadline: Instant,
-    },
-}
-
-impl NativeSignalAuthority {
-    /// Absolute deadline for a later read-only absence probe. Probes share
-    /// the spent attempt's budget; once it has passed, a call still gets one
-    /// observation (at most one poll interval) so a group that has since
-    /// disappeared can be released, but never a fresh reap window.
-    fn probe_deadline(self) -> Option<Instant> {
-        match self {
-            Self::Armed | Self::AbsenceProven => None,
-            Self::Delivered { reap_deadline } | Self::ProbeOnly { reap_deadline } => {
-                Some(reap_deadline.max(Instant::now() + GENERATION_CONTROL_POLL))
-            }
-        }
-    }
 }
 
 impl RegisteredPrimaryGeneration {
@@ -115,165 +68,28 @@ impl RegisteredPrimaryGeneration {
             attempt,
             group_pid: group_identity.pid,
             group_identity: Some(group_identity),
-            native_signal: NativeSignalAuthority::Armed,
-        }
-    }
-
-    /// Makes the generation's single birth-attested signal attempt while
-    /// armed, and spends the authority whatever its outcome. It preserves
-    /// whether the group was already absent or a signal was delivered. When
-    /// the authority is already spent this sends nothing and returns `Ok`.
-    pub(super) fn signal_if_armed(&mut self) -> Result<(), RuntimeError> {
-        self.signal_if_armed_with(terminate_attested_group_until)
-    }
-
-    fn signal_if_armed_with(
-        &mut self,
-        terminate: impl FnOnce(GroupIdentity, Instant) -> Result<AttestedGroupTermination, RuntimeError>,
-    ) -> Result<(), RuntimeError> {
-        let Some(identity) = self.group_identity else {
-            return terminate_unwitnessed_generation(self.group_pid);
-        };
-        if self.native_signal != NativeSignalAuthority::Armed {
-            return Ok(());
-        }
-        let reap_deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE / 4;
-        let result = terminate(identity, reap_deadline);
-        self.native_signal = match result {
-            Ok(AttestedGroupTermination::SignalDelivered) => {
-                NativeSignalAuthority::Delivered { reap_deadline }
-            }
-            Ok(AttestedGroupTermination::AbsenceProven) => NativeSignalAuthority::AbsenceProven,
-            Err(_) => NativeSignalAuthority::ProbeOnly { reap_deadline },
-        };
-        result.map(|_| ())
-    }
-
-    #[cfg(test)]
-    pub(super) fn signal_if_armed_with_for_test(
-        &mut self,
-        terminate: impl FnOnce(GroupIdentity, Instant) -> Result<AttestedGroupTermination, RuntimeError>,
-    ) -> Result<(), RuntimeError> {
-        self.signal_if_armed_with(terminate)
-    }
-
-    /// Host fail-safe for this retained generation: the single armed signal
-    /// attempt, or afterwards only the read-only absence probe. A completed
-    /// absence proof is terminal and does not need another observation.
-    pub(super) fn terminate(&mut self) -> Result<(), RuntimeError> {
-        match (self.native_signal.probe_deadline(), self.group_identity) {
-            (Some(deadline), Some(identity)) => require_attested_group_absence(identity, deadline),
-            _ => self.signal_if_armed(),
-        }
-    }
-
-    /// Core's app-link failure report. A repeated report after a delivered
-    /// signal or completed absence proof is idempotent: the Guardian's CLEAR,
-    /// not a second signal, owns the normal retirement path. A failed attempt
-    /// still reports its probe result.
-    fn fail(&mut self) -> Result<(), RuntimeError> {
-        match self.native_signal {
-            NativeSignalAuthority::Delivered { .. } => Ok(()),
-            _ => self.terminate(),
-        }
-    }
-
-    /// CLEAR's absence deadline when no completed absence proof is available.
-    /// After a delivered signal CLEAR keeps its own `own` window. Capping its
-    /// window at the signal attempt's D/4 budget would shrink CLEAR's own
-    /// window from D to D/4 and fail a group that is still draining when CLEAR
-    /// arrives. CLEAR runs at most once per attempt and any failure ends the
-    /// worker, so the window is never stacked. After a FAILED attempt CLEAR
-    /// is bounded by that attempt's already-spent deadline, plus at most one
-    /// poll interval of grace. An `AbsenceProven` outcome bypasses this method
-    /// and is reused without a second numeric-PGID observation.
-    pub(super) fn clear_absence_deadline(&self, own: Instant) -> Instant {
-        match self.native_signal {
-            NativeSignalAuthority::ProbeOnly { .. } => self
-                .native_signal
-                .probe_deadline()
-                .map_or(own, |shared| shared.min(own)),
-            _ => own,
         }
     }
 }
 
-fn terminate_unwitnessed_generation(group_pid: u32) -> Result<(), RuntimeError> {
+fn terminate_generation(generation: RegisteredPrimaryGeneration) -> Result<(), RuntimeError> {
+    if let Some(identity) = generation.group_identity {
+        return terminate_attested_group(identity);
+    }
     #[cfg(test)]
     {
         // Older synthetic-only control/error fixtures explicitly supply no
         // kernel witness. They never stand in for production enrollment.
-        terminate_registered_group(group_pid)
+        terminate_registered_group(generation.group_pid)
     }
     #[cfg(not(test))]
-    {
-        let _ = group_pid;
-        Err(lifecycle_error(
-            "macOS guardian missing native generation identity",
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "authenticated generation has no registered leader birth proof",
-            ),
-        ))
-    }
-}
-
-// One native fail-safe owner for every terminal path. Hold the generation
-// mutex across the birth-attested signal, just like fail_current_generation
-// and KGC1 CLEAR. A failed signal cannot consume the original group witness;
-// only full group absence releases this terminal enrollment. A successful
-// group signal is not proof that another member has exited or been reaped.
-// Do not apply this terminal rule to pre-exec SPAWNED refusal: that separate
-// host flow must first allow the Guardian to reap its exact withheld child.
-fn terminate_and_release_generation(
-    registered: &mut Option<RegisteredPrimaryGeneration>,
-) -> Result<(), RuntimeError> {
-    terminate_and_release_generation_with(
-        registered,
-        RegisteredPrimaryGeneration::terminate,
-        require_attested_group_absence,
-    )
-}
-
-fn terminate_and_release_generation_with(
-    registered: &mut Option<RegisteredPrimaryGeneration>,
-    terminate: impl FnOnce(&mut RegisteredPrimaryGeneration) -> Result<(), RuntimeError>,
-    prove_absence: impl FnOnce(GroupIdentity, Instant) -> Result<(), RuntimeError>,
-) -> Result<(), RuntimeError> {
-    if let Some(generation) = registered.as_mut() {
-        // A spent generation's `terminate` already performs its one read-only
-        // absence proof. An armed generation may instead finish its first
-        // attested decision as `AbsenceProven` or `SignalDelivered`; only the
-        // latter needs the terminal post-signal absence proof here.
-        let had_spent_attempt = generation.native_signal.probe_deadline().is_some();
-        terminate(generation)?;
-        if !had_spent_attempt
-            && let (Some(identity), Some(deadline)) = (
-                generation.group_identity,
-                generation.native_signal.probe_deadline(),
-            )
-        {
-            prove_absence(identity, deadline)?;
-        }
-        *registered = None;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(super) fn terminate_and_release_generation_for_test(
-    registered: &mut Option<RegisteredPrimaryGeneration>,
-) -> Result<(), RuntimeError> {
-    terminate_and_release_generation(registered)
-}
-
-#[cfg(test)]
-pub(super) fn terminate_and_release_generation_with_for_test(
-    registered: &mut Option<RegisteredPrimaryGeneration>,
-    terminate: impl FnOnce(&mut RegisteredPrimaryGeneration) -> Result<(), RuntimeError>,
-    prove_absence: impl FnOnce(GroupIdentity, Instant) -> Result<(), RuntimeError>,
-) -> Result<(), RuntimeError> {
-    terminate_and_release_generation_with(registered, terminate, prove_absence)
+    Err(lifecycle_error(
+        "macOS guardian missing native generation identity",
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "authenticated generation has no registered leader birth proof",
+        ),
+    ))
 }
 
 impl GuardedPrimary {
@@ -283,6 +99,7 @@ impl GuardedPrimary {
         quit_ack_reader: ChildStdout,
         control: std::os::unix::net::UnixStream,
         first_record_deadline: Instant,
+        require_runtime_process_facts: bool,
         #[cfg(test)] registration_fence: Option<
             super::generation_host::GenerationRegistrationFence,
         >,
@@ -311,10 +128,14 @@ impl GuardedPrimary {
         let recovery_for_worker = Arc::clone(&recovery_decision);
         // Bind every later KGC1 SPAWNED record to this retained OS child.
         // A valid control token alone does not authorize an arbitrary PGID.
-        let admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        let mut admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        admission.require_runtime_process_facts = require_runtime_process_facts;
+        let changes = Arc::clone(&admission.changes);
+        let worker_end = WorkerEnd(Arc::clone(&changes));
         let worker = match thread::Builder::new()
             .name("keld-runtime-guardian-generation-host".to_owned())
             .spawn(move || {
+                let _worker_end = worker_end;
                 run_generation_host(
                     admission,
                     control,
@@ -343,6 +164,7 @@ impl GuardedPrimary {
             current_generation,
             recovery_decision,
             updates_rx,
+            changes,
             worker: Some(worker),
             shutdown_attributed: false,
             shutdown_failed: false,
@@ -390,20 +212,29 @@ impl GuardedPrimary {
         // The generation lock remains held through kernel identity inspection
         // and signaling. Otherwise concurrent KGC1 CLEAR could retire this
         // attempt and publish a successor between the host's read and SIGKILL.
-        let mut current = lock_generation(&self.current_generation);
-        let Some(generation) = current.as_mut() else {
+        let current = lock_generation(&self.current_generation);
+        let Some(generation) = *current else {
             return Ok(());
         };
         if generation.attempt != attempt {
             return Ok(());
         }
-        generation.fail()
+        terminate_generation(generation)
     }
 
     /// Waits for one generation update up to `timeout`.
     #[must_use]
     pub fn recv_update(&self, timeout: Duration) -> Option<GuardedPrimaryUpdate> {
         self.updates_rx.recv_timeout(timeout).ok()
+    }
+
+    /// Calls `on_change` now and after each new update, so its owner needs no timer.
+    ///
+    /// `true` means that the Guardian or its generation worker ends. This is said a moment
+    /// before [`Self::poll_fatal`] can see it: poll until it does. `on_change` runs on the
+    /// worker thread, so it must not block and must not call this value.
+    pub fn on_change(&self, on_change: impl Fn(bool) + Send + 'static) {
+        self.changes.watch(Box::new(on_change));
     }
 
     /// Records accepted host shutdown before a correlated reply is published.
@@ -459,7 +290,11 @@ impl GuardedPrimary {
             Ok(None) => {}
             Ok(Some(status)) => {
                 self.liveness_writer.take();
-                let (group_pid, cleanup_error) = self.fatal_group_cleanup_status(true);
+                let generation = take_generation(&self.current_generation);
+                let group_pid = generation.map_or(0, |generation| generation.group_pid);
+                let cleanup_error = generation
+                    .and_then(|generation| terminate_generation(generation).err())
+                    .map(|error| io::Error::other(error.to_string()));
                 Err(RuntimeError::GuardianExited {
                     group_pid,
                     exit_code: status.code(),
@@ -508,8 +343,8 @@ impl GuardedPrimary {
         }
         let result = self.shutdown_once();
         if result.is_err() {
-            // A later call cannot turn the original failed shutdown into
-            // success, even when native failure retained the group witness.
+            // Cleanup consumed the worker and group witnesses; a later call
+            // cannot turn the original failed shutdown into fresh success.
             self.shutdown_failed = true;
         }
         result
@@ -519,9 +354,6 @@ impl GuardedPrimary {
     /// wrapper retains a failed terminal outcome across later calls.
     fn shutdown_once(&mut self) -> Result<ExitStatus, RuntimeError> {
         let mut failures = Vec::new();
-        // One shutdown transaction makes at most one native fail-safe call:
-        // a repeated call would re-report the same error and re-wait.
-        let mut native_attempted = false;
         if let Err(error) = self.prepare_orderly_shutdown() {
             failures.push(error);
         }
@@ -540,49 +372,47 @@ impl GuardedPrimary {
                         "macOS guardian generation shutdown deadline",
                         io::Error::new(io::ErrorKind::TimedOut, "guardian did not exit"),
                     ));
-                    native_attempted = true;
                     if let Err(error) = self.fail_safe_current_group() {
                         failures.push(error);
                     }
-                    status = kill_and_reap_guardian(
-                        &mut self.child,
-                        "macOS guardian generation process kill",
-                        "macOS guardian generation process wait",
-                        &mut failures,
-                    );
-                    if status.is_none() {
-                        // The generation worker ends only when the Guardian
-                        // closes the control link, so joining it here could
-                        // block the host as long as the refused wait would.
-                        return Err(collapse_failures(failures));
+                    if let Err(source) = self.child.kill()
+                        && source.kind() != io::ErrorKind::InvalidInput
+                    {
+                        failures.push(lifecycle_error(
+                            "macOS guardian generation process kill",
+                            source,
+                        ));
+                    }
+                    match self.child.wait() {
+                        Ok(observed) => status = Some(observed),
+                        Err(source) => failures.push(lifecycle_error(
+                            "macOS guardian generation process wait",
+                            source,
+                        )),
                     }
                     break;
                 }
                 Err(source) => {
-                    let child_was_reaped = source.raw_os_error() == Some(nix::libc::ECHILD);
+                    // On macOS a Child whose status was reaped elsewhere
+                    // has only a numeric PID left. ECHILD proves that this
+                    // owner cannot wait it, not that its PID is still ours.
+                    let child_authority_lost = source.raw_os_error() == Some(nix::libc::ECHILD);
                     failures.push(lifecycle_error(
                         "macOS guardian generation shutdown wait",
                         source,
                     ));
-                    native_attempted = true;
                     if let Err(error) = self.fail_safe_current_group() {
                         failures.push(error);
                     }
-                    if !child_was_reaped {
-                        let reaped = kill_and_reap_guardian(
-                            &mut self.child,
-                            "macOS guardian generation process kill",
-                            "macOS guardian generation process wait",
-                            &mut failures,
-                        );
-                        if reaped.is_none() {
-                            return Err(collapse_failures(failures));
-                        }
+                    if !child_authority_lost {
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
                     }
                     break;
                 }
             }
         }
+        self.interrupt_stalled_worker_after_reap(status.is_some(), deadline);
         let worker_failed = if let Err(error) = self.join_worker_with_shutdown_proof() {
             failures.push(error);
             true
@@ -592,8 +422,11 @@ impl GuardedPrimary {
         if let Some(observed) = status
             && !observed.success()
         {
-            let (group_pid, cleanup_error) = self.fatal_group_cleanup_status(!native_attempted);
-            native_attempted = true;
+            let generation = take_generation(&self.current_generation);
+            let group_pid = generation.map_or(0, |generation| generation.group_pid);
+            let cleanup_error = generation
+                .and_then(|generation| terminate_generation(generation).err())
+                .map(|error| io::Error::other(error.to_string()));
             failures.push(RuntimeError::GuardianExited {
                 group_pid,
                 exit_code: observed.code(),
@@ -607,7 +440,7 @@ impl GuardedPrimary {
                 io::Error::other("guardian exited with a registered group"),
             ));
         }
-        if (worker_failed || group_still_registered) && !native_attempted {
+        if worker_failed || group_still_registered {
             // Even a zero-status guardian or apparently successful worker
             // cannot leave a native group behind after the host's shutdown.
             if let Err(error) = self.fail_safe_current_group() {
@@ -719,10 +552,11 @@ impl GuardedPrimary {
         // PREPARE after the Guardian's idle probe, or an in-flight SPAWNED
         // refused after S. Each needs zero registered group and its private
         // typed result; the refusal type exists only after the attested group
-        // was signalled and the lease revoked, and only an orderly S (KSA, not
-        // an accepted Quit's KQA) may retire it. The Guardian's own exit
-        // status still proves its local retirement. Never downgrade another
-        // worker failure.
+        // was signalled and the lease revoked. Only an orderly S (KSA, not an
+        // accepted Quit's KQA) may retire either one (architecture 06: the
+        // first-PREPARE denial is accepted only after verified KSA). The
+        // Guardian's own exit status still proves its local retirement.
+        // Never downgrade another worker failure.
         let reconciled = |error: &RuntimeError| {
             shutdown_won
                 && orderly_acknowledged
@@ -743,6 +577,38 @@ impl GuardedPrimary {
         Ok(())
     }
 
+    fn interrupt_stalled_worker_after_reap(&self, guardian_reaped: bool, deadline: Instant) {
+        // Only the retained Child terminal status proves it is safe to
+        // interrupt a worker whose peer may still be the actual Guardian.
+        // Give the existing EOF and CLEAR protocol its full original budget.
+        if !guardian_reaped {
+            return;
+        }
+        if !lock_recovery(&self.recovery_decision).shutdown_acknowledged {
+            return;
+        }
+        // A registered group may be awaiting a complete queued CLEAR. Arm
+        // the post-reap request at the original deadline even in that case;
+        // the worker checks its registration before honoring the request.
+        // Do not acquire the generation lock while holding recovery.
+        while self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+            && Instant::now() < deadline
+        {
+            thread::yield_now();
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            lock_recovery(&self.recovery_decision).guardian_reaped_shutdown_at =
+                Some(Instant::now());
+        }
+    }
+
     pub(super) fn join_worker(&mut self) -> Result<(), RuntimeError> {
         let Some(worker) = self.worker.take() else {
             return Ok(());
@@ -755,32 +621,8 @@ impl GuardedPrimary {
         })?
     }
 
-    /// Group PID and cleanup outcome for a `GuardianExited` report. When
-    /// this transaction already ran the native fail-safe, never call it
-    /// again: report the retained group without re-waiting or duplicating
-    /// the earlier native error.
-    fn fatal_group_cleanup_status(&self, attempt: bool) -> (u32, Option<io::Error>) {
-        let mut current = lock_generation(&self.current_generation);
-        let group_pid = current
-            .as_ref()
-            .map_or(0, |generation| generation.group_pid);
-        let cleanup_error = if attempt {
-            terminate_and_release_generation(&mut current)
-                .err()
-                .map(typed_cleanup_io_error)
-        } else {
-            current.is_some().then(|| {
-                io::Error::other(
-                    "native group cleanup failed earlier in this shutdown; the original group birth remains retained",
-                )
-            })
-        };
-        (group_pid, cleanup_error)
-    }
-
     fn fail_safe_current_group(&self) -> Result<(), RuntimeError> {
-        let mut current = lock_generation(&self.current_generation);
-        terminate_and_release_generation(&mut current)
+        take_generation(&self.current_generation).map_or(Ok(()), terminate_generation)
     }
 }
 
@@ -791,6 +633,12 @@ pub(super) fn lock_generation(
         Ok(generation) => generation,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+pub(super) fn take_generation(
+    generation: &Mutex<Option<RegisteredPrimaryGeneration>>,
+) -> Option<RegisteredPrimaryGeneration> {
+    lock_generation(generation).take()
 }
 
 impl Drop for GuardedPrimary {

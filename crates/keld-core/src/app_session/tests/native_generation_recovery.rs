@@ -631,6 +631,7 @@ impl CliOwnerFacts {
                 }
                 self.attribution.push(actual);
             }
+            GuardianOwnerCommand::GuardianChanged(_) => {}
             GuardianOwnerCommand::DenyRecovery => {
                 self.events.push(String::from("DenyRecovery"));
                 fixture.guardian.deny_recovery();

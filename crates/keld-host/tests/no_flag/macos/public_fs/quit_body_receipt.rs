@@ -146,6 +146,35 @@ impl QuitBodyReceipt {
     }
 }
 
+/// The observer's replied-HTTP stage and Bun's after-body receipt are distinct.
+pub(super) fn assert_http_and_body_receipts(stage: u8, receipt: Option<&QuitBodyReceipt>) {
+    assert_eq!(stage, 2, "missing independent HTTP /quit response receipt");
+    receipt
+        .expect("missing armed native body receipt")
+        .assert_verified();
+}
+
+#[test]
+fn quit_requires_both_independent_receipts() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let mut receipt = QuitBodyReceipt::arm();
+    for stage in 0..=2 {
+        for observed in [false, true] {
+            for invalid in [false, true] {
+                receipt.observed = observed;
+                receipt.invalid = invalid;
+                let accepted = catch_unwind(AssertUnwindSafe(|| {
+                    assert_http_and_body_receipts(stage, Some(&receipt));
+                }))
+                .is_ok();
+                assert_eq!(accepted, stage == 2 && observed && !invalid);
+            }
+        }
+        assert!(catch_unwind(|| assert_http_and_body_receipts(stage, None)).is_err());
+    }
+}
+
 #[cfg(test)]
 mod native_bun_reply_tests {
     use super::QuitBodyReceipt;

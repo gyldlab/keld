@@ -6,15 +6,23 @@
 # See KEL-81 and AGENTS.md "CI dependency routing".
 set -euo pipefail
 
-# Match the validation planner's original-object comparison for every Git
-# child, including consumers invoked from this process. Do not change the
-# caller's configuration or replacement refs.
+# Compare original Git objects, including in child processes.
 export GIT_NO_REPLACE_OBJECTS=1
+
+# Never export the lookup credential to Git, Cargo, or consumer scripts.
+lookup_token="${KELD_CI_LOOKUP_TOKEN:-}"
+unset KELD_CI_LOOKUP_TOKEN
 
 readonly TRUE=true
 readonly FALSE=false
+case "$(uname -s)" in
+    MINGW* | MSYS*) python_command=python ;;
+    *) python_command=python3 ;;
+esac
 
 rust="$FALSE"
+test_focus=""
+test_proofs=""
 docs="$FALSE"
 mermaid="$FALSE"
 markdown_changed="$FALSE"
@@ -48,9 +56,8 @@ host_dependency_dirs_cache=""
 consumer_contract=""
 local_force_all="$FALSE"
 declare -a changed_package_roots=()
-# Packages selected only because a reviewed documentation read changed. They
-# are tested themselves, without Cargo reverse-dependent expansion (#624).
-declare -a documentation_reader_roots=()
+# Direct test readers run alongside the changed packages and their Cargo dependents.
+declare -a direct_reader_roots=()
 declare -a changed_ts_package_dirs=()
 
 usage() {
@@ -156,7 +163,11 @@ mark_unknown() {
 }
 
 emit() {
+    if [[ -n "$test_focus" ]]; then
+        printf 'test_focus=%s\ntest_proofs=%s\n' "$test_focus" "$test_proofs"
+    fi
     printf 'rust=%s\n' "$rust"
+    printf 'rustfmt=%s\n' "$rustfmt"
     printf 'docs=%s\n' "$docs"
     printf 'mermaid=%s\n' "$mermaid"
     printf 'hygiene=%s\n' "$hygiene"
@@ -195,12 +206,10 @@ emit() {
 # change; malformed contracts fail before any selection is published. No
 # source-text inference is involved.
 apply_consumer_contract() {
-    local source_root python_command
+    local source_root independent_scans="$FALSE"
+    local prior_workspace="$workspace"
+    local prior_mermaid="$mermaid" prior_codeql_js="$codeql_javascript_typescript" prior_codeql_actions="$codeql_actions"
     source_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-    case "$(uname -s)" in
-        MINGW* | MSYS*) python_command=python ;;
-        *) python_command=python3 ;;
-    esac
     # github/local nest this assignment inside another command substitution,
     # where Bash clears errexit. An explicit exit owns this failure boundary.
     consumer_contract="$("$python_command" -B "$source_root/tools/ci_inputs.py" "$(git rev-parse --show-toplevel)" "$@")" || exit 1
@@ -208,13 +217,24 @@ apply_consumer_contract() {
     consumer_contract="${consumer_contract//$'\r'/}"
     if grep -Fxq 'input_all=true' <<<"$consumer_contract"; then
         mark_unknown
+        # Keep every Rust and Bun reader. Only verified Rust PRs preserve
+        # independent scans and the Python workspace fixtures. Unknown inputs,
+        # mixed changes to a full-workspace source and pushes stay broad.
+        if [[ "${KELD_CI_EVENT_NAME:-${GITHUB_EVENT_NAME:-}}" == pull_request ]] && \
+            grep -Eq '^input_verified_(reader_drift_only|rust_addition_only|workspace_source_only)=true$' <<<"$consumer_contract"; then
+            independent_scans="$TRUE"
+            workspace="$prior_workspace"
+            mermaid="$prior_mermaid"
+            codeql_javascript_typescript="$prior_codeql_js"
+            codeql_actions="$prior_codeql_actions"
+        fi
     elif grep -Fxq 'input_router=true' <<<"$consumer_contract"; then
         mark_all
     fi
     if grep -Fxq 'input_ts=true' <<<"$consumer_contract"; then
         ts="$TRUE"
     fi
-    if grep -Fxq 'input_mermaid=true' <<<"$consumer_contract"; then
+    if [[ "$independent_scans" != "$TRUE" ]] && grep -Fxq 'input_mermaid=true' <<<"$consumer_contract"; then
         mermaid="$TRUE"
     fi
     if grep -Fxq 'input_hygiene=true' <<<"$consumer_contract"; then
@@ -388,17 +408,14 @@ add_changed_package_root() {
     changed_package_roots+=("$package_name")
 }
 
-# An external consumer edge (the CLI registry reader or a declared
-# input_package_* reader) adds its package. When tools/ci_inputs.py reports
-# that every changed path behind that edge is a reviewed documentation read,
-# the package is tested without its Cargo reverse dependents: documentation
-# bytes change no reverse dependent's compiled API or test input. Any other
-# matching path keeps today's reverse-dependent expansion.
+# Reading source as test data cannot change the reader's library. Only
+# narrow a source scan alongside a real package root, which keeps all OSes.
 add_consumer_package_root() {
     local package_name="$1"
     local edge="$2"
-    if grep -Fxq "documentation_only_${edge}=true" <<<"$consumer_contract"; then
-        documentation_reader_roots+=("$package_name")
+    if grep -Fxq "documentation_only_${edge}=true" <<<"$consumer_contract" || \
+        { [[ ${#changed_package_roots[@]} -gt 0 ]] && grep -Fxq "test_only_${edge}=true" <<<"$consumer_contract"; }; then
+        direct_reader_roots+=("$package_name")
     else
         add_changed_package_root "$package_name"
     fi
@@ -453,13 +470,19 @@ ts_package_consumer_packages() {
     [[ -d "$repo_root/crates" ]] || return 0
     local hit
     local consumer
+    local matches="" scan_status=0
+    matches="$(grep -rlF --exclude-dir=target -- "$package_dir" "$repo_root/crates" 2>/dev/null)" || scan_status=$?
+    if [[ "$scan_status" -gt 1 ]]; then
+        echo "ci router: TypeScript consumer scan failed; selecting all lanes" >&2
+        return 1
+    fi
     while IFS= read -r hit; do
         [[ -z "$hit" ]] && continue
         if ! consumer="$(package_for_path "${hit#"$repo_root"/}")"; then
             return 1
         fi
         printf '%s\n' "$consumer"
-    done < <(grep -rlF --exclude-dir=target -- "$package_dir" "$repo_root/crates" 2>/dev/null || true)
+    done <<<"$matches"
 }
 
 # Print every file below a package directory that `bun test` would actually
@@ -505,14 +528,20 @@ ts_test_package_dirs() {
     [[ -d "$repo_root/packages" ]] || return 0
     local manifest
     local dir
-    local test_file
-    while IFS= read -r manifest; do
+    local test_file_bytes
+    find "$repo_root/packages" -name package.json -not -path '*/node_modules/*' -print0 |
+    while IFS= read -r -d '' manifest; do
         [[ -z "$manifest" ]] && continue
         dir="${manifest%/package.json}"
-        if IFS= read -r -d '' test_file < <(ts_test_files_in_dir "$dir"); then
+        # Drain the complete NUL stream: a later find error must not be
+        # mistaken for a successful suite census after the first match.
+        if ! test_file_bytes="$(ts_test_files_in_dir "$dir" | wc -c)"; then
+            exit 1
+        fi
+        if [[ "$test_file_bytes" -gt 0 ]]; then
             printf '%s\n' "${dir#"$repo_root"/}"
         fi
-    done < <(find "$repo_root/packages" -name package.json -not -path '*/node_modules/*' -print)
+    done
 }
 
 # A crate fixture can also be an input to Bun tests. Cargo metadata cannot
@@ -526,20 +555,25 @@ ts_fixture_consumer_package_dirs() {
     local package_dir
     local test_file
     local grep_status
-    while IFS= read -r package_dir; do
+    local found
+    ts_test_package_dirs | while IFS= read -r package_dir; do
         [[ -z "$package_dir" ]] && continue
-        while IFS= read -r -d '' test_file; do
+        found="$FALSE"
+        if ! ts_test_files_in_dir "$repo_root/$package_dir" | while IFS= read -r -d '' test_file; do
+            [[ "$found" == "$TRUE" ]] && continue
             if grep -Fq -- "$changed_file" "$test_file"; then
                 printf '%s\n' "$package_dir"
-                break
+                found="$TRUE"
             else
                 grep_status=$?
                 if [[ "$grep_status" -gt 1 ]]; then
-                    return 1
+                    exit 1
                 fi
             fi
-        done < <(ts_test_files_in_dir "$repo_root/$package_dir")
-    done < <(ts_test_package_dirs)
+        done; then
+            exit 1
+        fi
+    done
 }
 
 resolve_crate_fixture_consumers() {
@@ -586,7 +620,12 @@ finalize_rust_packages() {
     local expanded=""
     if [[ "$all_workspace_packages" == "$TRUE" ]]; then
         expanded="$(all_workspace_package_names)"
-    elif [[ ${#changed_package_roots[@]} -gt 0 || ${#documentation_reader_roots[@]} -gt 0 ]]; then
+    elif [[ -n "$test_focus" ]]; then
+        # These files are compiled only into reviewed tests. Include their
+        # source readers, but do not turn test code into a library change.
+        expanded="$(printf '%s\n' "${changed_package_roots[@]}" "${direct_reader_roots[@]}")"
+        gui="$FALSE"
+    elif [[ ${#changed_package_roots[@]} -gt 0 || ${#direct_reader_roots[@]} -gt 0 ]]; then
         if [[ ${#changed_package_roots[@]} -gt 0 ]]; then
             if ! expanded="$(reverse_dependency_closure "${changed_package_roots[@]}")"; then
                 echo "ci router: cannot expand workspace package dependents" >&2
@@ -594,8 +633,8 @@ finalize_rust_packages() {
             fi
             expanded+=$'\n'
         fi
-        if [[ ${#documentation_reader_roots[@]} -gt 0 ]]; then
-            for package_name in "${documentation_reader_roots[@]}"; do
+        if [[ ${#direct_reader_roots[@]} -gt 0 ]]; then
+            for package_name in "${direct_reader_roots[@]}"; do
                 expanded+="$package_name"$'\n'
             done
         fi
@@ -635,7 +674,7 @@ finalize_rust_packages() {
     # Any changed package keeps all three OSes (#624).
     local ubuntu_leg="$TRUE"
     if [[ "$all_workspace_packages" != "$TRUE" && ${#changed_package_roots[@]} -eq 0 && \
-        ${#documentation_reader_roots[@]} -gt 0 ]]; then
+        ${#direct_reader_roots[@]} -gt 0 ]]; then
         check_os="$DOCUMENTATION_CHECK_OS"
         rust_documentation_only="$TRUE"
         ubuntu_leg="$FALSE"
@@ -715,7 +754,10 @@ finalize_ts_packages() {
     if [[ "$ts" != "$TRUE" ]]; then
         return
     fi
-    ts_packages="$(ts_test_package_dirs | sort -u | paste -sd ' ' -)"
+    if ! ts_packages="$(ts_test_package_dirs | sort -u | paste -sd ' ' -)"; then
+        echo "ci router: TypeScript suite discovery failed; refusing to emit an incomplete selection" >&2
+        exit 1
+    fi
     if [[ -z "$ts_packages" ]]; then
         echo "ci router: the TypeScript lane is selected but no packages/ Bun suite was found; refusing to emit a skipped-green success" >&2
         exit 1
@@ -758,6 +800,7 @@ finalize_selection() {
         all_workspace_packages="$TRUE"
     fi
     finalize_rust_packages
+    rustfmt="$rust"
     finalize_doctest_packages
     finalize_ts_packages
 }
@@ -848,7 +891,7 @@ classify_path() {
 
     case "$changed_file" in
         # Agent instruction and assembly changes must run both generated-doc
-        # freshness and the merge-blocking instruction-context/hygiene gates.
+        # freshness and the merge-blocking hygiene gates.
         AGENTS.md | AGENTS.override.md | */AGENTS.md | */AGENTS.override.md | CLAUDE.md | \
         .agents/*.md | .agents/*.txt | docs/agents/*.md)
             docs="$TRUE"
@@ -861,13 +904,12 @@ classify_path() {
             docs="$TRUE"
             ;;
 
-        # The router, merge evaluator, and every workflow can change the
-        # repository's automation or required-check surface. Any edit here must
-        # exercise every conditional lane, otherwise a workflow can introduce a
-        # false-green check while skipping the contracts that would expose it.
-        .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
+        # The root CI inventory, router, merge evaluator, and workflows own the
+        # repository's automation or required-check surface. Edits must exercise
+        # every conditional lane, so skipped checks cannot conceal regressions.
+        justfile | .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
         tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json | \
-        tools/ci_validation*.py | tools/test_ci_validation*.py)
+        tools/ci_impact.py | tools/test_ci_impact.py | tools/ci_validation*.py | tools/test_ci_validation*.py)
             mark_all
             ;;
 
@@ -962,13 +1004,12 @@ classify_path() {
         # These inputs own the repository-hygiene contract, but do not affect a
         # product build or graphical window.
         .github/CODEOWNERS | .github/PULL_REQUEST_TEMPLATE.md | .github/ISSUE_TEMPLATE/* | \
-        .gitignore | justfile | .codex/* | .agents/instruction-budget.tsv | \
-        tools/ci_hygiene.rs | tools/atomic_protocol.rs | tools/agent_context.rs | tools/markdown_contract.rs | \
+        .gitignore | .codex/* | \
+        tools/ci_hygiene.rs | tools/markdown_contract.rs | \
         tools/justfile_contract.rs | tools/git_base_contract.rs | tools/spec_structure.rs | tools/spec_structure_tests.rs)
             hygiene="$TRUE"
             # The shared justfile parser decides which recipes count as the Mermaid gate.
-            if [[ "$changed_file" == justfile || "$changed_file" == tools/ci_hygiene.rs || \
-                "$changed_file" == tools/justfile_contract.rs ]]; then
+            if [[ "$changed_file" == tools/ci_hygiene.rs || "$changed_file" == tools/justfile_contract.rs ]]; then
                 mermaid="$TRUE"
             fi
             ;;
@@ -1047,7 +1088,21 @@ classify_stream() {
     else
         apply_consumer_contract ${contract_options[@]+"${contract_options[@]}"} </dev/null
     fi
+    if [[ "$all_workspace_packages" == true ]]; then
+        test_focus=""
+    fi
     finalize_selection
+    # A Rust reader may be the only selected package even when unrelated
+    # source or formatter config changed. Exempt only entirely textual inputs.
+    if [[ "$rust_documentation_only" == "$TRUE" ]]; then
+        rustfmt="$FALSE"
+        for changed_file in "${changed_files[@]}"; do
+            case "$changed_file" in
+                docs/*.md | docs/engineering/product-status.tsv | README.md | llms.txt | llms-full.txt) ;;
+                *) rustfmt="$TRUE"; break ;;
+            esac
+        done
+    fi
     if [[ "$mode" == worktree && "$markdown_changed" != "$TRUE" ]]; then
         local root research_root research_top
         root="$(git rev-parse --show-toplevel)"
@@ -1084,7 +1139,28 @@ classify_github_event() {
     case "$event_name" in
         pull_request)
             base_sha="${KELD_CI_BASE_SHA:-}"
-            head_sha="${KELD_CI_HEAD_SHA:-${GITHUB_SHA:-}}"
+            # Route the tree actually tested. Comparing base to the source
+            # directly also counts changes that landed only on the base.
+            local source_sha="${KELD_CI_HEAD_SHA:-}" preview actual_base=""
+            preview="$(git show -s --format='%H %P' HEAD)" || preview=""
+            if [[ "$source_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$preview" == "${GITHUB_SHA:-} $base_sha $source_sha" ]] && \
+                git cat-file -e "${source_sha}^{commit}" 2>/dev/null; then
+                head_sha="$GITHUB_SHA"
+            # Main can advance between the event and the tested merge (#1728).
+            # Keep the event base so unvalidated main changes stay in scope.
+            # A shared path could hide a revert in that range. Fall back on
+            # overlap, a missing ref or any ancestry or diff error.
+            elif [[ "${GITHUB_BASE_REF:-}" == main && "${KELD_CI_PR:-}" =~ ^[1-9][0-9]*$ &&
+                    "${GITHUB_REF:-}" == "refs/pull/$KELD_CI_PR/merge" &&
+                    "$base_sha" =~ ^[0-9a-f]{40}$ && "$source_sha" =~ ^[0-9a-f]{40}$ ]] &&
+                actual_base="$(git rev-parse --verify --quiet refs/remotes/origin/main)" &&
+                [[ "$preview" == "${GITHUB_SHA:-} $actual_base $source_sha" ]] &&
+                git cat-file -e "${source_sha}^{commit}" 2>/dev/null &&
+                git rev-list --first-parent "$actual_base" | grep -Fx "$base_sha" >/dev/null &&
+                "$python_command" -B "$(dirname "${BASH_SOURCE[0]}")/ci_inputs.py" --disjoint-advance "$base_sha" "$actual_base" "$GITHUB_SHA"; then
+                head_sha="$GITHUB_SHA"
+            fi
+            # Missing or mismatched checkout/parents use the full fallback below.
             ;;
         push)
             base_sha="${KELD_CI_BEFORE_SHA:-}"
@@ -1113,7 +1189,12 @@ classify_github_event() {
         return
     fi
 
-    local result
+    # Only an exact event-base match can authorize test focus or reuse.
+    local result scope
+    if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" && -z "${actual_base:-}" ]]; then
+        scope="$(printf '%s' "$lookup_token" | python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_impact.py" "$base_sha" "$head_sha" "$source_sha")"
+        read -r test_proofs test_focus <<<"$scope"
+    fi
     result="$(git diff --no-renames --name-only -z "$base_sha" "$head_sha" | classify_stream range "$base_sha" "$head_sha")"
     publish "$result"
 }

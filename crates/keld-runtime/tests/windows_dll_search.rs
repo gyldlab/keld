@@ -12,8 +12,15 @@
 //! would also refuse every planted copy.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // isolated test-only loader observation with local ABI proofs
-#![allow(clippy::expect_used, clippy::panic)] // fixture invariants must abort the proof loudly
+#![allow(
+    unsafe_code,
+    reason = "isolated test-only loader observation with local ABI proofs"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "fixture invariants must abort the proof loudly"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeMap;
@@ -245,9 +252,9 @@ fn load_by_name(name: &str) -> io::Result<PathBuf> {
             &buffer[..length],
         )))
     };
-    // SAFETY: `module` came from the successful LoadLibraryW above and is
-    // released exactly once.
     assert_ne!(
+        // SAFETY: `module` came from the successful LoadLibraryW above and is
+        // released exactly once.
         unsafe { FreeLibrary(module) },
         0,
         "release the loaded module"

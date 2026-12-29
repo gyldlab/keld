@@ -683,7 +683,10 @@ mod admitted {
         let mut permissions = fs::metadata(&path)
             .expect("descriptor metadata")
             .permissions();
-        #[allow(clippy::permissions_set_readonly_false)] // a test-owned stage file on Windows
+        #[allow(
+            clippy::permissions_set_readonly_false,
+            reason = "a test-owned stage file on Windows"
+        )]
         permissions.set_readonly(false);
         fs::set_permissions(&path, permissions).expect("writable test descriptor");
         fs::write(
