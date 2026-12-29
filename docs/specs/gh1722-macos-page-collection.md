@@ -52,7 +52,7 @@ The limit of 60 MB is for this fixture. A page with more live data keeps more (E
 - **When:** the focus moves from the page to the frame, or back.
 - **Then:** the page keeps its garbage.
 - **Negative control:**
-  - **Single fault:** remove the focus check from the script.
+  - **Single fault:** the focus check of the script always answers no.
   - **At-risk precondition:** the window that loses the focus gets a `blur` event.
   - **Expected RED:** the page loses its garbage.
 
@@ -75,6 +75,16 @@ The limit of 60 MB is for this fixture. A page with more live data keeps more (E
   - **At-risk precondition:** WebKit runs an evaluated script as a user gesture.
   - **Expected RED:** the value becomes true.
 
+### AC-5: A user who comes back at once stops the work
+- **Given:** a page with live data, which lost the focus and collects.
+- **When:** the page gets the focus back before the collection ends.
+- **Then:** the script allocates nothing more, and a later loss of the focus collects the garbage.
+  A late report of the first attempt does not end the second one.
+- **Negative control:**
+  - **Single fault:** remove the focus check, or one of the two attempt checks.
+  - **At-risk precondition:** the engine can report an object of an ended attempt late.
+  - **Expected RED:** allocation goes on after the return, or the second attempt ends early.
+
 ## 4. Design
 
 No boundary change. The Host already owns the view and its script controller. No handle,
@@ -88,21 +98,28 @@ method that D-2 calls, and that page then keeps its garbage.
 
 The script allocates buffers until JavaScriptCore collects the whole heap by itself:
 
-- It creates 16 MB of buffers in each task and never touches them. JavaScriptCore counts
-  them, but the system gives no memory for them (E-4). This needs resizable buffers. An
-  engine without them gets no script.
+- It creates 1 MB of buffers for each millisecond and never touches them. JavaScriptCore
+  counts them, but the system gives no memory for them (E-4). This needs resizable buffers.
+  An engine without them gets no script.
+- The rate matters. The engine collects beside the page, and buffers that come during a
+  collection raise its next limit. An earlier version without a rate raised the later peak
+  of a page from 550 MB to about 830, and sometimes stopped before a full collection (E-8).
+- WebKit can slow timers to one in a second. One step therefore covers the elapsed time, up
+  to 64 MB.
 - It drops all buffers after each collection. It keeps the next ones only every second
   time. Kept buffers bring the engine to its limit. Dropped ones give the limit its true size.
 - It holds one object until the first collection ends. Only a full collection frees that
   object later. A `FinalizationRegistry` reports this, and the script stops.
 - It stops at 4 GB of counted buffers, or when an allocation fails. The garbage then stays.
-  Without the settings of #1724 this happened with 2.5 GB of live buffers, and not with 1.5 GB (E-7).
-- It continues with messages, not with timers, because WebKit slows the timers of a hidden page.
+- Each attempt has its own state. A report or a timer of an ended attempt changes nothing.
 
 ### D-2: Trigger
-The script listens for the `blur` event of its window. It does nothing if
-`top.document.hasFocus()` is true, because the focus then stays in the same page. In a frame
-of another origin that check throws, and the script does nothing.
+Each `blur` event of the window starts a new attempt and ends the one before it. Page code
+can cancel the timer of an attempt, and the next event then repairs that.
+
+Before each step the attempt asks `top.document.hasFocus()`. If that is true, the attempt
+ends: the focus stays in the same page, or the user is back. In a frame of another origin
+the check throws, and the attempt ends too.
 
 FACT: WebKit sets the focused frame before it sends the event, so the check sees the new
 state. <https://github.com/WebKit/WebKit/blob/WebKit-7624.5.1.11.3/Source/WebCore/page/FocusController.cpp>,
@@ -112,7 +129,7 @@ focused states of both frames."
 | State | Focus to a frame of the page | Another window or application | Focus comes back |
 |---|---|---|---|
 | Page loaded | nothing | one collection | nothing |
-| Collection runs | nothing | nothing, it continues | nothing, it continues |
+| Collection runs | the attempt ends | a new attempt replaces it | the attempt ends |
 | Focus in a frame of another origin | nothing | nothing | nothing |
 | Page never had the focus | nothing | nothing | nothing |
 | Page navigates or closes | the script ends with the document | the same | the same |
@@ -120,8 +137,8 @@ focused states of both frames."
 A window switch inside the application therefore collects too. That is intended: the page
 that the user left has the garbage, and the cost is the pause of E-1.
 
-A page can release its data after it lost the focus. The next loss of the focus then
-collects it.
+A page can release its data after it lost the focus, or the user can come back too early.
+The next loss of the focus then collects it.
 
 A page can send itself a `blur` event and start a collection. It gains nothing, because it
 can run the same allocations itself.
@@ -134,8 +151,9 @@ time of a collection, which JavaScript cannot rely on.
 
 | Option | Result |
 |---|---|
-| Private `_garbageCollectJavaScriptObjectsForTesting` | same memory in 0.4 s, but no Mac App Store and no promise of Apple |
+| Private `_garbageCollectJavaScriptObjectsForTesting` | same memory in 0.4 s and a lower later peak (E-8), but no Mac App Store and no promise of Apple |
 | Host observes the application, then evaluates the script | WebKit marks the page as used by the user (AC-4) |
+| Allocation without a rate | faster, but the later peak rises (E-8) |
 | Ordinary buffers | the peak of a small page rises by about 30 MB (E-4) |
 | Timer after the last input | a new wake-up while idle, against #1710 |
 
@@ -149,10 +167,10 @@ Compatibility fallback: not required.
 
 ## 6. Tasks
 
-### T-1: Install the script, with a native test for AC-3
+### T-1: Install the script, with a native test for AC-3 and AC-5
 - **Blocked by:** B-1, B-2
 
-### T-2: Run AC-1, AC-2 and AC-4 on a real Mac, with their negative controls
+### T-2: Run AC-1, AC-2, AC-4 and AC-5 on a real Mac, with their negative controls
 - **Blocked by:** T-1
 
 ## 7. Test plan & evidence
@@ -160,46 +178,55 @@ Compatibility fallback: not required.
 - AC-3: one native test with two real pages. A `blur` event that the test sends starts it,
   because CI cannot make an application active. The test turns the collection timer of
   WebKit off. Without the script it failed in each run.
+- AC-5: the same native test runs the script with a focus, tasks and reports that it
+  controls. It fails for each single fault. E-9 has the real focus changes.
 - AC-1: E-5, with the real Host on a real Mac.
 - AC-2: E-2. AC-4: E-6. A test host with one `WKWebView` runs the script of the Host.
 
+The script of commit cee00a10a4 is the subject of all runs, except E-4 and the first two
+rows of E-8. The logs, the SHA-256 of both Hosts and the test pages are on
+[#1727](https://github.com/gyldlab/keld/pull/1727).
+
 ### E-1: Memory and pause
 - **Run:** a test host with one `WKWebView` runs the script of the Host. The page releases
-  data, waits, and sends itself a `blur` event. The table has the footprint before and 3 seconds after.
+  data, waits, and sends itself a `blur` event. The table has the footprint before and 4 seconds after.
 - **n:** 2 runs for each cell.
-- **Environment:** macOS 26.7.3, M4, 16 GB. Two test hosts ran at a time.
+- **Environment:** macOS 26.7.3, M4, 16 GB. One test host ran at a time.
 - **Limits:** not a packaged application. The peak did not rise in any run.
 
 | Page, MB | With the settings of #1724 | Longest pause | Without them | Longest pause |
 |---|---|---|---|---|
-| 50 MB JSON file, opened and closed | 302 to 303, then 17 | 33 ms | 304, then 17 | 33 ms |
-| 2 million live records, 500,000 released | 405 to 406, then 346 to 347 | 49 ms | 410, then 346 to 347 | 105 ms |
-| 1 million records released, strict CSP | 332, then 18 to 19 | 30 ms | 472, then 18 to 19 | 37 ms |
-| Clip that plays, 1 million records released | 148 to 149, then 21 to 22 | 12 ms | 148 to 149, then 21 to 22 | 16 ms |
-| Blank page | 14, then 14 | 9 ms | 14, then 15 | 9 ms |
+| 50 MB JSON file, opened and closed | 303 to 304, then 17 to 18 | 34 ms | 303 to 304, then 17 to 18 | 32 ms |
+| 2 million live records, 500,000 released | 405 to 406, then 347 | 22 ms | 410, then 346 to 347 | 15 ms |
+| 1 million records released, strict CSP | 331, then 17 | 35 ms | 471 to 472, then 17 to 19 | 33 ms |
+| Clip that plays, 1 million records released | 149, then 20 | 15 ms | 141 to 149, then 20 to 21 | 15 ms |
+| Blank page | 14, then 14 to 15 | 9 ms | 14, then 14 | 9 ms |
+
+The collection ended 47 to 375 ms after the event.
 
 ### E-2: Focus inside a page (AC-2)
-- **Run:** the test host of E-1 with real focus changes. 1,000 released objects show whether
-  the page collected. The control has the script without its focus check.
-- **n:** 9 runs with the check, 4 control runs. A focus change counts only if the application was in front.
+- **Run:** the test host of E-1 with real focus changes and the settings of #1724. 1,000
+  released objects show whether the page collected. The page logs each focus event.
+- **n:** 9 runs with the check, 9 control runs.
 - **Environment:** as E-1, with the collection timer of WebKit off.
-- **Limits:** with the check, the page kept all 1,000 objects at the first move to the frame in
-  the 3 earlier runs that count. Without the check, it lost them at the first such move in the 3 control
-  runs that count. One of these runs kept them at the second move, for an unknown reason.
-  One of the first 4 runs with the check lost them at the second such move. The next 5 runs had an
-  event log. There, each collection followed a real loss of the focus, and 6 of 6 moves in a
-  focused window collected nothing. With the check, a change to another window, and to Finder
-  from inside the frame, collected each time.
+- **Limits:** with the check, 27 of 27 moves inside the page collected nothing, and 18 of 18
+  real departures collected. The log shows no other loss of the focus in these runs. The
+  control lost the objects at the first move in 9 of 9 runs. At the second move to the
+  frame it kept them in 9 of 9, and lost them at the next event. In the 5 control runs with
+  a log of the script, that attempt did complete a full collection. So one collection did not free these
+  objects; the reason is unknown. This explains the control run of the last version that kept
+  them. Its run that lost them had no event log. In a later run with the same
+  picture, the log showed that the application had lost the focus.
 
 ### E-3: A hidden window
 - **Run:** as E-1 with the JSON page, but the window leaves the screen 2 seconds before the event.
-- **n:** 2 runs.
-- **Environment:** as E-1.
-- **Limits:** 303 to 304 MB fell to 16 to 17. The event was sent: this does not prove that a
-  hidden window loses the focus.
+- **n:** 1 run for 20 seconds, 2 for 4 seconds.
+- **Environment:** as E-1, with the settings of #1724.
+- **Limits:** 303 MB fell to 17 within 6 seconds, because WebKit slows the timers. After 4 seconds it was
+  142 to 174. The event was sent: this does not prove that a hidden window loses the focus.
 
 ### E-4: Ordinary buffers instead of resizable ones
-- **Run:** as E-1, with the buffers changed.
+- **Run:** as E-1, with the buffers changed, in the version without a rate.
 - **n:** 2 runs for each of three pages.
 - **Environment:** as E-1.
 - **Limits:** the peak of a blank page rose from 15 to 19 MB to 47. It did not rise for the
@@ -208,25 +235,51 @@ Compatibility fallback: not required.
 ### E-5: A packaged application (AC-1)
 - **Run:** a packaged application whose page opens and closes 60 MB of JSON, then a switch to
   Finder. The page sends a number that it drew at its start, 4 times each second.
-- **n:** 3 runs with the script and 3 without. The Hosts differ only in the script.
+- **n:** 3 runs with the script and 3 without, in turns. The Hosts differ only in the script.
 - **Environment:** as E-1. `NSWorkspace` reported each switch.
-- **Limits:** with the script, 386 MB fell to 17 to 18, and below 60 after 1.5 seconds. Without
-  it, 363 to 382 MB did not change in 5 seconds. The peak was 513 to 516 MB with the script and
-  492 to 518 without. The process and the number stayed the same. 9 more runs do not count,
-  because the Mac was in use: the page was hidden, or the switch was missing or not the only one.
+- **Limits:** with the script, 385 MB fell to 16 to 17, and below 60 after 2.0 to 2.1 seconds.
+  Without it, 384 to 385 MB did not change in 5 seconds. The peak was 510 to 517 MB with the
+  script and 510 to 515 without. The process and the number stayed the same. Each run counts.
 
 ### E-6: User activation (AC-4)
-- **Run:** as E-1. The page records each change of `navigator.userActivation` and its garbage.
-- **n:** 8 runs with the script and counters in it, 1 with `evaluateJavaScript`.
+- **Run:** as E-1. The page records each change of `navigator.userActivation`.
+- **n:** 3 runs with the script, 2 with `evaluateJavaScript`.
 - **Environment:** as E-1.
-- **Limits:** with the script the garbage left and the value stayed false. `evaluateJavaScript` made it true.
+- **Limits:** the script completed its collection and the value stayed false.
+  `evaluateJavaScript` made it true.
 
 ### E-7: Very large live heaps
-- **Run:** as E-1, by the independent reviewer, with 0 to 3.5 GB of live buffers in the page.
-- **n:** 2 runs for each size and setting from 2.5 GB, 24 runs below.
+- **Run:** as E-1, with 2.5 GB of live buffers in the page.
+- **n:** 1 run with the settings of #1724 and 1 without.
 - **Environment:** as E-1, with the collection timer of WebKit off.
-- **Limits:** without the settings, the script reached 4 GB with 2.5 and 3.5 GB live, and the
-  garbage stayed. With the settings it was freed. Up to 1.5 GB it was freed in every run.
+- **Limits:** the garbage was freed after 1.2 seconds with the settings and 2.7 without.
+  The script counted 1.2 and 2.4 GB of its 4 GB. Larger heaps were not run.
+
+### E-8: Memory of later work
+- **Run:** a page with 2 million live records makes and releases much garbage in a loop, and sends
+  itself a `blur` event in each cycle. The table has the peak of the page process.
+- **n:** in the table.
+- **Environment:** as E-1, with the settings of #1724.
+- **Limits:** the first two rows ran for 10 seconds with 0.3 seconds between the cycles, the
+  others with 1.5 seconds. One of 6 runs with the script reached 687 MB; the reason is unknown.
+  Without the settings, a page without live data peaked at 274 to 291 MB with the script and at 209 to 274 without.
+
+| Script | Runs | Peak, MB |
+|---|---|---|
+| Version without a rate; nothing in the same test | 2 and 2 | 827 to 831; 550 to 554 |
+| Private call of WebKit, every 0.5 seconds | 1 | 538 |
+| None | 6 | 472 to 526 |
+| This script | 6 | 478 to 509, and once 687 |
+
+### E-9: A user who comes back at once (AC-5)
+- **Run:** the test host leaves for Finder and comes back at once. The page has 1.5 million live
+  records. The script logs each step.
+- **n:** 2 runs with the script, 3 without its focus check, 3 without a script.
+- **Environment:** as E-2.
+- **Limits:** the page was away for 18 to 32 ms. The script made at most 1 step after the return.
+  Without the check it made 48 to 50, until 385 to 410 ms after the departure. The next frame came
+  within 1 ms with the script and within 2 without any. Neither test measures a key press. In a third
+  run the page got no event for the short switch.
 
 ## 8. Review gates triggered
 

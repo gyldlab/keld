@@ -64,27 +64,30 @@ A script of the Host allocates buffers until JavaScriptCore collects the whole h
 
 | Page in the test host | Growth settings | Without | With |
 |---|---|---|---|
-| 50 MB JSON file, opened and closed | on | 302 to 303 | 17 |
-| the same | off | 304 | 17 |
-| 2 million live records, 500,000 released | on | 405 to 406 | 346 to 347 |
-| 1 million records released, strict CSP | on | 332 | 18 to 19 |
-| Clip that plays, 1 million records released | on | 148 to 149 | 21 to 22 |
+| 50 MB JSON file, opened and closed | on | 303 to 304 | 17 to 18 |
+| the same | off | 303 to 304 | 17 to 18 |
+| 2 million live records, 500,000 released | on | 405 to 406 | 347 |
+| 1 million records released, strict CSP | on | 331 | 17 |
+| Clip that plays, 1 million records released | on | 149 | 20 |
 
 - In a packaged application, a page that closed 60 MB of JSON fell from
-  386 MB to 17 to 18 within 1.5 seconds. Without the script it stayed at 363 to 382.
+  385 MB to 16 to 17 within 2.1 seconds. Without the script it stayed at 384 to 385.
 - It helps a page that released much. Compiled code stays in memory. draw.io and the React
   sample changed by less than 35 MB, the same as with the private call of WebKit.
 - The buffers are never touched, so the highest use stays the same. With ordinary buffers
   it rose by about 30 MB on a blank page.
-- The page did not answer for 9 to 49 ms with the settings and for up to 105 ms without.
-  A user who comes back at once can notice it.
+- The page did not answer for at most 35 ms in the test pages. The script stops when the user
+  comes back, and the garbage then waits for the next time.
+- The script allocates 1 MB for each millisecond. A faster version raised the next limit of the
+  engine: the later peak of a page with 350 MB of live data rose from 550 MB to about 830.
+  With the rate it was 478 to 509 in 5 runs and 687 in one, against 472 to 526 without the script.
+- A hidden window needs about 6 seconds, because WebKit slows its timers.
 - It does not reach the heap of a Web Worker.
 - A page that releases its data after it lost the focus keeps it until the next time.
 - A page that is in front and never loses the focus gets no collection. The same is true while
   the focus is in a frame of another origin, so an application whose interface is in such a
   frame gets none.
-- With more than about 2 GB of live data and without the growth settings, the script can stop
-  at its limit of 4 GB before the engine collects. The garbage then stays.
+- With 2.5 GB of live data it took 1.2 to 2.7 seconds. Larger heaps are **not tested**.
 - Calls, protected content and live streams are **not tested**, and nobody listened for a
   gap in the sound.
 - The [specification](../specs/gh1722-macos-page-collection.md) has the evidence.
