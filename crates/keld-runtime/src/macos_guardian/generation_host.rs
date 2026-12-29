@@ -5,6 +5,8 @@ use super::process_group::{
     validate_guardian_child_group,
 };
 use crate::macos_wake::Wake;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use super::{
     BoundRoleGeneration, CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED,
@@ -44,20 +46,59 @@ pub(super) struct GenerationRegistrationFence {
     pub(super) received_spawned: Option<mpsc::SyncSender<u32>>,
 }
 
+type OnChange = Box<dyn Fn(bool) + Send>;
+
+/// Tells the owner of a [`super::GuardedPrimary`] when it has something to observe.
+#[derive(Default)]
+pub(super) struct GenerationChanges(Mutex<(bool, Option<OnChange>)>);
+
+impl std::fmt::Debug for GenerationChanges {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("GenerationChanges")
+    }
+}
+
+impl GenerationChanges {
+    /// `ending`: the Guardian or this worker ends. It stays set for a later [`Self::watch`].
+    pub(super) fn signal(&self, ending: bool) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 |= ending;
+        if let (ending, Some(on_change)) = &*state {
+            on_change(*ending);
+        }
+    }
+
+    pub(super) fn watch(&self, on_change: OnChange) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(on_change);
+        self.signal(false);
+    }
+}
+
+/// Signals the end of the worker also when it panics.
+pub(super) struct WorkerEnd(pub(super) Arc<GenerationChanges>);
+
+impl Drop for WorkerEnd {
+    fn drop(&mut self) {
+        self.0.signal(true);
+    }
+}
+
 /// The retained Guardian PID and the original authenticated-bootstrap deadline
 /// belong to one generation-control host admission, not separate callers.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct GenerationHostAdmission {
     guardian_pid: u32,
     first_record_deadline: Instant,
+    pub(super) changes: Arc<GenerationChanges>,
     pub(super) require_runtime_process_facts: bool,
 }
 
 impl GenerationHostAdmission {
-    pub(super) const fn new(guardian_pid: u32, first_record_deadline: Instant) -> Self {
+    pub(super) fn new(guardian_pid: u32, first_record_deadline: Instant) -> Self {
         Self {
             guardian_pid,
             first_record_deadline,
+            changes: Arc::default(),
             require_runtime_process_facts: false,
         }
     }
@@ -90,6 +131,7 @@ pub(super) fn run_generation_host(
     #[cfg(test)] provision_fence: Option<&GenerationProvisionFence>,
     #[cfg(test)] registration_fence: Option<&GenerationRegistrationFence>,
 ) -> Result<(), RuntimeError> {
+    let changes = admission.changes;
     bound_generation_control(&control)
         .map_err(|source| lifecycle_error("macOS guardian generation host deadline", source))?;
     let wake_failed = |source| lifecycle_error("macOS guardian generation host wake", source);
@@ -119,20 +161,24 @@ pub(super) fn run_generation_host(
         if let Some(lease) = state.lease.as_mut() {
             lease.poll()?;
         }
-        forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
-        // Only the next record or the Guardian's exit can change this state. Every other
+        forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
+        // Only the next record or the Guardian's exit can change an idle state. Every other
         // state has a deadline or an owner without a signal, so it keeps the timed read.
-        if guardian_runs
-            && !first_record_pending
+        let idle = !first_record_pending
             && control_reader.filled == 0
             && state.pending_prepare.is_none()
             && !state
                 .lease
                 .as_ref()
-                .is_some_and(GenerationLease::needs_poll)
-            && wake.wait(None).map_err(wake_failed)? == Some(admission.guardian_pid)
+                .is_some_and(GenerationLease::needs_poll);
+        if guardian_runs
+            && wake
+                .wait((!idle).then_some(Duration::ZERO))
+                .map_err(wake_failed)?
+                == Some(admission.guardian_pid)
         {
             guardian_runs = false;
+            changes.signal(true);
         }
         // Authentication is not permission to hold the host's generation
         // worker forever with an open zero-byte KGC1 stream. The first fixed
@@ -147,6 +193,8 @@ pub(super) fn run_generation_host(
         ) {
             Ok(record) => record,
             Err(error) if runtime_io_kind(&error) == Some(io::ErrorKind::UnexpectedEof) => {
+                // The end can wait 5 s for an acknowledgement before this worker ends.
+                changes.signal(true);
                 let result = finish_generation_control_eof(
                     error,
                     control_reader.filled,
@@ -154,7 +202,7 @@ pub(super) fn run_generation_host(
                     current_generation,
                     recovery_decision,
                 );
-                forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+                forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
                 return result;
             }
             Err(error) => return Err(error),
@@ -342,7 +390,7 @@ pub(super) fn run_generation_host(
                     *lock_generation(current_generation) = Some(
                         RegisteredPrimaryGeneration::authenticated(record.attempt, group_identity),
                     );
-                    forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+                    forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
                     #[cfg(test)]
                     if let Some(fence) =
                         registration_fence.filter(|fence| fence.attempt == record.attempt)
@@ -400,7 +448,7 @@ pub(super) fn run_generation_host(
                         attempt: record.attempt,
                         principal,
                     });
-                    forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+                    forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
                     write_generation_control(
                         &mut control,
                         &GenerationControlRecord::new(CONTROL_REVOKED, record.attempt),
@@ -479,9 +527,9 @@ pub(super) fn run_generation_host(
                             retired.principal,
                             retired.attempt,
                         );
-                        let _ = updates_tx.send(GuardedPrimaryUpdate::Role(
-                            RoleEvent::ProcessDrained { retirement },
-                        ));
+                        let drained =
+                            GuardedPrimaryUpdate::Role(RoleEvent::ProcessDrained { retirement });
+                        let _ = send_update(updates_tx, &changes, drained);
                     }
                     write_generation_control(
                         &mut control,
@@ -551,12 +599,13 @@ pub(super) fn run_generation_host(
         state.lease = Some(provisioned.lease);
         state.pending_prepare = None;
         state.initial_decision_deadline = None;
-        forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+        forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
         if let Err(error) = write_generation_control(&mut control, &response) {
             if matches!(
                 runtime_io_kind(&error),
                 Some(io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset)
             ) {
+                changes.signal(true);
                 let result = finish_generation_control_eof(
                     error,
                     control_reader.filled,
@@ -564,7 +613,7 @@ pub(super) fn run_generation_host(
                     current_generation,
                     recovery_decision,
                 );
-                forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+                forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
                 return result;
             }
             return Err(error);
@@ -725,19 +774,29 @@ pub(super) fn finish_generation_control_eof(
 
 fn forward_generation_updates(
     updates_tx: &Sender<GuardedPrimaryUpdate>,
+    changes: &GenerationChanges,
     bound_rx: &Receiver<BoundRoleGeneration>,
     events_rx: &Receiver<RoleEvent>,
 ) -> Result<(), RuntimeError> {
     while let Ok(bound) = bound_rx.try_recv() {
-        updates_tx
-            .send(GuardedPrimaryUpdate::Bound(bound))
-            .map_err(|_| generation_consumer_gone())?;
+        send_update(updates_tx, changes, GuardedPrimaryUpdate::Bound(bound))?;
     }
     while let Ok(event) = events_rx.try_recv() {
-        updates_tx
-            .send(GuardedPrimaryUpdate::Role(event))
-            .map_err(|_| generation_consumer_gone())?;
+        send_update(updates_tx, changes, GuardedPrimaryUpdate::Role(event))?;
     }
+    Ok(())
+}
+
+/// The only sender of updates, because the owner looks for one only after a signal.
+fn send_update(
+    updates_tx: &Sender<GuardedPrimaryUpdate>,
+    changes: &GenerationChanges,
+    update: GuardedPrimaryUpdate,
+) -> Result<(), RuntimeError> {
+    updates_tx
+        .send(update)
+        .map_err(|_| generation_consumer_gone())?;
+    changes.signal(false);
     Ok(())
 }
 
