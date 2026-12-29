@@ -30,6 +30,8 @@ FACT: `packages/@keld/api/src/app.ts:94` requires Host-selected entry loading af
   - **At-risk precondition:** The module exists within the approved package. The ordinary fixture loads it successfully.
   - **Expected RED:** Reporting compiled success for the opaque fixture fails the mode assertion. No late launch fallback counts.
 
+Reuse the build-selection fixture for the three D-1 modes. A trim-only invocation and unexpected compiler failure must exit nonzero. A known trim-only ineligible input must return untrimmed AOT, its actual mode, and reason. Assert both exit and selected artifact.
+
 ### AC-2: Admit the executable that will actually run
 
 - **Given:** Two independently valid packages contain different compiled mains from the same pinned Bun compiler.
@@ -106,7 +108,9 @@ Reuse the existing entry barrier, one app instance, process role, permission pol
 
 Proposal: qualify trimmed artifacts against the untrimmed compiled variant before exposing `--trim`. Use the compiler's trim report to interpret size changes, not to infer API compatibility. Require AC-1 through AC-5 and a repeatable installed benefit over the untrimmed variant.
 
-If trim is unavailable for a known supported AOT input, use the untrimmed variant and report the reason. Report the actual build mode. Unexpected build failures still fail under D-1.
+Qualify trim per admitted application graph. If the compiler reports opaque executable code and required feature retention cannot be proved, use untrimmed AOT. Use the ordinary builder if AOT is also ineligible. Report the actual mode and reason. Unexpected build failures still fail under D-1.
+
+FACT: [Bun compiler documentation](https://bun.com/docs/compiler/size#using-a-removed-feature), retrieved 2026-12-30: “The compiler doesn't read that string”. A feature used only inside generated code can be removed. Reuse one conditional generated-code fixture that succeeds untrimmed; a falsely admitted trimmed artifact must fail selection or execution. Do not add a general feature analyzer.
 
 ## 5. Boundaries
 
@@ -126,7 +130,7 @@ Implement AC-1 and AC-2 with existing fixtures. Keep the user-facing build path 
 
 Prove AC-3 through AC-5 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose `--aot` only after the untrimmed candidate meets the acceptance criteria. Expose `--trim` only after D-3 passes.
 
-Require a repeatable improvement beyond observed run variation in a named installed size, startup, or memory metric. Otherwise retain the ordinary build and keep the option unexposed.
+Require untrimmed AOT to improve a named installed size, startup, or memory metric beyond observed run variation. Otherwise retain the ordinary build and keep AOT unexposed. If only trim fails qualification, keep qualified untrimmed AOT.
 
 ## 7. Test plan & evidence
 
