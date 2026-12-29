@@ -62,6 +62,7 @@ import {
   decodeCompatControlResponse,
   encodeCompatControlRequest,
 } from "@keld/kipc/compat-control";
+import { ENDPOINT_VALUE_LIMIT } from "@keld/kipc/endpoint-value-codec";
 import { decodeWindowResponse, encodeWindowRequest } from "./window-codec.ts";
 
 import {
@@ -106,9 +107,10 @@ const LIFECYCLE_RECEIVE: WorkerReceiveTable = {
  * The Host answers when it ends; this only bounds a Host that never does. */
 const NATIVE_COMPLETION_DEADLINE_MS = 600_000;
 
-/** Main-to-renderer deliveries one link retains; past either bound it refuses. */
+/** Main-to-renderer deliveries one link retains; past either bound it refuses.
+ * The byte bound holds four documents of the largest size (GH-545). */
 const MAX_RETAINED_DELIVERIES = 4_096;
-const MAX_RETAINED_DELIVERY_BYTES = 8 * 1_048_576;
+const MAX_RETAINED_DELIVERY_BYTES = 4 * ENDPOINT_VALUE_LIMIT + 65_536;
 
 /**
  * The role's one app-link, owned by the GH-527 transport Worker: lifecycle

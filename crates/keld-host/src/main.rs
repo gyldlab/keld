@@ -58,7 +58,7 @@ fn main() {
         }
         return;
     }
-    if args.iter().any(|a| a == "--hello") {
+    if keld_core::host_hello_requested(&args) {
         prepare_webview_or_exit();
         if let Some(flag) = keld_core::host_hello_unknown_arg(&args) {
             eprintln!(

@@ -1,6 +1,7 @@
 /** Local dispatch semantics only; no native/Host provenance or grants are proved. */
 import { expect, test } from "bun:test";
 import {
+  decodeEndpointArguments,
   decodeEndpointValue,
   encodeEndpointValue,
 } from "@keld/kipc/endpoint-value-codec";
@@ -190,15 +191,42 @@ test("a reply that cannot be encoded is reported and never thrown at the listene
   sent.length = 0;
   let survived = false;
   ipcMain.once("rendererReq", (event) => {
-    event.reply("mainResp", Number.NaN);
+    event.reply("mainResp", () => {});
     survived = true;
   });
   expect(consume!(message(), () => live)).toEqual({ variant: "Consumed" });
   expect(survived).toBe(true);
   expect(sent).toEqual([]);
   expect(reports).toHaveLength(1);
-  expect(String(reports[0]![0])).toContain("KELD-COMPAT-101");
+  expect(String(reports[0]![0])).toContain("KELD-COMPAT-100");
 });
+
+for (const [name, data, code] of [
+  ["over the size limit", "x".repeat(8_388_608), "KELD-COMPAT-102"],
+  // draw.io answers a .vsdx open with the file's Buffer.
+  ["with a Buffer", Buffer.from("PK"), "KELD-COMPAT-100"],
+] as const)
+  test(`a reply ${name} is thrown, so the listener can answer with the error`, () => {
+    live = true;
+    reports.length = 0;
+    sent.length = 0;
+    // draw.io's shape: its page waits for one `mainResp` with this `reqId`.
+    ipcMain.once("rendererReq", (event) => {
+      try {
+        event.reply("mainResp", { reqId: 9, data });
+      } catch (error) {
+        event.reply("mainResp", { reqId: 9, error: true, msg: String(error) });
+      }
+    });
+    expect(consume!(message(), () => live)).toEqual({ variant: "Consumed" });
+    expect(reports).toEqual([]);
+    expect(sent).toHaveLength(1);
+    const [answer] = decodeEndpointArguments(
+      (sent[0] as { payload: Uint8Array }).payload,
+    );
+    expect(answer).toMatchObject({ reqId: 9, error: true });
+    expect((answer as { msg: string }).msg).toContain(code);
+  });
 
 test("reply after an actual async listener continuation cannot target a retired document", async () => {
   live = true;
