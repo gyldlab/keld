@@ -305,6 +305,9 @@ struct SessionShutdownState {
     changed: Arc<Condvar>,
     reader_stop: Arc<AtomicBool>,
     generation_reader_stops: Arc<Mutex<Vec<Arc<AtomicBool>>>>,
+    /// [`Self::reader_wake`]'s pipe. The end of its writer is the stop.
+    #[cfg(target_os = "macos")]
+    reader_wake: Arc<Mutex<(Option<io::PipeReader>, Option<io::PipeWriter>)>>,
     tail_started: Arc<AtomicBool>,
     /// A profile handover has ended the UI loop (KEL-53 §4 "Profile handover", step
     /// 3a). Set in the same `transition` hold as the handover's `Quit` send, after that
@@ -2302,6 +2305,8 @@ impl SessionShutdownState {
             changed: Arc::new(Condvar::new()),
             reader_stop: Arc::new(AtomicBool::new(false)),
             generation_reader_stops: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(target_os = "macos")]
+            reader_wake: Arc::default(),
             tail_started: Arc::new(AtomicBool::new(false)),
             handover_requested: Arc::new(AtomicBool::new(false)),
             tail_ended: Arc::new(AtomicBool::new(false)),
@@ -2528,6 +2533,32 @@ impl SessionShutdownState {
         for reader in readers.iter() {
             reader.store(true, Ordering::Release);
         }
+        #[cfg(target_os = "macos")]
+        self.reader_wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .1
+            .take();
+    }
+
+    /// A descriptor that is readable from [`Self::stop_reader`] on.
+    #[cfg(target_os = "macos")]
+    fn reader_wake(&self) -> io::Result<io::PipeReader> {
+        let mut wake = self
+            .reader_wake
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let reader = if let Some(reader) = &wake.0 {
+            reader.try_clone()?
+        } else {
+            let (reader, writer) = io::pipe()?;
+            *wake = (Some(reader.try_clone()?), Some(writer));
+            reader
+        };
+        if self.reader_stop.load(Ordering::Acquire) {
+            wake.1.take();
+        }
+        Ok(reader)
     }
 
     fn register_generation_reader(&self) -> Arc<AtomicBool> {
@@ -2968,7 +2999,11 @@ fn run_app(
         .handle()
         .install_lane_wake(renderer_requests_tx.clone())
         .and_then(|()| {
-            start_renderer_dispatch(renderer_requests_rx, renderer_outcomes_tx, router.handle())
+            start_renderer_dispatch(
+                (renderer_requests_tx.clone(), renderer_requests_rx),
+                renderer_outcomes_tx,
+                router.handle(),
+            )
         }) {
         Ok(dispatch) => dispatch,
         Err(primary) => {
@@ -4996,6 +5031,8 @@ fn app_webview_error(phase: &'static str, source: &WvError) -> HostAppError {
 
 #[cfg(target_os = "macos")]
 struct RendererDispatch {
+    /// The queue of the dispatcher, which waits for a request without a timer.
+    wake: SyncSender<RendererBridgeRequest>,
     stop: Arc<AtomicBool>,
     handle: JoinHandle<Result<(), HostAppError>>,
 }
@@ -5044,7 +5081,10 @@ fn wait_renderer_echo_outcome(
 
 #[cfg(target_os = "macos")]
 fn start_renderer_dispatch(
-    requests: Receiver<RendererBridgeRequest>,
+    (wake, requests): (
+        SyncSender<RendererBridgeRequest>,
+        Receiver<RendererBridgeRequest>,
+    ),
     outcomes: Sender<RendererBridgeOutcome>,
     router: PrimaryRouterHandle,
 ) -> Result<RendererDispatch, HostAppError> {
@@ -5054,14 +5094,12 @@ fn start_renderer_dispatch(
         .name("keld-core-renderer-dispatch".to_owned())
         .spawn(move || {
             loop {
-                let request = match requests.recv_timeout(APP_LINK_READER_POLL) {
-                    Ok(request) => request,
-                    Err(RecvTimeoutError::Timeout) if stop_for_thread.load(Ordering::Acquire) => {
-                        return Ok(());
-                    }
-                    Err(RecvTimeoutError::Timeout) => continue,
-                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                let Ok(request) = requests.recv() else {
+                    return Ok(());
                 };
+                if stop_for_thread.load(Ordering::Acquire) {
+                    return Ok(());
+                }
                 // The actual dequeue frees the existing bounded native control
                 // slot. Its owner can retry retained completion controls now.
                 if outcomes
@@ -5138,12 +5176,16 @@ fn start_renderer_dispatch(
             }
         })
         .map_err(|source| app_io("renderer dispatch thread", &source))?;
-    Ok(RendererDispatch { stop, handle })
+    Ok(RendererDispatch { wake, stop, handle })
 }
 
 #[cfg(target_os = "macos")]
 fn join_renderer_dispatch(dispatch: RendererDispatch) -> Result<(), HostAppError> {
     dispatch.stop.store(true, Ordering::Release);
+    // A full queue needs no wake: its next request ends the wait.
+    let _ = dispatch
+        .wake
+        .try_send(RendererBridgeRequest::lane_released());
     dispatch
         .handle
         .join()
@@ -5672,6 +5714,8 @@ enum GuardianOwnerCommand {
     FailRetiredGeneration(u32, std::sync::mpsc::SyncSender<Result<Instant, String>>),
     PrepareAcceptedShutdown(std::sync::mpsc::SyncSender<Result<(), String>>),
     Shutdown(std::sync::mpsc::SyncSender<Result<(), String>>),
+    /// [`GuardedPrimary::on_change`]: an update waits, or (`true`) the Guardian ends.
+    GuardianChanged(bool),
 }
 
 #[cfg(target_os = "macos")]
@@ -5693,6 +5737,10 @@ impl GuardianOwner {
         shutdown: SessionShutdownState,
     ) -> Result<Self, HostAppError> {
         let (command_tx, command_rx) = mpsc::channel();
+        let changes = command_tx.clone();
+        guardian.on_change(move |ending| {
+            let _ = changes.send(GuardianOwnerCommand::GuardianChanged(ending));
+        });
         let (lease_tx, lease_rx) = mpsc::channel::<PrimaryRouterHandle>();
         let fatal_commands = window_commands.clone();
         let lease_shutdown = thread::Builder::new()
@@ -5711,8 +5759,24 @@ impl GuardianOwner {
                 let mut router = None;
                 let mut initial_arm = false;
                 let mut fs_recovery: Option<FsRecoveryAttempt> = None;
+                let mut guardian_ends = false;
                 loop {
-                    match command_rx.recv_timeout(Duration::from_millis(50)) {
+                    // Only these need a timer: an end that the system does not show yet, a
+                    // recovery that waits for several owners, and the lease of `keld dev`.
+                    let timed = guardian_ends
+                        || dev_lease.is_some()
+                        || fs_recovery
+                            .as_ref()
+                            .is_some_and(|recovery| !recovery.released);
+                    let command = if timed {
+                        command_rx.recv_timeout(Duration::from_millis(50))
+                    } else {
+                        command_rx.recv().map_err(RecvTimeoutError::from)
+                    };
+                    match command {
+                        Ok(GuardianOwnerCommand::GuardianChanged(ending)) => {
+                            guardian_ends |= ending;
+                        }
                         Ok(GuardianOwnerCommand::AttachRouter(attached, reply)) => {
                             let attached = *attached;
                             let observed = if router.is_some() {
@@ -9509,6 +9573,22 @@ impl Drop for PrimaryRouter {
     }
 }
 
+/// Waits without a timer for data, the end of the link or the stop of the session's
+/// readers. A retired generation ends its wait with the shutdown of its socket. That does
+/// not always end a blocking `read` on macOS, but it ends a `poll`.
+#[cfg(target_os = "macos")]
+fn await_app_link(link: &BootstrapStream, stopped: &io::PipeReader) -> io::Result<()> {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd as _;
+    let mut waits = [link.as_fd(), stopped.as_fd()].map(|fd| PollFd::new(fd, PollFlags::POLLIN));
+    loop {
+        match poll(&mut waits, PollTimeout::NONE) {
+            Err(nix::errno::Errno::EINTR) => {}
+            result => return Ok(result.map(drop)?),
+        }
+    }
+}
+
 /// Reads and dispatches one generation's frames. A child that dies after sending a
 /// CALL can fail the reply before the reader sees the end of file: the same crash,
 /// so the same recovery owner.
@@ -9539,6 +9619,11 @@ fn dispatch_primary_frames(
 ) -> Result<(), HostAppError> {
     let attempt = caller.attempt;
     let reader_stop = &caller.reader_stop;
+    #[cfg(target_os = "macos")]
+    let stopped = handle
+        .shutdown
+        .reader_wake()
+        .map_err(|source| app_io("primary session reader stop", &source))?;
     loop {
         if handle.shutdown.cause() == SESSION_CLI_LEASE_LOST {
             handle.cli_lease_lost()?;
@@ -9549,6 +9634,9 @@ fn dispatch_primary_frames(
         // table entry; an unguarded session keeps the legacy
         // echo/lifecycle/PING policy.
         let privileged_calls = handle.privileged_calls();
+        #[cfg(target_os = "macos")]
+        await_app_link(reader, &stopped)
+            .map_err(|source| app_io("primary session reader wait", &source))?;
         let frame = read_primary_app_frame_interruptible_with_admission(
             reader,
             reader_stop,

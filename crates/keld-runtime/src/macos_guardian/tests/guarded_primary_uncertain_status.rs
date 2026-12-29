@@ -39,6 +39,7 @@ fn externally_reaped_guardian_does_not_authorize_control_cancellation() {
         current_generation: Arc::new(Mutex::new(None)),
         recovery_decision: Arc::clone(&recovery),
         updates_rx,
+        changes: std::sync::Arc::default(),
         worker: Some(thread::spawn(move || {
             let _ = release_rx.recv();
             Ok(())
