@@ -388,6 +388,24 @@ test("packageManager admission reads the five root fields, not a matching decoy"
         );
         expect(() => checkWorkflowSecurity(source, root)).toThrow(path);
       }
+      // JSON.parse and Bun's package manager can select different duplicate
+      // members. Exercise both orders and the escaped spelling of the key.
+      for (const duplicate of [
+        `{"packageManager":"bun@latest","packageManager":"${exact}"}`,
+        `{"packageManager":"${exact}","packageManager":"bun@latest"}`,
+        `{"package\\u004danager":"bun@latest","packageManager":"${exact}"}`,
+      ]) {
+        writeFileSync(file, duplicate);
+        expect(() => checkWorkflowSecurity(source, root)).toThrow(path);
+      }
+      writeFileSync(
+        file,
+        JSON.stringify({
+          packageManager: exact,
+          other: { packageManager: "bun@latest" },
+        }),
+      );
+      expect(() => checkWorkflowSecurity(source, root)).not.toThrow();
       writeFileSync(file, original);
     }
   } finally {

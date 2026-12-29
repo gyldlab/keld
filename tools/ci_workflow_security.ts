@@ -1538,7 +1538,19 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
           const manifest: unknown = JSON.parse(
             readFileSync(resolve(root, file), "utf8"),
           );
-          if (mapping(manifest, file).packageManager !== expected)
+          // The package manager and JSON.parse disagree on duplicate keys.
+          // Require the exact value through both readers, without a new parser.
+          const pin = Bun.spawnSync(
+            [process.execPath, "pm", "pkg", "get", "packageManager"],
+            {
+              cwd: resolve(root, directory),
+            },
+          );
+          if (
+            mapping(manifest, file).packageManager !== expected ||
+            pin.exitCode !== 0 ||
+            pin.stdout.toString().trim() !== JSON.stringify(expected)
+          )
             fail(`${file} must set packageManager to "${expected}".`);
         }
       }
