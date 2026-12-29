@@ -1181,6 +1181,18 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("the Host's messages are read also when app code replaced JSON.parse", () => {
+    const { app } = fixture("");
+    const original = JSON.parse;
+    JSON.parse = () => "changed by the app";
+    try {
+      const parse = app.__keldAppParse as (text: string) => unknown;
+      expect(parse('{"topic":"mainResp"}')).toEqual({ topic: "mainResp" });
+    } finally {
+      JSON.parse = original;
+    }
+  });
+
   test("a one-way Send refusal does not synthesize a response or stop a later Send", () => {
     const f = fixture();
     const errors: unknown[] = [];
