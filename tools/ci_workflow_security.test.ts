@@ -353,6 +353,66 @@ test("actual workflow passes parsed security admission", () => {
   expect(() => checkWorkflowSecurity(source)).not.toThrow();
 });
 
+test("packageManager admission reads the five root fields, not a matching decoy", () => {
+  const root = mkdtempSync(join(tmpdir(), "keld-bun-manifests-"));
+  const manifests = [
+    ...new Bun.Glob("packages/@keld/*/package.json").scanSync({
+      cwd: join(import.meta.dir, ".."),
+    }),
+    "crates/keld-cli/templates/hello/package.json",
+  ];
+  try {
+    for (const path of manifests) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      cpSync(join(import.meta.dir, "..", path), join(root, path));
+    }
+    expect(() => checkWorkflowSecurity(source, root)).not.toThrow();
+    for (const path of manifests) {
+      const file = join(root, path);
+      const original = readFileSync(file, "utf8");
+      const exact = JSON.parse(original).packageManager as string;
+      for (const value of [
+        "bun@1.4.4",
+        "bun@canary",
+        "bun@latest",
+        exact + "0",
+        null,
+        undefined,
+      ]) {
+        writeFileSync(
+          file,
+          JSON.stringify({
+            packageManager: value,
+            other: { packageManager: exact },
+          }),
+        );
+        expect(() => checkWorkflowSecurity(source, root)).toThrow(path);
+      }
+      // JSON.parse and Bun's package manager can select different duplicate
+      // members. Exercise both orders and the escaped spelling of the key.
+      for (const duplicate of [
+        `{"packageManager":"bun@latest","packageManager":"${exact}"}`,
+        `{"packageManager":"${exact}","packageManager":"bun@latest"}`,
+        `{"package\\u004danager":"bun@latest","packageManager":"${exact}"}`,
+      ]) {
+        writeFileSync(file, duplicate);
+        expect(() => checkWorkflowSecurity(source, root)).toThrow(path);
+      }
+      writeFileSync(
+        file,
+        JSON.stringify({
+          packageManager: exact,
+          other: { packageManager: "bun@latest" },
+        }),
+      );
+      expect(() => checkWorkflowSecurity(source, root)).not.toThrow();
+      writeFileSync(file, original);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("Linux and Windows native acceptance tests print cargo failure output", () => {
   const f = fixture();
   const bash =
