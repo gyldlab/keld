@@ -1,6 +1,6 @@
 # Spec: collect a page's garbage when the page loses the focus (macOS)
 
-- Status: approved
+- Status: implementing
 - Tracker: GH-1722
 - Owner: @0monish
 - Updated: 2026-12-30
@@ -306,9 +306,9 @@ one small script more in each frame. No budget of architecture 01 §5 moves.
 - **Check:** #1727 has the record of the approval.
 
 ### B-2: The page heap settings are not on main
-- **Status:** open
+- **Status:** closed
 - **Owner:** @0monish
-- **Impact:** AC-1 needs those settings.
+- **Impact:** none. AC-1 needs those settings, and main has them.
 - **Check:** #1724 is merged.
 
 ### U-1: Calls, protected content and live streams
