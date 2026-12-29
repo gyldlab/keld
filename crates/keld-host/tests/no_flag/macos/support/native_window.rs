@@ -52,12 +52,17 @@ impl NativeWindowObserver {
     }
 
     pub(crate) fn arm_for_title(executable: &Path, title: &str) -> Self {
-        Self::arm_for_title_witness(executable, title, |_| {})
+        Self::arm_for_title_witness(executable, "observe", title, |_| {})
     }
 
-    fn arm_for_title_witness(executable: &Path, title: &str, witness: impl FnOnce(u32)) -> Self {
+    fn arm_for_title_witness(
+        executable: &Path,
+        mode: &str,
+        title: &str,
+        witness: impl FnOnce(u32),
+    ) -> Self {
         let mut child = Command::new(executable)
-            .args(["observe", title, "1", &EVENT_DEADLINE.as_secs().to_string()])
+            .args([mode, title, "1", &EVENT_DEADLINE.as_secs().to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -149,10 +154,6 @@ impl NativeWindowObserver {
         let event = self
             .events
             .recv_timeout(deadline.saturating_duration_since(Instant::now()));
-        assert!(
-            Instant::now() < deadline,
-            "CoreGraphics presentation ({observation}): check_phase_deadline"
-        );
         let line = match event {
             Ok(Ok(line)) => line,
             Ok(Err(_)) => {
@@ -175,22 +176,27 @@ impl NativeWindowObserver {
                 panic!("CoreGraphics presentation ({observation}): {phase}");
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                panic!("CoreGraphics presentation ({observation}): check_record_missing")
+                panic!(
+                    "CoreGraphics presentation ({observation}): no native window report before deadline"
+                )
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 panic!("CoreGraphics presentation ({observation}): check_reader_disconnected")
             }
         };
-        if matches!(line.as_str(), "WINDOW_STALE" | "WINDOW_NOT_PRESENTED") {
+        assert!(
+            Instant::now() < deadline,
+            "CoreGraphics presentation ({observation}): check_phase_deadline"
+        );
+        if line == "WINDOW_STALE" {
             let output = wait_child_output(
                 self.child
                     .take()
                     .expect("native-window terminal observer exit owner"),
                 deadline.saturating_duration_since(Instant::now()),
             );
-            let phase = match (line.as_str(), output.status.code()) {
-                ("WINDOW_STALE", Some(3)) => "native_window_identity_stale",
-                ("WINDOW_NOT_PRESENTED", Some(3)) => "native_window_never_presented",
+            let phase = match output.status.code() {
+                Some(3) => "native_window_identity_stale",
                 _ => "native_window_terminal_exit_mismatch",
             };
             panic!("CoreGraphics presentation ({observation}): {phase}");
@@ -273,22 +279,27 @@ fn native_window_observer_reaps_on_assertion_unwind_and_parent_eof() {
 
 #[test]
 fn native_window_preflight_denial_blocks_launch_and_reaps_original_child() {
-    use std::cell::Cell;
-
     let root = tempfile::tempdir().expect("native-window preflight fixture");
     let executable = compile_native_window_census(root.path());
-    let marker = root.path().join("after-observer-arm-host-launch.marker");
+    for mode in ["observe", "observe-denial-control"] {
+        check_preflight_control(&executable, mode, &root.path().join(mode));
+    }
+}
+
+fn check_preflight_control(executable: &Path, mode: &str, marker: &Path) {
+    use std::cell::Cell;
     let original_pid = Cell::new(None);
     let started = Instant::now();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let observer = NativeWindowObserver::arm_for_title_witness(&executable, TITLE, |pid| {
-            original_pid.set(Some(pid));
-        });
+        let observer =
+            NativeWindowObserver::arm_for_title_witness(executable, mode, TITLE, |pid| {
+                original_pid.set(Some(pid));
+            });
         // This disposable native Child is a negative-control launch sentinel:
         // the real ProductFixture launch call likewise follows observer arm.
         let launch = Command::new("/bin/sh")
             .args(["-c", "printf reached > \"$1\"", "launch-sentinel"])
-            .arg(&marker)
+            .arg(marker)
             .spawn()
             .expect("launch disposable post-preflight sentinel");
         let output = wait_child_output(launch, EVENT_DEADLINE);
@@ -321,7 +332,8 @@ fn native_window_preflight_denial_blocks_launch_and_reaps_original_child() {
             "allowed preflight must reach launch sentinel"
         );
         assert!(
-            std::env::var_os("KELD_TEST_REQUIRE_NATIVE_WINDOW_TCC_DENIED").is_none(),
+            mode == "observe"
+                && std::env::var_os("KELD_TEST_REQUIRE_NATIVE_WINDOW_TCC_DENIED").is_none(),
             "denied OS-TCC negative control unexpectedly admitted READY"
         );
     }

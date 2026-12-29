@@ -85,7 +85,7 @@ func query() {
   }
 }
 
-func observe() {
+func observe(preflight: () -> Bool = CGPreflightScreenCaptureAccess) {
   let title = CommandLine.arguments[2]
   let count = Int(CommandLine.arguments[3])!
   let timeout = Double(CommandLine.arguments[4])!
@@ -94,7 +94,7 @@ func observe() {
   // snapshots will be used for the native product oracle. A different Swift
   // diagnostic process cannot prove this observer has Screen Recording access.
   // Preflight is query-only: never request/grant permission or spawn the Host.
-  if !CGPreflightScreenCaptureAccess() {
+  if !preflight() {
     print("PREFLIGHT_DENIED")
     fflush(stdout)
     exit(4)
@@ -143,8 +143,6 @@ func observe() {
       }
       if DispatchTime.now().uptimeNanoseconds >= deadline! {
         fputs("native-window target was never observed on-screen\n", stderr)
-        print("WINDOW_NOT_PRESENTED")
-        fflush(stdout)
         exit(3)
       }
     }
@@ -194,6 +192,7 @@ func historyRegressions() {
 switch CommandLine.arguments[1] {
 case "query": query()
 case "observe": observe()
+case "observe-denial-control": observe(preflight: { false })
 case "history-regressions": historyRegressions()
 default: fatalError("unknown census mode")
 }
