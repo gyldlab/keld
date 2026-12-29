@@ -188,6 +188,64 @@ fn reachable_retirement_preserves_terminal_wire_reply_and_native_custody() {
 }
 
 #[test]
+fn failed_native_send_retirement_still_settles_independent_delivery() {
+    let mut fixture = DeliveryFixture::new(false, false);
+    {
+        let mut state = fixture.state.lock().expect("state");
+        state
+            .ledger
+            .reserve(
+                Direction::RendererToMain,
+                NativeRouteKey {
+                    message: 42,
+                    ..fixture.key
+                },
+                &fixture.caller,
+                64,
+            )
+            .expect("independent admitted send");
+    }
+    drop(fixture.outcomes);
+
+    // The native receiver is gone but the authenticated role writer can
+    // still settle its separately admitted delivery before closing the link.
+    let _transition = fixture.handle.shutdown.transition_guard();
+    let mut current = fixture.handle.current.lock().expect("current");
+    let error = fixture
+        .handle
+        .retire_compat_locked(current.as_mut().expect("active"))
+        .expect_err("failed native outcome remains observable");
+    assert!(
+        error.to_string().contains("compat native outcome"),
+        "{error}"
+    );
+
+    let (header, payload) = read_frame(&mut fixture.peer).expect("independent terminal reply");
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (
+            FrameKind::Reply,
+            keld_ipc::channel_table::COMPAT_CONTROL.id(),
+            CorrelationId(fixture.key.message)
+        )
+    );
+    assert_eq!(
+        decode_response(&payload).expect("decode independent reply"),
+        CompatControlResponse::Deliver {
+            disposition: TerminalDisposition::RouteRetired {
+                certainty: DispatchCertainty::OutcomeUnknown
+            },
+        }
+    );
+    let state = fixture.state.lock().expect("state");
+    let charge = state.ledger.data[Direction::MainToRenderer.index()]
+        .as_ref()
+        .expect("unproved native custody retained");
+    assert!(charge.retired);
+    assert!(charge.pending_reply.is_none(), "delivery settled once");
+}
+
+#[test]
 fn live_delivery_completion_returns_real_reply_then_releases_once() {
     let mut fixture = DeliveryFixture::new(true, true);
     fixture

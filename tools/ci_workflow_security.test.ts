@@ -178,6 +178,7 @@ type FixtureJob = {
 type Fixture = {
   jobs: Record<string, FixtureJob>;
   on?: Record<string, unknown>;
+  concurrency?: Record<string, unknown>;
   permissions?: Record<string, unknown>;
   env?: Record<string, unknown>;
   defaults?: { run: { shell?: string; "working-directory"?: string } };
@@ -623,6 +624,15 @@ test("CI retains main push and every pull request without trigger filters", () =
       "CI workflow must run on main pushes and all pull requests",
     );
   }
+});
+
+test("main push runs do not replace one another while PR runs remain grouped", () => {
+  const { concurrency } = fixture();
+  expect(concurrency).toEqual({
+    group:
+      "${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}",
+    "cancel-in-progress": "${{ github.ref != 'refs/heads/main' }}",
+  });
 });
 
 test("CI workflow-wide token privileges stay read-only", () => {
