@@ -39,6 +39,7 @@ interface RuntimeWindow extends Window {
   __keldAppTryBind?: () => void;
   __keldAppNativeRegistered?: (document: string) => void;
   __keldAppNativeRefusal?: (document: string, call: number) => void;
+  __keldAppParse?: (text: string) => unknown;
   __keldAppNativeCall?: (call: NativeCall) => void;
   __keldAppNativeEvent?: (value: NativeEvent) => void;
   __keldAppRouteState?: (document: string, ready: boolean) => void;
@@ -989,6 +990,8 @@ export function installApp(
       connect();
     }
   };
+  // The Host sends its messages as text, and app code can replace JSON.parse.
+  w.__keldAppParse = parse;
   w.__keldAppTryBind = () => post({ v: 2, kind: "bind" });
   w.__keldAppNativeBind = (value) => {
     if (
