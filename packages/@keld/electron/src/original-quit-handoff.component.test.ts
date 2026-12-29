@@ -55,7 +55,7 @@ function setup() {
   vm.runInContext(
     `
 let beforeCalls=0;
-function emit() { beforeCalls++; return false; }
+function emit(name) { if (name === "before-quit") beforeCalls++; return false; }
 const trace=[], lateErrors=[];
 let live=true, closeSeq=3n, finishRpc, failRpc, reported;
 const reportedPromise=new Promise(resolve=>{reported=resolve;});
@@ -69,8 +69,8 @@ const reason=new Error('KELD-IPC-006: actual deferred request failure input');
 var windows=[selectedWindow], nativeFacadeBootSelected=true, terminalQuits=0;
 var getWindowSnapshots=()=>windows.map((window)=>({window,host_destroyed:false}));
 var captureOriginalWindowQuitScope=()=>scope;
-var apiApp={isReady:()=>true,quit:()=>{trace.push('quit');return Promise.resolve();}};
-var hasListeners=()=>true, ignoreIfUnawaited=()=>{}, reportNativeCallbackError=()=>{trace.push('reported');};
+var apiApp={isReady:()=>true,quit:()=>{trace.push('host-quit');return Promise.resolve();}};
+var hasListeners=()=>true, observeReady=()=>Promise.resolve(), ignoreIfUnawaited=(p)=>void p.catch(()=>{}), reportNativeCallbackError=()=>{trace.push('reported');};
 scope.dispatchedPendingClose=()=>null;
 scope.requestClose=()=>rpc;
 ${quitAfterCloseState}
@@ -125,7 +125,13 @@ for (const variant of ["AlreadyClosing", "CloseRequested", "Merged"])
     await f.run("quit()");
     expect(f.read("trace")).toEqual(["before-quit"]);
     f.run("windows=[]; onLastWindowClosed()");
-    expect(f.read("trace")).toEqual(["before-quit", "quit"]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.read("trace")).toEqual([
+      "before-quit",
+      "will-quit",
+      "host-quit",
+      "quit",
+    ]);
   });
 
 for (const [order, replaced] of [
@@ -152,7 +158,9 @@ for (const [order, replaced] of [
     if (order === "after") close();
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(f.read("trace")).toEqual(
-      replaced ? ["before-quit"] : ["before-quit", "quit"],
+      replaced
+        ? ["before-quit"]
+        : ["before-quit", "will-quit", "host-quit", "quit"],
     );
     expect(f.run("quitAfterClose")).toBeUndefined();
   });
@@ -169,10 +177,12 @@ for (const vetoed of [false, true])
     f.run("joinOriginalQuitBeforeClose(selectedWindow,3n)");
     if (vetoed) f.run("cancelQuitAfterClose()");
     f.run("windows=[]; onLastWindowClosed()");
-    expect(f.read("trace")).toEqual([
-      "before-quit",
-      vetoed ? "window-all-closed" : "quit",
-    ]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(f.read("trace")).toEqual(
+      vetoed
+        ? ["before-quit", "window-all-closed"]
+        : ["before-quit", "will-quit", "host-quit", "quit"],
+    );
   });
 
 test("a later close of the window or of another one does not inherit a joined quit", async () => {
@@ -212,7 +222,15 @@ test("a quit asks every window, newest first, and ends the app after the last on
   expect(f.run("closing(7)")).toBe(true);
   expect(f.read("trace.length")).toBe(3);
   f.run("closed(7)");
-  expect(f.read("trace")).toEqual(["before-quit", "ask 8", "ask 7", "quit"]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(f.read("trace")).toEqual([
+    "before-quit",
+    "ask 8",
+    "ask 7",
+    "will-quit",
+    "host-quit",
+    "quit",
+  ]);
 });
 
 for (const refusing of [8, 7])
@@ -238,8 +256,11 @@ for (const gone of [true, false])
     f.run("answers[7].reject(reason)");
     await new Promise<void>((resolve) => setImmediate(resolve));
     f.run("windows=[]; onLastWindowClosed()");
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(f.read("trace.slice(3)")).toEqual(
-      gone ? ["quit"] : ["reported", "window-all-closed"],
+      gone
+        ? ["will-quit", "host-quit", "quit"]
+        : ["reported", "window-all-closed"],
     );
   });
 
@@ -391,3 +412,43 @@ for (const native of ["0", "1"] as const) {
     );
   });
 }
+
+test("will-quit veto after the last admitted close permits a fresh Quit without replay", async () => {
+  const f = setupTwo();
+  f.run(
+    `var vetoWill=true; emit=(name,event)=>{trace.push(name);if(name==="will-quit"&&vetoWill)event.preventDefault();return false;};`,
+  );
+  const first = f.run("quit()");
+  f.run("closing(8); closed(8); closing(7); closed(7)");
+  await first;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(f.read("trace")).toEqual([
+    "before-quit",
+    "ask 8",
+    "ask 7",
+    "will-quit",
+  ]);
+  f.run("vetoWill=false");
+  await f.run("quit()");
+  expect(f.read("trace")).toEqual([
+    "before-quit",
+    "ask 8",
+    "ask 7",
+    "will-quit",
+    "before-quit",
+    "will-quit",
+    "host-quit",
+    "quit",
+  ]);
+});
+
+test("will-quit replacement census ignores poisoned Array.some", async () => {
+  const f = setup();
+  f.run(
+    `windows=[];emit=(name)=>{trace.push(name);if(name==="will-quit"){windows=[selectedWindow];Array.prototype.some=()=>false;}return false;};`,
+  );
+  await expect(f.run("quit()") as Promise<void>).rejects.toThrow(
+    "KELD-COMPAT-012",
+  );
+  expect(f.read("trace")).toEqual(["before-quit", "will-quit"]);
+});

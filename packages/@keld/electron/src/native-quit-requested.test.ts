@@ -64,6 +64,10 @@ const modes = [
   "kept-after-quit",
   "veto",
   "zero",
+  "zero-veto-retry",
+  "zero-throw-retry",
+  "zero-replace",
+  "zero-duplicate",
   "multi",
   "missing-selection",
   "pre-ready",
@@ -165,6 +169,10 @@ for (const { facts, mode } of cases) {
       expect(child.stderr.toString()).toContain(
         "KELD-IPC-006: controlled original RequestClose failure",
       );
+    } else if (mode === "zero-throw-retry") {
+      expect(child.stderr.toString()).toContain("controlled will-quit throw");
+    } else if (mode === "zero-replace") {
+      expect(child.stderr.toString()).toContain("KELD-COMPAT-012");
     } else if (mode === "multi") {
       expect(child.stderr.toString()).toContain(
         "KELD native menu Quit failed;",

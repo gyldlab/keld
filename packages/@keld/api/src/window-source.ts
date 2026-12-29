@@ -2,6 +2,7 @@
 import {
   type KeldCallError,
   linkError,
+  stateArraySort,
   stateDefineProperty,
   stateFreeze,
   stateMap,
@@ -428,11 +429,18 @@ export class WindowSource implements MirrorSource<WindowEvent> {
   /** Immutable snapshots in host-id order; terminal ones remain until dispatch. */
   all(): readonly WindowSnapshot[] {
     this.#requireLive();
-    return stateFreeze(
-      stateMapValues(this.#windows)
-        .filter((value): value is WindowSnapshot => value !== null)
-        .sort((a, b) => a.window.id - b.window.id),
-    );
+    const values = stateMapValues(this.#windows);
+    // stateMapValues creates dense own indices. Compact in place so no poisoned
+    // Array.prototype.filter or inherited numeric setter can hide a Host fact.
+    let liveCount = 0;
+    for (let i = 0; i < values.length; i += 1) {
+      const value = values[i];
+      if (value !== null) values[liveCount++] = value;
+    }
+    values.length = liveCount;
+    const live = values as WindowSnapshot[];
+    stateArraySort(live, (a, b) => a.window.id - b.window.id);
+    return stateFreeze(live);
   }
 
   /** Called by the future link owner only after its retained-record drain. */

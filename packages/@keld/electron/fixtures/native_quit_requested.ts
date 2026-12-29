@@ -9,6 +9,7 @@ const requestFailure = new Error(
   "KELD-IPC-006: controlled original RequestClose failure",
 );
 let handlers: LifecycleHandler | undefined;
+let replacement = false;
 let admitted = true,
   requests = 0,
   terminals = 0;
@@ -33,7 +34,7 @@ const source = {
       ? snapshot
       : undefined,
   all: () =>
-    mode === "zero"
+    mode?.startsWith("zero") && !replacement
       ? []
       : mode === "multi"
         ? [snapshot, { ...snapshot, window: { id: 8, incarnation: 259n } }]
@@ -164,10 +165,38 @@ const { app, cancelQuitAfterClose, joinOriginalQuitBeforeClose } =
 const { captureOriginalWindowQuitScope, invokeWindow } =
   await import("../../api/src/app.ts");
 let before = 0;
+let will = 0;
+let quitEvents = 0;
+let terminalReentry: Promise<void> | undefined;
+const quitOrder: string[] = [];
+app.on("will-quit", (event: unknown) => {
+  assert.equal(
+    (event as { defaultPrevented: boolean }).defaultPrevented,
+    false,
+  );
+  will++;
+  quitOrder.push("will-quit");
+  if (mode === "zero-veto-retry" && will === 1)
+    (event as { preventDefault(): void }).preventDefault();
+  if (mode === "zero-throw-retry" && will === 1)
+    throw new Error("controlled will-quit throw");
+  if (mode === "zero-replace" && will === 1) replacement = true;
+});
+app.on("quit", (event: unknown, code: unknown) => {
+  assert.equal(code, 0);
+  assert.equal(
+    typeof (event as { preventDefault(): void }).preventDefault,
+    "function",
+  );
+  quitEvents++;
+  quitOrder.push("quit");
+  if (mode === "zero-duplicate") terminalReentry = app.quit();
+});
 let nested: Promise<void> | undefined;
 const controlOrder: string[] = [];
 app.on("before-quit", (event: unknown) => {
   before++;
+  quitOrder.push("before-quit");
   if (mode === "full-data-quit-before-live-activate") controlOrder.push("quit");
   nested = app.quit();
   if (
@@ -695,11 +724,46 @@ if (
       "a new native intent after veto can enter a fresh D2 attempt",
     );
     await nested;
-  } else if (mode === "zero") {
+  } else if (mode === "zero-veto-retry" || mode === "zero-throw-retry") {
+    await nested;
+    assert.deepEqual(quitOrder, ["before-quit", "will-quit"]);
+    assert.equal(terminals, 0);
+    assert.equal(quitEvents, 0);
+    await app.quit();
+    assert.deepEqual(quitOrder, [
+      "before-quit",
+      "will-quit",
+      "before-quit",
+      "will-quit",
+      "quit",
+    ]);
+    assert.equal(terminals, 1);
+    assert.equal(quitEvents, 1);
+  } else if (mode === "zero-replace") {
+    await assert.rejects(nested!, /KELD-COMPAT-012/);
+    assert.equal(terminals, 0);
+    assert.equal(quitEvents, 0);
+    assert.equal(will, 1);
+    assert.equal(replacement, true);
+    replacement = false;
+    await app.quit();
+    assert.equal(terminals, 1);
+    assert.equal(quitEvents, 1);
+  } else if (mode === "zero" || mode === "zero-duplicate") {
     await nested;
     assert.equal(before, 1);
+    assert.equal(will, 1);
     assert.equal(requests, 0);
     assert.equal(terminals, 1);
+    assert.equal(quitEvents, 1);
+    assert.deepEqual(quitOrder, ["before-quit", "will-quit", "quit"]);
+    if (mode === "zero-duplicate") {
+      assert.ok(terminalReentry);
+      await terminalReentry;
+      await app.quit();
+      assert.equal(quitEvents, 1);
+      assert.equal(before, 1);
+    }
     handlers.onQuitRequested?.(session as unknown as LifecycleLink);
     assert.equal(
       terminals,
@@ -736,8 +800,11 @@ if (
     snapshot.host_destroyed = true;
     handlers.onLastWindowClosed();
     const quit = mode === "closed-after-quit";
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(allClosed, quit ? 0 : 1);
     assert.equal(terminals, quit ? 1 : 0);
+    assert.equal(will, quit ? 1 : 0);
+    assert.equal(quitEvents, quit ? 1 : 0);
     assert.equal(before, 1, "one Quit runs before-quit once");
   } else {
     assert.equal(mode, "request");
