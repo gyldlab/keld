@@ -3683,8 +3683,6 @@ mod postbind_queue_limits {
         retained_call_bytes,
     };
 
-    /// Whatever the page accepts must fit here, or its callbacks never run: the
-    /// page allows 448 KiB beside the doubled document, in one call or in 64.
     #[test]
     fn the_text_that_webkit_keeps_is_the_same_for_every_message() {
         for code in [
@@ -3701,6 +3699,8 @@ mod postbind_queue_limits {
         }
     }
 
+    /// Whatever the page accepts must fit here, or its callbacks never run: the
+    /// page allows 448 KiB beside the doubled document, in one call or in 64.
     #[test]
     fn every_call_the_page_accepts_fits_the_native_queue() {
         const PAGE_TEXT: usize = 2 * crate::wv_link::MAX_COMPAT_PAYLOAD_LEN + 448 * 1024;
@@ -4450,19 +4450,23 @@ struct NativeControlFailure {
 /// values could change a number.
 #[derive(Debug)]
 struct PageScript {
-    /// The statements to run. With `data`, they read its value as `data`.
+    /// The statements to run. With `data`, they read it as `text`.
     code: std::borrow::Cow<'static, str>,
     data: Option<Box<str>>,
 }
 
-const APP_EVENT: &str = "globalThis.__keldAppNativeEvent(data);";
-const APP_TERMINAL: &str = "globalThis.__keldAppNativeTerminal(data);";
-const APP_REFUSAL: &str = "globalThis.__keldAppNativeRefusal(...data);";
-const APP_CALL: &str = "globalThis.__keldAppNativeCall(data);";
-const APP_EFFECT_CALL: &str = "globalThis.__keldAppRouteState(data.document, true);
+// Every name here is one that the world itself defined. For any other name, `WebKit`
+// finds the page element with that `id`.
+const APP_EVENT: &str = "globalThis.__keldAppNativeEvent(globalThis.__keldAppParse(text));";
+const APP_TERMINAL: &str = "globalThis.__keldAppNativeTerminal(globalThis.__keldAppParse(text));";
+const APP_REFUSAL: &str = "const data = globalThis.__keldAppParse(text);
+globalThis.__keldAppNativeRefusal(data[0], data[1]);";
+const APP_CALL: &str = "globalThis.__keldAppNativeCall(globalThis.__keldAppParse(text));";
+const APP_EFFECT_CALL: &str = "const data = globalThis.__keldAppParse(text);
+globalThis.__keldAppRouteState(data.document, true);
 globalThis.__keldAppNativeCall(data);";
-const TRUSTED_RESULT: &str = "globalThis.__keldBridgeV2Result(data);";
-const DEV_RESULT: &str = "globalThis.__keldBridgeNativeResult(data);";
+const TRUSTED_RESULT: &str = "globalThis.__keldBridgeV2Result(JSON.parse(text));";
+const DEV_RESULT: &str = "globalThis.__keldBridgeNativeResult(JSON.parse(text));";
 
 impl PageScript {
     /// The box gives back what the JSON writer reserved: this can hold a whole document.
@@ -4487,8 +4491,7 @@ impl PageScript {
         format!(
             "{{ const text = globalThis.__keldData;
 globalThis.__keldData = undefined;
-if (text) {{ const data = (globalThis.__keldAppParse ?? JSON.parse)(text);
-{code} }} }}"
+if (typeof text === \"string\") {{ {code} }} }}"
         )
         .into()
     }
