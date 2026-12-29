@@ -278,7 +278,7 @@ uses launch-facts schema 7 and `local-bundle-v2` as specified in the
 Its sealed boot schema remains 6. Neither route introduces a second
 launch-facts record or a development lease.
 
-Core renders `keld-installed-runtime-entry.mjs` from its compiled template and
+FACT, at the lines below: Core renders `keld-installed-runtime-entry.mjs` from its compiled template and
 the boot-selected entry. Installed admission compares the file with the Host's
 own rendering. The Guardian passes it to Bun as a `--preload` after the
 launch-facts preload and runs the selected original as `Bun.main`. The preload
@@ -286,6 +286,11 @@ refuses an unexpected argument count, an entry outside the app root, an alias of
 itself and a different main. It completes the authenticated Init before the
 original runs. A build refuses an entry path that contains `?`
 (`KELD-CORE-036`), because the pinned Bun cannot launch it.
+
+- Rendering and `?`: `crates/keld-core/src/app_session/launch_facts.rs:46@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`
+- Comparison: `crates/keld-core/src/app_session/macos_installed.rs:185@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`
+- Launch order: `crates/keld-host/src/main.rs:711@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`
+- Refusals: `packages/@keld/api/src/installed-runtime-entry.mjs:31@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`
 
 No new application KIPC channel, trusted service, policy/permission schema
 or native principal is introduced. Current development/renderer boot

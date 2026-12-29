@@ -217,7 +217,7 @@ as a known fail; it must not silently score recovery as passed.
 - **Given:** The admitted original Bun caller and its authenticated WorkerLink have a bounded dialog request.
 - **When:** The original main process calls showMessageBoxSync and the Host broker presents the native dialog.
 - **Then:** The native button index returns to the same Bun call before it continues.
-- **Negative control:** Send a foreign reply while the call is active, with the identity check removed.
-- **Single fault:** Remove the check that binds a reply to its caller's nonce and request identity.
-- **At-risk precondition:** The original synchronous call is waiting for the Host dialog result.
-- **Expected RED:** With the reply identity check removed, the caller resumes with the foreign index and the test fails.
+- **Negative control:** While the call is blocked, the test Host first answers another pending call with index `2`, then this call with index `1`.
+- **Single fault:** The transport Worker treats each reply as an answer to the blocked call, and ignores the correlation of the frame.
+- **At-risk precondition:** The synchronous call is blocked, and one other message call is pending on the same link.
+- **Expected RED:** The caller resumes with index `2`, and the assertion for index `1` fails.

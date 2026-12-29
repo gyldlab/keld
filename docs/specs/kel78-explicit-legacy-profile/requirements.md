@@ -56,9 +56,9 @@ Each criterion has a falsifier in section 7.
 - **When:** The current Guard parser and runtime admit the Legacy role.
 - **Then:** The report states the requested Legacy profile and the canonical security-forfeit line without asserting Strict containment.
 - **Negative control:** Launch the declared Legacy role with the disclosure removed.
-- **Single fault:** Remove the write of the canonical security-forfeit line.
+- **Single fault:** Remove the Host's write of the canonical security-forfeit line.
 - **At-risk precondition:** The manifest declares Legacy and the Host reaches the disclosure step.
-- **Expected RED:** The report has no forfeit line and the disclosure assertion fails.
+- **Expected RED:** The Host output has no forfeit line and the disclosure assertion fails.
 
 [S1]: https://github.com/gyldlab/keld/blob/3503a8aa383427dcf50ccbf6653c4298e7fb8aad/docs/specs/kel78-strict-profile-sandbox.md
 [S13]: https://github.com/gyldlab/keld/blob/3503a8aa383427dcf50ccbf6653c4298e7fb8aad/docs/architecture/03-security.md

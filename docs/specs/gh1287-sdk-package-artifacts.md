@@ -32,6 +32,7 @@ Architecture 02 §1 owns the one transport Worker and its self-entry; architectu
 
 **Integrated source contract (D-1):** GH-1287 originally approved four entries. This revision admits three additional framework-internal entries for dialog, menu and runtime preload. The exact mappings and boundaries appear in §4. Independent security review, installed Source and signed native qualification remain open. No release approval is given.
 
+FACT (`.github/workflows/ci.yml:766@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`):
 Hosted Node selection is now pinned: `.github/workflows/ci.yml` uses
 `actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` with
 `node-version: "26.10.0"`, `check-latest: false` and package-manager caching
