@@ -9,7 +9,8 @@ Measured on 28 and 29 December 2026: M4 Mac, 16 GB, macOS 26.7.3 (WebKit
 most runs. The number is the physical footprint of the page process in MB, from
 `footprint -p PID`, in a small test host with one `WKWebView`. Ranges show the lowest and
 the highest run. These are not results of a released Keld application.
-The test host, the steps and the single runs are in [#1721](https://github.com/gyldlab/keld/issues/1721).
+The test host, the steps and the single runs of the heap growth settings are in
+[#1721](https://github.com/gyldlab/keld/issues/1721).
 
 ## Why a page keeps memory that it does not need
 
