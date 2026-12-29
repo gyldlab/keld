@@ -4419,7 +4419,7 @@ impl AppNativeState {
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 fn control_observation_kind(source: &str) -> &'static str {
-    for (prefix, name) in [
+    for (entry, name) in [
         ("globalThis.__keldAppTryBind", "app-try-bind"),
         ("globalThis.__keldBridgeNativeTryBind", "trusted-try-bind"),
         ("globalThis.__keldAppNativeBind", "app-bound"),
@@ -4430,7 +4430,7 @@ fn control_observation_kind(source: &str) -> &'static str {
         ("globalThis.__keldAppNativeTerminal", "app-terminal"),
         ("globalThis.__keldBridgeV2Result", "trusted-result"),
     ] {
-        if source.starts_with(prefix) {
+        if source.contains(entry) {
             return name;
         }
     }
