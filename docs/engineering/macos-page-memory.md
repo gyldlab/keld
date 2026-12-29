@@ -29,9 +29,8 @@ The test host, the steps and the single runs of the heap growth settings are in
 | Option | Status | API |
 |---|---|---|
 | Heap growth settings | in use: `MACOS_PAGE_ENVIRONMENT` | undocumented environment names |
-| Collection when the user switches away | in use: `page_collection.rs` | private `WKProcessPool` method |
+| Collection when a page loses the focus | in use: `page_collection.js` | public |
 | Cleanup of a visible page when idle | tested in the test host only | private `WKWebView` methods |
-| Collection through page script when idle | tested in the test host only | public |
 | Early cleanup of a hidden window | tested in the test host only | public call, undocumented key |
 | One page process for several windows | tested in the test host and a patched sample | private, or a public workaround |
 
@@ -59,30 +58,36 @@ The test host, the steps and the single runs of the heap growth settings are in
 - Not tested on a Mac with less than 16 GB or on another macOS version. Such a Mac already
   has the growth rule of the first setting, and the second makes it collect more often.
 
-### Collection when the user switches away
+### Collection when a page loses the focus
 
-| Page, together with the growth settings | Without | With |
-|---|---|---|
-| 60 MB JSON document, opened and closed | 227 to 332 | 18 to 29 |
-| Large data set built, 10% kept | 370 | 49 |
-| draw.io | 246 to 248 | 210 to 212 |
-| React sample | 198 to 226 | 195 to 197 |
+A script of the Host allocates buffers until JavaScriptCore collects the whole heap.
 
-- The table is from the test host. In a packaged application, the JSON page fell from 225 to 372 MB to
-  16 to 17 MB after a switch to another application. It stayed at 337 to 383 without the call.
-- It helps a page that released much. Compiled code stays in memory. draw.io is at 246 to
-  248 MB 10 seconds after start, where the table measures, and falls to 211 to 219 MB
-  without the call from 20 seconds on.
+| Page in the test host | Growth settings | Without | With |
+|---|---|---|---|
+| 50 MB JSON file, opened and closed | on | 301 to 304 | 64 to 65 |
+| the same | off | 304 | 65 |
+| 2 million live records, 500,000 released | on | 405 | 346 |
+| 1 million records released, strict CSP | on | 331 to 332 | 18 |
+| Clip that plays, 1 million records released | on | 148 | 21 to 22 |
+
+- In a packaged application, a page that closed 60 MB of JSON fell from
+  386 MB to 17 to 18 within 1.5 seconds. Without the script it stayed at 363 to 382.
+- It helps a page that released much. Compiled code stays in memory. draw.io and the React
+  sample changed by less than 35 MB, the same as with the private call of WebKit.
+- The buffers are never touched, so the highest use stays the same. With ordinary buffers
+  it rose by up to 150 MB.
+- The page did not answer for 10 to 33 ms with the settings and for up to 53 ms without.
+  A user who comes back at once can notice it.
 - It does not reach the heap of a Web Worker.
-- A page that releases its data while another application is already active keeps it until
-  the next switch away. An application that never becomes active gets no collection.
-- The page did not answer for 6 to 32 ms. The user mostly looks at another application then,
-  but one who comes back at once can notice it.
-- Apple made the method for tests. App Review can reject an application that calls it. If
-  a macOS update removes it, the page keeps its garbage and nothing else changes.
-- One playing clip ran on without a stop. Calls, protected content and live streams are
-  **not tested**, and nobody listened for a gap in the sound.
-- The [specification](../specs/gh1722-macos-page-collection.md) has the trigger and the evidence.
+- A page that releases its data after it lost the focus keeps it until the next time.
+- A page that is in front and never loses the focus gets no collection. The same is true while
+  the focus is in a frame of another origin, so an application whose interface is in such a
+  frame gets none.
+- With more than about 2 GB of live data and without the growth settings, the script can stop
+  at its limit of 4 GB before the engine collects. The garbage then stays.
+- Calls, protected content and live streams are **not tested**, and nobody listened for a
+  gap in the sound.
+- The [specification](../specs/gh1722-macos-page-collection.md) has the evidence.
 
 ### Cleanup of a visible page when idle
 
@@ -104,12 +109,6 @@ The test host, the steps and the single runs of the heap growth settings are in
 - Typing focus, inner scroll position, video and audio survived. VoiceOver, input methods,
   drag and drop, and open dialogs are **not tested**.
 - A second call does nothing until a page has entered a window again.
-
-### Collection through page script when idle
-
-- It uses public API only and freed as much as the cleanup on the JSON page (472 to 18).
-- It takes 200 to 580 ms, and it does almost nothing for draw.io or the React sample,
-  because it cannot drop compiled code or join spread blocks.
 
 ### Early cleanup of a hidden window
 
@@ -170,6 +169,8 @@ process ran on Bun, not as a compiled program.
 
 | Option | Reason |
 |---|---|
+| Private WebKit call for one collection | the same memory as the page script, but Apple does not allow it in the Mac App Store |
+| Host evaluates the page script | WebKit then treats the page as used by the user |
 | No JIT, or the small-device mode of JavaScriptCore | about two to five times slower in allocation or number work |
 | Earlier removal of compiled code | about 20% slower in Speedometer 3 |
 | Memory limit for the page process | WebKit ends the page when it passes the limit |
