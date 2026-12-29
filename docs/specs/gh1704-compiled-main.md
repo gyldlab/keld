@@ -120,7 +120,7 @@ The build option belongs to `keld-cli`. Packaging and receipts belong to `keld-p
 
 ### T-1: Qualify build selection and admission without exposing the option
 
-- **Blocked by:** B-1
+- **Blocked by:** B-1, B-2
 
 Implement AC-1 and AC-2 with existing fixtures. Keep the user-facing build path unchanged until T-2.
 
@@ -163,6 +163,21 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Environment:** Same Bun revision and Linux architecture as E-2.
 - **Limits:** FACT: the direct entry printed the marker and reported its real file URL and arguments. The compiled import reported main=false, a `/$bunfs/root/` URL and `["bun","/$bunfs/root/identity-loader.mjs"]`. This is a compiler fixture, not installed macOS proof. The compiled candidate must prove AC-5 or use the ordinary builder.
 
+### E-5: Compiled entry and relocation feasibility
+
+- **Run:** Compare ordinary Bun with AOT preload, embedded preload arguments, the inspector variant, in-place compilation, and the combination. Move the executable or source directory before the second launch; report entry identity, arguments, inode and resource access.
+- **n:** One controlled ordinary fixture and the listed compiler variants, with a simulated delayed preload and earliest dependency marker.
+- **Environment:** Linux x86_64, Bun 1.5.0+9749a871a.
+- **Limits:** FACT: ordinary control preserved physical entry and resources after relocation. Standard AOT rejected preload flags. Inspector allowed the preload but used virtual entry paths and zero synthetic inode. In-place plus inspector used the original build path after relocation and failed resource access. These are compiler controls, not the actual native Keld barrier or macOS acceptance.
+- **Disposition:** No current public Bun mode tested meets both AC-3 and AC-5. Do not alter the installed entry contract or expose an always-fallback flag.
+
+### E-6: Trim late-use negative control
+
+- **Run:** Compile a fixture that evaluates a runtime-supplied string only when a later branch is selected. Compare untrimmed and trimmed outputs and the pinned trim report.
+- **n:** Two executable variants, early branch and runtime-supplied `Bun.color` call. Six positive/negative report-classifier cases.
+- **Environment:** Same Bun revision and Linux architecture as E-5.
+- **Limits:** FACT: both variants built and their early branch passed. The untrimmed late branch returned the expected color; the trimmed branch exited with ERR_FEATURE_REMOVED. Sizes were 76,586,064/34,875,472 bytes. A compiler report named opaque code; this is not installed macOS or product-size evidence.
+
 ## 8. Review gates triggered
 
 Public API: one proposed AOT build mode and optional trim modifier. Permission model: review admission and pre-entry ordering. Private launch protocol: review any closed variant encoding before implementation. No new dependency or unsafe operation proposed.
@@ -179,3 +194,10 @@ UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled
 - **Owner:** GYLDLAB maintainer
 - **Impact:** Scoped implementation may proceed. Native qualification still gates exposure.
 - **Check:** [Six-lane review and owner approval of e936ce5d](https://github.com/gyldlab/keld/pull/1740#issuecomment-8200353179).
+
+### B-2: Compiler entry eligibility
+
+- **Status:** open
+- **Owner:** GYLDLAB runtime and packaging owners
+- **Impact:** No exposed AOT or trim flag until a relocatable compiled main can meet the entry and admission contract. Linux compiler controls currently fail the entry contract.
+- **Check:** Reproduce E-5 on the pinned macOS arm64 compiler. Prove a supported compiled executable meets the genuine entry, relocated resources and pre-entry authentication conditions. If no supported mode does, retain ordinary packaging and wait for an eligible compiler.
