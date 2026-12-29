@@ -119,9 +119,8 @@ const isArray = Array.isArray;
 const stringify = JSON.stringify;
 const parse = JSON.parse;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encodeText = TextEncoder.prototype.encode;
-const decodeText = TextDecoder.prototype.decode;
+const isWellFormed = String.prototype.isWellFormed;
 function refuse(detail: string): never {
   throw new Error("KELD-COMPAT-103: " + detail);
 }
@@ -162,10 +161,9 @@ function decodeBase64(text: string): Uint8Array {
 function boundedText(value: string): number {
   if (value.length > MAX_LOCAL_TEXT)
     refuse("local crossing string exceeds " + MAX_LOCAL_TEXT + " bytes");
-  const encoded = apply(encodeText, encoder, [value]) as Uint8Array;
-  if (apply(decodeText, decoder, [encoded]) !== value)
+  if (!apply(isWellFormed, value, []))
     refuse("local crossing contains invalid Unicode scalar data");
-  const bytes = encoded.byteLength;
+  const bytes = (apply(encodeText, encoder, [value]) as Uint8Array).byteLength;
   if (bytes > MAX_LOCAL_TEXT)
     refuse("local crossing string exceeds " + MAX_LOCAL_TEXT + " bytes");
   return bytes;

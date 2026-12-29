@@ -360,7 +360,7 @@ class ValueWriter {
    * slot stores, so a planted `Array.prototype` setter cannot redirect them.
    * The explicit length keeps allocation independent of caller state.
    */
-  private storage = new NativeUint8Array(4_096);
+  private storage = new NativeUint8Array(128);
   private length = 0;
   private readonly seen = new NativeWeakSet<object>();
   private nodes = 0;
@@ -701,14 +701,12 @@ class ValueReader {
 
   private text(length = this.u16()): { value: string; raw: Uint8Array } {
     const start = this.require(length);
-    const raw = new NativeUint8Array(length);
-    apply(byteSet, raw, [
-      new NativeUint8Array(
-        apply(byteBuffer, this.bytes, []),
-        apply(byteOffset, this.bytes, []) + start,
-        length,
-      ),
-    ]);
+    // A view of the reader's private snapshot, which nothing else can write.
+    const raw = new NativeUint8Array(
+      apply(byteBuffer, this.bytes, []),
+      apply(byteOffset, this.bytes, []) + start,
+      length,
+    );
     let value: string;
     try {
       value = apply(decodeText, decoder, [raw]);

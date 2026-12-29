@@ -822,6 +822,23 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("page crossing refuses a lone surrogate in a value or a key", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        sendMessage: (...args: unknown[]) => void;
+      };
+      for (const input of ["a\uD800", "\uDC00b", { "\uD800": 1 }])
+        expect(() => page.sendMessage(input)).toThrow(
+          "local crossing contains invalid Unicode scalar data",
+        );
+      expect(f.pageMessages).toHaveLength(0);
+      page.sendMessage("\uFEFF\uD83D\uDE00");
+      expect(f.pageMessages.at(-1)?.args).toEqual(["\uFEFF\uD83D\uDE00"]);
+    } finally {
+      f.restore();
+    }
+  });
   test("page crossing shares one UTF-8 budget across keys and values", () => {
     const f = fixture();
     try {
