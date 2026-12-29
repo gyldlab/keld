@@ -894,6 +894,54 @@ function executableFmtLines(run: unknown): Set<string> {
   );
 }
 
+test("full Rust matrices require Ubuntu rustfmt and retain the Windows-only fallback", () => {
+  const workflow = fixture();
+  expect(workflow.jobs.fmt!.if).toBe(
+    "needs.changes.outputs.rustfmt == 'true' && needs.changes.outputs.rust_documentation_only == 'true'",
+  );
+  const embedded = step(workflow, "check", "Ubuntu rustfmt");
+  expect(embedded.id).toBe("ubuntu_rustfmt");
+  expect(embedded.if).toBe(
+    "matrix.os == 'ubuntu-latest' && needs.changes.outputs.rustfmt == 'true'",
+  );
+  expect(embedded.run).toBe(
+    "set -euo pipefail\ncargo fmt --all --check\ntools/fmt_included.sh test\ntools/fmt_included.sh --check\n",
+  );
+  const receipt = step(
+    workflow,
+    "check",
+    "Require native receipt after independent checks",
+  );
+  expect(String(receipt.run)).toContain(
+    'test "$KELD_UBUNTU_RUSTFMT" = success',
+  );
+});
+
+test("embedded rustfmt cannot be skipped, muted or replaced by a false receipt", () => {
+  for (const mutation of [
+    "skip",
+    "mute",
+    "receipt",
+    "forged-outcome",
+  ] as const) {
+    const workflow = fixture();
+    const embedded = step(workflow, "check", "Ubuntu rustfmt");
+    const receipt = step(
+      workflow,
+      "check",
+      "Require native receipt after independent checks",
+    );
+    if (mutation === "skip") embedded.if = false;
+    if (mutation === "mute") embedded.run = "echo format check\n";
+    if (mutation === "receipt")
+      receipt.run = 'test "$KELD_TIA_RECEIPT_OK" = true\n';
+    if (mutation === "forged-outcome") {
+      (receipt.env as Record<string, unknown>).KELD_UBUNTU_RUSTFMT = "success";
+    }
+    expect(() => check(workflow), mutation).toThrow();
+  }
+});
+
 test("rustfmt avoids compiled Cargo cache without reducing format coverage", () => {
   const workflow = fixture();
   const steps = workflow.jobs.fmt!.steps;
