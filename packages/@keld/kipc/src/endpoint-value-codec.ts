@@ -106,7 +106,10 @@ const weakSetAdd = WeakSet.prototype.add;
 const weakMapHas = WeakMap.prototype.has;
 const mapHas = Map.prototype.has;
 const setHas = Set.prototype.has;
-const isWellFormed = String.prototype.isWellFormed;
+const isWellFormed = (
+  String.prototype as { isWellFormed?: (this: string) => boolean }
+).isWellFormed;
+const charCodeAt = String.prototype.charCodeAt;
 const regexpExec = RegExp.prototype.exec;
 const regexpGlobal = ownDescriptor(RegExp.prototype, "global")!.get!;
 const dateTime = Date.prototype.getTime;
@@ -333,8 +336,23 @@ function knownExoticName(value: object): string | undefined {
 function scalarString(value: string): void {
   if (value.length > ENDPOINT_VALUE_LIMIT)
     reject("CodecLimit", "string exceeds 8388608 bytes");
-  if (!apply(isWellFormed, value, []))
-    reject("MalformedValue", "unpaired surrogate");
+  if (isWellFormed) {
+    if (!apply(isWellFormed, value, []))
+      reject("MalformedValue", "unpaired surrogate");
+    return;
+  }
+  // Older WebKit has no native check. Use the captured scalar scan there.
+  for (let i = 0; i < value.length; i++) {
+    const unit = apply(charCodeAt, value, [i]);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (++i >= value.length) reject("MalformedValue", "unpaired surrogate");
+      const low = apply(charCodeAt, value, [i]);
+      if (low < 0xdc00 || low > 0xdfff)
+        reject("MalformedValue", "unpaired surrogate");
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      reject("MalformedValue", "unpaired surrogate");
+    }
+  }
 }
 
 function utf8(value: string): Uint8Array {

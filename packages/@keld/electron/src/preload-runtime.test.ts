@@ -847,14 +847,16 @@ describe("original preload runtime only", () => {
           registerMsgListener: (topic: string, callback: () => void) => void;
         };
         const topic = "\uFEFF\uD83D\uDE00";
-        let heard = 0;
+        const heard: unknown[] = [];
         expect(() =>
-          f.call("registerMsgListener", topic, () => {
-            heard++;
+          f.call("registerMsgListener", topic, (value: unknown) => {
+            heard.push(value);
           }),
         ).not.toThrow();
-        expect(f.event(topic, [1]).disposition).toEqual({ status: "consumed" });
-        expect(heard).toBe(1);
+        expect(f.event(topic, [topic]).disposition).toEqual({
+          status: "consumed",
+        });
+        expect(heard).toEqual([topic]);
         const before = f.pageMessages.length;
         for (const input of ["a\uD800", "\uDC00b", { "\uD800": 1 }])
           expect(() => page.sendMessage(input)).toThrow(
