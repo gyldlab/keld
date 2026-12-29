@@ -581,7 +581,7 @@ jobs:
           KELD_RUSTFMT_REQUIRED: ${{ needs.changes.outputs.rustfmt }}
           KELD_MATRIX_OS: ${{ matrix.os }}
         run: |
-          test "$KELD_TIA_RECEIPT_OK" = true
+          test "$KELD_TIA_RECEIPT_OK" = true || exit 1
           if [ "$KELD_MATRIX_OS" = ubuntu-latest ] && [ "$KELD_RUSTFMT_REQUIRED" = true ]; then
             test "$KELD_UBUNTU_RUSTFMT" = success
           fi

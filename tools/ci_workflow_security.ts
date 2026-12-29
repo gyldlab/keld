@@ -2243,7 +2243,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
       "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
-    check: "ad77a739172dae358125f43a746faa9a7777afc3d7143b1719f594687bb051ca",
+    check: "b76da84cbdacc6975fbcf5e7a524a46fd0d4cbf6fd34dace995d2636a0de0a86",
     "codeql-rust":
       "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":
