@@ -4,10 +4,6 @@
 use std::ptr;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
-    SetThreadDpiAwarenessContext,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, DispatchMessageW, GUITHREADINFO, GetClientRect,
     GetForegroundWindow, GetGUIThreadInfo, IsChild, IsIconic, IsZoomed, MSG, PM_REMOVE,
@@ -16,6 +12,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::NativeWindowSnapshot;
+use super::user32_input::{
+    DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow,
+    SetThreadDpiAwarenessContext,
+};
 
 #[path = "native_caption_click.rs"]
 mod native_caption_click;

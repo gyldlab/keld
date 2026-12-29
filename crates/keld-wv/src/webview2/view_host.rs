@@ -7,8 +7,10 @@ use tao::platform::windows::WindowExtWindows as _;
 use webview2_com::FocusChangedEventHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
 use windows::Win32::Foundation::{E_UNEXPECTED, HWND, RECT};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo,
+};
 
 use super::{ICoreWebView2Controller, View, WindowsLoopEvent};
 use crate::{WebviewId, WvError};
@@ -18,9 +20,18 @@ pub(super) mod test_control;
 
 /// Read this UI thread's activation once for a coherent native observation.
 pub(super) fn active_window() -> HWND {
-    // SAFETY: GetActiveWindow observes only this thread's active window.
-    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getactivewindow
-    unsafe { GetActiveWindow() }
+    let mut gui = GUITHREADINFO {
+        cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(u32::MAX),
+        ..GUITHREADINFO::default()
+    };
+    // SAFETY: GetCurrentThreadId takes no input; GetGUIThreadInfo fills one local,
+    // size-stamped GUITHREADINFO for this UI thread. hwndActive is the thread's
+    // active window, the value GetActiveWindow returns; failure reads as none.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getguithreadinfo
+    match unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &raw mut gui) } {
+        Ok(()) => gui.hwndActive,
+        Err(_) => HWND::default(),
+    }
 }
 
 /// Read system foreground ownership on the window's UI thread for public facts.

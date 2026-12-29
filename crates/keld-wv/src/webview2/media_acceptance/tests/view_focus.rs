@@ -1,5 +1,6 @@
 //! Real active-window and keyboard-focus controls on both existing event loops.
 
+use super::user32_focus::{GetActiveWindow, GetFocus, SetActiveWindow, SetFocus};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -8,9 +9,6 @@ use tao::event::WindowEvent;
 use tao::event_loop::ControlFlow;
 use tao::platform::windows::WindowExtWindows as _;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, SetActiveWindow, SetFocus,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsChild, PostMessageW, WM_CLOSE,
 };
@@ -33,8 +31,8 @@ fn focus_parent(hwnd: HWND) -> Result<(), WvError> {
     // Tao and independent GetFocus/IsChild reads. Never seize system foreground.
     unsafe {
         let _ = SetActiveWindow(hwnd);
-        let _ = SetFocus(None);
-        let _ = SetFocus(Some(hwnd));
+        let _ = SetFocus(HWND::default());
+        let _ = SetFocus(hwnd);
     }
 
     println!(

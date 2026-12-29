@@ -8,11 +8,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, INPUT, INPUT_0, INPUT_MOUSE, IsWindowEnabled, MOUSE_EVENT_FLAGS,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput, VK_LBUTTON,
-};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GUITHREADINFO, GW_HWNDPREV, GetCursorPos, GetForegroundWindow,
     GetGUIThreadInfo, GetMessageExtraInfo, GetSystemMetrics, GetWindow, GetWindowInfo,
@@ -24,6 +19,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::FocusComparator;
+use crate::support::window::user32_input::{
+    GetAsyncKeyState, GetCapture, GetDpiForWindow, GetSystemMetricsForDpi, INPUT, INPUT_0,
+    INPUT_MOUSE, IsWindowEnabled, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput, VK_LBUTTON,
+};
 
 // A scalar message tag, never a borrowed address or a new native registration.
 const CLICK_TAG: usize = 0x4b45_4c44;

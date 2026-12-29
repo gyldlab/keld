@@ -1181,6 +1181,22 @@ mod tests {
     mod view_position;
     mod view_retry;
 
+    /// Same-thread activation and keyboard-focus imports for the focus fixtures.
+    /// `windows` 0.61 puts them behind `Win32_UI_Input_KeyboardAndMouse`, which this
+    /// crate does not enable; these are the same `user32.dll` exports and ABI.
+    /// <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setactivewindow>
+    mod user32_focus {
+        use windows::Win32::Foundation::HWND;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            pub(super) fn GetActiveWindow() -> HWND;
+            pub(super) fn GetFocus() -> HWND;
+            pub(super) fn SetActiveWindow(hwnd: HWND) -> HWND;
+            pub(super) fn SetFocus(hwnd: HWND) -> HWND;
+        }
+    }
+
     /// The renderer-boot loop of every fixture here: Ready is the navigation milestone,
     /// so loop entry arms no Init watch.
     fn run_renderer_until_quit(
