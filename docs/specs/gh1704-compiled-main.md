@@ -74,7 +74,13 @@ FACT: `packages/@keld/api/src/app.ts:94` requires Host-selected entry loading af
 
 ### D-1: Build once; do not retry admission
 
-Proposal: add one `--aot` flag: `keld build --target macos-arm64 --aot`. Help: “Compile the app’s main process ahead of time.” Keep the explicit target requirement and ordinary build as the default. Reject an unsupported target or host with a nonzero exit. Do not add a separate trim flag.
+Proposal: keep one AOT mode with an optional trim modifier. Keep the explicit target requirement and ordinary build as the default. Reject an unsupported target or host with a nonzero exit. Reject `--trim` without `--aot`.
+
+| Command | Build mode |
+|---|---|
+| `keld build --target macos-arm64` | Ordinary package |
+| `keld build --target macos-arm64 --aot` | Compiled main, untrimmed |
+| `keld build --target macos-arm64 --aot --trim` | Compiled main, trimmed if qualified |
 
 | Build or launch event | Result |
 |---|---|
@@ -98,7 +104,9 @@ Reuse the existing entry barrier, one app instance, process role, permission pol
 
 ### D-3: Leave trimming off until it earns its place
 
-Proposal: compare untrimmed and trimmed artifacts as a qualification experiment. Do not expose a second user option. Use the compiler's trim report to interpret size changes, not to infer API compatibility. Keep the untrimmed option if trim cannot pass AC-4 or adds no installed benefit.
+Proposal: qualify trimmed artifacts against the untrimmed compiled variant before exposing `--trim`. Use the compiler's trim report to interpret size changes, not to infer API compatibility. Require AC-1 through AC-5 and a repeatable installed benefit over the untrimmed variant.
+
+If trim is unavailable for a known supported AOT input, use the untrimmed variant and report the reason. Report the actual build mode. Unexpected build failures still fail under D-1.
 
 ## 5. Boundaries
 
@@ -116,7 +124,9 @@ Implement AC-1 and AC-2 with existing fixtures. Keep the user-facing build path 
 
 - **Blocked by:** T-1
 
-Prove AC-3 through AC-5 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose the single opt-in only after the untrimmed candidate meets the acceptance criteria. Require a repeatable improvement beyond observed run variation in a named installed size, startup, or memory metric. Otherwise retain the ordinary build and keep the option unexposed.
+Prove AC-3 through AC-5 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose `--aot` only after the untrimmed candidate meets the acceptance criteria. Expose `--trim` only after D-3 passes.
+
+Require a repeatable improvement beyond observed run variation in a named installed size, startup, or memory metric. Otherwise retain the ordinary build and keep the option unexposed.
 
 ## 7. Test plan & evidence
 
@@ -151,7 +161,7 @@ Prove AC-3 through AC-5 on the named Mac target. Qualify untrimmed compilation f
 
 ## 8. Review gates triggered
 
-Public API: one proposed build option. Permission model: review admission and pre-entry ordering. Private launch protocol: review any closed variant encoding before implementation. No new dependency or unsafe operation proposed.
+Public API: one proposed AOT build mode and optional trim modifier. Permission model: review admission and pre-entry ordering. Private launch protocol: review any closed variant encoding before implementation. No new dependency or unsafe operation proposed.
 
 ## 9. Perf impact
 
