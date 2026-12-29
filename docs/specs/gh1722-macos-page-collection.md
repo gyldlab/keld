@@ -112,7 +112,7 @@ The script allocates buffers until JavaScriptCore collects the whole heap by its
   time. Kept buffers bring the engine to its limit. Dropped ones give the limit its true size.
 - It holds one object until the first collection ends. Only a full collection frees that
   object later. A `FinalizationRegistry` reports this, and the script stops.
-- It stops at 4 GB of counted buffers, or when an allocation fails. The garbage then stays.
+- It stops at 4 GiB of counted buffers, or when an allocation fails. The garbage then stays.
 - Each attempt has its own state. A report or a timer of an ended attempt changes nothing.
 
 ### D-2: Trigger
@@ -180,14 +180,14 @@ Compatibility fallback: not required.
 - AC-3: one native test with two real pages. A `blur` event that the test sends starts it,
   because CI cannot make an application active. The test turns the collection timer of
   WebKit off. Without the script it failed in each run. The same test shows that the script
-  starts nothing without a `blur` and stops at 4 GB.
+  starts nothing without a `blur` and stops at 4 GiB.
 - AC-5: the same native test runs the script with a focus, tasks and reports that it
   controls. It fails for each single fault. E-9 has the real focus changes.
 - AC-1: E-5, with the real Host on a real Mac.
 - AC-2: E-2. AC-4: E-6. A test host with one `WKWebView` runs the script of the Host.
 
 The script of commit cee00a10a4 is the subject of all runs, except E-4 and the first two
-rows of E-8. A later commit moved the check of the 4 GB limit into the allocation loop. No
+rows of E-8. A later commit moved the check of the 4 GiB limit into the allocation loop. No
 measured run came near that limit (E-7). The logs, the SHA-256 of both Hosts and the test pages are on
 [#1727](https://github.com/gyldlab/keld/pull/1727).
 
@@ -257,7 +257,7 @@ The collection ended 47 to 375 ms after the event.
 - **n:** 1 run with the settings of #1724 and 1 without.
 - **Environment:** as E-1, with the collection timer of WebKit off.
 - **Limits:** the garbage was freed after 1.2 seconds with the settings and 2.7 without.
-  The script counted 1.2 and 2.4 GB of its 4 GB. Larger heaps were not run.
+  The script counted 1.2 and 2.4 GB of its 4 GiB. Larger heaps were not run.
 
 ### E-8: Memory of later work
 - **Run:** a page with 2 million live records makes and releases much garbage in a loop, and sends

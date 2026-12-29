@@ -100,10 +100,12 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
         .ok_or_else(|| failure("missing event loop"))?;
     // Never the active application, so the system itself takes no focus away here.
     event_loop.set_activation_policy(ActivationPolicy::Prohibited);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // Enough for many rounds: one takes about a second.
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut next = Instant::now();
     let mut left = [None; 2];
     let mut blurred = false;
+    let mut clean_turns = 0;
     let (send_attempts, attempts) = mpsc::channel();
     let (send, counts) = mpsc::channel::<(usize, Option<u64>)>();
     event_loop.run_return(|_, _, control| {
@@ -132,7 +134,9 @@ pub fn run_page_collection_fixture_child() -> Result<Value, WvError> {
         let lost = |page: usize| left[page].is_some_and(|left| left < OBJECTS);
         let void = lost(1) || (!blurred && lost(0));
         let clean = blurred && !void && left[0].is_some_and(|left| left < OBJECTS / 10);
-        if clean || Instant::now() >= deadline {
+        // The count of the second page can arrive one turn late.
+        clean_turns = if clean { clean_turns + 1 } else { 0 };
+        if clean_turns == 2 || Instant::now() >= deadline {
             *control = ControlFlow::Exit;
             return;
         }
