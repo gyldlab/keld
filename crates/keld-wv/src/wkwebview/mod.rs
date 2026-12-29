@@ -23,10 +23,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -83,7 +83,7 @@ pub use macos_bridge::{
     RendererBridgeEndpoint, RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
     RendererRoleWitness,
 };
-use macos_bridge::{BridgeNavigationHandle, MacRendererBridge};
+use macos_bridge::{BridgeNavigationHandle, MacRendererBridge, RendererOutcomeChannel};
 use macos_document::{NativeAttempt, NativeCommittedStamp};
 use macos_navigation_owner::KeldNavigationOwner;
 use macos_resource_native::{KeldAppSchemeHandler, ReaderTerminated, ResourceCompleted};
@@ -347,7 +347,7 @@ pub struct WkWebViewEngine {
     event_loop: Option<EventLoop<WkUserEvent>>,
     views: BTreeMap<u32, View>,
     renderer_bridges: BTreeMap<u32, MacRendererBridge>,
-    renderer_outcomes: Option<Receiver<RendererBridgeOutcome>>,
+    renderer_outcomes: Option<RendererOutcomeChannel>,
     renderer_requests: Option<(std::sync::mpsc::SyncSender<RendererBridgeRequest>, u16)>,
     /// Set exactly once by Core after GH499 graph and GH552 policy admission.
     /// A JS call cannot choose this source or supply a second webapp root.
@@ -643,7 +643,7 @@ impl WkWebViewEngine {
     ///
     /// `commands` is bridged through tao's [`tao::event_loop::EventLoopProxy`],
     /// so I/O threads never touch a window handle and the UI thread does not
-    /// poll. Closing the last window emits [`AppWindowEvent::LastWindowClosed`]
+    /// poll. Its sender only wakes the bridge when the loop ends. Closing the last window emits [`AppWindowEvent::LastWindowClosed`]
     /// but keeps the event loop alive until the app sends Quit. The engine is
     /// borrowed so its profile owner and exclusive locks outlive Core's ordered
     /// app-link and child cleanup after this method returns.
@@ -654,7 +654,7 @@ impl WkWebViewEngine {
     /// reports a fatal session command, or tao exits non-zero.
     pub fn run_app_until_quit(
         &mut self,
-        commands: Receiver<AppWindowCommand>,
+        commands: (Sender<AppWindowCommand>, Receiver<AppWindowCommand>),
         events: Sender<AppWindowEvent>,
     ) -> Result<(), WvError> {
         let mut unproved = false;
@@ -700,7 +700,7 @@ impl WkWebViewEngine {
     )]
     pub fn run_app_until_quit_with_main_owner<F>(
         &mut self,
-        commands: Receiver<AppWindowCommand>,
+        commands: (Sender<AppWindowCommand>, Receiver<AppWindowCommand>),
         events: Sender<AppWindowEvent>,
         anchor: Option<WebviewId>,
         composition: (AppReadyTrigger, bool),
@@ -736,6 +736,7 @@ impl WkWebViewEngine {
         let resource_wake = proxy.clone();
         let stop_bridge = Arc::new(AtomicBool::new(false));
         let stop_for_bridge = Arc::clone(&stop_bridge);
+        let (command_wake, commands) = commands;
         let terminal_intent = Arc::new(AtomicBool::new(false));
         let terminal_intent_for_bridge = Arc::clone(&terminal_intent);
         let fatal_outcome = Arc::new(AtomicBool::new(false));
@@ -750,8 +751,9 @@ impl WkWebViewEngine {
         let renderer_bridge = self
             .renderer_outcomes
             .take()
-            .map(|outcomes| {
+            .map(|(outcome_wake, outcomes)| {
                 spawn_renderer_outcome_bridge(outcomes, proxy.clone(), Arc::clone(&stop_bridge))
+                    .map(|bridge| (outcome_wake, bridge))
             })
             .transpose()?;
         let navigation_timed_out = Arc::new(AtomicBool::new(false));
@@ -1356,9 +1358,12 @@ impl WkWebViewEngine {
             self.views = views;
             self.renderer_bridges = renderer_bridges;
         }
+        // Each bridge drops what it receives after the stop, so any value wakes it.
         stop_bridge.store(true, Ordering::Release);
+        let _ = command_wake.send(AppWindowCommand::Quit);
         let _ = bridge.join();
-        if let Some(renderer_bridge) = renderer_bridge {
+        if let Some((outcome_wake, renderer_bridge)) = renderer_bridge {
+            let _ = outcome_wake.send(RendererBridgeOutcome::ControlCapacity);
             let _ = renderer_bridge.join();
         }
         if !drained {
@@ -1574,10 +1579,11 @@ fn run_app_wake_bridge(
 ) {
     let mut terminal_forwarded = false;
     loop {
+        let received = commands.recv();
         if stop.load(Ordering::Acquire) {
             return;
         }
-        match commands.recv_timeout(Duration::from_millis(100)) {
+        match received {
             Ok(command) => {
                 terminal_forwarded |= mark_terminal_intent(terminal_intent, &command);
                 if matches!(&command, AppWindowCommand::Fatal) {
@@ -1588,10 +1594,8 @@ fn run_app_wake_bridge(
                 // continues delivering main-owner stop/callback wakes until
                 // the UI loop observes its physical owner drained.
             }
-            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Acquire) => return,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) if terminal_forwarded => return,
-            Err(RecvTimeoutError::Disconnected) => {
+            Err(_) if terminal_forwarded => return,
+            Err(_) => {
                 mark_terminal_intent(terminal_intent, &AppWindowCommand::Fatal);
                 fatal_outcome.store(true, Ordering::Release);
                 forward(AppWindowCommand::Fatal);
@@ -1609,18 +1613,11 @@ fn spawn_renderer_outcome_bridge(
     thread::Builder::new()
         .name("keld-wv-macos-renderer-wake".to_owned())
         .spawn(move || {
-            loop {
+            while let Ok(outcome) = outcomes.recv() {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
-                match outcomes.recv_timeout(Duration::from_millis(100)) {
-                    Ok(outcome) => {
-                        let _ = proxy.send_event(WkUserEvent::Renderer(outcome));
-                    }
-                    Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Acquire) => return,
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
+                let _ = proxy.send_event(WkUserEvent::Renderer(outcome));
             }
         })
         .map_err(|error| {
@@ -2092,6 +2089,20 @@ mod startup_tests {
         );
         assert!(matches!(forwarded.as_slice(), [AppWindowCommand::Quit]));
         assert!(terminal_intent.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!fatal_outcome.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_command_after_the_stop_only_ends_the_app_wake_bridge() {
+        let (commands, receiver) = std::sync::mpsc::channel();
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let terminal_intent = std::sync::atomic::AtomicBool::new(false);
+        let fatal_outcome = std::sync::atomic::AtomicBool::new(false);
+        commands.send(AppWindowCommand::Fatal).expect("live bridge");
+        run_app_wake_bridge(&receiver, &stop, &terminal_intent, &fatal_outcome, |_| {
+            panic!("the UI loop has already ended")
+        });
+        assert!(!terminal_intent.load(std::sync::atomic::Ordering::Acquire));
         assert!(!fatal_outcome.load(std::sync::atomic::Ordering::Acquire));
     }
 

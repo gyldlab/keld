@@ -37,10 +37,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "destroyed pending view cannot become ready"
     );
     let (commands, received_commands) = mpsc::channel();
+    let loop_commands = commands.clone();
     let control = std::thread::spawn(move || -> std::io::Result<()> {
         let mut byte = [0];
-        std::io::stdin().read_exact(&mut byte)?;
-        if byte != *b"Q" {
+        let read = std::io::stdin().read_exact(&mut byte);
+        if read.is_err() || byte != *b"Q" {
+            // The loop must end when the parent ends without a Quit.
+            let _ = commands.send(AppWindowCommand::Fatal);
+            read?;
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "parent must release explicit Quit with Q",
@@ -60,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         id.0
     );
     std::io::stdout().flush()?;
-    let result = engine.run_app_until_quit(received_commands, events);
+    let result = engine.run_app_until_quit((loop_commands, received_commands), events);
     // Publish the production result before joining a controller still held by the parent.
     println!("KEL132_ZERO_VIEW_LOOP_RETURN result={result:?}");
     std::io::stdout().flush()?;
