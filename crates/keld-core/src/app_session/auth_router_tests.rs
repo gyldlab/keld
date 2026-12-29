@@ -300,6 +300,32 @@ fn begin(hint: Option<String>) -> AuthRequest {
     }
 }
 
+/// GH-1710: the idle worker has no timer, so a lost wake hangs this test.
+#[test]
+fn each_call_and_each_stop_wakes_the_parked_auth_worker() -> FixtureResult<()> {
+    for round in 0..200 {
+        let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
+        for corr in 1..=round % 4 {
+            assert_eq!(fixture.call(&begin(None), corr)?.code, "KELD-GUARD001");
+        }
+        fixture.finish()?;
+    }
+    Ok(())
+}
+
+/// A wait inside a publication can use up the unpark of a stop, so the flag must count too.
+#[test]
+fn a_stop_whose_unpark_is_used_up_does_not_park_the_auth_worker() {
+    let session = AuthSession::new();
+    session.stop_tail(); // no worker is registered, so nothing is unparked
+    let (_work, receiver) = mpsc::sync_channel(1);
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(super::next_work(&receiver, &session, true).is_err());
+    });
+    assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(true));
+}
+
 #[test]
 fn actual_primary_auth_begin_not_granted_precedes_missing_client_and_bad_hint() -> FixtureResult<()>
 {

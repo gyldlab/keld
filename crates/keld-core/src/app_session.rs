@@ -5356,8 +5356,6 @@ fn receive_initial_milestone(
         watch,
         #[cfg(target_os = "macos")]
         false,
-        #[cfg(target_os = "macos")]
-        true,
     )
 }
 
@@ -5366,14 +5364,15 @@ fn receive_initial_milestone_with_native_order(
     events: &Receiver<AppWindowEvent>,
     watch: Option<&OnceLock<Instant>>,
     #[cfg(target_os = "macos")] first_desktop_allowed: bool,
-    #[cfg(target_os = "macos")] poll_reader_stop: bool,
 ) -> InitialMilestoneReceive {
     let before_receive = watch.and_then(|clock| clock.get().copied());
     let poll = initial_milestone_poll(before_receive, Instant::now());
     #[cfg(windows)]
     let received = events.recv_timeout(poll);
     #[cfg(target_os = "macos")]
-    let received = if watch.is_none() && !poll_reader_stop {
+    let received = if watch.is_none() {
+        // Only the first Init has a deadline. After it, the end of the UI loop drops the
+        // sender, and that ends this wait at shutdown.
         events
             .recv()
             .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
@@ -5444,7 +5443,6 @@ fn receive_ordered_initial_window_events(
             ready_trigger == AppReadyTrigger::HostInitialized
                 && !init_seen.get()
                 && !desktop_seen.get(),
-            router.windows.is_none(),
         );
         let event = match received {
             InitialMilestoneReceive::Event(event) => {
