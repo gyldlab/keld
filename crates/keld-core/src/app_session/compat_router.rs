@@ -1951,6 +1951,7 @@ impl PrimaryRouterHandle {
                 state.subscribed = None;
             }
             state.ledger.role_retired(&caller);
+            let mut terminals = [Ok(()), Ok(())];
             for direction in [Direction::RendererToMain, Direction::MainToRenderer] {
                 let Some(charge) = &mut state.ledger.data[direction.index()] else {
                     continue;
@@ -1959,30 +1960,36 @@ impl PrimaryRouterHandle {
                     continue;
                 }
                 let key = charge.key;
-                if let Some(correlation) = charge.pending_reply.take() {
-                    write_retirement_response(active, correlation)?;
+                // Each direction owns its independent terminal. A failed
+                // native or role endpoint cannot skip the other settlement.
+                if let Some(correlation) = charge.pending_reply.take()
+                    && let Err(error) = write_retirement_response(active, correlation)
+                {
+                    terminals[direction.index()] = Err(error);
+                    continue;
                 }
                 if direction == Direction::RendererToMain {
                     // A receipt already published the terminal outcome even
                     // if native input has not yet quiesced.
                     if !charge.consumer_done {
-                        state.send(RendererBridgeOutcome::SendResult {
-                            webview: WebviewId(key.webview),
-                            navigation: u64::from(key.navigation),
-                            request: key.message,
-                            disposition: WvTerminalDisposition::RouteRetired {
-                                certainty: WvDispatchCertainty::OutcomeUnknown,
-                            },
-                        })?;
+                        terminals[direction.index()] =
+                            state.send(RendererBridgeOutcome::SendResult {
+                                webview: WebviewId(key.webview),
+                                navigation: u64::from(key.navigation),
+                                request: key.message,
+                                disposition: WvTerminalDisposition::RouteRetired {
+                                    certainty: WvDispatchCertainty::OutcomeUnknown,
+                                },
+                            });
                     }
                 } else {
                     // Both receipts may have arrived just before retirement
                     // acquired current. Complete the release here as well as
                     // when the final native receipt arrives after retirement.
-                    state.release_completed_native_event(key)?;
+                    terminals[direction.index()] = state.release_completed_native_event(key);
                 }
             }
-            Ok(())
+            super::collapse_app_results(terminals)
         })();
         super::collapse_app_results([availability, settlement])
     }
