@@ -66,9 +66,11 @@ Normative source: [`01-overview.md` §1](../architecture/01-overview.md) and
 Three consequences fall out of this table, and they are the reason the architecture is shaped
 the way it is:
 
-**No native handle ever crosses into JS.** What the app process holds are capability-scoped ids
-(`WebviewId(u32)`, window ids), not pointers, not file descriptors. If the app process is
-compromised, the attacker gets the ability to *ask* for things, not the ability to *do* things.
+**No privileged native handle crosses into JS.** What the app process holds are capability-scoped
+ids (`WebviewId(u32)`, window ids), not pointers, not file or window descriptors. Its only OS
+handles are those of its own transport, and they cannot authorize another OS operation. If the
+app process is compromised, the attacker gets the ability to *ask* for things, not the ability
+to *do* things.
 
 **The app process is crashable.** Because the host owns every window, the Bun child can die and
 restart without tearing down the UI. [`06` §1](../architecture/06-runtime-and-tooling.md) calls
