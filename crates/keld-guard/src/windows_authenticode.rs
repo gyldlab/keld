@@ -11,7 +11,6 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::fmt;
 use std::fs::{self, File};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::AsRawHandle as _;
@@ -33,6 +32,10 @@ use windows_sys::Win32::Security::WinTrust::{
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
 };
+
+mod refusals;
+pub use refusals::WindowsAuthenticodeError;
+use refusals::{parse_windows_signed_program_name, windows_identity_error};
 
 const WINDOWS_SIGNED_APP_ID_PREFIX: &str = "keld.app-id/v1:";
 const WINDOWS_SIGNED_PROGRAM_NAME_MAX_UNITS: usize = WINDOWS_SIGNED_APP_ID_PREFIX.len() + 255;
@@ -142,65 +145,6 @@ impl WindowsAuthenticodeIdentity {
     }
 }
 
-/// A refusal by the KEL-135 Windows Authenticode verifier, with its fix guidance.
-///
-/// The caller maps it to its own diagnostic code.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WindowsAuthenticodeError {
-    detail: String,
-    fix: &'static str,
-    close_failure: Option<Box<WindowsAuthenticodeError>>,
-}
-
-impl WindowsAuthenticodeError {
-    /// What was refused.
-    #[must_use]
-    pub fn detail(&self) -> &str {
-        &self.detail
-    }
-
-    /// How to correct the image or its signature.
-    #[must_use]
-    pub const fn fix(&self) -> &'static str {
-        self.fix
-    }
-
-    /// A failure to close the `WinTrust` state that followed this refusal. A close
-    /// failure after an otherwise accepted image is the refusal itself, not this.
-    #[must_use]
-    pub fn close_failure(&self) -> Option<&Self> {
-        self.close_failure.as_deref()
-    }
-
-    fn with_close_failure(mut self, close_failure: Self) -> Self {
-        self.close_failure = Some(Box::new(close_failure));
-        self
-    }
-}
-
-impl fmt::Display for WindowsAuthenticodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}. {}", self.detail, self.fix)?;
-        if let Some(close_failure) = &self.close_failure {
-            write!(f, "; cleanup: {close_failure}")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for WindowsAuthenticodeError {}
-
-fn windows_identity_error(
-    detail: impl Into<String>,
-    fix: &'static str,
-) -> WindowsAuthenticodeError {
-    WindowsAuthenticodeError {
-        detail: detail.into(),
-        fix,
-        close_failure: None,
-    }
-}
-
 /// Opens the KEL-135 trust image for reading while sharing only reads, so the file
 /// cannot be written, renamed or deleted while it is verified; a leaf reparse point
 /// is refused rather than followed. The path only locates the image.
@@ -234,7 +178,11 @@ fn open_windows_trust_image(executable: &Path) -> Result<File, WindowsAuthentico
     Ok(image)
 }
 
-#[allow(unsafe_code, clippy::too_many_lines)] // one linear VERIFY/extract/CLOSE state owner avoids a leaked trust handle
+#[allow(
+    unsafe_code,
+    clippy::too_many_lines,
+    reason = "one linear VERIFY/extract/CLOSE state owner avoids a leaked trust handle"
+)]
 fn verified_windows_identity_from_image(
     executable: &Path,
     image: &File,
@@ -391,7 +339,10 @@ fn windows_trust_close_error(status: i32) -> WindowsAuthenticodeError {
     )
 }
 
-#[allow(unsafe_code)] // read-only walk of provider memory retained by the live WinTrust state
+#[allow(
+    unsafe_code,
+    reason = "read-only walk of provider memory retained by the live WinTrust state"
+)]
 fn windows_identity_from_verified_trust_state(
     trust_data: &WINTRUST_DATA,
 ) -> Result<WindowsAuthenticodeIdentity, WindowsAuthenticodeError> {
@@ -433,7 +384,10 @@ fn windows_identity_from_verified_trust_state(
     })
 }
 
-#[allow(unsafe_code)] // bounded read and DER encoding of the live WinTrust leaf certificate
+#[allow(
+    unsafe_code,
+    reason = "bounded read and DER encoding of the live WinTrust leaf certificate"
+)]
 fn windows_publisher_scope_from_signer(
     signer: *mut CRYPT_PROVIDER_SGNR,
 ) -> Result<[u8; 32], WindowsAuthenticodeError> {
@@ -524,7 +478,10 @@ fn windows_publisher_scope_from_signer(
     Ok(publisher_scope)
 }
 
-#[allow(unsafe_code)] // bounded decode of the authenticated signer-description attribute
+#[allow(
+    unsafe_code,
+    reason = "bounded decode of the authenticated signer-description attribute"
+)]
 fn windows_signed_program_name_from_signer(
     signer: *mut CRYPT_PROVIDER_SGNR,
 ) -> Result<String, WindowsAuthenticodeError> {
@@ -586,7 +543,10 @@ fn windows_signed_program_name_from_signer(
     decode_windows_opus_program_name(opus_blob)
 }
 
-#[allow(unsafe_code)] // bounded Crypt32 decode; source blob remains owned by the live signer
+#[allow(
+    unsafe_code,
+    reason = "bounded Crypt32 decode; source blob remains owned by the live signer"
+)]
 fn decode_windows_opus_program_name(
     opus_blob: CRYPT_INTEGER_BLOB,
 ) -> Result<String, WindowsAuthenticodeError> {
@@ -677,25 +637,6 @@ fn decode_windows_opus_program_name(
         "the authenticated Authenticode description has no terminator within the app-id bound",
         "Re-sign the package with a 1-255 byte canonical Keld app-id description.",
     ))
-}
-
-fn parse_windows_signed_program_name(value: &str) -> Result<&str, WindowsAuthenticodeError> {
-    let Some(app_id) = value.strip_prefix(WINDOWS_SIGNED_APP_ID_PREFIX) else {
-        return Err(windows_identity_error(
-            "the verified Authenticode signature has no Keld app-id description",
-            "Sign the package with `/d \"keld.app-id/v1:<canonical-app.id>\"`, then rebuild it.",
-        ));
-    };
-    if app_id.is_empty()
-        || app_id.len() > 255
-        || value.len() > WINDOWS_SIGNED_PROGRAM_NAME_MAX_UNITS
-    {
-        return Err(windows_identity_error(
-            "the verified Authenticode app-id description is empty or exceeds 255 app-id bytes",
-            "Use 1-255 lowercase ASCII bytes after the exact `keld.app-id/v1:` prefix.",
-        ));
-    }
-    Ok(app_id)
 }
 
 #[cfg(test)]
@@ -816,6 +757,47 @@ mod tests {
             assert!(
                 error.detail().contains("exactly one signature is required"),
                 "{error}"
+            );
+        }
+    }
+
+    /// A trusted foreign executable with an embedded Authenticode signature passes
+    /// OS trust but cannot mint a Keld app identity. Windows system binaries commonly
+    /// use catalog signatures instead, which this file-handle verifier rejects.
+    #[test]
+    fn trusted_windows_program_without_keld_app_id_is_refused_after_trust() {
+        let executable = std::env::var_os("KELD_TEST_FOREIGN_AUTHENTICODE_CARRIER").map_or_else(
+            || {
+                PathBuf::from(
+                    std::env::var_os("ProgramFiles").expect("native Windows provides ProgramFiles"),
+                )
+                .join("Git/cmd/git.exe")
+            },
+            PathBuf::from,
+        );
+        assert!(
+            executable.is_file(),
+            "provide a trusted third-party embedded-signed executable: {}",
+            executable.display()
+        );
+
+        for attempt in 0..2 {
+            let image = WindowsAuthenticodeImage::open(&executable)
+                .expect("open the installed, embedded-signed third-party image");
+            let error = image.verify().expect_err(
+                "a trusted third-party-signed executable cannot become a Keld application",
+            );
+            assert!(
+                matches!(
+                    error.detail(),
+                    "the verified Authenticode signature has no Keld app-id description"
+                        | "the verified signature has no authenticated Keld app-id attribute"
+                ),
+                "attempt {attempt}: expected a post-trust Keld app-id refusal, got {error}"
+            );
+            assert!(
+                error.close_failure().is_none(),
+                "attempt {attempt}: post-trust refusal reported a CLOSE failure: {error}"
             );
         }
     }

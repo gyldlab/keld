@@ -1,5 +1,7 @@
 //! Host-owned persistent guardian and exact registered-generation lifecycle.
-use super::generation_host::{GenerationHostAdmission, is_initial_recovery_denied};
+use super::generation_host::{
+    GenerationHostAdmission, is_initial_recovery_denied, is_post_shutdown_spawn_refused,
+};
 use super::process_group::{GroupIdentity, terminate_attested_group};
 #[cfg(test)]
 use super::terminate_registered_group;
@@ -39,6 +41,10 @@ pub struct GuardedPrimary {
     /// An earlier shutdown returned a fatal error after consuming OS/worker
     /// witnesses. Re-reading cached child status must not erase that failure.
     pub(super) shutdown_failed: bool,
+    /// The shutdown acknowledgment was the Guardian's KSA for the host's
+    /// orderly S, not a KQA for an accepted Quit. Only S may retire a
+    /// refused spawn as an orderly cancellation.
+    pub(super) orderly_acknowledged: bool,
     #[cfg(test)]
     pub(super) shutdown_sent: Option<mpsc::SyncSender<()>>,
     /// Scoped native test proof: denial lock must remain held until S is
@@ -84,20 +90,6 @@ fn terminate_generation(generation: RegisteredPrimaryGeneration) -> Result<(), R
     ))
 }
 
-// One native fail-safe owner for every terminal path. Hold the generation
-// mutex across the birth-attested signal, just like fail_current_generation
-// and KGC1 CLEAR. A failed signal cannot consume the original group witness;
-// only successful termination releases this host-side enrollment.
-fn terminate_and_release_generation(
-    registered: &mut Option<RegisteredPrimaryGeneration>,
-) -> Result<(), RuntimeError> {
-    if let Some(generation) = *registered {
-        terminate_generation(generation)?;
-        *registered = None;
-    }
-    Ok(())
-}
-
 impl GuardedPrimary {
     pub(super) fn start(
         mut child: Child,
@@ -105,6 +97,7 @@ impl GuardedPrimary {
         quit_ack_reader: ChildStdout,
         control: std::os::unix::net::UnixStream,
         first_record_deadline: Instant,
+        require_runtime_process_facts: bool,
         #[cfg(test)] registration_fence: Option<
             super::generation_host::GenerationRegistrationFence,
         >,
@@ -133,7 +126,8 @@ impl GuardedPrimary {
         let recovery_for_worker = Arc::clone(&recovery_decision);
         // Bind every later KGC1 SPAWNED record to this retained OS child.
         // A valid control token alone does not authorize an arbitrary PGID.
-        let admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        let mut admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        admission.require_runtime_process_facts = require_runtime_process_facts;
         let worker = match thread::Builder::new()
             .name("keld-runtime-guardian-generation-host".to_owned())
             .spawn(move || {
@@ -168,6 +162,7 @@ impl GuardedPrimary {
             worker: Some(worker),
             shutdown_attributed: false,
             shutdown_failed: false,
+            orderly_acknowledged: false,
             #[cfg(test)]
             shutdown_sent: None,
             #[cfg(test)]
@@ -229,6 +224,10 @@ impl GuardedPrimary {
 
     /// Records accepted host shutdown before a correlated reply is published.
     ///
+    /// Use it only for a Quit accepted from a bound generation. The Guardian
+    /// refuses Q before its first generation exists; cancel an unbound
+    /// startup with [`Self::shutdown`], whose S is acknowledged at every stage.
+    ///
     /// # Errors
     ///
     /// Returns a typed lifecycle error when the guardian cannot acknowledge
@@ -249,6 +248,15 @@ impl GuardedPrimary {
             .write_all(&[SUPERVISED_QUIT_ACCEPTED])
             .and_then(|()| writer.flush())
             .map_err(|source| lifecycle_error("macOS guardian supervised-Quit control", source))?;
+        #[cfg(test)]
+        if let Some(sent) = &self.shutdown_sent {
+            sent.send(()).map_err(|_| {
+                lifecycle_error(
+                    "macOS guardian test-only shutdown receipt",
+                    io::Error::other("native controller stopped before observing Q"),
+                )
+            })?;
+        }
         read_supervised_quit_ack(ack_reader)?;
         self.shutdown_attributed = true;
         lock_recovery(&self.recovery_decision).shutdown_acknowledged = true;
@@ -267,7 +275,11 @@ impl GuardedPrimary {
             Ok(None) => {}
             Ok(Some(status)) => {
                 self.liveness_writer.take();
-                let (group_pid, cleanup_error) = self.fatal_group_cleanup_status();
+                let generation = take_generation(&self.current_generation);
+                let group_pid = generation.map_or(0, |generation| generation.group_pid);
+                let cleanup_error = generation
+                    .and_then(|generation| terminate_generation(generation).err())
+                    .map(|error| io::Error::other(error.to_string()));
                 Err(RuntimeError::GuardianExited {
                     group_pid,
                     exit_code: status.code(),
@@ -316,8 +328,8 @@ impl GuardedPrimary {
         }
         let result = self.shutdown_once();
         if result.is_err() {
-            // A later call cannot turn the original failed shutdown into
-            // success, even when native failure retained the group witness.
+            // Cleanup consumed the worker and group witnesses; a later call
+            // cannot turn the original failed shutdown into fresh success.
             self.shutdown_failed = true;
         }
         result
@@ -366,6 +378,10 @@ impl GuardedPrimary {
                     break;
                 }
                 Err(source) => {
+                    // On macOS a Child whose status was reaped elsewhere
+                    // has only a numeric PID left. ECHILD proves that this
+                    // owner cannot wait it, not that its PID is still ours.
+                    let child_authority_lost = source.raw_os_error() == Some(nix::libc::ECHILD);
                     failures.push(lifecycle_error(
                         "macOS guardian generation shutdown wait",
                         source,
@@ -373,12 +389,15 @@ impl GuardedPrimary {
                     if let Err(error) = self.fail_safe_current_group() {
                         failures.push(error);
                     }
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
+                    if !child_authority_lost {
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
+                    }
                     break;
                 }
             }
         }
+        self.interrupt_stalled_worker_after_reap(status.is_some(), deadline);
         let worker_failed = if let Err(error) = self.join_worker_with_shutdown_proof() {
             failures.push(error);
             true
@@ -388,7 +407,11 @@ impl GuardedPrimary {
         if let Some(observed) = status
             && !observed.success()
         {
-            let (group_pid, cleanup_error) = self.fatal_group_cleanup_status();
+            let generation = take_generation(&self.current_generation);
+            let group_pid = generation.map_or(0, |generation| generation.group_pid);
+            let cleanup_error = generation
+                .and_then(|generation| terminate_generation(generation).err())
+                .map(|error| io::Error::other(error.to_string()));
             failures.push(RuntimeError::GuardianExited {
                 group_pid,
                 exit_code: observed.code(),
@@ -474,6 +497,7 @@ impl GuardedPrimary {
         }
         read_supervised_orderly_ack(ack_reader)?;
         self.shutdown_attributed = true;
+        self.orderly_acknowledged = true;
         lock_recovery(&self.recovery_decision).shutdown_acknowledged = true;
         Ok(())
     }
@@ -487,31 +511,47 @@ impl GuardedPrimary {
         if !was_running {
             return worker_result;
         }
-        let (acknowledged, denied_before_initial_ready) = {
+        let orderly_acknowledged = self.orderly_acknowledged;
+        let (acknowledged, denied, denied_before_initial_ready) = {
             let recovery = lock_recovery(&self.recovery_decision);
             (
                 recovery.shutdown_acknowledged,
+                recovery.denied,
                 recovery.denied && !recovery.initial_ready && recovery.expected_attempt == 1,
             )
         };
-        // This is the ONE expected failed-first-PREPARE outcome if the host
-        // raced its own authenticated S after the Guardian's idle probe.
-        // Only an actual KSA, zero registered group and the private typed
-        // denial may reconcile it; never downgrade another worker failure.
-        let shutdown_won_before_first_spawn = self.shutdown_attributed
-            && acknowledged
-            && denied_before_initial_ready
-            && lock_generation(&self.current_generation).is_none();
+        // The one acknowledgment check. Without an actual KSA/KQA no worker
+        // outcome is orderly; a failed worker keeps its own provenance.
+        if !acknowledged {
+            return Err(worker_result.err().unwrap_or_else(|| {
+                lifecycle_error(
+                    "macOS guardian generation host worker",
+                    io::Error::other("worker ended before acknowledged shutdown"),
+                )
+            }));
+        }
+        let shutdown_won =
+            self.shutdown_attributed && lock_generation(&self.current_generation).is_none();
+        // These are the ONLY expected worker outcomes when the host's own
+        // acknowledged shutdown raced generation admission: a rejected first
+        // PREPARE after the Guardian's idle probe, or an in-flight SPAWNED
+        // refused after S. Each needs zero registered group and its private
+        // typed result; the refusal type exists only after the attested group
+        // was signalled and the lease revoked. Only an orderly S (KSA, not an
+        // accepted Quit's KQA) may retire either one (architecture 06: the
+        // first-PREPARE denial is accepted only after verified KSA). The
+        // Guardian's own exit status still proves its local retirement.
+        // Never downgrade another worker failure.
+        let reconciled = |error: &RuntimeError| {
+            shutdown_won
+                && orderly_acknowledged
+                && ((denied_before_initial_ready && is_initial_recovery_denied(error))
+                    || (denied && is_post_shutdown_spawn_refused(error)))
+        };
         if let Err(error) = worker_result
-            && !(shutdown_won_before_first_spawn && is_initial_recovery_denied(&error))
+            && !reconciled(&error)
         {
             return Err(error);
-        }
-        if !acknowledged {
-            return Err(lifecycle_error(
-                "macOS guardian generation host worker",
-                io::Error::other("worker ended before acknowledged shutdown"),
-            ));
         }
         if lock_generation(&self.current_generation).is_some() {
             return Err(lifecycle_error(
@@ -520,6 +560,38 @@ impl GuardedPrimary {
             ));
         }
         Ok(())
+    }
+
+    fn interrupt_stalled_worker_after_reap(&self, guardian_reaped: bool, deadline: Instant) {
+        // Only the retained Child terminal status proves it is safe to
+        // interrupt a worker whose peer may still be the actual Guardian.
+        // Give the existing EOF and CLEAR protocol its full original budget.
+        if !guardian_reaped {
+            return;
+        }
+        if !lock_recovery(&self.recovery_decision).shutdown_acknowledged {
+            return;
+        }
+        // A registered group may be awaiting a complete queued CLEAR. Arm
+        // the post-reap request at the original deadline even in that case;
+        // the worker checks its registration before honoring the request.
+        // Do not acquire the generation lock while holding recovery.
+        while self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+            && Instant::now() < deadline
+        {
+            thread::yield_now();
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            lock_recovery(&self.recovery_decision).guardian_reaped_shutdown_at =
+                Some(Instant::now());
+        }
     }
 
     pub(super) fn join_worker(&mut self) -> Result<(), RuntimeError> {
@@ -534,20 +606,8 @@ impl GuardedPrimary {
         })?
     }
 
-    fn fatal_group_cleanup_status(&self) -> (u32, Option<io::Error>) {
-        let mut current = lock_generation(&self.current_generation);
-        let group_pid = current
-            .as_ref()
-            .map_or(0, |generation| generation.group_pid);
-        let cleanup_error = terminate_and_release_generation(&mut current)
-            .err()
-            .map(|error| io::Error::other(error.to_string()));
-        (group_pid, cleanup_error)
-    }
-
     fn fail_safe_current_group(&self) -> Result<(), RuntimeError> {
-        let mut current = lock_generation(&self.current_generation);
-        terminate_and_release_generation(&mut current)
+        take_generation(&self.current_generation).map_or(Ok(()), terminate_generation)
     }
 }
 
@@ -558,6 +618,12 @@ pub(super) fn lock_generation(
         Ok(generation) => generation,
         Err(poisoned) => poisoned.into_inner(),
     }
+}
+
+pub(super) fn take_generation(
+    generation: &Mutex<Option<RegisteredPrimaryGeneration>>,
+) -> Option<RegisteredPrimaryGeneration> {
+    lock_generation(generation).take()
 }
 
 impl Drop for GuardedPrimary {

@@ -1,14 +1,15 @@
 //! Legacy one-group Guardian execution with crash-closed authenticated custody.
 //! No Bun image executes before the host has accepted and retained its group.
-use super::process_group::{GroupIdentity, LocalGroupWitness, terminate_attested_group};
+use super::process_group::{
+    GroupIdentity, LocalGroupWitness, retire_own_child_group, terminate_attested_group,
+};
 use super::{
-    AwaitHostGroupRetention, Command, CommandExt, GUARDIAN_SHUTDOWN_DEADLINE, GuardianReport,
-    Instant, Read, RuntimeError, SpawnAdmission, Stdio, await_host_death, collapse_failures,
-    fail_before_child, io, lifecycle_error, validate_group_pid, validate_liveness_bootstrap,
-    write_group_registration,
+    AwaitHostGroupRetention, Command, CommandExt, GuardianReport, Read, RuntimeError,
+    SpawnAdmission, Stdio, await_host_death, collapse_failures, fail_before_child, io,
+    lifecycle_error, validate_group_pid, validate_liveness_bootstrap, write_group_registration,
 };
 use std::os::fd::AsFd;
-use std::process::{Child, ExitStatus};
+use std::process::Child;
 
 pub(super) fn run_with_authenticated_registration<R, F>(
     mut command: Command,
@@ -106,7 +107,8 @@ where
     run_live_group(child, verified_group, liveness, revoke_registered_resources)
 }
 
-fn reject_spawn(
+// pub(super) only so the per-caller D1 contract tests can drive it.
+pub(super) fn reject_spawn(
     primary: RuntimeError,
     admission_error: Option<RuntimeError>,
     group: Option<GroupIdentity>,
@@ -123,29 +125,42 @@ fn reject_spawn(
             source,
         ));
     }
-    if let Some(group) = group
-        && let Err(error) = terminate_attested_group(group)
-    {
-        failures.push(error);
-    }
-    if let Some(child) = child.as_mut()
-        && let Err(source) = child.wait()
-    {
-        failures.push(lifecycle_error("macOS guardian direct-child wait", source));
+    match (group, child.as_mut()) {
+        // This Guardian is the leader's OS parent: decide the group only
+        // after reaping its exact unreaped Child.
+        (Some(group), Some(own)) => {
+            let (retired, reaped) = retire_own_child_group(group, |_| {
+                own.wait()
+                    .map(|_| ())
+                    .map_err(|source| lifecycle_error("macOS guardian direct-child wait", source))
+            });
+            failures.extend(retired.err());
+            failures.extend(reaped.err());
+        }
+        (group, own) => {
+            if let Some(group) = group
+                && let Err(error) = terminate_attested_group(group)
+            {
+                failures.push(error);
+            }
+            if let Some(own) = own
+                && let Err(source) = own.wait()
+            {
+                failures.push(lifecycle_error("macOS guardian direct-child wait", source));
+            }
+        }
     }
     collapse_failures(failures)
 }
 
-fn run_live_group<R: Read + AsFd>(
+// pub(super) only so the per-caller D1 contract tests can drive it.
+pub(super) fn run_live_group<R: Read + AsFd>(
     mut child: Child,
     group: GroupIdentity,
     mut liveness: R,
     revoke: impl FnOnce() -> io::Result<()>,
 ) -> Result<GuardianReport, RuntimeError> {
     let liveness_result = await_host_death(&mut liveness);
-    // Bound the native error-path fallback from the original host-death
-    // observation, never add a fresh budget after resource revocation.
-    let original_cleanup_deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
     let mut failures = Vec::new();
     if let Err(error) = liveness_result {
         failures.push(error);
@@ -156,40 +171,28 @@ fn run_live_group<R: Read + AsFd>(
             source,
         ));
     }
-    let group_signal_failed = match terminate_attested_group(group) {
-        Ok(()) => false,
-        Err(error) => {
-            failures.push(error);
-            true
-        }
-    };
-    // A failed birth-attested group signal cannot guarantee the direct Bun
-    // Child has stopped. An unconditional Child::wait on that OS error could
-    // block forever, while immediately dropping a still-live Child would
-    // abandon its only Guardian-owned direct-process witness after host EOF.
-    // Use only this exact retained Child's native kill fallback and bounded
-    // reap, preserving the original group-signal failure (never claim whole
-    // group absence or signal a stale numeric PGID). Normal success is intact.
-    let leader_status = match if group_signal_failed {
-        reap_owned_child_after_group_refusal(&mut child, original_cleanup_deadline).map(Some)
-    } else {
-        child.wait().map(Some)
-    } {
-        Ok(Some(status)) => status,
-        Ok(None) => {
-            failures.push(lifecycle_error(
-                "macOS guardian direct-child wait after refused native group signal",
-                io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "original direct child remains live after denied group cleanup",
-                ),
-            ));
-            return Err(collapse_failures(failures));
-        }
-        Err(source) => {
-            failures.push(lifecycle_error("macOS guardian direct-child wait", source));
-            return Err(collapse_failures(failures));
-        }
+    // This Guardian is the leader's OS parent: the group is decided only
+    // after it reaps its exact unreaped Child.
+    let mut leader_status = None;
+    let (retired, reaped) = retire_own_child_group(group, |_| {
+        leader_status = Some(
+            child
+                .wait()
+                .map_err(|source| lifecycle_error("macOS guardian direct-child wait", source))?,
+        );
+        Ok(())
+    });
+    failures.extend(retired.err());
+    if let Err(error) = reaped {
+        failures.push(error);
+        return Err(collapse_failures(failures));
+    }
+    let Some(leader_status) = leader_status else {
+        failures.push(lifecycle_error(
+            "macOS guardian direct-child wait",
+            io::Error::other("direct child reap reported no status"),
+        ));
+        return Err(collapse_failures(failures));
     };
     if failures.is_empty() {
         Ok(GuardianReport {
@@ -200,34 +203,3 @@ fn run_live_group<R: Read + AsFd>(
         Err(collapse_failures(failures))
     }
 }
-
-// On original group-signal refusal the direct Child is still our unreaped OS
-// child. try_wait() establishes that live ownership before Child::kill; it is
-// never a raw-PID fallback from the untrusted authenticated registration.
-// A direct-child kill cannot establish whole-group absence, so the caller
-// always returns the original typed GROUP cleanup failure even after reap.
-fn reap_owned_child_after_group_refusal(
-    child: &mut Child,
-    deadline: Instant,
-) -> Result<ExitStatus, io::Error> {
-    if let Some(status) = child.try_wait()? {
-        return Ok(status);
-    }
-    child.kill()?;
-    loop {
-        match child.try_wait()? {
-            Some(status) => return Ok(status),
-            None if Instant::now() < deadline => std::thread::yield_now(),
-            None => {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "original direct child did not reap within the existing Guardian shutdown budget",
-                ));
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-#[path = "authenticated_runner/tests.rs"]
-mod tests;

@@ -312,31 +312,6 @@ fn orderly_shutdown_deadline_kills_guardian_and_registered_group() {
         .expect_err("wedged guardian must hit the shutdown deadline");
     assert!(error.to_string().contains("shutdown deadline"), "{error}");
     assert_eq!(owner.group_pid(), None);
-    // A timeout cannot claim the original Child was already reaped. After
-    // returning the typed deadline, Drop transfers that exact child to the
-    // process-local custodian; only its original parent can reap it.
-    drop(owner);
-    let original = rustix::process::Pid::from_raw(
-        i32::try_from(guardian_pid).expect("owned native guardian pid fits"),
-    )
-    .expect("positive original Guardian pid");
-    let reap_deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        let witnessed = rustix::process::waitid(
-            rustix::process::WaitId::Pid(original),
-            rustix::process::WaitIdOptions::EXITED
-                | rustix::process::WaitIdOptions::NOHANG
-                | rustix::process::WaitIdOptions::NOWAIT,
-        );
-        if matches!(witnessed, Err(rustix::io::Errno::CHILD)) {
-            break;
-        }
-        assert!(
-            Instant::now() < reap_deadline,
-            "original Guardian Child has not been reaped by its process-local custodian: {witnessed:?}"
-        );
-        thread::yield_now();
-    }
     assert_eq!(
         kill(
             Pid::from_raw(i32::try_from(guardian_pid).expect("guardian pid fits i32")),

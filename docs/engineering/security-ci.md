@@ -16,33 +16,100 @@ vulnerabilities.
 
 `ci-hygiene check` runs the parsed workflow security check through Bun, the same
 runtime already required by `just ci`. `tools/ci_workflow_security.ts` owns checkout
-and scanner semantics, and the 15-minute step timeout (inside a longer job timeout)
-on every `run` script that invokes `apt`/`apt-get`; the Rust checker retains the
-other hygiene contracts.
+and scanner semantics, the cargo-deny delivery contract, and the 15-minute step
+timeout (inside a longer job timeout) on every `run` script that invokes
+`apt`/`apt-get`; the Rust checker retains the other hygiene contracts.
 Each CodeQL language has its own job (`codeql-rust`, `codeql-javascript-typescript`,
 `codeql-actions`), because a job-level condition cannot read `matrix`. Each job must
 need the router, run only on its own router output, keep its `/language:<language>`
 upload category, and set no strategy. CodeQL steps in any other job are refused, so
 a successful job cannot silently represent a missing or duplicated scan category.
 Block, flow and aliased steps are inspected as objects. Missing, malformed,
-multidocument, cyclic and unknown job/step structures are refused. Bun 1.4.2's
+multidocument, cyclic and unknown job/step structures are refused. Bun 1.5.0's
 parser uses the last value for duplicate keys; this check does not claim to reject
 duplicate-key syntax or prove full equivalence to GitHub's YAML implementation.
-The selected parser controls run in CI against pinned Bun 1.4.2. See
+The selected parser controls run in CI against pinned Bun 1.5.0. See
 [Bun's YAML documentation](https://bun.com/docs/runtime/yaml) for its conformance limits.
 
 | Check | Input and coverage | Limits |
 | --- | --- | --- |
-| CodeQL Rust | Rust source, extracted on a GitHub-hosted macOS runner with the repository Rust pin | Static analysis; does not establish Windows/Linux containment or runtime correctness. `none` extraction still executes build scripts and procedural macros. |
+| CodeQL Rust | Rust source, extracted on a GitHub-hosted Ubuntu runner with the repository Rust pin and explicit Apple ARM64 analysis target | Static analysis; does not establish Windows/Linux containment or runtime correctness. `none` extraction still executes build scripts and procedural macros. |
 | CodeQL JavaScript/TypeScript | Repository JavaScript and TypeScript source on Ubuntu | No Bun/Node behavior or Electron conformance claim. |
 | CodeQL Actions | GitHub workflow source on Ubuntu | Does not audit organization settings, administrator bypasses or account access. |
 | Dependency review | GitHub's dependency comparison for exact base/head commits; new known vulnerabilities of every severity and scope block | Only manifests recognized by GitHub's dependency graph. No claim of complete `bun.lock` transitive coverage. Existing vulnerabilities and unknown advisories require separate review. |
-| cargo-deny | Cargo advisory, license and dependency policy in `deny.toml` | Cargo policy does not cover npm dependencies. |
+| cargo-deny | Cargo advisory, license and dependency policy in `deny.toml`, plus the updater helper's own ban list | Cargo policy does not cover npm dependencies. The live advisory database can change the result without a file diff. |
 | gitleaks | Pull request: that pull request's own commits (event `base.sha..head.sha`, both resolved). Push to `main`: `main`'s full history. Unmerged branches and tags are not scanned by CI; GitHub secret scanning (provider patterns, all branches) is their only coverage | Secret detection does not establish revocation of an exposed credential. Merge-commit conflict resolutions are not diffed. |
+
+The Rust runner migration preserves the prior macOS analysis target
+(`aarch64-apple-darwin`). On the same source revision
+`c781394c010590f0cb63122837739da204d7dfaa`, the
+[hosted comparison](https://github.com/gyldlab/keld/actions/runs/46932178436)
+with CodeQL 2.27.6 completed on both macOS and Ubuntu with the same 638
+Rust inputs, 38 evaluated queries, 27 reported rules, 8 result locations
+and rule/result fingerprints. Both had the same 249 semantic-diagnostic
+locations. This is bounded equivalence evidence, not proof of complete
+semantic extraction or all-platform vulnerability detection. The native
+macOS build and test gates remain unchanged.
+
+### Native runner consolidation
+
+The separate MSRV and doctest jobs are folded into the existing routed Rust
+matrix. The selected MSRV command still runs on native macOS and now also on
+Ubuntu, reusing the already reviewed WebKitGTK setup. The selected doctests
+run on each applicable Rust matrix host, including Windows. A documentation-only
+Rust route retains its native macOS doctests in the shared macOS tooling job.
+The native macOS workspace path/process suite and system-Bash router/formatter
+contracts share that tooling job. When the router selects workspace contracts,
+Ubuntu runs the suite once in hygiene, Windows runs its dedicated job and the
+required evaluator checks all three results. Other hygiene runs still check the
+live workspace without running the workspace test suite.
+
+The [isolated Ubuntu comparison](https://github.com/gyldlab/keld/actions/runs/46964701088)
+used source revision `c781394c010590f0cb63122837739da204d7dfaa`.
+It passed the workspace suite, the same 25 macOS doctest identities, and the
+declared Rust 1.99.1 minimum-toolchain all-target check for all 12 workspace
+packages. The native macOS and Windows checks remain necessary evidence for
+platform behavior; matching counts alone do not establish OS equivalence.
+
+The required evaluator uses the actual Rust matrix result for its embedded
+MSRV and doctest inputs and requires the shared Mac tooling job for every
+applicable workspace, native Rust, or documentation-only doctest route. Both
+workflow validators check the selected commands and routing; the evaluator
+rejects missing, skipped, failed or cancelled applicable results. No action
+pin, trust policy, native GUI partition or required branch-protection context
+is relaxed.
+
+The earlier consolidation removed four separate runner allocations (three
+macOS, one Windows) from a fully selected workflow. Running the Ubuntu workspace
+suite only in hygiene removes one more allocation when workspace contracts are
+selected. These counts do not establish a timing improvement. The combined
+native jobs must pass hosted CI on the exact candidate. Measure their total
+execution time against the existing job budgets. The isolated Ubuntu comparison
+does not establish integrated execution time or current-tree acceptance.
 
 gitleaks runs on every event. Its configuration (`.gitleaks.toml`) and fingerprint
 ignores (`.gitleaksignore`) have no other reader, so a change to either selects no
 other CI lane.
+
+cargo-deny runs from the upstream `x86_64-unknown-linux-musl` release archive at an
+exact version. The job downloads it from the cargo-deny GitHub release, and `sha256sum -c`
+must match the SHA-256 recorded in the workflow before the binary is extracted; both
+policy runs then invoke that binary by absolute path. The Docker-based
+`EmbarkStudios/cargo-deny-action` it replaces built its image from a Docker Hub base
+image, whose anonymous pull limit failed the lane (#676), and it downloaded cargo-deny
+without verifying it. The workflow-security check pins the version, the checksum and
+the exact policy arguments. It also pins the job's exact step sequence, so no other
+action and no step that could replace the binary between install and use is admitted.
+It refuses conditions, `continue-on-error` and custom shells on these steps, job-level
+`env`, `defaults`, `container` and `services`, and a checkout of any other ref. A
+workflow-level `env` remains outside this job contract. cargo-deny fetches the RustSec
+advisory database itself, from its default `https://github.com/RustSec/advisory-db`.
+To bump it, change the version and SHA-256 in `.github/workflows/ci.yml` and
+`tools/ci_workflow_security.ts` together, after checking the new archive against the
+release's published digest.
+
+No CI step pulls from Docker Hub. The only container image CI uses is the Mermaid
+renderer, pulled from `ghcr.io` by immutable digest in `tools/mermaid_render_check.sh`.
 
 The Ubuntu WebKitGTK `.deb` set comes from a first-party `actions/cache` entry. Its key is
 the runner image (`ImageOS`, `ImageVersion`) plus the SHA256 of the job's exact package list

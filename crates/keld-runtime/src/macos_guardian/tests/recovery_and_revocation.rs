@@ -40,6 +40,7 @@ fn guarded_primary_rejects_non_supervised_bootstrap_before_generation() {
         liveness_writer: Some(writer),
         quit_ack_reader: None,
         registration,
+        launch: super::super::bootstrap::Launch::CommandLine,
     };
     let error = bootstrap
         .register_guarded_primary_until(Instant::now() + Duration::from_secs(5))
@@ -217,6 +218,7 @@ fn denied_recovery_cannot_be_rearmed_by_late_ready() {
         worker: None,
         shutdown_attributed: false,
         shutdown_failed: false,
+        orderly_acknowledged: false,
         shutdown_sent: None,
         #[cfg(test)]
         shutdown_denial_fence: None,

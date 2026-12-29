@@ -1,15 +1,18 @@
 //! One owner for host-side primary generation control and recovery transitions.
-use super::generation_wire::initial_generation_record_timeout;
+use super::generation_wire::{bound_generation_control, initial_generation_record_timeout};
 use super::process_group::{
-    require_attested_group_absence, terminate_attested_group, validate_guardian_child_group,
+    require_attested_group_absence_after_signal, terminate_attested_group,
+    validate_guardian_child_group,
 };
+use crate::macos_wake::Wake;
+
 use super::{
     BoundRoleGeneration, CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED,
     CONTROL_REGISTERED, CONTROL_REVOKE, CONTROL_REVOKED, CONTROL_SPAWNED,
-    DEFAULT_ADMISSION_TIMEOUT, GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE,
-    GenerationControlReader, GenerationControlRecord, GenerationLease, GuardedPrimaryUpdate,
-    Instant, Mutex, Receiver, RecoveryState, RegisteredPrimaryGeneration, RevocationCause,
-    RoleEvent, RoleGenerationLease, RoleGenerationOwner, RoleOwner, RuntimeError,
+    DEFAULT_ADMISSION_TIMEOUT, GUARDIAN_SHUTDOWN_DEADLINE, GenerationControlReader,
+    GenerationControlRecord, GenerationLease, GuardedPrimaryUpdate, Instant, Mutex, Receiver,
+    RecoveryState, RegisteredPrimaryGeneration, RevocationCause, RoleEvent, RoleGenerationLease,
+    RoleGenerationOwner, RoleOwner, RolePrincipal, RoleProcessDrained, RuntimeError,
     SUPERVISED_QUIT_ACK_DEADLINE, Sender, collapse_failures, decode_revocation_cause, io,
     lifecycle_error, lock_generation, lock_recovery, mpsc, thread, write_generation_control,
 };
@@ -29,6 +32,12 @@ pub(super) struct GenerationRegistrationFence {
     // A complete fixed PREPARE has arrived on the actual authenticated
     // generation-control stream, before the worker acquires recovery state.
     pub(super) received_prepare: Option<mpsc::SyncSender<()>>,
+    // Test-only native receipt after an idle KGC1 poll, armed by the parent
+    // while shutdown holds recovery state. It must never block that worker.
+    pub(super) received_idle: Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        mpsc::SyncSender<()>,
+    )>,
     // Independent test-only receipt after a complete authentic SPAWNED
     // record was decoded and its real OS parent/birth validated, but before
     // the host decides whether shutdown permits REGISTERED.
@@ -41,6 +50,7 @@ pub(super) struct GenerationRegistrationFence {
 pub(super) struct GenerationHostAdmission {
     guardian_pid: u32,
     first_record_deadline: Instant,
+    pub(super) require_runtime_process_facts: bool,
 }
 
 impl GenerationHostAdmission {
@@ -48,20 +58,29 @@ impl GenerationHostAdmission {
         Self {
             guardian_pid,
             first_record_deadline,
+            require_runtime_process_facts: false,
         }
     }
+}
+
+pub(super) struct RevokedRoleGeneration {
+    attempt: u32,
+    principal: RolePrincipal,
 }
 
 #[derive(Default)]
 pub(super) struct HostGenerationState {
     pub(super) lease: Option<RoleGenerationLease>,
     pub(super) current_attempt: Option<u32>,
-    pub(super) revoked_attempt: Option<u32>,
+    pub(super) revoked_generation: Option<RevokedRoleGeneration>,
     pub(super) pending_prepare: Option<GenerationControlRecord>,
     pub(super) initial_decision_deadline: Option<Instant>,
 }
 
-#[allow(clippy::too_many_lines)] // one owner keeps every private protocol transition contiguous
+#[allow(
+    clippy::too_many_lines,
+    reason = "one owner keeps every private protocol transition contiguous"
+)]
 pub(super) fn run_generation_host(
     admission: GenerationHostAdmission,
     mut control: std::os::unix::net::UnixStream,
@@ -71,12 +90,14 @@ pub(super) fn run_generation_host(
     #[cfg(test)] provision_fence: Option<&GenerationProvisionFence>,
     #[cfg(test)] registration_fence: Option<&GenerationRegistrationFence>,
 ) -> Result<(), RuntimeError> {
-    control
-        .set_read_timeout(Some(GENERATION_CONTROL_POLL))
+    bound_generation_control(&control)
         .map_err(|source| lifecycle_error("macOS guardian generation host deadline", source))?;
-    control
-        .set_write_timeout(Some(GENERATION_CONTROL_POLL))
-        .map_err(|source| lifecycle_error("macOS guardian generation host deadline", source))?;
+    let wake_failed = |source| lifecycle_error("macOS guardian generation host wake", source);
+    let wake = Wake::new().map_err(wake_failed)?;
+    wake.watch_readable(&control).map_err(wake_failed)?;
+    let mut guardian_runs = wake
+        .watch_exit(admission.guardian_pid)
+        .map_err(wake_failed)?;
     let (events_tx, events_rx) = mpsc::channel();
     let (bound_tx, bound_rx) = mpsc::channel();
     let mut owner = RoleGenerationOwner::new(
@@ -88,6 +109,9 @@ pub(super) fn run_generation_host(
         #[cfg(unix)]
         None,
     );
+    if admission.require_runtime_process_facts {
+        owner.require_runtime_process_facts();
+    }
     let mut state = HostGenerationState::default();
     let mut control_reader = GenerationControlReader::new();
     let mut first_record_pending = true;
@@ -96,6 +120,20 @@ pub(super) fn run_generation_host(
             lease.poll()?;
         }
         forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+        // Only the next record or the Guardian's exit can change this state. Every other
+        // state has a deadline or an owner without a signal, so it keeps the timed read.
+        if guardian_runs
+            && !first_record_pending
+            && control_reader.filled == 0
+            && state.pending_prepare.is_none()
+            && !state
+                .lease
+                .as_ref()
+                .is_some_and(GenerationLease::needs_poll)
+            && wake.wait(None).map_err(wake_failed)? == Some(admission.guardian_pid)
+        {
+            guardian_runs = false;
+        }
         // Authentication is not permission to hold the host's generation
         // worker forever with an open zero-byte KGC1 stream. The first fixed
         // control record shares the ORIGINAL authenticated-bootstrap deadline;
@@ -121,6 +159,44 @@ pub(super) fn run_generation_host(
             }
             Err(error) => return Err(error),
         };
+        #[cfg(test)]
+        if record.is_none()
+            && let Some((armed, idle)) =
+                registration_fence.and_then(|fence| fence.received_idle.as_ref())
+            && armed.load(std::sync::atomic::Ordering::Acquire)
+        {
+            // The worker must never wait for the observer.
+            let _ = idle.try_send(());
+        }
+        // After the retained OS Child has a terminal status, a peer that
+        // keeps KGC1 open without supplying another native record must not
+        // prevent the host from joining this worker. Drain any already-ready
+        // full control record first so queued CLEAR still gets validated.
+        // A complete control frame must reach its normal transition first.
+        // In particular the test's pre-S PREPARE receipt is emitted below
+        // while shutdown holds recovery's mutex through the actual S write.
+        // Taking that mutex for a complete record deadlocks PREPARE. Even
+        // an idle poll must not wait for the same mutex: the host can hold
+        // it while S is being committed and PREPARE can arrive next.
+        if record.is_none()
+            && reaped_shutdown_ready_without_wait(recovery_decision, current_generation)
+        {
+            let interrupted = lifecycle_error(
+                "macOS guardian generation worker after Guardian exit",
+                io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "original Guardian was reaped before native control peer closed",
+                ),
+            );
+            // A PREPARED but not REGISTERED lease can still own a native
+            // admission listener. Revoke it rather than detaching its worker.
+            if let Some(lease) = state.lease.take()
+                && let Err(cleanup) = lease.revoke(RevocationCause::Shutdown)
+            {
+                return Err(collapse_failures(vec![interrupted, cleanup]));
+            }
+            return Err(interrupted);
+        }
         if first_record_pending {
             if Instant::now() >= admission.first_record_deadline {
                 // A fully buffered late frame is not accepted after the
@@ -150,8 +226,11 @@ pub(super) fn run_generation_host(
                 )
             })?;
         }
-        let expected_attempt = lock_recovery(recovery_decision).expected_attempt;
         if let Some(record) = record {
+            // No recovery mutex acquisition on an idle KGC1 poll. A host
+            // holding denial through S must remain able to deliver its
+            // complete PREPARE receipt before any recovery-state read.
+            let expected_attempt = lock_recovery(recovery_decision).expected_attempt;
             if state.pending_prepare.is_some() {
                 return Err(invalid_control_transition(
                     "pending prepare",
@@ -164,7 +243,7 @@ pub(super) fn run_generation_host(
                     if record.attempt != expected_attempt
                         || state.current_attempt.is_some()
                         || state.lease.is_some()
-                        || state.revoked_attempt.is_some()
+                        || state.revoked_generation.is_some()
                         || lock_generation(current_generation).is_some()
                         || record.pid != 0
                         || record.cause != 0
@@ -299,7 +378,7 @@ pub(super) fn run_generation_host(
                 }
                 CONTROL_REVOKE => {
                     if state.current_attempt != Some(record.attempt)
-                        || state.revoked_attempt.is_some()
+                        || state.revoked_generation.is_some()
                         || record.pid != 0
                         || !record.payload.is_empty()
                     {
@@ -315,8 +394,12 @@ pub(super) fn run_generation_host(
                     })?;
                     // Close native release before the lease emits Revoked.
                     lock_recovery(recovery_decision).retire(record.attempt);
+                    let principal = current.principal();
                     current.revoke(cause)?;
-                    state.revoked_attempt = Some(record.attempt);
+                    state.revoked_generation = Some(RevokedRoleGeneration {
+                        attempt: record.attempt,
+                        principal,
+                    });
                     forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
                     write_generation_control(
                         &mut control,
@@ -324,6 +407,7 @@ pub(super) fn run_generation_host(
                     )?;
                 }
                 CONTROL_CLEAR => {
+                    let clear_deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
                     // Serialize the native CLEAR fail-safe with host-triggered
                     // fail_current_generation. Without this one lock owner,
                     // an old failure callback could retain a copy of the
@@ -333,7 +417,11 @@ pub(super) fn run_generation_host(
                     let registered =
                         registered_generation.map_or(0, |generation| generation.group_pid);
                     if state.current_attempt != Some(record.attempt)
-                        || state.revoked_attempt != Some(record.attempt)
+                        || state
+                            .revoked_generation
+                            .as_ref()
+                            .map(|retired| retired.attempt)
+                            != Some(record.attempt)
                         || record.cause != 0
                         || !record.payload.is_empty()
                         || record.pid != registered
@@ -344,10 +432,6 @@ pub(super) fn run_generation_host(
                             expected_attempt,
                         ));
                     }
-                    // Reuse one existing shutdown budget for both the native
-                    // signal and the read-only group-absence witness. Keep
-                    // current_generation_owner locked until that proof passes.
-                    let absence_deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
                     // CONTROL_REVOKED only proves that app-link capability was
                     // revoked. The authenticated Guardian's CLEAR record is
                     // not evidence that it actually killed its Bun group:
@@ -355,13 +439,15 @@ pub(super) fn run_generation_host(
                     // before relinquishing the host's last fail-safe owner or
                     // admitting a successor. A forged/early CLEAR must never
                     // make a still-running descendant invisible to the host.
-                    // SIGKILL success is not sufficient: a held zombie still
-                    // has a live PGID. Only dual ESRCH permits CLEARED.
                     if let Some(generation) = registered_generation {
                         match generation.group_identity {
                             Some(group) => {
                                 terminate_attested_group(group)?;
-                                require_attested_group_absence(group, absence_deadline)?;
+                                // A successful SIGKILL is delivery, not disappearance.
+                                // The real Guardian reaped its exact Bun Child before
+                                // CLEAR. Independently require both leader and whole
+                                // group absence before releasing old ring ownership.
+                                require_attested_group_absence_after_signal(group, clear_deadline)?;
                             }
                             #[cfg(test)]
                             None => {} // Synthetic EOF/transition-only fixtures.
@@ -379,13 +465,30 @@ pub(super) fn run_generation_host(
                     }
                     current_generation_owner.take();
                     drop(current_generation_owner);
+                    let retired = state.revoked_generation.take().ok_or_else(|| {
+                        invalid_control_transition(
+                            "clear provenance",
+                            record.attempt,
+                            expected_attempt,
+                        )
+                    })?;
+                    if registered_generation
+                        .is_some_and(|generation| generation.group_identity.is_some())
+                    {
+                        let retirement = RoleProcessDrained::after_attested_group_absence(
+                            retired.principal,
+                            retired.attempt,
+                        );
+                        let _ = updates_tx.send(GuardedPrimaryUpdate::Role(
+                            RoleEvent::ProcessDrained { retirement },
+                        ));
+                    }
                     write_generation_control(
                         &mut control,
                         &GenerationControlRecord::new(CONTROL_CLEARED, record.attempt)
                             .with_pid(record.pid),
                     )?;
                     state.current_attempt = None;
-                    state.revoked_attempt = None;
                     // None alone is not Clear: only the completed acknowledgment
                     // advances the attempt and permits a pending release request.
                     lock_recovery(recovery_decision).cleared(record.attempt)?;
@@ -469,6 +572,33 @@ pub(super) fn run_generation_host(
     }
 }
 
+fn reaped_shutdown_ready_without_wait(
+    recovery: &Mutex<RecoveryState>,
+    current_generation: &Mutex<Option<RegisteredPrimaryGeneration>>,
+) -> bool {
+    let requested = match recovery.try_lock() {
+        Ok(guard) => guard.guardian_reaped_shutdown_at.is_some(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+            poisoned.into_inner().guardian_reaped_shutdown_at.is_some()
+        }
+        // An owned shutdown is performing its S/denial transaction. Let the
+        // native KGC1 reader poll again so a complete PREPARE can be handled
+        // before it attempts another recovery-state read.
+        Err(std::sync::TryLockError::WouldBlock) => false,
+    };
+    if !requested {
+        return false;
+    }
+    // The host may request interruption while a queued CLEAR still owns
+    // the registered group. Only honor it after that transition retires
+    // the group; the recovery guard has already been dropped.
+    match current_generation.try_lock() {
+        Ok(guard) => guard.is_none(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().is_none(),
+        Err(std::sync::TryLockError::WouldBlock) => false,
+    }
+}
+
 /// Typed, private evidence that initial preparation was rejected by the
 /// host's own permanent recovery denial before a generation existed. It is
 /// not a general KGC1 I/O, parser or OS-cleanup error.
@@ -490,14 +620,34 @@ fn rejected_recovery() -> RuntimeError {
     )
 }
 
+/// Typed, private evidence that the host refused an in-flight SPAWNED
+/// because its own permanent denial had already won, AFTER it took custody
+/// of the attested child group, signalled it and released custody, and
+/// revoked the prepared role lease. A failed cleanup never carries it.
+#[derive(Debug)]
+struct PostShutdownSpawnRefused;
+
+impl std::fmt::Display for PostShutdownSpawnRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .write_str("SPAWNED refused after host S; no CONTROL_REGISTERED permit was granted")
+    }
+}
+
+impl std::error::Error for PostShutdownSpawnRefused {}
+
 fn refused_post_shutdown_spawn() -> RuntimeError {
     lifecycle_error(
         "macOS guardian post-shutdown registration refusal",
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "SPAWNED refused after host S; no CONTROL_REGISTERED permit was granted",
-        ),
+        io::Error::new(io::ErrorKind::PermissionDenied, PostShutdownSpawnRefused),
     )
+}
+
+pub(super) fn is_post_shutdown_spawn_refused(error: &RuntimeError) -> bool {
+    matches!(error, RuntimeError::Lifecycle { source, .. }
+        if source.get_ref()
+            .and_then(|source| source.downcast_ref::<PostShutdownSpawnRefused>())
+            .is_some())
 }
 
 pub(super) fn is_initial_recovery_denied(error: &RuntimeError) -> bool {
@@ -543,7 +693,7 @@ pub(super) fn finish_generation_control_eof(
         let Some(attempt) = state.current_attempt.take() else {
             return Err(primary);
         };
-        if state.revoked_attempt.is_some() {
+        if state.revoked_generation.is_some() {
             return Err(primary);
         }
         lock_recovery(recovery).retire(attempt);
@@ -551,7 +701,7 @@ pub(super) fn finish_generation_control_eof(
             return Err(collapse_failures(vec![primary, cleanup]));
         }
     }
-    if state.current_attempt.is_some() || state.revoked_attempt.is_some() {
+    if state.current_attempt.is_some() || state.revoked_generation.is_some() {
         return Err(primary);
     }
     // EOF can precede the host's Q/S ACK read by one scheduling turn. Retain

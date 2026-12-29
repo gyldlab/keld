@@ -16,7 +16,8 @@ pub enum WvError {
     },
     /// Window creation failed.
     Window(String),
-    /// Webview attach failed.
+    /// Webview creation failed: attaching the webview, or on Windows creating the
+    /// `WebView2` environment or controller (the HRESULT is kept in the message).
     Webview(String),
     /// Event loop exited with an error.
     EventLoop(String),
@@ -47,6 +48,11 @@ pub enum WvError {
         /// Sanitized rejection detail; never contains endpoint/token/authority material.
         detail: String,
     },
+    /// Immutable original preload source admission failed before execution.
+    AppPreloadSource {
+        /// Sanitized reason; never includes filesystem or endpoint authority.
+        detail: String,
+    },
     /// Persistent profile identity, namespace, state, or ownership failed closed.
     ProfileSelection(ProfileError),
 }
@@ -68,7 +74,7 @@ impl fmt::Display for WvError {
                 f,
                 "KELD-WV-003: failed to create webview — {msg}. \
                  On macOS ensure WKWebView is available (10.13+); \
-                 on Windows ensure the WebView2 runtime is installed."
+                 on Windows inspect the WebView2 HRESULT, profile permissions and controller state."
             ),
             Self::EventLoop(msg) => write!(
                 f,
@@ -107,6 +113,11 @@ impl fmt::Display for WvError {
                 f,
                 "KELD-WV-011: renderer bridge request rejected — {detail}. \
                  Reload the current main-frame document and invoke only the declared Keld renderer API."
+            ),
+            Self::AppPreloadSource { detail } => write!(
+                f,
+                "KELD-WV-014: original preload source refused — {detail}. \
+                 Restore the independently pinned package image and create the window again."
             ),
             Self::ProfileSelection(source) => source.fmt(f),
         }

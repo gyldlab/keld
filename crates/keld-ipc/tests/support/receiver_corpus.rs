@@ -1,6 +1,8 @@
 //! Single data loader for the canonical receiver corpus; no protocol policy.
-// Different test consumers use different fixture columns and constants.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "different test consumers use different fixture columns and constants"
+)]
 
 use std::sync::OnceLock;
 
@@ -8,7 +10,7 @@ pub const CORPUS: &str = include_str!("../fixtures/receiver-semantics-v0.tsv");
 pub const CORPUS_PATH: &str = "tests/fixtures/receiver-semantics-v0.tsv";
 /// One owner, one digest: the Bun suite asserts this same constant, so a
 /// corpus edit is an explicit, reviewed change to both consumers.
-pub const CORPUS_SHA256: &str = "0cebb6e00c15a03028c6a29c725eb0e607ff66ee1cae04e227d18b9e49d0213e";
+pub const CORPUS_SHA256: &str = "f4744a8bf81481d1a0753563cc871dce0e4f7ec1ea4cdcac4b4e4c231d45e79b";
 
 /// Fixture token declared in the corpus version row (`0x01..0x20`). Not a
 /// secret: the corpus must never contain one (spec §4).

@@ -401,11 +401,20 @@ fn run_joint() {
     let (events, event_rx) = mpsc::channel();
     let event_handle = handle.clone();
     let event_commands = commands.clone();
-    let coordinator =
-        thread::spawn(move || coordinate_window_events(&event_rx, &event_handle, &event_commands));
+    let coordinator = thread::spawn(move || {
+        coordinate_window_events(
+            &event_rx,
+            &event_handle,
+            &event_commands,
+            super::AppReadyTrigger::NavigationReady,
+            |_| Ok(()),
+            None,
+        )
+    });
     let (requests, observed_requests) = mpsc::sync_channel(1);
     let (forwarded, dispatch_requests) = mpsc::sync_channel(1);
     let (outcomes, renderer_outcomes) = mpsc::channel();
+    let outcomes_wake = outcomes.clone();
     let dispatch = start_renderer_dispatch(dispatch_requests, outcomes, handle.clone())
         .expect("existing renderer dispatcher");
     let mut engine = WkWebViewEngine::new_dev_ephemeral().expect("real process-main WK engine");
@@ -420,7 +429,7 @@ fn run_joint() {
             events.clone(),
             RendererBridgeEndpoint::new(
                 requests,
-                renderer_outcomes,
+                (outcomes_wake, renderer_outcomes),
                 keld_ipc::channel_table::ECHO.wire_id(),
             ),
         )
@@ -443,7 +452,7 @@ fn run_joint() {
         commands: control_commands,
     };
     let control = thread::spawn(move || controller.run());
-    let window_result = engine.run_app_until_quit(command_rx, events);
+    let window_result = engine.run_app_until_quit((commands.clone(), command_rx), events);
     let control_result = control.join();
     drop(commands);
     let event_result = coordinator.join().expect("window coordinator join");

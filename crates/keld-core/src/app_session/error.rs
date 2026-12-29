@@ -4,7 +4,7 @@ use std::fmt;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use std::io;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use keld_guard::ManifestError;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -18,10 +18,15 @@ pub struct HostAppError {
     pub(super) code: &'static str,
     pub(super) phase: &'static str,
     pub(super) detail: String,
-    pub(super) fix: &'static str,
+    fix: &'static str,
     pub(super) resources: StartupResourceSnapshot,
+    /// A reply could not be written because the peer or its link is gone.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) link_lost: bool,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) manifest_source: Option<Box<ManifestError>>,
+    #[cfg(target_os = "macos")]
+    admission_source: Option<Box<keld_guard::AdmissionError>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -45,7 +50,11 @@ impl HostAppError {
             fix,
             resources: startup_resource_snapshot(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            link_lost: false,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             manifest_source: None,
+            #[cfg(target_os = "macos")]
+            admission_source: None,
         }
     }
 
@@ -59,8 +68,23 @@ impl HostAppError {
             detail,
             fix: "Apply the keld-guard correction above, rebuild the staged boot artifact, and relaunch.",
             resources: startup_resource_snapshot(),
+            link_lost: false,
             manifest_source: Some(Box::new(source)),
+            #[cfg(target_os = "macos")]
+            admission_source: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn admission(source: keld_guard::AdmissionError) -> Self {
+        let mut error = Self::new(
+            source.code(),
+            "security profile admission",
+            source.to_string(),
+            "Keep the requested policy and satisfy the existing strict admission contract; do not launch an unconfined replacement.",
+        );
+        error.admission_source = Some(Box::new(source));
+        error
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -132,9 +156,17 @@ impl std::error::Error for HostAppError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
-            self.manifest_source
+            let source = self
+                .manifest_source
                 .as_ref()
-                .map(|source| source.as_ref() as &(dyn std::error::Error + 'static))
+                .map(|source| source.as_ref() as &(dyn std::error::Error + 'static));
+            #[cfg(target_os = "macos")]
+            let source = source.or_else(|| {
+                self.admission_source
+                    .as_ref()
+                    .map(|source| source.as_ref() as &(dyn std::error::Error + 'static))
+            });
+            source
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         {
@@ -146,14 +178,63 @@ impl std::error::Error for HostAppError {
 pub(super) fn startup_resource_snapshot() -> StartupResourceSnapshot {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {
-        StartupResourceSnapshot {
-            listener: LISTENER_ATTEMPTS.load(Ordering::Acquire),
-            child: CHILD_ATTEMPTS.load(Ordering::Acquire),
-            window: WINDOW_ATTEMPTS.load(Ordering::Acquire),
-        }
+        snapshot_counters(&LISTENER_ATTEMPTS, &CHILD_ATTEMPTS, &WINDOW_ATTEMPTS)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         StartupResourceSnapshot::default()
+    }
+}
+
+/// Maps each attempt counter to its own snapshot field; the process-global counters
+/// are passed in so the field mapping is testable without racing other tests.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn snapshot_counters(
+    listener: &AtomicU32,
+    child: &AtomicU32,
+    window: &AtomicU32,
+) -> StartupResourceSnapshot {
+    StartupResourceSnapshot {
+        listener: listener.load(Ordering::Acquire),
+        child: child.load(Ordering::Acquire),
+        window: window.load(Ordering::Acquire),
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+
+    use super::{HostAppError, StartupResourceSnapshot, snapshot_counters};
+
+    #[test]
+    fn startup_resource_snapshot_maps_each_counter_to_its_own_field() {
+        let snapshot = snapshot_counters(
+            &AtomicU32::new(11),
+            &AtomicU32::new(22),
+            &AtomicU32::new(33),
+        );
+        assert_eq!(snapshot.listener, 11, "listener field");
+        assert_eq!(snapshot.child, 22, "child field");
+        assert_eq!(snapshot.window, 33, "window field");
+
+        let error = HostAppError {
+            resources: snapshot,
+            ..HostAppError::new("KELD-CORE-037", "phase", "detail", "fix")
+        };
+        assert_eq!(
+            error.resources,
+            StartupResourceSnapshot {
+                listener: 11,
+                child: 22,
+                window: 33,
+            }
+        );
+        assert!(
+            error
+                .to_string()
+                .ends_with("[startup-resource-attempts listener=11 child=22 window=33]"),
+            "{error}"
+        );
     }
 }

@@ -29,8 +29,7 @@ mod process_group;
 #[cfg(test)]
 use self::process_group::terminate_registered_group;
 use self::process_group::{
-    reap_pending_guardian, reap_pending_guardian_until, reject_host_registration,
-    reject_host_registration_attested, validate_group_leader, validate_group_pid,
+    reap_pending_guardian, reject_host_registration, validate_group_leader, validate_group_pid,
 };
 
 mod spawn_admission;
@@ -57,13 +56,13 @@ mod bootstrap;
 pub use self::bootstrap::GuardianBootstrap;
 
 mod supervision_runner;
-pub use self::supervision_runner::run_guarded_primary;
 #[cfg(test)]
 use self::supervision_runner::run_with_registration;
 use self::supervision_runner::{
     connect_guardian_registration, fail_before_child, run_supervised_with_registration,
     write_group_registration,
 };
+pub use self::supervision_runner::{run_guarded_primary, run_guarded_primary_awaiting_launch};
 
 mod generation_host;
 use self::generation_host::run_generation_host;
@@ -119,7 +118,7 @@ use keld_ipc::{
 
 use crate::role::{
     BoundRoleGeneration, DEFAULT_ADMISSION_TIMEOUT, RoleEvent, RoleGenerationLease,
-    RoleGenerationOwner, RoleOwner,
+    RoleGenerationOwner, RoleOwner, RolePrincipal, RoleProcessDrained,
 };
 use crate::{
     CapturedOutput, ChildPreparer, CrashLedger, GenerationLease, PreparedChild, RestartPolicy,
