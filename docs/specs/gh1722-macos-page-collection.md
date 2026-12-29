@@ -209,7 +209,9 @@ Compatibility fallback: not required.
 - **n:** 3 runs with the call and 3 without, in turn. The source differs only in the call.
 - **Environment:** as E-1, memory pressure at "warning". `NSWorkspace` reported each switch.
 - **Limits:** with the call 226, 372 and 225 MB fell to 17, 17 and 16 in the first sample
-  after a switch, at most 0.4 seconds later. Without it 337 to 383 MB stayed for 5 seconds.
+  after a switch, at most 0.4 seconds later. Without the call, the footprint remained at 337
+  to 383 MB through the last sample: at least 5 seconds after the switch in two runs, and
+  about 4.7 seconds in the third.
   In each run the process and the number stayed the same, and no answer was late. Other
   Keld hosts opened windows in some runs, which gave more switches. In two runs an early switch collected a part
   before the document closed, and about 225 MB stayed until the next switch (D-2).
@@ -228,9 +230,11 @@ unsafe
 
 ## 9. Perf impact
 
-The memory of a page falls by the garbage that it holds. Live data, compiled code and
-native memory stay, so the footprint of another page can stay the same or grow. The
-longest measured pause of a page is 32 ms for each switch (E-3). No budget of architecture 01 §5 moves.
+The memory of a page falls by the garbage that it holds. Live data, compiled code and live
+native allocations remain. FACT: WebKit also releases unused allocator memory after the
+collection, with "WTF::releaseFastMallocFreeMemory();" in the source file of D-2. The
+footprint of another page can stay the same or grow. The longest measured pause of a page
+is 32 ms for each switch (E-3). No budget of architecture 01 §5 moves.
 
 ## 10. Open questions, blockers & unknowns
 
