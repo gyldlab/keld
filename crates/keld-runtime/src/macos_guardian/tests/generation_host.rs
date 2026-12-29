@@ -1,8 +1,10 @@
 use std::io;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use super::super::generation_host::GenerationRegistrationFence;
 use super::super::{
     CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REGISTERED,
     CONTROL_REVOKE, CONTROL_REVOKED, CONTROL_SPAWNED, GenerationControlRecord,
@@ -152,6 +154,67 @@ fn a_guardian_that_already_closed_is_read_to_its_end_of_file() {
             );
         }
     }
+}
+
+/// GH-1710: without a new record, the generation host makes no timed read.
+#[test]
+fn an_idle_generation_host_waits_for_the_next_record() {
+    let (host, mut guardian) = std::os::unix::net::UnixStream::pair().expect("KGC1 pair");
+    guardian
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("guardian control deadline");
+    let recovery = Arc::new(Mutex::new(RecoveryState::new()));
+    let host_recovery = Arc::clone(&recovery);
+    let armed = Arc::new(AtomicBool::new(false));
+    let (idle_tx, idle_rx) = mpsc::sync_channel(1);
+    let (entered, _entered) = mpsc::sync_channel(1);
+    let (_release, release) = mpsc::channel();
+    let fence = GenerationRegistrationFence {
+        attempt: 1,
+        entered,
+        release,
+        received_prepare: None,
+        received_idle: Some((Arc::clone(&armed), idle_tx)),
+        received_spawned: None,
+    };
+    let host_thread = std::thread::spawn(move || {
+        run_generation_host(
+            super::super::generation_host::GenerationHostAdmission::new(
+                std::process::id(),
+                Instant::now() + super::super::GUARDIAN_SHUTDOWN_DEADLINE,
+            ),
+            host,
+            &mpsc::channel().0,
+            &Mutex::new(None),
+            &host_recovery,
+            None,
+            Some(&fence),
+        )
+    });
+    for (kind, expected) in [
+        (CONTROL_PREPARE, CONTROL_PREPARED),
+        (CONTROL_REVOKE, CONTROL_REVOKED),
+        (CONTROL_CLEAR, CONTROL_CLEARED),
+    ] {
+        let mut request = GenerationControlRecord::new(kind, 1);
+        if kind == CONTROL_REVOKE {
+            request = request.with_cause(RevocationCause::AdmissionFailed);
+        }
+        guardian_exchange(&mut guardian, &request, expected);
+    }
+    armed.store(true, Ordering::Release);
+    let idle = idle_rx.recv_timeout(Duration::from_millis(500));
+    {
+        let mut recovery = lock_recovery(&recovery);
+        recovery.deny();
+        recovery.shutdown_acknowledged = true;
+    }
+    drop(guardian);
+    host_thread
+        .join()
+        .expect("generation host joins")
+        .expect("clean generation host EOF");
+    assert!(idle.is_err(), "the idle generation host still polls");
 }
 
 #[test]

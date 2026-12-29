@@ -4,6 +4,8 @@ use super::process_group::{
     require_attested_group_absence_after_signal, terminate_attested_group,
     validate_guardian_child_group,
 };
+use crate::macos_wake::Wake;
+
 use super::{
     BoundRoleGeneration, CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED,
     CONTROL_REGISTERED, CONTROL_REVOKE, CONTROL_REVOKED, CONTROL_SPAWNED,
@@ -90,6 +92,12 @@ pub(super) fn run_generation_host(
 ) -> Result<(), RuntimeError> {
     bound_generation_control(&control)
         .map_err(|source| lifecycle_error("macOS guardian generation host deadline", source))?;
+    let wake_failed = |source| lifecycle_error("macOS guardian generation host wake", source);
+    let wake = Wake::new().map_err(wake_failed)?;
+    wake.watch_readable(&control).map_err(wake_failed)?;
+    let mut guardian_runs = wake
+        .watch_exit(admission.guardian_pid)
+        .map_err(wake_failed)?;
     let (events_tx, events_rx) = mpsc::channel();
     let (bound_tx, bound_rx) = mpsc::channel();
     let mut owner = RoleGenerationOwner::new(
@@ -112,6 +120,20 @@ pub(super) fn run_generation_host(
             lease.poll()?;
         }
         forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+        // Only the next record or the Guardian's exit can change this state. Every other
+        // state has a deadline or an owner without a signal, so it keeps the timed read.
+        if guardian_runs
+            && !first_record_pending
+            && control_reader.filled == 0
+            && state.pending_prepare.is_none()
+            && !state
+                .lease
+                .as_ref()
+                .is_some_and(GenerationLease::needs_poll)
+            && wake.wait(None).map_err(wake_failed)? == Some(admission.guardian_pid)
+        {
+            guardian_runs = false;
+        }
         // Authentication is not permission to hold the host's generation
         // worker forever with an open zero-byte KGC1 stream. The first fixed
         // control record shares the ORIGINAL authenticated-bootstrap deadline;
@@ -139,12 +161,11 @@ pub(super) fn run_generation_host(
         };
         #[cfg(test)]
         if record.is_none()
-            && first_record_pending
             && let Some((armed, idle)) =
                 registration_fence.and_then(|fence| fence.received_idle.as_ref())
             && armed.load(std::sync::atomic::Ordering::Acquire)
         {
-            // Repeated 20ms native polls must never wait for the observer.
+            // The worker must never wait for the observer.
             let _ = idle.try_send(());
         }
         // After the retained OS Child has a terminal status, a peer that

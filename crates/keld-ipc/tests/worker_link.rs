@@ -1451,6 +1451,26 @@ fn criterion18_blocking_reply_uses_its_slot_when_the_ring_is_full() {
     );
 }
 
+/// GH-1710: the Worker heartbeat runs only while main is parked in a call.
+#[test]
+fn an_idle_worker_link_has_no_heartbeat() {
+    let (mut stream, role) = start("heartbeat-only-while-parked");
+    long_reads(&stream);
+    let _held = read_call_named(&mut stream, "held");
+    read_until_link_loss(&mut stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("before-call", "0"),
+            ("call-code", "KELD-IPC-006"),
+            ("beats-while-parked", "true"),
+            ("after-call", "0"),
+            ("done", "true"),
+        ],
+    );
+}
+
 /// Criterion 18: a blocking REPLY of `replyBytes + 1` payload bytes fails closed.
 #[test]
 fn criterion18_oversize_blocking_reply_fails_closed_with_026() {

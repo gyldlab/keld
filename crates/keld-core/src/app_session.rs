@@ -2963,6 +2963,7 @@ fn run_app(
         .map_err(HostRunFailure::from);
     }
 
+    let renderer_outcomes_wake = renderer_outcomes_tx.clone();
     let renderer_dispatch = match router
         .handle()
         .install_lane_wake(renderer_requests_tx.clone())
@@ -2999,7 +3000,7 @@ fn run_app(
         // GH-508: the renderer bridge admits only the host's echo channel.
         let renderer_endpoint = RendererBridgeEndpoint::new(
             renderer_requests_tx,
-            renderer_outcomes_rx,
+            (renderer_outcomes_wake, renderer_outcomes_rx),
             keld_ipc::channel_table::ECHO.wire_id(),
         );
         match engine.create_app_with_renderer_bridge(
@@ -3027,7 +3028,7 @@ fn run_app(
         // their document to this same existing request/outcome endpoint.
         let endpoint = RendererBridgeEndpoint::new(
             renderer_requests_tx,
-            renderer_outcomes_rx,
+            (renderer_outcomes_wake, renderer_outcomes_rx),
             keld_ipc::channel_table::ECHO.wire_id(),
         );
         if let Err(source) = engine.install_renderer_endpoint(endpoint) {
@@ -3059,7 +3060,7 @@ fn run_app(
     let mut presentation_unproved = None;
     let mut retains_main_custody = false;
     let window_result = engine.run_app_until_quit_with_main_owner(
-        window_commands_rx,
+        (window_commands_tx.clone(), window_commands_rx),
         window_events_tx,
         primary_view,
         (ready_trigger, original_lifecycle_admitted),
@@ -3386,6 +3387,7 @@ pub fn run_macos_profile_webview_fixture() -> Result<(), HostAppError> {
     let fatal_on_stdin_close = std::env::var_os("KELD_PROFILE_FIXTURE_FATAL_ON_STDIN")
         .as_deref()
         .is_some_and(|value| value == "1");
+    let reader_commands = commands_tx.clone();
     let shutdown = thread::Builder::new()
         .name("keld-kel135-profile-fixture-control".to_owned())
         .spawn(move || {
@@ -3398,7 +3400,7 @@ pub fn run_macos_profile_webview_fixture() -> Result<(), HostAppError> {
                         } else {
                             AppWindowCommand::Quit
                         };
-                        let _ = commands_tx.send(command);
+                        let _ = reader_commands.send(command);
                         return;
                     }
                     Ok(_) => {}
@@ -3424,7 +3426,7 @@ pub fn run_macos_profile_webview_fixture() -> Result<(), HostAppError> {
             .map_err(|source| app_webview_error("macOS second profile fixture view", &source))?;
     }
     let run_result = engine
-        .run_app_until_quit(commands_rx, events_tx)
+        .run_app_until_quit((commands_tx, commands_rx), events_tx)
         .map_err(|source| app_webview_error("macOS profile fixture event loop", &source));
     drop(events_rx);
     let shutdown_result = shutdown

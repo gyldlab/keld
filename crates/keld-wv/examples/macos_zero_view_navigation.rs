@@ -37,10 +37,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "destroyed pending view cannot become ready"
     );
     let (commands, received_commands) = mpsc::channel();
+    let loop_commands = commands.clone();
     let control = std::thread::spawn(move || -> std::io::Result<()> {
         let mut byte = [0];
-        std::io::stdin().read_exact(&mut byte)?;
-        if byte != *b"Q" {
+        let read = std::io::stdin().read_exact(&mut byte);
+        if read.is_err() || byte != *b"Q" {
+            // The loop must end when the parent ends without a Quit.
+            let _ = commands.send(AppWindowCommand::Fatal);
+            read?;
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "parent must release explicit Quit with Q",
@@ -62,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::io::stdout().flush()?;
     let mut retains = true;
     let result = engine.run_app_until_quit_with_main_owner(
-        received_commands,
+        (loop_commands, received_commands),
         events,
         None,
         (AppReadyTrigger::NavigationReady, false),
@@ -101,7 +105,7 @@ fn verify_rejected_reentry(engine: &mut keld_wv::wkwebview::WkWebViewEngine) {
 
     // The loop has been consumed. A second invocation fails before entering
     // its service and must not report release on that failed setup.
-    let (_unused_commands, rejected_commands) = mpsc::channel();
+    let rejected_commands = mpsc::channel();
     let (rejected_events, _unused_events) = mpsc::channel();
     let mut retained_on_rejection = false;
     let mut service_entered = false;

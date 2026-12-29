@@ -1545,6 +1545,11 @@ impl GenerationLease for RoleGenerationLease {
         self.poll_admission()
     }
 
+    #[cfg(target_os = "macos")]
+    fn needs_poll(&self) -> bool {
+        !self.admission_done
+    }
+
     fn revoke(mut self, cause: RevocationCause) -> Result<(), RuntimeError> {
         let _ = self.cancellation.cancel();
         // The authenticated Init reader uses the same retained app-link owner.

@@ -7,7 +7,7 @@
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
@@ -730,11 +730,17 @@ impl RendererBridgeOutcome {
     }
 }
 
+/// The outcome receiver, and a sender that wakes its reader when the UI loop ends.
+pub(super) type RendererOutcomeChannel = (
+    Sender<RendererBridgeOutcome>,
+    Receiver<RendererBridgeOutcome>,
+);
+
 /// Core-facing bounded request sender plus UI-facing terminal outcomes.
 #[derive(Debug)]
 pub struct RendererBridgeEndpoint {
     pub(super) requests: SyncSender<RendererBridgeRequest>,
-    pub(super) outcomes: Option<Receiver<RendererBridgeOutcome>>,
+    pub(super) outcomes: Option<RendererOutcomeChannel>,
     pub(super) admitted_channel: u16,
 }
 
@@ -758,7 +764,10 @@ impl RendererBridgeEndpoint {
     #[must_use]
     pub fn new(
         requests: SyncSender<RendererBridgeRequest>,
-        outcomes: Receiver<RendererBridgeOutcome>,
+        outcomes: (
+            Sender<RendererBridgeOutcome>,
+            Receiver<RendererBridgeOutcome>,
+        ),
         admitted_channel: u16,
     ) -> Self {
         Self {
@@ -929,7 +938,7 @@ struct OriginalBridgeInputs {
 
 pub(super) struct InstalledRendererBridge {
     pub(super) bridge: MacRendererBridge,
-    pub(super) outcomes: Option<Receiver<RendererBridgeOutcome>>,
+    pub(super) outcomes: Option<RendererOutcomeChannel>,
 }
 
 struct HandlerIvars {
