@@ -138,16 +138,12 @@ fn initial_trial() -> InitialTrial {
     );
     destroy(&mut run, active_id);
     assert_retired(&active);
-    let anchor_was_active = activate_anchor(&mut run, anchor.hwnd);
-
-    let inactive_build = build.checked_add(1).expect("next exact build identity");
-    fs::write(
-        hold.join(format!("{inactive_build}.initially-inactive")),
-        b"inactive\n",
-    )
-    .expect("request one native first-show stimulus");
+    // A Host outside the system foreground creates this window: our different-process
+    // comparator owns the foreground across the first show, so Windows' foreground
+    // lock, not a test hook, keeps the new HWND from becoming the foreground window.
     let (build, cursor, inactive) = held_build(&mut run, &[anchor.hwnd], cursor);
-    assert_eq!(build, inactive_build, "stimulus belongs to this build only");
+    let comparator = native_control::FocusComparator::new();
+    comparator.activate();
     let inactive_before = initial_focus::read(inactive.hwnd, run.pid());
     let inactive_foreground_before = native_control::read(inactive.hwnd, run.pid()).foreground;
     let (inactive_created, _) = release_build(&mut run, &hold, build, cursor);
@@ -158,12 +154,13 @@ fn initial_trial() -> InitialTrial {
     let shown = app_top_level_windows(run.pid()).iter().any(|window| {
         usize::try_from(window.hwnd).expect("HWND") == inactive.hwnd && window.visible
     });
-    let inactive_at_risk = anchor_was_active
-        && shown
-        && inactive_foreground_before == anchor.hwnd
-        && inactive_foreground_after == anchor.hwnd
-        && inactive_before.active == anchor.hwnd
-        && inactive_after.active == anchor.hwnd;
+    // At risk only when the Host thread did activate the new HWND: a snapshot
+    // built from thread activation instead of system foreground would then be wrong.
+    let inactive_at_risk = shown
+        && inactive_foreground_before == comparator.hwnd()
+        && inactive_foreground_after == comparator.hwnd()
+        && inactive_after.active == inactive.hwnd;
+    drop(comparator);
     run.retain_descendants();
     destroy(&mut run, number(&inactive_created, "id"));
     assert_retired(&inactive);
@@ -232,7 +229,7 @@ fn windows_initial_focus_snapshots_cover_active_child_and_inactive_windows() {
             );
         } else {
             println!(
-                "KELD_GH1188_AC13_VOID reason=noactivate-or-anchor-precondition-did-not-hold-across-build"
+                "KELD_GH1188_AC13_VOID reason=background-host-precondition-did-not-hold-across-build"
             );
         }
         if active > 0 && inactive > 0 {

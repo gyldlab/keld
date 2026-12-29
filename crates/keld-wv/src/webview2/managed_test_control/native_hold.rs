@@ -55,17 +55,6 @@ impl NativeHold {
         Ok(Self { point, directory })
     }
 
-    /// Select a real native first-show stimulus for one exact held build.
-    /// This never supplies or repairs the independent Created snapshot.
-    pub(super) fn initially_focused(&self, build: u64) -> Result<bool, WvError> {
-        let inactive = self.point == HoldPoint::BuildPump
-            && control_file_exists(&self.directory.join(format!("{build}.initially-inactive")))?;
-        if inactive {
-            eprintln!("BUILD_INITIAL_INACTIVE {build}");
-        }
-        Ok(!inactive)
-    }
-
     pub(super) fn destroyed(&self, hwnd: isize) -> Result<(), WvError> {
         if self.point != HoldPoint::Destroyed {
             return Ok(());
