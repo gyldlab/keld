@@ -4578,12 +4578,15 @@ fn evaluate_owned(
             // A successful evaluation by itself also covers stale and duplicate
             // terminals. Only the terminal that released the private wrapper copy of
             // this exact call returns its number.
-            let mut released = false;
+            // SAFETY: null or an object that WebKit keeps live in this callback.
+            let call = unsafe { value.as_ref() }
+                .and_then(|value| value.downcast_ref::<NSNumber>())
+                .map(NSNumber::as_u32);
+            let released = matches!(
+                &purpose,
+                EvaluationPurpose::Send { trace, .. } if call == Some(trace.call)
+            );
             if let EvaluationPurpose::Send { trace, outcome } = &purpose {
-                // SAFETY: null or an object that WebKit keeps live in this callback.
-                released = unsafe { value.as_ref() }
-                    .and_then(|value| value.downcast_ref::<NSNumber>())
-                    .is_some_and(|call| call.as_u32() == trace.call);
                 trace.report(*outcome, receipt.completed, released);
             }
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
