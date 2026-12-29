@@ -1,6 +1,6 @@
 # Spec: optional compiled main for local macOS packages
 
-- Status: draft
+- Status: approved
 - Tracker: GH-1704
 - Owner: GYLDLAB
 - Updated: 2026-12-30
@@ -175,7 +175,7 @@ UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled
 
 ### B-1: Exact specification approval
 
-- **Status:** open
+- **Status:** closed
 - **Owner:** GYLDLAB maintainer
-- **Impact:** No production implementation or rollout until approval.
-- **Check:** Record independent review and a human decision on the exact specification commit.
+- **Impact:** Scoped implementation may proceed. Native qualification still gates exposure.
+- **Check:** [Six-lane review and owner approval of e936ce5d](https://github.com/gyldlab/keld/pull/1740#issuecomment-8200353179).
