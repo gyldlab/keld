@@ -643,7 +643,8 @@ impl WkWebViewEngine {
     ///
     /// `commands` is bridged through tao's [`tao::event_loop::EventLoopProxy`],
     /// so I/O threads never touch a window handle and the UI thread does not
-    /// poll. Its sender only wakes the bridge when the loop ends. Closing the last window emits [`AppWindowEvent::LastWindowClosed`]
+    /// poll. Its sender only wakes the bridge when the loop ends.
+    /// Closing the last window emits [`AppWindowEvent::LastWindowClosed`]
     /// but keeps the event loop alive until the app sends Quit. The engine is
     /// borrowed so its profile owner and exclusive locks outlive Core's ordered
     /// app-link and child cleanup after this method returns.

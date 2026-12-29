@@ -165,7 +165,7 @@ pub(super) fn run_generation_host(
                 registration_fence.and_then(|fence| fence.received_idle.as_ref())
             && armed.load(std::sync::atomic::Ordering::Acquire)
         {
-            // Repeated 20ms native polls must never wait for the observer.
+            // The worker must never wait for the observer.
             let _ = idle.try_send(());
         }
         // After the retained OS Child has a terminal status, a peer that
