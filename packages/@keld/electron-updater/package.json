@@ -6,7 +6,7 @@
   "description": "Inert electron-updater compatibility adapter for migrated apps (GH-491)",
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "bun check --no-script -p tsconfig.json"
   },
   "exports": {
     ".": "./src/index.ts"
