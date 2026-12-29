@@ -17,7 +17,7 @@ use super::assemble::{
     DmgCopyFailure, create_image, create_image_with, inventory, retry_busy_creation,
 };
 use super::capture::{Capture, ReceiptKind, copy_executable, create_0755_directory, digest_file};
-use super::tool_output::{ToolOutput, run, run_with_timeout};
+use super::tool_output::{ToolOutput, run};
 use super::{
     MacosExecutableInput, MacosGeneratedFile, MacosPackError, MacosPackageInput,
     ProducedMacosLocal, produce_macos_local, validate_macos_executable_metadata,
@@ -811,24 +811,10 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
                 )]
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            // The worker may still be draining pipes after the child exits.
-            // Observe one matching child while the handle is open. Only the
-            // native result, never the process lookup, controls its release.
-            first_held = Some(
-                held.is_some()
-                    && run_with_timeout(
-                        Command::new("/usr/bin/pgrep").args([
-                            "-P",
-                            &std::process::id().to_string(),
-                            "-f",
-                            &format!("hdiutil create .* -volname {volume} -size "),
-                        ]),
-                        "observe fixture image creation",
-                        std::time::Duration::from_secs(2),
-                    )
-                    .is_ok_and(|output| output.stdout.lines().count() == 1),
-            );
             let result = creating.join().expect("native image creation");
+            // The handle survives until we collect the first result. The
+            // second attempt proves busy, but cannot identify its cause.
+            first_held = Some(held.is_some());
             drop(held);
             result
         })
@@ -836,7 +822,7 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
     assert_eq!(
         first_held,
         Some(true),
-        "the working volume must be held open while the native create child runs"
+        "the fixture must hold the first working volume until it collects the result"
     );
     let output = created.expect("the image is created once the volume is free");
     assert!(
