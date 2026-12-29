@@ -61,6 +61,7 @@ class SignedInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             app = Path(scratch) / "Hello.app"
             app.mkdir(mode=0o755)
+            app.chmod(0o755)
             leaf = app / "payload"
             leaf.write_bytes(b"original")
             leaf.chmod(0o644)

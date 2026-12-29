@@ -240,7 +240,7 @@ def accepted_source(accepted: Path, prior: dict[str, object]) -> tuple[Path, dic
     smoke.require(isinstance(launches, list) and len(launches) == 2,
                   "installed and relocated launches are required")
     for row, phase, path in zip(launches, ("installed", "relocated"),
-                                (root / built.name, app), strict=True):
+                                (root / built.name, app)):
         smoke.require(row["phase"] == phase and row["app"] == str(path)
                       and row["native_quit"]["state"] == "ACCEPTED"
                       and row["host_exit"]["exit_code"] == 0
