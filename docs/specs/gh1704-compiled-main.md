@@ -1,0 +1,146 @@
+# Spec: optional compiled main for local macOS packages
+
+- Status: draft
+- Tracker: GH-1704
+- Owner: GYLDLAB
+- Updated: 2026-12-30
+- Pin: 9c5bd942ec21187eb663f3dbf35ac2f568ec21ca
+
+## 1. Goal & non-goals
+
+Proposal: let a developer try a compiled JavaScript main with the existing local Apple Silicon package. Keep the ordinary package as the default. Select the mode at build time, never during an installed launch.
+
+Exclude renderer changes, step 8, runtime downloads, shared system Bun, release signing, Intel, Windows and Linux package support. Do not change the grants, error recovery or process model.
+
+## 2. Spec refs
+
+FACT: [Runtime architecture §1](../architecture/06-runtime-and-tooling.md) defines Bun as a supervised process and keeps the stock runtime first. [Installed packaging §4](gh1404-macos-local-app-packaging/design.md) owns local package admission. [Architecture 01 §5](../architecture/01-overview.md) owns performance budgets.
+
+FACT: `packages/@keld/api/src/app.ts:94` requires Host-selected entry loading after the real Init acknowledgement. `crates/keld-pack/src/macos/assemble.rs:499` distinguishes the external receipt from installed launch authority. Neither contract changes.
+
+## 3. Acceptance criteria
+
+### AC-1: Keep the ordinary package when the graph cannot be compiled
+
+- **Given:** A supported app has a valid ordinary package and a main module loaded from a computed path.
+- **When:** The developer requests compilation.
+- **Then:** Build the ordinary package. Report its mode and the specific unsupported input. Its installed plugin still runs.
+- **Negative control:**
+  - **Single fault:** Replace a literal import in the working fixture with an equivalent computed import.
+  - **At-risk precondition:** The module exists within the approved package. The ordinary fixture loads it successfully.
+  - **Expected RED:** Reporting compiled success for the opaque fixture fails the mode assertion. No late launch fallback counts.
+
+### AC-2: Admit the executable that will actually run
+
+- **Given:** Two independently valid packages contain different compiled mains from the same pinned Bun compiler.
+- **When:** Host and Guardian admit a launch or a restarted generation.
+- **Then:** Require the sealed package mode and identity of its exact executable. Admit no other executable. Keep the ordinary package identity contract unchanged.
+- **Negative control:**
+  - **Single fault:** Exchange the compiled executable between the fixtures without changing the expected identity.
+  - **At-risk precondition:** Both executables are valid for the same CPU. At the identity verifier, all other inputs match.
+  - **Expected RED:** The verifier refuses the mismatch for its own reason. The installed package refuses to start application code.
+
+### AC-3: Authenticate before the first user module
+
+- **Given:** A compiled app writes an observable sentinel on evaluation of its earliest user dependency.
+- **When:** Host grants the authenticated Init acknowledgement and required subscriptions finish.
+- **Then:** The sentinel appears once in that generation, after the barrier. Normal cold start and supervised restart both satisfy this order.
+- **Negative control:**
+  - **Single fault:** Hold the Init acknowledgement at its existing boundary.
+  - **At-risk precondition:** The child reached the handshake. The same signed app writes the sentinel with the acknowledgement released.
+  - **Expected RED:** Any sentinel before release fails the test. Denial or timeout must end the attempt without evaluating user code.
+
+### AC-4: Preserve real application behavior before admitting trim
+
+- **Given:** The ordinary, compiled and optionally trimmed variants share the same app source, resources and supported build inputs.
+- **When:** Install each variant on a real Apple Silicon Mac. Move the app after installation and use the same document.
+- **Then:** Each candidate must open, edit, save, reopen, cancel quit and discard quit correctly. Require the existing refusal and descendant-cleanup cases.
+- **Negative control:**
+  - **Single fault:** In the control harness, replace a successful write with a no-op returning success.
+  - **At-risk precondition:** Make a distinct edit. The unmodified ordinary control persists its exact bytes.
+  - **Expected RED:** Reopening original bytes fails the candidate even if startup or image size improved.
+
+## 4. Design
+
+### D-1: Build once; do not retry admission
+
+Proposal: add one opt-in `keld build --compile-main` for the supported target. Without it, use today's ordinary build. For unsupported targets retain their existing behavior; an explicit unsupported option reports that fact.
+
+| Build or launch event | Result |
+|---|---|
+| Complete approved graph, supported compiler and inputs | Compile only the admitted graph with the exact pinned Bun. Seal the compiled artifact. |
+| Known unsupported graph or language feature | Use the ordinary builder before signing. Identify why in the receipt and build summary. |
+| Unresolved provenance, invalid input, signing failure, compiler crash or unexpected error | Fail the build. Do not suppress a defect as an eligibility fallback. |
+| Installed rejection, timeout, child crash or cancel | Existing Host and Guardian rules apply. Never select a different executable. |
+| Supervised restart | Re-admit the same mode and identity. Obtain fresh launch facts before the new generation evaluates user code. |
+
+Use the existing packager and its ordinary resource roots. Preserve module-relative paths after relocation. Do not copy the prototype's text rewriting or enable runtime imports from arbitrary disk paths. Do not treat a compiler warning, a successful exit or a passing trim report as proof of graph completeness.
+
+### D-2: Bind the output separately from its compiler
+
+Proposal: extend the existing signed package metadata with a versioned compiled variant. Bind the variant to the expected bytes at the installed supervised executable path and the existing boot/resource identities. Keep exact input Bun provenance and final app-specific executable identity distinct in the build receipt. The receipt never grants authority.
+
+Reuse the existing entry barrier, one app instance, process role, permission policy, teardown and generation checks. The app entry goes inside the verified loader callback. No user module may run through an eager top-level import before that callback. Never select a loader from mutable arguments or environment.
+
+### D-3: Leave trimming off until it earns its place
+
+Proposal: compare untrimmed and trimmed artifacts as a qualification experiment. Do not expose a second user option. Use the compiler's trim report to interpret size changes, not to infer API compatibility. Keep the untrimmed option if trim cannot pass AC-4 or adds no installed benefit.
+
+## 5. Boundaries
+
+The build option belongs to `keld-cli`. Packaging and receipts belong to `keld-pack`. Admission stays with the existing installed Host and Guardian. Reuse the SDK entry barrier. No public IPC, new signal, principal, permission or renderer work.
+
+## 6. Tasks
+
+### T-1: Qualify build selection and admission without exposing the option
+
+- **Blocked by:** B-1
+
+Implement AC-1 and AC-2 with existing fixtures. Keep the user-facing build path unchanged until T-2.
+
+### T-2: Qualify installed behavior before exposing the option
+
+- **Blocked by:** T-1
+
+Prove AC-3 and AC-4 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose the single opt-in only after the untrimmed candidate meets the acceptance criteria.
+
+## 7. Test plan & evidence
+
+### E-1: Existing product trial, not release qualification
+
+- **Run:** The [step 7 trial and measurements](https://github.com/gyldlab/keld/issues/1704) compare ordinary and compiled draw.io packages.
+- **n:** Two draw.io versions and one small application. The trial reports 13 changed-file refusal cases.
+- **Environment:** Apple Silicon macOS; draw.io 31.7.0 and 33.0.9.
+- **Limits:** FACT: the author reports 80.2 to 54.0 MB for the 33.0.9 disk image. The [test-only generator](https://github.com/gyldlab/keld/issues/1704#issuecomment-8131407590) is not the shipping builder. These figures do not isolate trim.
+
+### E-2: First-party nonshipping tool pilot
+
+- **Run:** Compare the source, `bun compile` and `bun compile --trim --explain=trim` for `tools/ci_provenance_codegen.ts:1`. Run from the repository root with no arguments.
+- **n:** 31 shuffled warm launches per variant after one warm-up. One clean and one deliberately stale input per variant. Two paired source/AOT assertions.
+- **Environment:** Linux x86_64, Bun 1.5.0+9749a871a, spec pin. The stale input adds one line inside the generated census block on a disposable copy.
+- **Limits:** FACT: full/trimmed ELF sizes were 72,154,640/39,712,848 bytes. Median source/full/trim launches were 9.30/5.31/5.47 ms. All three rejected the stale output. This is not a macOS package or CI benchmark.
+- **Disposition:** Keep this tool interpreted. About four milliseconds saved per warm invocation does not justify distributing a 40 MB executable.
+
+### E-3: Successful compilation does not prove import parity
+
+- **Run:** Keep `plugin.mjs` beside an entry. Compare a literal import and `await import(process.argv[2])` with the same module path argument.
+- **n:** Two fixtures, interpreted and compiled. Also compare ordinary bundling with `--target=bun --reject-unresolved`.
+- **Environment:** Same Bun revision and Linux architecture as E-2.
+- **Limits:** FACT: the opaque entry worked interpreted. AOT built with warning TS100064 but could not load the module. Ordinary strict bundling rejected the opaque input and accepted the literal twin. Passing `--reject-unresolved` directly to AOT failed with TS100050. This pair does not prove general eligibility.
+
+## 8. Review gates triggered
+
+Public API: one proposed build option. Permission model: review admission and pre-entry ordering. Private launch protocol: review any closed variant encoding before implementation. No new dependency or unsafe operation proposed.
+
+## 9. Perf impact
+
+UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled and trimmed builds using identical input, architecture and signing conditions. Separate first launch from warm starts. Report median and spread, DMG and installed bytes, and total process footprint. No claim from E-2 transfers to the app.
+
+## 10. Open questions, blockers & unknowns
+
+### B-1: Exact specification approval
+
+- **Status:** open
+- **Owner:** GYLDLAB maintainer
+- **Impact:** No production implementation or rollout until approval.
+- **Check:** Record independent review and a human decision on the exact specification commit.
