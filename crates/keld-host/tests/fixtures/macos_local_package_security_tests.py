@@ -204,6 +204,16 @@ class ExactCensusTests(unittest.TestCase):
                 patch.object(security.smoke.os, 'kill'):
             self.assertEqual(security.exact_census(self.root)[0]['identity'], 'unknown')
 
+    def test_bundle_words_are_not_runtime_executable_names(self):
+        rows = [(43, 1, 'start', '/System/Library/powerd.bundle/powerd'),
+                (44, 1, 'start', '/usr/libexec/containermanagerd --bundle-container-mode=proxy')]
+        with patch.object(security.smoke, 'process_rows', return_value=rows), \
+                patch.object(security.smoke, 'native_process_identity', side_effect=OSError('unreadable')) as identity, \
+                patch.object(security.smoke.os, 'kill') as kill:
+            self.assertEqual(security.exact_census(self.root), [])
+        identity.assert_not_called()
+        kill.assert_not_called()
+
     def test_non_candidate_is_ignored_without_identity_or_signal_probe(self):
         with patch.object(security.smoke, 'process_rows', return_value=[(43, 1, 'start', '/bin/sleep')]), \
                 patch.object(security.smoke, 'native_process_identity') as executable, \

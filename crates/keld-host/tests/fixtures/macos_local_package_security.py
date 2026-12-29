@@ -30,7 +30,9 @@ import macos_local_package_acceptance as smoke
 def exact_census(root: Path) -> list[dict[str, object]]:
     result = []
     for pid, ppid, started, command in smoke.process_rows():
-        if "keld-host" not in command and "bun" not in command:
+        # Match executable names, not substrings such as macOS .bundle paths.
+        # An explicit owned path is also a candidate even if the name is obscured.
+        if not re.search(r"(?:^|/|\s)(?:keld-host|bun)(?:$|\s)", command) and str(root) + "/" not in command:
             continue
         try:
             native_pid, native_ppid, uid, sec, usec, executable = smoke.native_process_identity(pid)
