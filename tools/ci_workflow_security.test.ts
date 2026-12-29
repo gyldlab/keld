@@ -5,6 +5,7 @@ import "./ci_verisentry_refresh.test";
 import { expect, test } from "bun:test";
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1863,6 +1864,46 @@ test("native receipt loop must capture and export its fresh invocation identity"
   }
 });
 
+test("native cargo bin setup uses Bash on Unix and preserves Windows PowerShell", () => {
+  const f = fixture();
+  const unix = step(f, "check", "Ensure cargo bin dir exists (Unix)");
+  const windows = step(f, "check", "Ensure cargo bin dir exists");
+  expect(unix.if).toBe("matrix.os != 'windows-latest'");
+  expect(unix.shell).toBe("bash");
+  expect(windows.if).toBe("matrix.os == 'windows-latest'");
+  expect(windows.shell).toBe("pwsh");
+  expect(String(windows.run)).toContain("New-Item -ItemType Directory -Force");
+
+  if (process.platform !== "win32") {
+    const root = mkdtempSync(join(tmpdir(), "keld cargo home "));
+    try {
+      for (const cargoHome of [join(root, "custom cargo"), ""]) {
+        const expected = join(cargoHome || join(root, ".cargo"), "bin");
+        const run = () =>
+          Bun.spawnSync(["/bin/bash", "-e", "-c", String(unix.run)], {
+            env: { ...process.env, HOME: root, CARGO_HOME: cargoHome },
+          });
+        expect(run().exitCode).toBe(0);
+        expect(existsSync(expected)).toBe(true);
+        expect(run().exitCode).toBe(0);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  for (const name of [
+    "Ensure cargo bin dir exists (Unix)",
+    "Ensure cargo bin dir exists",
+  ]) {
+    const altered = fixture();
+    step(altered, "check", name).if = "false";
+    expect(() => check(altered)).toThrow(
+      "native check reviewed step inventory",
+    );
+  }
+});
+
 test("native check rejects unreviewed steps or environment writers before Clippy and Nextest", () => {
   for (const variable of ["GITHUB_PATH", "GITHUB_ENV", "BASH_ENV"]) {
     const f = fixture();
@@ -2405,6 +2446,27 @@ test("GH502 Node oracle rejects test-step replacement and unreviewed prelude eff
     const f = fixture();
     mutate(f);
     expect(() => check(f), name).toThrow("GH502 Node oracle");
+  }
+});
+
+test("Bun macOS runner routes standard fork events to GitHub-hosted macOS", () => {
+  const expected =
+    "${{ matrix.os == 'macos-latest' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'offstage-macos' || matrix.os }}";
+  const f = fixture();
+  expect(f.jobs["bun-test"]!["runs-on"]).toBe(expected);
+  for (const changed of [
+    expected.replace("offstage-macos", "offstage-macos-gui"),
+    expected.replace("matrix.os == 'macos-latest' && ", ""),
+    expected.replace(
+      "github.event.pull_request.head.repo.full_name == github.repository",
+      "true",
+    ),
+    "offstage-macos",
+  ]) {
+    expect(changed).not.toBe(expected);
+    const mutated = fixture();
+    mutated.jobs["bun-test"]!["runs-on"] = changed;
+    expect(() => check(mutated)).toThrow("GH502 Node oracle");
   }
 });
 

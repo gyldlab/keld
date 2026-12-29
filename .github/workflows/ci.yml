@@ -326,11 +326,14 @@ jobs:
           for package in $packages; do
             cargo clippy -p "$package" --all-targets -- -D warnings
           done
-      # v2.9.4 tar'd nextest into `%CARGO_HOME%\bin` using a Git-bash
-      # `C:\...` path (`C\:\\Users\...`: Cannot open). Create the dir for
-      # all OSes (pwsh is on ubuntu/macos/windows runners) and pin v2.85+
-      # which extracts into `dirname $(type -P cargo)` on Windows.
+      # Create the install directory without requiring PowerShell on Unix.
+      - name: Ensure cargo bin dir exists (Unix)
+        if: matrix.os != 'windows-latest'
+        shell: bash
+        run: mkdir -p "${CARGO_HOME:-$HOME/.cargo}/bin"
+      # Preserve native Windows path handling for the pinned installer.
       - name: Ensure cargo bin dir exists
+        if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
@@ -733,7 +736,7 @@ jobs:
 
   bun-test:
     name: bun test (TypeScript, ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && 'offstage-macos' || matrix.os }}
     timeout-minutes: 10
     needs: changes
     # Every OS that runs a Bun role runs its package suites (GH-1095 AT-B1,
