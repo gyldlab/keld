@@ -21,6 +21,53 @@ enum Fault {
     Retirement,
 }
 
+#[test]
+fn dialog_native_drain_leaves_one_typed_quit_reply_without_auth() {
+    let (mut handle, mut peer, _guardian, _ui) =
+        app::tests::initial_ready_router_with_window_loop();
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let session = Arc::new(session);
+    handle.dialog = Some(Arc::clone(&session));
+    assert!(handle.auth.is_none());
+    peer.set_app_link_deadlines(Some(Duration::from_secs(3)))
+        .expect("bounded wire observation");
+    let outcome = MacDialogUiOutcome::Selected {
+        response: 0,
+        checkbox_checked: false,
+    };
+    let nonce = prepare_terminal(&session, outcome);
+    assert!(handle.shutdown.claim_lifecycle_quit());
+    handle
+        .dialog_native_finished(1, nonce, outcome)
+        .expect("drain the modeled native completion");
+    assert!(!session.has_capacity());
+    handle
+        .retire_pending_for_quit(1)
+        .expect("retirement can answer dialog without Auth");
+    let (header, body) = read_frame(&mut peer).expect("typed retirement frame");
+    assert_eq!(
+        (header.kind, header.channel, header.corr),
+        (
+            FrameKind::Err,
+            keld_ipc::channel_table::DIALOG.id(),
+            CorrelationId(701)
+        )
+    );
+    assert_eq!(
+        decode::<keld_ipc::CallError>(&body)
+            .expect("typed retirement error")
+            .code,
+        "KELD-IPC-023"
+    );
+    assert!(session.fully_drained());
+    assert_eq!(
+        session
+            .claim_retirement_dialog_calls(app::PrimaryLinkIdentity::Fixture, 1)
+            .expect("second claim"),
+        [None, None]
+    );
+}
+
 fn terminal_write_loss(fault: Fault, outcome: MacDialogUiOutcome) {
     let (mut handle, _peer, guardian, ui) = app::tests::initial_ready_router_with_window_loop();
     let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);

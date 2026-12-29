@@ -127,7 +127,8 @@ func sessionNames(_ root: String, optional: Bool) -> [String] {
   // skipped. Follow root aliases, but fail closed on an incomplete scan.
   if optional {
     var info = stat()
-    if stat(root, &info) != 0 && errno == ENOENT { return [] }
+    // A missing optional path is different from an existing dangling alias.
+    if lstat(root, &info) != 0 && errno == ENOENT { return [] }
   }
   do {
     return try FileManager.default.contentsOfDirectory(atPath: root)
@@ -148,12 +149,17 @@ func parseProcessID(_ field: Substring) -> Int32? {
 }
 
 func sample(requireTarget: Bool = false) {
-  let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as! [[String: Any]]
+  guard let rows = CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+    FileHandle.standardError.write(Data("UNVERIFIED native absence: window census unavailable\n".utf8))
+    exit(1)
+  }
   for row in rows {
-    let owner = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-    if owner == target, let number = row[kCGWindowNumber as String] as? NSNumber {
-      windows.insert(number.uint32Value)
+    guard let owner = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+          let number = row[kCGWindowNumber as String] as? NSNumber else {
+      FileHandle.standardError.write(Data("UNVERIFIED native absence: window census row lacks owner or window identity\n".utf8))
+      exit(1)
     }
+    if owner == target { windows.insert(number.uint32Value) }
   }
   for (index, root) in roots.enumerated() {
     for name in sessionNames(root, optional: index != 0) where name.utf8.starts(with: prefix) {
@@ -168,7 +174,7 @@ func sample(requireTarget: Bool = false) {
   task.arguments = ["-axo", "ppid=,pid="]
   let pipe = Pipe()
   task.standardOutput = pipe
-  task.standardError = FileHandle.nullDevice
+  task.standardError = pipe
   do {
     try task.run()
   } catch {
@@ -185,16 +191,21 @@ func sample(requireTarget: Bool = false) {
   }
   // This is a sample, not an exhaustive lifecycle trace.
   var sawTarget = false
+  var sawObserver = false
   for line in text.dropLast().split(separator: "\n", omittingEmptySubsequences: false) {
     let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-    guard fields.count == 2, let parent = parseProcessID(fields[0]), let child = parseProcessID(fields[1]) else {
+    guard fields.count == 2, let parent = parseProcessID(fields[0]), let child = parseProcessID(fields[1]), child > 0 else {
       processCensusFailure("invalid process census row")
     }
     if child == target { sawTarget = true }
+    if child == getpid() { sawObserver = true }
     if parent == target { children.insert(Int(child)) }
   }
   if requireTarget && !sawTarget {
     processCensusFailure("initial process census did not contain the stopped target")
+  }
+  if !sawObserver {
+    processCensusFailure("process census omitted live observer")
   }
 }
 
@@ -338,7 +349,7 @@ fn native_absence_watcher_rejects_incomplete_process_census() {
         .replace("/bin/ps", "/bin/sh")
         .replace(
             r#"task.arguments = ["-axo", "ppid=,pid="]"#,
-            r#"task.arguments = ["-c", "/bin/cat \"$1\"; exit \"$(/bin/cat \"$2\")\"", "sample-fixture", roots.first! + "/rows", roots.first! + "/status"]"#,
+            r#"task.arguments = ["-c", "if [ -s \"$1\" ] && [ ! -e \"$1.omit-observer\" ]; then printf ' 0 %s\\n' \"$PPID\"; fi; /bin/cat \"$1\"; exit \"$(/bin/cat \"$2\")\"", "sample-fixture", roots.first! + "/rows", roots.first! + "/status"]"#,
         );
     assert!(
         source.contains("sample-fixture"),
@@ -413,6 +424,18 @@ fn native_absence_watcher_rejects_incomplete_process_census() {
             );
         }
     }
+    fs::write(fixture.path().join("rows"), &target_only).expect("write target-only census");
+    fs::write(fixture.path().join("status"), "0").expect("write successful ps status");
+    fs::write(fixture.path().join("rows.omit-observer"), "")
+        .expect("omit observer in synthetic census");
+    let child = watcher.spawn(pid, &roots, Vec::new());
+    let output = wait_owned_child_output_observing(child, EVENT_DEADLINE, || {});
+    assert_eq!(output.status.code(), Some(4), "{output:?}");
+    assert!(output.stdout.is_empty(), "partial sample was reported");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("process census omitted live observer"),
+        "{output:?}"
+    );
     // No watcher owns this PID or resumes the synthetic census target.
     await_process_state(pid, 'T');
 }
@@ -435,7 +458,7 @@ fn native_absence_watcher_requires_a_complete_final_process_census() {
         .replace("/bin/ps", "/bin/sh")
         .replace(
             ps_source,
-            r#"task.arguments = ["-c", "set -eu; if [ ! -e \"$1/initial-read\" ]; then : > \"$1/initial-read\"; exec /bin/cat \"$1/initial\"; fi; /bin/cat \"$1/final\"; exit \"$(/bin/cat \"$1/status\")\"", "terminal-census-fixture", roots.first!]"#,
+            r#"task.arguments = ["-c", "set -eu; printf ' 0 %s\\n' \"$PPID\"; if [ ! -e \"$1/initial-read\" ]; then : > \"$1/initial-read\"; exec /bin/cat \"$1/initial\"; fi; /bin/cat \"$1/final\"; exit \"$(/bin/cat \"$1/status\")\"", "terminal-census-fixture", roots.first!]"#,
         );
     let watcher = NativeAbsenceWatcher::compile_source(fixture.path(), &source);
     let target = ReapOnDrop::new(
@@ -596,4 +619,98 @@ IFS= read -r release
     );
     // A sample-only oracle is deliberately blind to this verified lifecycle.
     assert_eq!(native_output.stdout, b"READY\nDONE\n");
+}
+
+#[test]
+fn native_absence_census_distinguishes_empty_absent_and_unavailable() {
+    use crate::support::control::{observe_owned_stopped_child, wait_owned_child_output_observing};
+    use crate::support::process::await_process_state;
+    use std::os::unix::fs::PermissionsExt;
+
+    let owned = tempfile::tempdir().expect("owned observer fault controls");
+    let empty = owned.path().join("empty");
+    let inaccessible = owned.path().join("unreadable");
+    let absent = owned.path().join("absent");
+    fs::create_dir(&empty).expect("empty census root");
+    fs::create_dir(&inaccessible).expect("fault census root");
+    for (case, paths, ps, expected_error) in [
+        ("empty", vec![&empty], "/bin/ps", None),
+        ("absent-optional", vec![&empty, &absent], "/bin/ps", None),
+        (
+            "absent-primary",
+            vec![&absent],
+            "/bin/ps",
+            Some("could not scan session root"),
+        ),
+        (
+            "unreadable",
+            vec![&inaccessible],
+            "/bin/ps",
+            Some("could not scan session root"),
+        ),
+        (
+            "ps-failed",
+            vec![&empty],
+            "/usr/bin/false",
+            Some("ps did not exit successfully"),
+        ),
+    ] {
+        let build = owned.path().join(format!("build-{case}"));
+        fs::create_dir(&build).expect("independent watcher build root");
+        assert_eq!(NATIVE_ABSENCE_SOURCE.matches("\"/bin/ps\"").count(), 1);
+        let source = NATIVE_ABSENCE_SOURCE.replace("\"/bin/ps\"", &format!("\"{ps}\""));
+        let watcher = NativeAbsenceWatcher::compile_source(&build, &source);
+        let child = ReapOnDrop::new(
+            Command::new("/bin/sh")
+                .args(["-c", "kill -STOP $$; exit 0"])
+                .spawn()
+                .expect("start inert suspended fixture"),
+        );
+        let pid = child.0.id();
+        await_process_state(pid, 'T');
+        let mut roots = vec![paths.len().to_string()];
+        roots.extend(
+            paths
+                .iter()
+                .map(|p| p.to_str().expect("UTF-8 fixture path").to_owned()),
+        );
+        if case == "unreadable" {
+            fs::set_permissions(&inaccessible, fs::Permissions::from_mode(0o000))
+                .expect("inject directory permission fault");
+            assert_eq!(
+                fs::read_dir(&inaccessible)
+                    .expect_err("directory must be inaccessible")
+                    .kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
+        let native = watcher.spawn(pid, &roots, Vec::new());
+        if let Some(error) = expected_error {
+            let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                wait_owned_child_output_observing(native, EVENT_DEADLINE, || {})
+            }));
+            if case == "unreadable" {
+                fs::set_permissions(&inaccessible, fs::Permissions::from_mode(0o700))
+                    .expect("restore owned fixture permissions");
+            }
+            let output = observed.unwrap_or_else(|failure| std::panic::resume_unwind(failure));
+            assert!(!output.status.success(), "{case}: {output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(error),
+                "{case}: {output:?}"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "{case}: partial census: {output:?}"
+            );
+            await_process_state(pid, 'T');
+        } else {
+            let (child_output, output) =
+                observe_owned_stopped_child(child, native, EVENT_DEADLINE, || {});
+            assert!(child_output.status.success(), "{case}: {child_output:?}");
+            assert!(output.status.success(), "{case}: {output:?}");
+            assert_eq!(output.stdout, b"READY\nDONE\n", "{case}: {output:?}");
+            assert!(output.stderr.is_empty(), "{case}: {output:?}");
+        }
+    }
 }

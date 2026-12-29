@@ -316,7 +316,11 @@ payload:= postcard-encoded schema type (structured) | raw bytes (flags.RAW)
   loop a persistent Bun child needs; it is not a 10k-call latency bench (KEL-30
   AC3 / KEL-39 remain parked).
 - **v0 host lifecycle (KEL-72):** `LIFECYCLE_CHANNEL` is `ChannelId(3)`. The host
-  sends `Event` frames (`Ready`, `LastWindowClosed`); the app process sends a
+  sends `Event` frames: `Ready` (tag 0), `LastWindowClosed` (1), and on macOS for an
+  installed original app `QuitRequested` (2), `ReopenRequested` (3) and
+  `OpenFileRequested { path }` (4). Tags are only ever appended, but an older app-side
+  SDK refuses a tag that it does not know and ends the link, so the Host and the SDK
+  must come from the same release. The app process sends a
   `Call` `Quit` and the host replies, then the serve loop returns. The GH-531
   lifecycle payload also declares `Subscribe { channel }`, with `Subscribed`
   or a closed `SubscribeRefused` reason. The standalone lifecycle server

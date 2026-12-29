@@ -75,6 +75,7 @@ impl PreloadFixture<'_> {
             || native["pending_send"]["id"] != 1
             || native["pending_send"]["unsent"] != true
             || native["refused_before_entry"] != 0
+            || bridge.fixture_terminal_completions() != (0, 0)
             || bridge.fixture_send_terminals() != (0, None, None)
         {
             return Err(failure(
@@ -177,9 +178,11 @@ impl PreloadFixture<'_> {
                 let bridge = self.platform.bridge(id)?;
                 let state = bridge.fixture_diagnostics();
                 let terminals = bridge.fixture_send_terminals();
+                let completions = bridge.fixture_terminal_completions();
                 if page != json!({"released":[1,2],"callbacks":[["first",false],["second",false]]})
                     || bridge.fixture_finished_calls() != self.progress.base_calls + 2
                     || terminals != (2, None, Some(2))
+                    || completions != (0, 2)
                     || state["consumed_receipts"] != 2
                     || state["refused_before_entry"] != 0
                     || state["control_fault"] != false
@@ -199,6 +202,7 @@ impl PreloadFixture<'_> {
                     "effectful_sends":self.burst.send_count,
                     "terminal_count":terminals.0,"refused_message":terminals.1,
                     "consumed_message":terminals.2,
+                    "terminals_without_local_release":completions.1,
                     "pending_evaluations":state["evaluations"],
                     "authenticated_host_bun_preflight_proved":false
                 }));

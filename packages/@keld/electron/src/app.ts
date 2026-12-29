@@ -12,7 +12,9 @@ import {
   captureOriginalWindowQuitScope,
   getWindowSnapshots,
   hasObservedHostReady,
+  onNativeOpenFileRequested,
   onNativeQuitRequested,
+  onNativeReopenRequested,
   type OriginalWindowQuitScope,
 } from "@keld/api/internal/app";
 
@@ -44,6 +46,8 @@ const listeners = stateMap<string, AppListener[]>();
 // window access; this immutable hint only selects the fail-closed Quit policy.
 let readyEventEmitted = false;
 let readyObservation: Promise<void> | undefined;
+let stopNativeReopen: (() => void) | undefined;
+let stopNativeOpenFile: (() => void) | undefined;
 
 function emit(event: string, ...args: unknown[]): boolean {
   const snapshot = stateMapGet(listeners, event);
@@ -64,9 +68,14 @@ function emit(event: string, ...args: unknown[]): boolean {
 // Every event this facade emits. A listener for any other name can never run, so
 // registering one says so once instead of leaving the app waiting for it.
 const announcedEvents = new Set([
+  "will-finish-launching",
   "ready",
   "window-all-closed",
   "before-quit",
+  "will-quit",
+  "quit",
+  "activate",
+  "open-file",
   "web-contents-created",
   "browser-window-created",
 ]);
@@ -87,6 +96,9 @@ function ignoreIfUnawaited(promise: Promise<unknown>): void {
   void promise.catch(() => {});
 }
 
+/** True while `will-finish-launching` listeners run ahead of the `ready` event. */
+let readyFollowsAnnouncement = false;
+
 function observeReady(): Promise<void> {
   // Suppressing a late ready event does not settle the pending API promise.
   if (readyObservation) return readyObservation;
@@ -98,12 +110,15 @@ function observeReady(): Promise<void> {
   const ready = apiApp.whenReady();
   readyObservation = ready;
   ignoreIfUnawaited(ready);
-  if (hostWasReady) {
-    readyEventEmitted = true;
-    return ready;
-  }
+  // Electron announces the launch once, before `ready`, and apps enroll `open-file`
+  // in it. The Host may be ready before the main module runs, always so after a
+  // restart, so the first observation announces it once that module has run.
+  if (hostWasReady) readyEventEmitted = true;
   void ready.then(
     () => {
+      readyFollowsAnnouncement = !readyEventEmitted;
+      emit("will-finish-launching");
+      readyFollowsAnnouncement = false;
       if (readyEventEmitted) return;
       readyEventEmitted = true;
       emit("ready");
@@ -129,7 +144,16 @@ function removeAppListener(event: string, listener: AppListener): void {
       break;
     }
   }
-  if (list.length === 0) stateMapDelete(listeners, event);
+  if (list.length === 0) {
+    stateMapDelete(listeners, event);
+    if (event === "activate") {
+      stopNativeReopen?.();
+      stopNativeReopen = undefined;
+    } else if (event === "open-file") {
+      stopNativeOpenFile?.();
+      stopNativeOpenFile = undefined;
+    }
+  }
 }
 
 // A `window-all-closed` listener that does not quit keeps the app alive, except at a
@@ -151,6 +175,7 @@ export function cancelQuitAfterClose(): void {
 }
 
 function onLastWindowClosed(): void {
+  if (terminalQuitAccepted) return;
   const attempt = activeQuitAttempt;
   if (attempt?.closes && !attempt.settled) {
     // The answer to this quit's close request decides what the last window means. It
@@ -171,7 +196,7 @@ function onLastWindowClosed(): void {
   if (nativeFacadeBootSelected) {
     if (!apiApp.isReady()) return;
     try {
-      if (getWindowSnapshots().some((window) => !window.host_destroyed)) return;
+      if (hasLiveWindow()) return;
     } catch {
       return;
     }
@@ -179,7 +204,7 @@ function onLastWindowClosed(): void {
   // Electron does not emit `window-all-closed` for a quit: it goes on to end
   // the application, whose `before-quit` has already run.
   if (finishingQuit) {
-    ignoreIfUnawaited(apiApp.quit());
+    ignoreIfUnawaited(requestQuitAfterBeforeEvent(finishTerminalQuit, false));
     return;
   }
   if (hasListeners("window-all-closed")) {
@@ -203,6 +228,60 @@ interface QuitAttempt {
   closes?: readonly QuitWindow[];
 }
 let activeQuitAttempt: QuitAttempt | undefined;
+// The terminal Host ACK, not a close request or listener callback, owns this latch.
+let terminalQuitAccepted = false;
+
+function createAppEvent() {
+  let prevented = false;
+  return {
+    get defaultPrevented(): boolean {
+      return prevented;
+    },
+    preventDefault(): void {
+      prevented = true;
+    },
+  };
+}
+
+/** Read the authenticated dense snapshot without application-owned Array methods. */
+function hasLiveWindow(ref?: WindowRef): boolean {
+  const windows = getWindowSnapshots();
+  for (let index = 0; index < windows.length; index++) {
+    const current = windows[index]!;
+    if (
+      !current.host_destroyed &&
+      (!ref ||
+        (current.window.id === ref.id &&
+          current.window.incarnation === ref.incarnation))
+    )
+      return true;
+  }
+  return false;
+}
+
+/** Both a zero-window quit and the final admitted close use this terminal path. */
+function finishTerminalQuit(attempt: QuitAttempt): Promise<void> {
+  const event = createAppEvent();
+  const listenerFailed = emit("will-quit", event);
+  if (event.defaultPrevented || listenerFailed) {
+    // Synchronously retire the veto: later same-turn window closure is ordinary.
+    fulfillQuitAttempt(attempt);
+    return attempt.promise;
+  }
+  // A will-quit listener may create a new window; never force it closed.
+  if (nativeFacadeBootSelected && (!apiApp.isReady() || hasLiveWindow()))
+    return Promise.reject(
+      new Error(
+        "KELD-COMPAT-012: a window appeared during will-quit; retry through its cancelable close path",
+      ),
+    );
+  ignoreIfUnawaited(observeReady());
+  return apiApp.quit().then(() => {
+    if (terminalQuitAccepted) return;
+    terminalQuitAccepted = true;
+    emit("quit", createAppEvent(), 0);
+  });
+}
 
 function fulfillQuitAttempt(attempt: QuitAttempt): void {
   if (attempt.settled) return;
@@ -242,8 +321,10 @@ export function joinOriginalQuitBeforeClose(
 
 function requestQuitAfterBeforeEvent(
   terminal: (attempt: QuitAttempt) => Promise<void>,
+  announceBefore = true,
 ): Promise<void> {
   if (activeQuitAttempt) return activeQuitAttempt.promise;
+  if (terminalQuitAccepted) return Promise.resolve();
   let resolveAttempt!: () => void;
   let rejectAttempt!: (error: unknown) => void;
   const promise = new Promise<void>((resolve, reject) => {
@@ -257,24 +338,18 @@ function requestQuitAfterBeforeEvent(
     settled: false,
   };
   activeQuitAttempt = attempt;
-  let prevented = false;
-  const event = {
-    get defaultPrevented(): boolean {
-      return prevented;
-    },
-    preventDefault(): void {
-      prevented = true;
-    },
-  };
-  const listenerFailed = emit("before-quit", event);
-  if (prevented || listenerFailed) {
-    if (!prevented)
-      reportNativeCallbackError(
-        "KELD did not quit: a before-quit listener threw. Fix the listener; Electron would quit here, Keld keeps the app open so that no unsaved work is lost.",
-        "",
-      );
-    fulfillQuitAttempt(attempt);
-    return promise;
+  if (announceBefore) {
+    const event = createAppEvent();
+    const listenerFailed = emit("before-quit", event);
+    if (event.defaultPrevented || listenerFailed) {
+      if (!event.defaultPrevented)
+        reportNativeCallbackError(
+          "KELD did not quit: a before-quit listener threw. Fix the listener; Electron would quit here, Keld keeps the app open so that no unsaved work is lost.",
+          "",
+        );
+      fulfillQuitAttempt(attempt);
+      return promise;
+    }
   }
   const failed = (error: unknown): void => {
     if (attempt.closes && quitAfterClose === attempt.closes)
@@ -324,15 +399,7 @@ function askToClose(asked: QuitWindow): Promise<void> {
           error instanceof Error ? error : new Error(String(error)),
         );
       // A window that closed before it was asked needs no answer.
-      else if (
-        getWindowSnapshots().some(
-          (window) =>
-            !window.host_destroyed &&
-            window.window.id === scope.window.id &&
-            window.window.incarnation === scope.window.incarnation,
-        )
-      )
-        throw error;
+      else if (hasLiveWindow(scope.window)) throw error;
     });
 }
 
@@ -355,22 +422,22 @@ function quit(): Promise<void> {
       );
     }
     try {
-      const live = getWindowSnapshots().filter(
-        (window) => !window.host_destroyed,
-      );
-      if (live.length !== 0) {
-        const closes: QuitWindow[] = [];
-        // On macOS Electron asks the newest window first.
-        for (let index = live.length - 1; index >= 0; index--) {
-          const scope = captureOriginalWindowQuitScope(live[index]!.window);
-          if (!scope)
-            return Promise.reject(
-              new Error(
-                "KELD-COMPAT-012: app.quit() closed no window, because one of them cannot be asked now: its page is still loading or already gone, or this app does not run as an installed Keld app. Quit again in a moment, or close each window first; GH451 owns the full quit choreography.",
-              ),
-            );
-          closes[closes.length] = { scope, closeSeq: undefined };
-        }
+      const windows = getWindowSnapshots();
+      const closes: QuitWindow[] = [];
+      // On macOS Electron asks the newest window first.
+      for (let index = windows.length - 1; index >= 0; index--) {
+        const current = windows[index]!;
+        if (current.host_destroyed) continue;
+        const scope = captureOriginalWindowQuitScope(current.window);
+        if (!scope)
+          return Promise.reject(
+            new Error(
+              "KELD-COMPAT-012: app.quit() closed no window, because one of them cannot be asked now: its page is still loading or already gone, or this app does not run as an installed Keld app. Quit again in a moment, or close each window first; GH451 owns the full quit choreography.",
+            ),
+          );
+        closes[closes.length] = { scope, closeSeq: undefined };
+      }
+      if (closes.length !== 0) {
         attempt.closes = closes;
         quitAfterClose = closes;
         const answers: Promise<void>[] = [];
@@ -388,8 +455,7 @@ function quit(): Promise<void> {
     } catch (error) {
       return Promise.reject(error);
     }
-    ignoreIfUnawaited(observeReady());
-    return apiApp.quit();
+    return finishTerminalQuit(attempt);
   });
 }
 
@@ -408,6 +474,32 @@ onNativeQuitRequested(() => {
     }
   });
 });
+// Importing the facade is not application listener enrollment. Register the
+// bridge only while the actual user-facing event has a consumer. The existing
+// API owner retains startup intents until enrollment; no default file grant.
+function enrollNativeDataListener(event: string): void {
+  if (event === "activate" && stopNativeReopen === undefined) {
+    stopNativeReopen = onNativeReopenRequested(() => {
+      emit("activate", { preventDefault() {} }, false);
+    });
+  } else if (event === "open-file" && stopNativeOpenFile === undefined) {
+    stopNativeOpenFile = onNativeOpenFileRequested((path) => {
+      let prevented = false;
+      emit(
+        "open-file",
+        {
+          get defaultPrevented() {
+            return prevented;
+          },
+          preventDefault() {
+            prevented = true;
+          },
+        },
+        path,
+      );
+    });
+  }
+}
 // `name` and `isPackaged` are defined below as non-enumerable accessors, as
 // Electron defines them; literal getters would be enumerable and make a spread
 // or JSON.stringify of `app` throw.
@@ -437,13 +529,21 @@ export const app = defineSessionFactAccessors({
   on(event: string, listener: AppListener): void {
     // A late registration must not join a queued facade Ready notification
     // if the underlying API already observed the Host event. Pre-Ready
-    // listeners remain enrolled in the existing one-shot observer.
-    if (event === "ready" && hasObservedHostReady()) return;
+    // listeners remain enrolled in the existing one-shot observer, and so do
+    // those that a `will-finish-launching` listener adds.
+    if (
+      event === "ready" &&
+      hasObservedHostReady() &&
+      !readyFollowsAnnouncement
+    )
+      return;
     warnUndeliveredEvent(event);
     const list = stateMapGet(listeners, event) ?? [];
     list.push(listener);
     stateMapSet(listeners, event, list);
-    if (event === "ready") ignoreIfUnawaited(observeReady());
+    enrollNativeDataListener(event);
+    if (event === "ready" || event === "will-finish-launching")
+      ignoreIfUnawaited(observeReady());
   },
 
   removeListener: removeAppListener,

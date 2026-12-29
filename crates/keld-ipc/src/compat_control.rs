@@ -14,12 +14,15 @@ use crate::IpcError;
 use crate::codec::{decode, encode};
 use crate::frame::FrameKind;
 
-/// Host/app-link CALL and EVENT encoded payload budget.
-pub const COMPAT_DATA_FRAME_BYTES: usize = 16_384;
+/// Host/app-link CALL and EVENT encoded payload budget: one value plus 12 KiB
+/// for its bounded selectors, topic, URL and origin.
+pub const COMPAT_DATA_FRAME_BYTES: usize = 8_400_896;
 /// REPLY/ERR and release-control encoded payload budget.
 pub const COMPAT_CONTROL_FRAME_BYTES: usize = 4_096;
-/// One host-opaque endpoint value.
-pub const COMPAT_VALUE_BYTES: usize = 4_096;
+/// One host-opaque endpoint value, sized for a whole document (GH-545). Equals
+/// the 8 MiB content bound of the Host file API.
+pub const COMPAT_VALUE_BYTES: usize = 8_388_608;
+const _: () = assert!(COMPAT_DATA_FRAME_BYTES == COMPAT_VALUE_BYTES + 12_288);
 /// Exact UTF-8 topic name ceiling; names are not capability grants.
 pub const COMPAT_TOPIC_BYTES: usize = 256;
 

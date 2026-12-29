@@ -299,6 +299,7 @@ fn poll_fatal_rejects_owned_guardian_zero_even_after_shutdown_attribution() {
         current_generation: Arc::new(Mutex::new(None)),
         recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
         updates_rx,
+        changes: std::sync::Arc::default(),
         worker: None,
         shutdown_attributed: true,
         shutdown_failed: false,
@@ -381,6 +382,7 @@ fn shutdown_worker_error_reaps_registered_group_after_zero_guardian_exit() {
         current_generation: Arc::clone(&current_generation),
         recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
         updates_rx,
+        changes: std::sync::Arc::default(),
         worker: Some(thread::spawn(|| {
             Err(lifecycle_error(
                 "test generation worker failure",
