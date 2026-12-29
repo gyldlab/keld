@@ -87,6 +87,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .join()
         .map_err(|_| std::io::Error::other("Quit controller panicked"))??;
 
+    verify_rejected_reentry(&mut engine);
+    // The first invocation proved native release; the second owned no resources.
+    drop(engine);
+    println!("KEL132_ZERO_VIEW_DONE explicit_quit=true engine_dropped=true");
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+fn verify_rejected_reentry(engine: &mut keld_wv::wkwebview::WkWebViewEngine) {
+    use keld_wv::WvError;
+    use keld_wv::wkwebview::AppReadyTrigger;
+    use std::sync::mpsc;
+
     // The loop has been consumed. A second invocation fails before entering
     // its service and must not report release on that failed setup.
     let (_unused_commands, rejected_commands) = mpsc::channel();
@@ -114,10 +126,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         retained_on_rejection,
         "early setup rejection must not report custody released"
     );
-    // The first invocation proved native release; the second owned no resources.
-    drop(engine);
-    println!("KEL132_ZERO_VIEW_DONE explicit_quit=true engine_dropped=true");
-    Ok(())
 }
 #[cfg(not(target_os = "macos"))]
 fn main() {

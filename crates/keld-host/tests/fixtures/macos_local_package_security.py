@@ -134,6 +134,9 @@ def mutate(app: Path, kind: str) -> bool:
 # The unsigned cases may be refused by the signature or an earlier file check.
 EXACT_BOUNDARIES = {
     "wrong-runtime-pin": ("bundled Bun digest", "the opened Bun bytes differ from the sealed bunTreeSha256"),
+    "bun-not-executable": ("bundled Bun", "exact POSIX mode 0755"),
+    "invalid-app-identifier": ("local application id", "authenticated app id is not canonical"),
+    "unauthenticated-guardian": ("macOS guardian liveness descriptor validation", "host-liveness descriptor is not a pipe"),
     "wrong-boot-pin": ("boot descriptor", "the opened boot file differs from the sealed bootSha256"),
     "missing-local-record": ("sealed Info.plist", "local bundle record is missing or is not a dictionary"),
     "unknown-local-field": ("sealed Info.plist", "unknown local bundle field"),
@@ -160,8 +163,11 @@ def refusal_scope(kind: str, status: int, stdout: str, stderr: str) -> str:
     if kind in EXACT_BOUNDARIES:
         phase, detail = EXACT_BOUNDARIES[kind]
         lines = [line for line in stderr.splitlines() if TYPED_DIAGNOSTIC.match(line)]
-        smoke.require(len(lines) == 1 and lines[0].startswith("KELD-CORE-036:")
-                      and f"failed during {phase} — " in lines[0] and detail in lines[0],
+        code, boundary = "KELD-CORE-036:", f"failed during {phase} — "
+        if kind == "unauthenticated-guardian":
+            code, boundary = "KELD-CORE-037:", f"KELD-RUNTIME-003: prepared child lifecycle {boundary}"
+        smoke.require(len(lines) == 1 and lines[0].startswith(code)
+                      and boundary in lines[0] and detail in lines[0],
                       f"{kind}: no unique expected terminal admission diagnostic")
         return "exact_boundary"
     return "strict_pre_resource" if kind == "strict-rehashed-policy" else "generic_non_success"

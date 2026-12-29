@@ -16,19 +16,28 @@ class RefusalScopeTests(unittest.TestCase):
     witness = "[startup-resource-attempts listener=0 child=0 window=0]"
 
     def test_semantic_mutation_requires_the_exact_boundary(self):
-        diagnostic = ("KELD-CORE-036: no-flag host failed during bundled Bun digest — "
-                      "the opened Bun bytes differ from the sealed bunTreeSha256.")
-        self.assertEqual(security.refusal_scope("wrong-runtime-pin", 1, "", diagnostic),
-                         "exact_boundary")
-        for bad in ("KELD-CORE-001: example",
-                    "KELD-CORE-001: other\n" + diagnostic,
-                    diagnostic + "\n" + diagnostic,
-                    "KELD-CORE-036: no-flag host failed during bundled Bun digest\n"
-                    "the opened Bun bytes differ from the sealed bunTreeSha256."):
-            with self.subTest(diagnostic=bad), self.assertRaises(RuntimeError):
-                security.refusal_scope("wrong-runtime-pin", 1, "", bad)
-        with self.assertRaises(RuntimeError):
-            security.refusal_scope("wrong-runtime-pin", -9, "", diagnostic)
+        cases = {
+            "wrong-runtime-pin": ("KELD-CORE-036: no-flag host failed during bundled Bun digest — "
+                                  "the opened Bun bytes differ from the sealed bunTreeSha256."),
+            "bun-not-executable": ("KELD-CORE-036: no-flag host failed during bundled Bun — "
+                                   "KELD-PACK-014: Host and Bun must be regular files with exact POSIX mode 0755."),
+            "invalid-app-identifier": ("KELD-CORE-036: no-flag host failed during local application id — "
+                                       "the authenticated app id is not canonical."),
+            "unauthenticated-guardian": ("KELD-CORE-037: supervised Bun guardian failed — "
+                                         "KELD-RUNTIME-003: prepared child lifecycle failed during macOS guardian "
+                                         "liveness descriptor validation — host-liveness descriptor is not a pipe."),
+        }
+        for kind, diagnostic in cases.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(security.refusal_scope(kind, 1, "", diagnostic), "exact_boundary")
+                for bad in ("KELD-CORE-001: example", "KELD-CORE-037: malformed arguments",
+                            "KELD-CORE-001: other\n" + diagnostic,
+                            diagnostic + "\n" + diagnostic,
+                            diagnostic.replace(" — ", "\n")):
+                    with self.subTest(diagnostic=bad), self.assertRaises(RuntimeError):
+                        security.refusal_scope(kind, 1, "", bad)
+                with self.assertRaises(RuntimeError):
+                    security.refusal_scope(kind, -9, "", diagnostic)
 
     def test_unsigned_controls_retain_generic_scope(self):
         self.assertEqual(
