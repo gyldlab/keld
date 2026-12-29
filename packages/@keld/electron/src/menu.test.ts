@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { normalizeOpenDialogOptions } from "./file-dialog-options.ts";
 import { Menu, MenuItem, MenuTemplateError } from "./menu.ts";
 import { isUnsupportedMemberError } from "./unsupported.ts";
+import type { MenuItemConstructorOptions } from "./types/menu.ts";
 
 test("GH480 real Menu graph constructs synchronously and retains branded item identity", () => {
   const item = new MenuItem({ role: "uNdO" });
@@ -128,6 +129,38 @@ test("GH480 count-first menu snapshot still rejects unsupported array entries", 
   const hidden = Object.defineProperty([...normal], "0", { enumerable: false });
   for (const invalid of [extra, hidden]) {
     expect(() => Menu.buildFromTemplate(invalid)).toThrow(MenuTemplateError);
+  }
+});
+
+test("GH480 empty submenu at maximum node depth agrees with branded Menu", () => {
+  function atDepthEight(
+    submenu: MenuItemConstructorOptions["submenu"],
+  ): readonly MenuItemConstructorOptions[] {
+    let template: readonly MenuItemConstructorOptions[] = [
+      { label: "last", submenu },
+    ];
+    for (let depth = 0; depth < 8; depth++)
+      template = [{ label: "parent", submenu: template }];
+    return template;
+  }
+
+  const empty = Menu.buildFromTemplate([]);
+  const raw = Menu.buildFromTemplate(atDepthEight([]));
+  const branded = Menu.buildFromTemplate(atDepthEight(empty));
+  for (const menu of [raw, branded]) {
+    let cursor = menu;
+    for (let depth = 0; depth <= 8; depth++) {
+      expect(cursor.items).toHaveLength(1);
+      cursor = cursor.items[0]!.submenu!;
+    }
+    expect(cursor.items).toHaveLength(0);
+  }
+
+  const child = [{ label: "too deep" }];
+  for (const submenu of [child, Menu.buildFromTemplate(child)]) {
+    expect(() => Menu.buildFromTemplate(atDepthEight(submenu))).toThrow(
+      MenuTemplateError,
+    );
   }
 });
 

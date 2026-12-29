@@ -84,6 +84,25 @@ async function buildTransport(release: boolean): Promise<string> {
   return built.outputs[0].text();
 }
 
+/** Validate flat source mappings and return the canonical export order. */
+export function checkedSourceExports(
+  source: { name: string; exports?: unknown },
+  expected: Record<string, string>,
+): Record<string, string> {
+  const actual = source.exports;
+  if (
+    actual === null ||
+    typeof actual !== "object" ||
+    Array.isArray(actual) ||
+    Object.keys(actual).length !== Object.keys(expected).length ||
+    !Object.entries(actual).every(
+      ([key, value]) => Object.hasOwn(expected, key) && expected[key] === value,
+    )
+  )
+    throw new Error(`Unexpected source package exports for ${source.name}`);
+  return expected;
+}
+
 /** Existing SDK producer; add --electron to include the installed alias artifact. */
 if (import.meta.main) {
   const [destination, ...flags] = process.argv.slice(2);
@@ -178,7 +197,7 @@ async function pack(
         `Pinned API TypeScript compiler closure is unavailable: ${String(error)}`,
       );
     }
-    const apiExports = {
+    const apiExports = checkedSourceExports(apiManifest, {
       ".": "./src/index.ts",
       "./internal/app": "./src/app.ts",
       "./internal/dialog-codec": "./src/dialog.generated.ts",
@@ -186,20 +205,15 @@ async function pack(
       "./internal/link": "./src/link.ts",
       "./internal/window-codec": "./src/window-codec.ts",
       "./runtime-preload": "./src/runtime-preload.ts",
-    };
-    if (
-      JSON.stringify(apiManifest.exports) !== JSON.stringify(apiExports) ||
-      apiManifest.dependencies?.["@keld/kipc"] !== "link:../kipc" ||
-      JSON.stringify(kipcManifest.exports) !==
-        JSON.stringify({
-          ".": "./src/transport.ts",
-          "./endpoint-value-codec": "./src/endpoint-value-codec.ts",
-          "./compat-control": "./src/compat-control.generated.ts",
-          "./runtime-process-facts": "./src/runtime-process.generated.ts",
-        })
-    ) {
-      throw new Error("Unexpected source package exports or KIPC dependency");
-    }
+    });
+    const kipcExports = checkedSourceExports(kipcManifest, {
+      ".": "./src/transport.ts",
+      "./endpoint-value-codec": "./src/endpoint-value-codec.ts",
+      "./compat-control": "./src/compat-control.generated.ts",
+      "./runtime-process-facts": "./src/runtime-process.generated.ts",
+    });
+    if (apiManifest.dependencies?.["@keld/kipc"] !== "link:../kipc")
+      throw new Error("Unexpected source package KIPC dependency");
     run(
       [
         process.execPath,
@@ -269,7 +283,7 @@ async function pack(
     });
     const kipcDist = distManifest(
       kipcManifest,
-      kipcManifest.exports,
+      kipcExports,
       kipcManifest.dependencies,
     );
     interface ArtifactManifest {
@@ -286,26 +300,22 @@ async function pack(
       const nodeTypesVersion = manifest(
         dirname(Bun.resolveSync("@types/node/package.json", electron)),
       ).version;
-      const electronExports = {
+      const electronExports = checkedSourceExports(electronManifest, {
         ".": "./src/index.ts",
         "./main": "./src/index.ts",
         "./renderer": "./src/index.ts",
         "./common": "./src/index.ts",
         "./utility": "./src/index.ts",
         "./internal/original-ipc": "./src/original-ipc.ts",
-      };
+      });
       if (
-        JSON.stringify(electronManifest.exports) !==
-          JSON.stringify(electronExports) ||
         electronManifest.dependencies?.["@keld/api"] !== "link:../api" ||
         electronManifest.dependencies?.["@keld/kipc"] !== "link:../kipc" ||
         electronManifest.dependencies?.["@types/node"] !== nodeTypesVersion ||
         !/^\d+\.\d+\.\d+$/.test(nodeTypesVersion) ||
         Object.keys(electronManifest.dependencies).length !== 3
       )
-        throw new Error(
-          "Unexpected Electron source exports or declared SDK dependencies",
-        );
+        throw new Error("Unexpected Electron source declared SDK dependencies");
       const electronOut = join(scratch, "electron");
       const electronDist = join(electronOut, "dist");
       mkdirSync(electronDist, { recursive: true });

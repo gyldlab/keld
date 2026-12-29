@@ -220,8 +220,9 @@ plain build mode keeps its current precompiled boot path.
 Order for graph mode: validate declared Legacy/policy and independent input
 pins; plan only explicit app main, selected source root, single preload,
 package.json, package-lock.json and qualified provider trees (plus required
-inert app resources); capture those and the existing **three**
-`keld-launch-facts` generated bootstrap files into Pack's owned staging
+inert app resources); capture those, the existing **three**
+`keld-launch-facts` generated bootstrap files and the generated app-root
+`keld-installed-runtime-entry.mjs` into Pack's owned staging
 app root without symlinks/special files; GH-499 preflight and graph-v1
 census the *copied* bytes, including generated bootstraps, excluding Host,
 Bun, boot/policy/graph authority leaves under their existing rules and
@@ -276,6 +277,20 @@ uses launch-facts schema 7 and `local-bundle-v2` as specified in the
 [runtime-facts amendment](gh1404-macos-installed-original-runtime-facts.md).
 Its sealed boot schema remains 6. Neither route introduces a second
 launch-facts record or a development lease.
+
+FACT, at the lines below: Core renders `keld-installed-runtime-entry.mjs` from its compiled template and
+the boot-selected entry. Installed admission compares the file with the Host's
+own rendering. The Guardian passes it to Bun as a `--preload` after the
+launch-facts preload and runs the selected original as `Bun.main`. The preload
+refuses an unexpected argument count, an entry outside the app root, an alias of
+itself and a different main. It completes the authenticated Init before the
+original runs. A build refuses an entry path that contains `?`
+(`KELD-CORE-036`), because the pinned Bun cannot launch it.
+
+- Rendering and `?`: `crates/keld-core/src/app_session/launch_facts.rs:46@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`
+- Comparison: `crates/keld-core/src/app_session/macos_installed.rs:185@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`
+- Launch order: `crates/keld-host/src/main.rs:711@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`
+- Refusals: `packages/@keld/api/src/installed-runtime-entry.mjs:31@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`
 
 No new application KIPC channel, trusted service, policy/permission schema
 or native principal is introduced. Current development/renderer boot

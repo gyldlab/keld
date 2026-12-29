@@ -24,7 +24,7 @@ use super::macos_resource_native::KeldAppSchemeHandler;
 use super::macos_resource_source::AdmittedWebAppSource;
 use super::{
     MacProfileOwner, MacRendererBridge, MacResourceView, RendererBridgeEndpoint, StartupPhase,
-    StartupTrace, View, WkUserEvent, mark_startup, page_load_trace_handler,
+    StartupTrace, View, WkUserEvent, mark_startup, page_collection, page_load_trace_handler,
 };
 use crate::WebviewId;
 use crate::engine::{
@@ -151,6 +151,8 @@ impl NativeBuild<'_> {
             })
             .transpose()
             .map_err(BuildFailure::webview)?;
+        // After the bridge, which gives the configuration a script controller of its own.
+        page_collection::install(&configuration);
         let navigation = installed
             .as_ref()
             .map(|installed| installed.bridge.navigation_handle());

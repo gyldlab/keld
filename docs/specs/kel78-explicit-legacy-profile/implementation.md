@@ -48,7 +48,7 @@ The profile-dependent macOS activation work need not wait for macOS strict T2c o
 
 - **Blocked by:** none
 
-Run AC-1 through the shared Guard profile state and real build output. Preserve the actual host admission owner.
+Run AC-1 through the shared Guard profile state and the real Host launch output. Do not use the build output for the negative control: `keld build` writes its own forfeit line. Preserve the actual host admission owner.
 
 ## 7. Test plan & evidence
 
