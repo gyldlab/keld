@@ -401,7 +401,7 @@ pub(super) fn create_image(
     members: &[FileReceipt],
     image: &Path,
 ) -> Result<ToolOutput, DmgCopyFailure> {
-    retry_busy_creation(image, || create_image_once(source, volume, members, image))
+    create_image_with(source, volume, members, image, run)
 }
 
 pub(super) fn retry_busy_creation(
@@ -442,24 +442,30 @@ pub(super) fn retry_busy_creation(
     }
 }
 
-fn create_image_once(
+pub(super) fn create_image_with(
     source: &Path,
     volume: &str,
     members: &[FileReceipt],
     image: &Path,
+    mut create: impl FnMut(
+        &mut std::process::Command,
+        &'static str,
+    ) -> Result<ToolOutput, MacosPackError>,
 ) -> Result<ToolOutput, DmgCopyFailure> {
-    run(
-        command("/usr/bin/hdiutil")
-            .args(["create", "-srcfolder"])
-            .arg(source)
-            .args(["-format", "UDRO", "-volname"])
-            .arg(volume)
-            .arg("-size")
-            .arg(format!("{}k", image_kib(members)))
-            .arg(image),
-        "DMG creation",
-    )
-    .map_err(|error| cleanup_early_attachment(error, image, image))
+    retry_busy_creation(image, || {
+        create(
+            command("/usr/bin/hdiutil")
+                .args(["create", "-srcfolder"])
+                .arg(source)
+                .args(["-format", "UDRO", "-volname"])
+                .arg(volume)
+                .arg("-size")
+                .arg(format!("{}k", image_kib(members)))
+                .arg(image),
+            "DMG creation",
+        )
+        .map_err(|error| cleanup_early_attachment(error, image, image))
+    })
 }
 
 /// Compresses a finished image with LZMA, which every supported macOS can open.
