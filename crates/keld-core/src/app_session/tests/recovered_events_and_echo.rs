@@ -155,8 +155,8 @@ fn renderer_dispatch_stop_does_not_depend_on_webview_sender_drop() {
     let (router, handle, _client, _owner_rx, _window_rx) = primary_echo_test_router();
     let (requests_tx, requests_rx) = mpsc::sync_channel(1);
     let (outcomes_tx, _outcomes_rx) = mpsc::channel();
-    let dispatch =
-        start_renderer_dispatch((requests_tx.clone(), requests_rx), outcomes_tx, handle).expect("renderer dispatch");
+    let dispatch = start_renderer_dispatch((requests_tx.clone(), requests_rx), outcomes_tx, handle)
+        .expect("renderer dispatch");
     let (done_tx, done_rx) = mpsc::channel();
     let joiner = std::thread::spawn(move || {
         let result = join_renderer_dispatch(dispatch);
