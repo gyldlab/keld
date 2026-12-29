@@ -350,7 +350,7 @@ application IPC channel is added.
 One Core source list supplies the fixed generated files below `keld-launch-facts/`: the
 intact KIPC launch-fact codec, the intact Electron process-facts owner and their tiny
 preload composition, with their relative package layout preserved. In an original-graph
-bundle, a fourth file selects the original main module. Installed admission compares
+bundle, a fourth file at the app root binds the original main module. Installed admission compares
 every one against the Host's compiled owner bytes, retains their file identities and
 repeats validation before each Bun generation. The existing transport generator embeds
 the same standalone codec into the stamped canonical transport, so development/template

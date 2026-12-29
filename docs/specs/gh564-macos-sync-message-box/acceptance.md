@@ -18,8 +18,8 @@ bounded queue and record order, no second buffering layer.
 The full target remains draft. For §1.1, the selected design reuses the
 approved GH478 v2 clocks, Guard, Message/Cancel schema, registered native
 errors and source options. These are existing owner decisions, not new
-questions for repeat approval. Independent review of this canonical
-bounded amendment and the recorded owner receipt are still pending.
+questions for repeat approval. The owner receipt for the bounded slice is
+linked in [§1](index.md#1-goal--non-goals).
 The historical questions below remain full-target acceptance work where
 not answered by that owning contract; they do not authorize new Native,
 protocol or application-recovery work.

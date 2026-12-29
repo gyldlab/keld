@@ -30,10 +30,11 @@ Non-goals:
 The underlying contract already exists in approved KEL-78: explicit legacy, authenticated and guarded operation, unsandboxed Bun, visible forfeiture, separate renderer status, and fail-closed strict admission. The missing parts are the authoritative key location, parser integration, product launch integration, compatibility/version admission,
 and reporting. At the source baseline, the KEL-78 spec still described the key as future work and #586/#588 remained open. No implementing or key-spec PR was located before this amendment in their timelines or the current open-PR review. [S1], [S2], [S4]
 
-Current `PermissionsManifest` ignores unknown top-level keys. `admit()` already has `Unverified`, `Legacy`, and `Strict` branches; its legacy return is a policy-state result, not proof that a child was authenticated, guarded, or supervised. macOS development already captures and stages the project's real permissions bytes. The host retains the
+At that baseline, `PermissionsManifest` ignored unknown top-level keys. It now parses root `profile`, and the Host launch path consumes it.
+`admit()` already has `Unverified`, `Legacy`, and `Strict` branches; its legacy return is a policy-state result, not proof that a child was authenticated, guarded, or supervised. macOS development already captures and stages the project's real permissions bytes. The host retains the
 digest-verified manifest for its session. These are the reuse points. [S5], [S6], [S7], [S8]
 
-`keld build` and `keld migrate` are reserved commands returning `KELD-CLI-045`, exit 2. Doctor is live, but has no security-profile finding. The public compatibility page remains a placeholder and the documented committed product-corpus list is empty. [S9], [S10], [S11]
+`keld migrate` is a reserved command returning `KELD-CLI-045`, exit 2. `keld build` works on macOS arm64 only and requires explicit Legacy. Doctor reports a `security_profile` finding. The public compatibility page remains a placeholder and the documented committed product-corpus list is empty. [S9], [S10], [S11]
 
 ### 1.2 Superseded planning text
 
