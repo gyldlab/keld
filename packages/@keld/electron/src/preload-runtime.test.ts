@@ -1182,14 +1182,15 @@ describe("original preload runtime only", () => {
     }
   });
   test("the Host's messages are read also when app code replaced JSON.parse", () => {
-    const { app } = fixture("");
+    const f = fixture("");
     const original = JSON.parse;
     JSON.parse = () => "changed by the app";
     try {
-      const parse = app.__keldAppParse as (text: string) => unknown;
+      const parse = f.app.__keldAppParse as (text: string) => unknown;
       expect(parse('{"topic":"mainResp"}')).toEqual({ topic: "mainResp" });
     } finally {
       JSON.parse = original;
+      f.restore();
     }
   });
 

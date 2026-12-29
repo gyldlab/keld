@@ -74,6 +74,36 @@ def file_hash(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+
+def signed_inventory(root: pathlib.Path) -> list[dict[str, object]]:
+    result = []
+    for path in [root, *sorted(root.rglob("*"))]:
+        metadata = path.lstat()
+        row: dict[str, object] = {
+            "path": path.relative_to(root).as_posix(),
+            "mode": stat.S_IMODE(metadata.st_mode),
+        }
+        if stat.S_ISREG(metadata.st_mode):
+            row.update(kind="file", size=metadata.st_size, sha256=file_hash(path))
+        elif stat.S_ISDIR(metadata.st_mode):
+            row.update(kind="directory")
+        elif stat.S_ISLNK(metadata.st_mode):
+            row.update(kind="symlink", target=os.readlink(path))
+        else:
+            raise RuntimeError(f"unexpected bundle member: {path}")
+        result.append(row)
+    return result
+
+
+
+def require_signed_inventory(root: pathlib.Path, expected: object) -> None:
+    """Reconcile the complete bundle with the independently retained receipt."""
+    require(isinstance(expected, list), "signed application inventory is missing")
+    rows = {row["path"]: row for row in expected}
+    actual = {row["path"]: row for row in signed_inventory(root)}
+    require(len(rows) == len(expected) and rows == actual,
+            f"complete signed application inventory differs from receipt: {root}")
+
 def regular_input(path_text: str, label: str, expected: str | None) -> pathlib.Path:
     path = pathlib.Path(path_text).expanduser()
     require(path.is_absolute(), f"{label} must be an absolute path")
@@ -599,6 +629,11 @@ def inspect_package(evidence: Evidence, output: pathlib.Path, project: pathlib.P
                 "bunTreeSha256": bun_tree_hash(app / "Contents/Helpers/bun"),
                 "bootSha256": file_hash(app / "Contents/Resources/app/keld.boot.json")},
             "local boot seal metadata differs from exact closed contract")
+    require(info.get("LSEnvironment") == {
+                "__XPC_JSC_aggressiveHeapThresholdInMB": "1000000",
+                "__XPC_JSC_smallHeapGrowthFactor": "1.5"},
+            "page process settings differ from exact closed contract")
+    require_signed_inventory(app, receipt.get("signedApplicationFiles"))
     host = app / "Contents/MacOS/keld-host"
     bun = app / "Contents/Helpers/bun"
     require(host.is_file() and bun.is_file(), "installed binaries are missing")
@@ -620,6 +655,7 @@ def inspect_package(evidence: Evidence, output: pathlib.Path, project: pathlib.P
 
 def copy_from_readonly_image(evidence: Evidence, dmg: pathlib.Path,
                              app: pathlib.Path, install_root: pathlib.Path) -> pathlib.Path:
+    expected_inventory = signed_inventory(app)
     mountpoint = evidence.root / "readonly-image-mount"
     mountpoint.mkdir()
     device: str | None = None
@@ -644,14 +680,12 @@ def copy_from_readonly_image(evidence: Evidence, dmg: pathlib.Path,
                 "DMG Applications shortcut does not point to /Applications")
         image_app = mountpoint / app.name
         require(image_app.is_dir() and not image_app.is_symlink(), "DMG app payload absent")
+        require_signed_inventory(image_app, expected_inventory)
         new_dir(install_root)
         installed = install_root / app.name
         evidence.command("ditto-install", ["/usr/bin/ditto", str(image_app), str(installed)], timeout=90)
-        for rel in ("Contents/MacOS/keld-host", "Contents/Helpers/bun",
-                    "Contents/Resources/app/src/main.ts",
-                    "Contents/Resources/app/src/kipc-transport.ts"):
-            require(file_hash(installed / rel) == file_hash(app / rel),
-                    f"DMG round-trip content mismatch: {rel}")
+        require_signed_inventory(installed, expected_inventory)
+        require_signed_inventory(app, expected_inventory)
         evidence.command("codesign-installed", ["/usr/bin/codesign", "--verify", "--deep",
                                               "--strict", "--verbose=2", str(installed)])
         evidence.record(step="installed-readonly-dmg", exact_device=device,
@@ -744,17 +778,20 @@ def wait_ready_echo(evidence: Evidence, role: ProcessFact, directory: pathlib.Pa
                     nonce: str, before: dict[str, tuple[int, int, int, int]], phase: str, *,
                     crash_control: bool = False) -> None:
     leaf = directory / f"{role.pid}.json"
+    seconds, microseconds = (int(part) for part in role.start.split("."))
+    birth_ns = seconds * 1_000_000_000 + microseconds * 1_000
     deadline = time.monotonic() + PROCESS_TIMEOUT
     while time.monotonic() < deadline:
         require(current_exact_role(role), f"{phase}: Bun exited before the Ready/echo witness")
         identity = ready_snapshot(directory).get(leaf.name)
-        if identity is not None and identity != before.get(leaf.name):
+        if identity is not None and identity != before.get(leaf.name) and identity[2] >= birth_ns:
             require(identity[3] <= 1024, "Ready witness exceeded 1 KiB")
             value = json.loads(leaf.read_bytes())
             require(ready_snapshot(directory).get(leaf.name) == identity, "Ready witness changed during read")
             require(value == {"nonce": nonce, "pid": role.pid, "ready": True,
                               "echo": {"message": "keld", "count": 1}},
                     "stale or invalid authenticated Ready/echo witness")
+            require(current_exact_role(role), f"{phase}: Bun exited during Ready witness observation")
             if crash_control:
                 evidence.record(step=phase + "-authenticated-ready-echo", fact=asdict(role), witness=value)
             else:
@@ -783,7 +820,9 @@ def request_native_quit(evidence: Evidence, app: pathlib.Path, host: ProcessFact
 
 
 def launch_and_quit(evidence: Evidence, app: pathlib.Path, census: pathlib.Path,
-                    phase: str, ready_directory: pathlib.Path, nonce: str) -> dict[str, object]:
+                    phase: str, ready_directory: pathlib.Path, nonce: str,
+                    expected_inventory: list[dict[str, object]]) -> dict[str, object]:
+    require_signed_inventory(app, expected_inventory)
     host, bun = app / "Contents/MacOS/keld-host", app / "Contents/Helpers/bun"
     stdout = evidence.root / "logs" / f"{phase}-app.stdout"
     stderr = evidence.root / "logs" / f"{phase}-app.stderr"
@@ -828,7 +867,9 @@ def launch_and_quit(evidence: Evidence, app: pathlib.Path, census: pathlib.Path,
         # outstanding. Preserve the rejection without inventing a lost reply.
         require(b"KELD-IPC-022" not in output,
                 f"{phase}: normal quit ended the authenticated link unexpectedly; clean lifecycle is not accepted")
+        require_signed_inventory(app, expected_inventory)
         result = {"phase": phase, "app": str(app), "roles": [asdict(p) for p in roles],
+                  "signed_inventory_unchanged": True,
                   "native_quit": native_reply, "host_exit": host_exit,
                   "ready_echo_before_quit": True,
                   "application_quit_reply": True, "unsignaled_retirement": True}
@@ -890,6 +931,11 @@ def main() -> int:
         evidence.command("build", [str(args.cli), "build", "--target", "macos-arm64"],
                          cwd=project, timeout=180)
         app, dmg = inspect_package(evidence, output, project, args)
+        receipt_path = output / "artifact-receipt.json"
+        receipt_bytes = receipt_path.read_bytes()
+        receipt_sha256 = hashlib.sha256(receipt_bytes).hexdigest()
+        expected_inventory = json.loads(receipt_bytes)["signedApplicationFiles"]
+        require_signed_inventory(app, expected_inventory)
         summary["stage"] = "install"
         evidence.write_result(summary)
         installed = copy_from_readonly_image(evidence, dmg, app, install_root)
@@ -906,7 +952,7 @@ def main() -> int:
                                              str(census_dir / census_source.name), "-o", str(census)], timeout=120)
         summary["stage"] = "initial-launch"
         evidence.write_result(summary)
-        summary["launches"].append(launch_and_quit(evidence, installed, census, "installed", ready_directory, nonce))
+        summary["launches"].append(launch_and_quit(evidence, installed, census, "installed", ready_directory, nonce, expected_inventory))
         relocated_dir = install_root / "relocated"
         relocated_dir.mkdir()
         relocated = relocated_dir / "Renamed-Installed-Hello.app"
@@ -915,10 +961,14 @@ def main() -> int:
                                                 "--strict", "--verbose=2", str(relocated)])
         summary["stage"] = "relocated-relaunch"
         evidence.write_result(summary)
-        summary["launches"].append(launch_and_quit(evidence, relocated, census, "relocated", ready_directory, nonce))
+        summary["launches"].append(launch_and_quit(evidence, relocated, census, "relocated", ready_directory, nonce, expected_inventory))
+        require_signed_inventory(app, expected_inventory)
+        require(file_hash(receipt_path) == receipt_sha256,
+                "published receipt changed during installed lifecycle")
         native_accepted = all(row["native_quit"]["state"] == "ACCEPTED" for row in summary["launches"])
         summary.update(state="PASS" if native_accepted else "PARTIAL", stage="complete", installed_app=str(relocated),
-                       app=str(app), dmg=str(dmg), receipt=str(output / "artifact-receipt.json"),
+                       app=str(app), dmg=str(dmg), receipt=str(receipt_path),
+                       receipt_sha256=receipt_sha256,
                        scope="framework-owned hello packaging with declared causal observers, installed application lifecycle and relocation",
                        installed_lifecycle_verified=True, native_quit_accepted=native_accepted,
                        limitations=[] if native_accepted else ["AppleEvent Quit returns cancellation; application-controlled Quit completes separately (GH-451)"],

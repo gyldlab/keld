@@ -31,7 +31,7 @@ published on #1120/KEL-78, with the matrix correction handed to #446/#588. Each 
 | Blocker | Why it matters | Owner and next action | First observable completion |
 |---|---|---|---|
 | #586 integration pending | Approved design is not yet integrated into main | KEL-78/#586 publish the exact reviewed amendment and reconcile old briefs; preserve do-not-merge | Repository PR and consistent tracker decision receipts; main integration remains separately gated |
-| Key currently ignored | Merely editing permissions does not select Legacy/Strict | #588 extend existing parser and actual host preflight atomically | Explicit declaration changes real admitted receipt |
+| Key ignored: closed | Guard parses root `profile`, and the Host preflight admits it | #588 keeps the parser and the preflight in one change | Done: on macOS an explicit Legacy declaration selects admitted Legacy. Explicit Strict, and any declared profile on another platform, is refused |
 | Old host ignores profile | New strict request could be ignored on unsupported runtime | #588 plus KEL-96/KEL-102 implement 3/4 pairing without repurposing Ready's 2 | Previous host refuses new artifact before app execution |
 | Competing schema-2 meanings | Renderer/profile and facade/no-profile cannot share a closed version | #586 corrects its own assignment; #446 keeps Ready ownership; independent review covers §4.4 | Reviewed exact four-row matrix and consistent producer/consumer tests |
 | Product receipt collector absent | Forwarded application output can forge a diagnostic receipt lookalike | #587 defines trusted host-origin collection and exact artifact binding, then #588 consumes it | Forged-app-output negative control fails while a real bound-host receipt succeeds |
