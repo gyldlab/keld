@@ -125,6 +125,8 @@ for (const mode of [
   "installed-basic",
   "installed-original",
   "installed-original-missing",
+  "installed-original-invalidated",
+  "installed-original-no-mirror",
   "installed-renderer",
   "mac-valid",
   "mac-missing",

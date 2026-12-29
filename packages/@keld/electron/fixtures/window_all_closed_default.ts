@@ -42,7 +42,9 @@ type Handlers = {
   onLinkDead: (err: Error) => void;
 };
 
-let quitCalls = 0;
+const restoreAfterRemove = process.argv[2] === "after-remove";
+let quitCalls = 0,
+  quitEvents = 0;
 let lastHandlers: Handlers | undefined;
 
 LifecycleLink.connect = (async (_link: string, handlers: Handlers) => {
@@ -56,6 +58,12 @@ LifecycleLink.connect = (async (_link: string, handlers: Handlers) => {
 }) as typeof LifecycleLink.connect;
 
 const { app } = await import("../src/app.ts");
+let reentry: Promise<void> | undefined;
+app.on("quit", (_event, exitCode) => {
+  if (exitCode !== 0) throw new Error("missing quit exit code");
+  quitEvents++;
+  reentry = app.quit();
+});
 
 const ready = app.whenReady();
 await new Promise<void>((resolve) => {
@@ -76,60 +84,51 @@ function flush(): Promise<void> {
   });
 }
 
-// Phase 1: no window-all-closed listener → Electron default app.quit().
-lastHandlers.onLastWindowClosed();
-await flush();
-if (quitCalls !== 1) {
-  writeSync(2, `KEL72_DEFAULT_QUIT_MISSING calls=${quitCalls}\n`);
-  process.exit(1);
+// Test terminal deduplication and listener removal in separate fresh sessions.
+if (!restoreAfterRemove) {
+  lastHandlers.onLastWindowClosed();
+  await flush();
+  if (quitCalls !== 1 || quitEvents !== 1 || !reentry) process.exit(1);
+  await reentry;
+  await app.quit();
+  lastHandlers.onLastWindowClosed();
+  await flush();
+  if (quitCalls !== 1 || quitEvents !== 1) process.exit(1);
+  marker("KEL72_DEFAULT_QUIT");
+  marker("KEL72_ACCEPTED_QUIT_NOT_REPEATED");
+} else {
+  const thrower = (): void => {
+    throw new Error("KEL72_WINDOW_ALL_CLOSED_THROW");
+  };
+  const second = (): void => {
+    marker("KEL72_WINDOW_ALL_CLOSED_SECOND");
+  };
+  app.on("window-all-closed", thrower);
+  app.on("window-all-closed", second);
+  lastHandlers.onLastWindowClosed();
+  await flush();
+  if (quitCalls !== 0) process.exit(1);
+  app.removeListener("window-all-closed", thrower);
+  app.removeListener("window-all-closed", second);
+  const dropped = (): void => {
+    writeSync(2, "KEL72_DROPPED_FIRED\n");
+    process.exit(1);
+  };
+  const remaining = (): void => {
+    marker("KEL72_REMAINING");
+  };
+  app.on("window-all-closed", dropped);
+  app.on("window-all-closed", remaining);
+  app.off("window-all-closed", dropped);
+  lastHandlers.onLastWindowClosed();
+  await flush();
+  if (quitCalls !== 0) process.exit(1);
+  app.removeListener("window-all-closed", remaining);
+  lastHandlers.onLastWindowClosed();
+  await flush();
+  if ((quitCalls as number) !== 1 || quitEvents !== 1) process.exit(1);
+  marker("KEL72_DEFAULT_QUIT_AFTER_REMOVE");
 }
-marker("KEL72_DEFAULT_QUIT");
-
-// Phase 2: a subscriber owns quit. Isolation: a throw must not skip the
-// later listener or increment the auto-quit count.
-const thrower = (): void => {
-  throw new Error("KEL72_WINDOW_ALL_CLOSED_THROW");
-};
-const second = (): void => {
-  marker("KEL72_WINDOW_ALL_CLOSED_SECOND");
-};
-app.on("window-all-closed", thrower);
-app.on("window-all-closed", second);
-lastHandlers.onLastWindowClosed();
-await flush();
-if (quitCalls !== 1) {
-  writeSync(2, `KEL72_AUTOQUIT_WITH_LISTENER calls=${quitCalls}\n`);
-  process.exit(1);
-}
-
-// Phase 3: removeListener of every subscriber restores default quit.
-app.removeListener("window-all-closed", thrower);
-app.removeListener("window-all-closed", second);
-lastHandlers.onLastWindowClosed();
-await flush();
-if ((quitCalls as number) !== 2) {
-  writeSync(2, `KEL72_DEFAULT_QUIT_AFTER_REMOVE_MISSING calls=${quitCalls}\n`);
-  process.exit(1);
-}
-marker("KEL72_DEFAULT_QUIT_AFTER_REMOVE");
-
-// Phase 4: off() one of two subscribers → remaining emits, no auto-quit.
-const dropped = (): void => {
-  writeSync(2, "KEL72_DROPPED_FIRED\n");
-  process.exit(1);
-};
-const remaining = (): void => {
-  marker("KEL72_REMAINING");
-};
-app.on("window-all-closed", dropped);
-app.on("window-all-closed", remaining);
-app.off("window-all-closed", dropped);
-lastHandlers.onLastWindowClosed();
-await flush();
-if ((quitCalls as number) !== 2) {
-  writeSync(2, `KEL72_AUTOQUIT_WITH_REMAINING calls=${quitCalls}\n`);
-  process.exit(1);
-}
-
 marker(`KEL72_QUIT_CALLS=${quitCalls}`);
+marker(`KEL72_QUIT_EVENTS=${quitEvents}`);
 process.exit(0);

@@ -58,8 +58,8 @@ own assignment and review; this bounded receipt cannot authorize it.
       review and OS acceptance before any merge or compatibility score.
 
 The broader draft target is not an implementation authorization. Only
-§1.1's specifically reviewed and recorded bounded slice may proceed after
-its owner receipt. No receipt is claimed by this pending amendment.
+§1.1's specifically reviewed and recorded bounded slice may proceed. Its
+owner receipt is linked in [§1](index.md#1-goal--non-goals).
 Do not mark this issue done when T3/T4 or a source fixture passes.
 
 ### T-1: Verify one synchronous dialog through the existing guarded WorkerLink
@@ -116,7 +116,7 @@ unqualified as stated; no source-only result flips full compatibility.
   - **Independent negative control:** ACK `c_cancel` but omit `ERR(c_orig)`: the 257th abandoned original triggers `KELD-IPC-027`, even if every Cancel ACKs and every panel closes. Double-terminal the original or treat ACK as its disposal: exact correlation/once-only assertion fails. Independently drop native Cancel relay, restrict UI dispatch
     to default-mode only or synthesize clicked Cancel: visible panel/handle or wrong result fails
 - **AC:** S9
-  - **Positive observable:** real clicked Cancel=1 while wrong terminal outcome is error
+  - **Positive observable:** a real click on Cancel returns `1`, and a real Escape press in a separate trial also returns `1`. In a disposable native panel with buttons `['First', 'Second', 'Third']`, `defaultId=0` and `cancelId=2`, a real Escape press returns `2`. A terminal failure stays an error
   - **Independent negative control:** Treat kernel/role failure as ESC press; distinguishable witness fails
 - **AC:** S10
   - **Positive observable:** Unmodified draw.io dirty text survives Cancel/failed Save; correlate app Save-success ACK to destruction, then independently reopen the saved file and compare modified bytes

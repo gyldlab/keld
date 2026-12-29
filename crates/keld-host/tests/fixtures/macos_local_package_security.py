@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shlex
 import shutil
 import stat
@@ -29,13 +30,17 @@ import macos_local_package_acceptance as smoke
 def exact_census(root: Path) -> list[dict[str, object]]:
     result = []
     for pid, ppid, started, command in smoke.process_rows():
-        if "keld-host" not in command and "bun" not in command:
+        # Match executable names, not substrings such as macOS .bundle paths.
+        # An explicit owned path is also a candidate even if the name is obscured.
+        if not re.search(r"(?:^|/|\s)(?:keld-host|bun)(?:$|\s)", command) and str(root) + "/" not in command:
             continue
         try:
-            executable = smoke.executable_of(pid)
-        except OSError:
+            native_pid, native_ppid, uid, sec, usec, executable = smoke.native_process_identity(pid)
+            smoke.require(native_pid == pid and native_ppid == ppid,
+                          "candidate changed PID/parent during census")
+        except (RuntimeError, OSError):
             executable = None
-        if not executable:
+        if executable is None:
             try:
                 if smoke.definitely_exited(pid):
                     continue
@@ -46,8 +51,8 @@ def exact_census(root: Path) -> list[dict[str, object]]:
             result.append({"pid": pid, "ppid": ppid, "started": started,
                            "executable": None, "identity": "unknown"})
         elif Path(executable).is_relative_to(root):
-            result.append({"pid": pid, "ppid": ppid, "started": started,
-                           "executable": executable})
+            result.append({"pid": pid, "ppid": native_ppid, "uid": uid,
+                           "started": f"{sec}.{usec:06d}", "executable": executable})
     return result
 
 
@@ -127,8 +132,28 @@ def mutate(app: Path, kind: str) -> bool:
     return False
 
 
+# Stable phase/detail predicates from the current installed admission owner.
+# The unsigned cases may be refused by the signature or an earlier file check.
+EXACT_BOUNDARIES = {
+    "wrong-runtime-pin": ("bundled Bun digest", "the opened Bun bytes differ from the sealed bunTreeSha256"),
+    "bun-not-executable": ("bundled Bun", "exact POSIX mode 0755"),
+    "invalid-app-identifier": ("local application id", "authenticated app id is not canonical"),
+    "unauthenticated-guardian": ("macOS guardian liveness descriptor validation", "host-liveness descriptor is not a pipe"),
+    "wrong-boot-pin": ("boot descriptor", "the opened boot file differs from the sealed bootSha256"),
+    "missing-local-record": ("sealed Info.plist", "local bundle record is missing or is not a dictionary"),
+    "unknown-local-field": ("sealed Info.plist", "unknown local bundle field"),
+    "duplicate-local-key": ("sealed Info.plist", "empty, invalid or duplicate metadata key"),
+    "resigned-extra-helper": ("bundle layout", "unexpected item Contents/Helpers/extra"),
+    "resigned-extra-resource": ("bundle layout", "unexpected item Contents/Resources/extra.txt"),
+    "resigned-host-in-app": ("bundle layout", "unexpected item Contents/Resources/app/keld-host"),
+    "dev-lease-stdin-v1": ("local bundle lease admission", "an installed local application cannot acquire a developer-stage lease"),
+    "dev-lease-invalid": ("local bundle lease admission", "an installed local application cannot acquire a developer-stage lease"),
+}
+TYPED_DIAGNOSTIC = re.compile(r"^KELD-[A-Z][A-Z0-9-]*[0-9]{3}:")
+
+
 def refusal_scope(kind: str, status: int, stdout: str, stderr: str) -> str:
-    smoke.require(status != 0, f"{kind}: invalid bundle returned success")
+    smoke.require(status > 0, f"{kind}: no ordinary nonzero refusal")
     smoke.require("KELD-CORE-" in stderr or "KELD-GUARD-" in stderr or "KELD-GUARD008:" in stderr,
                   f"{kind}: no typed refusal: {stderr[-2000:]}")
     if kind == "strict-rehashed-policy":
@@ -137,6 +162,16 @@ def refusal_scope(kind: str, status: int, stdout: str, stderr: str) -> str:
                       and "[startup-resource-attempts listener=0 child=0 window=0]" in stderr,
                       "Strict must fail at the existing pre-resource Guard boundary")
     smoke.require("ipc-echo ok:" not in stdout + stderr, f"{kind}: application main ran")
+    if kind in EXACT_BOUNDARIES:
+        phase, detail = EXACT_BOUNDARIES[kind]
+        lines = [line for line in stderr.splitlines() if TYPED_DIAGNOSTIC.match(line)]
+        code, boundary = "KELD-CORE-036:", f"failed during {phase} — "
+        if kind == "unauthenticated-guardian":
+            code, boundary = "KELD-CORE-037:", f"KELD-RUNTIME-003: prepared child lifecycle {boundary}"
+        smoke.require(len(lines) == 1 and lines[0].startswith(code)
+                      and boundary in lines[0] and detail in lines[0],
+                      f"{kind}: no unique expected terminal admission diagnostic")
+        return "exact_boundary"
     return "strict_pre_resource" if kind == "strict-rehashed-policy" else "generic_non_success"
 
 
@@ -192,6 +227,57 @@ def refusal(evidence: smoke.Evidence, app: Path, kind: str, hostile_path: Path) 
                 os.close(descriptor)
 
 
+def accepted_source(accepted: Path, prior: dict[str, object]) -> tuple[Path, dict, str]:
+    smoke.require(prior.get("state") == "PASS" and prior.get("evidence") == str(accepted)
+                  and prior.get("installed_lifecycle_verified") is True
+                  and prior.get("native_quit_accepted") is True,
+                  "a separately passing installed and relocated lifecycle is required")
+    root = Path(prior["installed_root"])
+    app = Path(prior["installed_app"])
+    built = accepted / "artifacts" / (smoke.APP_NAME + ".app")
+    receipt_path = accepted / "artifacts" / "artifact-receipt.json"
+    dmg = accepted / "artifacts" / (smoke.APP_NAME + ".dmg")
+    smoke.require(root.is_absolute() and root.parent == Path.home() / "Applications"
+                  and app == root / "relocated" / "Renamed-Installed-Hello.app"
+                  and app.resolve(strict=True) == app and app.is_dir(),
+                  "selected app is not the exact relocated installed copy")
+    smoke.require(prior["app"] == str(built) and prior["receipt"] == str(receipt_path)
+                  and prior["dmg"] == str(dmg),
+                  "published paths differ from the accepted evidence")
+    launches = prior.get("launches")
+    smoke.require(isinstance(launches, list) and len(launches) == 2,
+                  "installed and relocated launches are required")
+    for row, phase, path in zip(launches, ("installed", "relocated"),
+                                (root / built.name, app)):
+        smoke.require(row["phase"] == phase and row["app"] == str(path)
+                      and row["native_quit"]["state"] == "ACCEPTED"
+                      and row["host_exit"]["exit_code"] == 0
+                      and all(row.get(key) is True for key in (
+                          "ready_echo_before_quit", "application_quit_reply",
+                          "unsignaled_retirement", "signed_inventory_unchanged")),
+                      "incomplete accepted installed lifecycle")
+    smoke.require(receipt_path.is_file() and not receipt_path.is_symlink()
+                  and dmg.is_file() and not dmg.is_symlink(),
+                  "accepted receipt or DMG missing")
+    data = receipt_path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    smoke.require(digest == prior.get("receipt_sha256"),
+                  "receipt differs from the passing lifecycle")
+    receipt = json.loads(data)
+    smoke.require(receipt.get("schema") == 1 and receipt.get("target") == "macos-arm64"
+                  and receipt.get("artifactClass") == "local-adhoc"
+                  and receipt["application"]["id"] == prior["application_id"]
+                  and receipt["dmgSha256"] == smoke.file_hash(dmg),
+                  "receipt identity or DMG differs from accepted installation")
+    smoke.require_signed_inventory(app, receipt.get("signedApplicationFiles"))
+    rows = {row["path"]: row for row in receipt["signedApplicationFiles"]}
+    smoke.require(rows["Contents/MacOS/keld-host"]["sha256"] == receipt["finalHostSha256"]
+                  and rows["Contents/Helpers/bun"]["sha256"] == receipt["finalBunSha256"]
+                  == receipt["inputBun"]["file"]["sha256"],
+                  "receipt executable pins differ from the accepted signature inventory")
+    return app, receipt, digest
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--accepted-evidence", required=True)
@@ -200,17 +286,14 @@ def main() -> int:
     smoke.require(sys.platform == "darwin", "actual native macOS is required")
     accepted = Path(args.accepted_evidence)
     prior = json.loads((accepted / "result.json").read_text())
-    smoke.require(prior.get("state") == "PASS", "a separately passing installed smoke result is required")
-    app = Path(prior["app"])
-    smoke.require(app.is_dir() and not app.is_symlink(), "accepted app unavailable")
-    receipt = json.loads(Path(prior["receipt"]).read_text())
+    app, receipt, receipt_sha256 = accepted_source(accepted, prior)
+    expected_inventory = receipt["signedApplicationFiles"]
     expected_host = receipt["finalHostSha256"]
-    expected_bun = receipt["inputBun"]["file"]["sha256"]
-    smoke.require(smoke.file_hash(app / "Contents/MacOS/keld-host") == expected_host,
-                  "accepted Host bytes changed before negative controls")
-    smoke.require(smoke.file_hash(app / "Contents/Helpers/bun") == expected_bun,
-                  "accepted Bun bytes changed before negative controls")
     evidence = smoke.Evidence(Path(args.evidence))
+    evidence.command("accepted-relocated-signature",
+                     ["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)])
+    evidence.record(step="accepted-relocated-source", app=str(app),
+                    receipt_sha256=receipt_sha256, members=len(expected_inventory))
     variants = evidence.root / "owned-variants"
     variants.mkdir(mode=0o700)
     hostile_path = evidence.root / "hostile-path"
@@ -231,6 +314,7 @@ def main() -> int:
             copied = variants / (kind + ".app")
             evidence.command(kind + "-copy", ["/usr/bin/ditto", str(app), str(copied)])
             owned_inode = copied.stat().st_ino
+            smoke.require_signed_inventory(copied, expected_inventory)
             re_sign = mutate(copied, kind)
             if re_sign:
                 evidence.command(kind + "-sign", ["/usr/bin/codesign", "--sign", "-", "--force",
@@ -247,13 +331,11 @@ def main() -> int:
             smoke.require(copied.lstat().st_ino == owned_inode and not copied.is_symlink()
                           and copied.parent == variants, "owned disposable copy identity changed")
             shutil.rmtree(copied)
-        smoke.require(smoke.file_hash(app / "Contents/MacOS/keld-host") == expected_host,
-                      "original Host changed during negative controls")
-        smoke.require(smoke.file_hash(app / "Contents/Helpers/bun") == expected_bun,
-                      "original Bun changed during negative controls")
-        result = {"state": "PASS", "scope": ("installed Host non-success observations; only the existing OS execute "
-                      "permission and strict pre-resource oracles identify specific boundaries"),
+        smoke.require_signed_inventory(app, expected_inventory)
+        result = {"state": "PASS", "scope": ("installed Host non-success observations; exact boundaries "
+                      "are recorded for supported re-signed cases, Strict and OS execution permission"),
                   "source_app": str(app), "source_host_sha256": expected_host,
+                  "source_receipt_sha256": receipt_sha256,
                   "controls": results, "unrun": "authenticated denied capability, Bun/Host crash matrix, original draw.io and second Mac"}
         evidence.write_result(result)
         print(json.dumps({"state": "PASS", "controls": len(results), "evidence": str(evidence.root)}))

@@ -5,10 +5,11 @@
 //! it is asked for on its main thread, and otherwise runs each case in a child.
 
 #[cfg(all(target_os = "macos", debug_assertions))]
-const CASES: [&str; 28] = [
+const CASES: [&str; 29] = [
     "blocked-destroy",
     "blocked-quit",
     "native-task-stop",
+    "page-collection",
     "preload-origin",
     "preload-preflight-facts",
     "preload-postbind-burst",
@@ -83,10 +84,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("running {} tests", cases.len());
     if let ([case], true) = (cases.as_slice(), exact) {
-        // These hold a real file read open, so they take commands as they go.
-        return if case.starts_with("preload-") || std::env::var_os(DRIVEN).is_some() {
+        let driven = std::env::var_os(DRIVEN).is_some();
+        return if driven && *case == "page-collection" {
+            println!(
+                "{}",
+                keld_wv::wkwebview::run_page_collection_fixture_child()?
+            );
+            Ok(())
+        } else if case.starts_with("preload-") || driven {
             run(case)
         } else {
+            // These hold a real file read open, so they take commands as they go.
             drive(case)
         };
     }
@@ -110,9 +118,13 @@ fn drive(case: &str) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::{BufRead as _, BufReader, Write as _};
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(std::env::current_exe()?)
-        .args([case, "--exact"])
-        .env(DRIVEN, "1")
+    let mut command = Command::new(std::env::current_exe()?);
+    command.args([case, "--exact"]).env(DRIVEN, "1");
+    if case == "page-collection" {
+        // WebKit's own timer would free the same garbage.
+        command.env("__XPC_JSC_percentCPUPerMBForFullTimer", "0.000000001");
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;

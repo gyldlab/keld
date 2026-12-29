@@ -1545,6 +1545,11 @@ impl GenerationLease for RoleGenerationLease {
         self.poll_admission()
     }
 
+    #[cfg(target_os = "macos")]
+    fn needs_poll(&self) -> bool {
+        !self.admission_done
+    }
+
     fn revoke(mut self, cause: RevocationCause) -> Result<(), RuntimeError> {
         let _ = self.cancellation.cancel();
         // The authenticated Init reader uses the same retained app-link owner.
@@ -2352,6 +2357,30 @@ mod lifecycle_tests {
                 AdmissionResult::Cancelled
             ));
         });
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn peer_eof_without_revocation_still_fails_runtime_facts_admission() {
+        let listener = BootstrapListener::bind().expect("bootstrap owner");
+        let cancellation = listener.cancellation();
+        let retained = Mutex::new(None);
+        let (stream, peer) = connected_stream_pair();
+        drop(peer);
+        let result = AdmissionResult::from_authenticated(
+            stream,
+            true,
+            Instant::now() + Duration::from_secs(10),
+            &retained,
+            &cancellation,
+            RoleOwner::Primary,
+        );
+        assert!(matches!(
+            result,
+            AdmissionResult::Failed(RuntimeError::Lifecycle { source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert!(!cancellation.is_cancelled());
     }
 
     #[test]

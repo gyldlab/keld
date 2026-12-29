@@ -45,7 +45,8 @@ pub use self::graph_contract::{
 };
 #[cfg(target_os = "macos")]
 pub use self::launch_facts::{
-    DevelopmentLaunchFacts, MACOS_LOCAL_LAUNCH_PRELOAD_PATH, macos_local_launch_bootstrap_sources,
+    DevelopmentLaunchFacts, MACOS_LOCAL_LAUNCH_PRELOAD_PATH, MACOS_LOCAL_RUNTIME_ENTRY_PATH,
+    macos_local_launch_bootstrap_sources, macos_local_original_entry_bootstrap_source,
 };
 #[cfg(target_os = "macos")]
 mod macos_installed;
@@ -2887,8 +2888,10 @@ fn run_app(
             Ok::<_, HostAppError>(prepared.with_runtime_versions(versions.clone()))
         })
         .transpose()?;
-    let installed_original_facade = original_selection.is_some();
-
+    // The installed original source belongs to Core's managed-window router,
+    // not Wv's legacy initial-resource slot. Preserve that exact admission for
+    // the UI-loop native lifecycle route before transferring source custody.
+    let original_lifecycle_admitted = original_selection.is_some();
     let (window_commands_tx, window_commands_rx) = mpsc::channel();
     let main_thread = objc2::MainThreadMarker::new().ok_or_else(|| {
         app_detail(
@@ -2960,6 +2963,7 @@ fn run_app(
         .map_err(HostRunFailure::from);
     }
 
+    let renderer_outcomes_wake = renderer_outcomes_tx.clone();
     let renderer_dispatch = match router
         .handle()
         .install_lane_wake(renderer_requests_tx.clone())
@@ -2996,7 +3000,7 @@ fn run_app(
         // GH-508: the renderer bridge admits only the host's echo channel.
         let renderer_endpoint = RendererBridgeEndpoint::new(
             renderer_requests_tx,
-            renderer_outcomes_rx,
+            (renderer_outcomes_wake, renderer_outcomes_rx),
             keld_ipc::channel_table::ECHO.wire_id(),
         );
         match engine.create_app_with_renderer_bridge(
@@ -3024,7 +3028,7 @@ fn run_app(
         // their document to this same existing request/outcome endpoint.
         let endpoint = RendererBridgeEndpoint::new(
             renderer_requests_tx,
-            renderer_outcomes_rx,
+            (renderer_outcomes_wake, renderer_outcomes_rx),
             keld_ipc::channel_table::ECHO.wire_id(),
         );
         if let Err(source) = engine.install_renderer_endpoint(endpoint) {
@@ -3055,14 +3059,11 @@ fn run_app(
     let presentation_router = router.handle();
     let mut presentation_unproved = None;
     let mut retains_main_custody = false;
-    if installed_original_facade {
-        engine.enable_installed_original_facade_quit_route();
-    }
     let window_result = engine.run_app_until_quit_with_main_owner(
-        window_commands_rx,
+        (window_commands_tx.clone(), window_commands_rx),
         window_events_tx,
         primary_view,
-        ready_trigger,
+        (ready_trigger, original_lifecycle_admitted),
         &mut |main_thread, anchor, dialog_parent, request_close, stopping| {
             if let Err(error) = presentation_router.window_main_owner_stopping(stopping) {
                 let detail = error.to_string();
@@ -3386,6 +3387,7 @@ pub fn run_macos_profile_webview_fixture() -> Result<(), HostAppError> {
     let fatal_on_stdin_close = std::env::var_os("KELD_PROFILE_FIXTURE_FATAL_ON_STDIN")
         .as_deref()
         .is_some_and(|value| value == "1");
+    let reader_commands = commands_tx.clone();
     let shutdown = thread::Builder::new()
         .name("keld-kel135-profile-fixture-control".to_owned())
         .spawn(move || {
@@ -3398,7 +3400,7 @@ pub fn run_macos_profile_webview_fixture() -> Result<(), HostAppError> {
                         } else {
                             AppWindowCommand::Quit
                         };
-                        let _ = commands_tx.send(command);
+                        let _ = reader_commands.send(command);
                         return;
                     }
                     Ok(_) => {}
@@ -3424,7 +3426,7 @@ pub fn run_macos_profile_webview_fixture() -> Result<(), HostAppError> {
             .map_err(|source| app_webview_error("macOS second profile fixture view", &source))?;
     }
     let run_result = engine
-        .run_app_until_quit(commands_rx, events_tx)
+        .run_app_until_quit((commands_tx, commands_rx), events_tx)
         .map_err(|source| app_webview_error("macOS profile fixture event loop", &source));
     drop(events_rx);
     let shutdown_result = shutdown
@@ -7111,17 +7113,24 @@ impl PrimaryRouterHandle {
                 return Ok(());
             }
             if self.recovery_armed.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::Ready)?;
+                self.write_event_guarded(&LifecycleEvent::Ready)?;
                 self.window_ready.store(true, Ordering::Release);
+                #[cfg(target_os = "macos")]
+                self.flush_original_startup_open_guarded()?;
                 return Ok(());
             }
-            if let Err(error) = self.write_event_guarded(LifecycleEvent::Ready) {
+            if let Err(error) = self.write_event_guarded(&LifecycleEvent::Ready) {
                 self.guardian.deny_recovery();
                 return Err(error.into());
             }
             // Publish Ready and enqueue its arm under the same transition as
             // accepted shutdown. A later tail cannot overtake this command.
             self.window_ready.store(true, Ordering::Release);
+            #[cfg(target_os = "macos")]
+            if let Err(error) = self.flush_original_startup_open_guarded() {
+                self.guardian.deny_recovery();
+                return Err(error);
+            }
             self.guardian.request_recovery_arm()
         };
         // The owner can process generation updates requiring the transition
@@ -7162,7 +7171,7 @@ impl PrimaryRouterHandle {
     fn signal_last_window_closed(&self) -> Result<Instant, HostAppError> {
         let _transition = self.shutdown.transition_guard();
         self.last_window_closed.store(true, Ordering::Release);
-        self.write_event_guarded(LifecycleEvent::LastWindowClosed)?;
+        self.write_event_guarded(&LifecycleEvent::LastWindowClosed)?;
         Ok(Instant::now())
     }
 
@@ -7945,8 +7954,8 @@ impl PrimaryRouterHandle {
 
     // Caller retains shutdown.transition through the write and any admission
     // command that must precede a terminal claim.
-    fn write_event_guarded(&self, event: LifecycleEvent) -> Result<(), PrimaryGenerationFailure> {
-        let payload = encode(&event).map_err(|source| app_ipc("lifecycle event", &source))?;
+    fn write_event_guarded(&self, event: &LifecycleEvent) -> Result<(), PrimaryGenerationFailure> {
+        let payload = encode(event).map_err(|source| app_ipc("lifecycle event", &source))?;
         let mut current = self
             .current
             .lock()
@@ -8603,10 +8612,10 @@ impl PrimaryRouterHandle {
             // window delivery. Start the reader only after replay, so a call
             // cannot overtake Ready or observe the same Close via both paths.
             if self.window_ready.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::Ready)?;
+                self.write_event_guarded(&LifecycleEvent::Ready)?;
             }
             if self.windows.is_none() && self.last_window_closed.load(Ordering::Acquire) {
-                self.write_event_guarded(LifecycleEvent::LastWindowClosed)?;
+                self.write_event_guarded(&LifecycleEvent::LastWindowClosed)?;
             }
         }
         let handle = self.clone();
@@ -9241,10 +9250,21 @@ impl PrimaryRouter {
                         )),
                 ]);
                 #[cfg(target_os = "macos")]
-                if let Some(auth) = &self.handle.auth {
-                    let _ = auth.retire(active.attempt);
-                }
-                let _ = active.writer.shutdown_app_link();
+                let auth_retirement = self
+                    .handle
+                    .auth
+                    .as_ref()
+                    .map_or(Ok(()), |auth| auth.retire(active.attempt));
+                #[cfg(not(target_os = "macos"))]
+                let auth_retirement = Ok(());
+                pending = collapse_app_results([
+                    pending,
+                    auth_retirement,
+                    finish_link_shutdown(
+                        active.writer.shutdown_app_link(),
+                        "router shutdown link close",
+                    ),
+                ]);
             }
             (fs_close, pending)
         };
@@ -9259,13 +9279,13 @@ impl PrimaryRouter {
             Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
         };
         let mut results = vec![fs_quiesce, pending];
-        for (_, reader) in readers {
-            results.push(
-                reader
-                    .join()
-                    .map_err(|_| app_detail("primary session reader", "thread panicked"))?,
-            );
-        }
+        // A failed reader join must not abandon subsequent owners.
+        results.extend(readers.into_values().map(|reader| {
+            reader
+                .join()
+                .map_err(|_| app_detail("primary session reader", "thread panicked"))
+                .and_then(std::convert::identity)
+        }));
         if let Some(fs) = fs {
             results.push(fs.drain());
         }

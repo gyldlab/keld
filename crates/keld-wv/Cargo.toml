@@ -34,6 +34,9 @@ serde = { workspace = true }
 # Exact original app-world JSON numeric values must round-trip as binary64.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2 = { workspace = true }
+# GH-545: named Send and addressed event payloads cross the JSON bridge as
+# base64. Already in the lockfile for keld-native and keld-update.
+base64 = { workspace = true, features = ["alloc"] }
 
 [lints]
 workspace = true
@@ -41,6 +44,8 @@ workspace = true
 [target.'cfg(target_os="macos")'.dependencies]
 dispatch2 = { workspace = true }
 tao = "0.37.2"
+# Names the type of the URLs in Tao's open request; the same pin Tao already uses.
+url = { workspace = true }
 # KEL-135/T3 reuses Wry's `WKWebView` construction while the host owns one
 # selected WKWebsiteDataStore and reads back its identifier/persistence before
 # the first view. These are the exact objc2 versions already pinned by Wry.

@@ -1084,11 +1084,11 @@ describe("deadline leftover I/O", () => {
 });
 
 // Limits are selected from the canonical generated channel, before any body read.
-test("compat EVENT headers cap16KiB and terminal headers cap4KiB", () => {
+test("compat EVENT headers cap one document and terminal headers cap4KiB", () => {
   const event = eventReceiver(COMPAT_CONTROL_CHANNEL);
   const reply = replyWaiter(COMPAT_CONTROL_CHANNEL, 73);
   for (const [policy, kind, corr, limit] of [
-    [event, FrameKind.Event, 0, 16384],
+    [event, FrameKind.Event, 0, 8_400_896],
     [reply, FrameKind.Reply, 73, 4096],
     [reply, FrameKind.Err, 73, 4096],
   ] as const) {
