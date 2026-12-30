@@ -274,7 +274,7 @@ INFERRED (§1 non-goals; §5): this proposal adds no production compatibility fa
 
 ### Native acquisition and units
 
-FACT (`tools/windows_desktop_facts/EVIDENCE.md:9-35`; §5): the isolated Rust executable is a standalone workspace under
+FACT (`tools/windows_desktop_facts/EVIDENCE.md:9-35@a1ec4b68fd0ee13bcdb44895986a034a82f7bc72`; §5): the isolated Rust executable is a standalone workspace under
 `tools/windows_desktop_facts/native`. It uses the repository's existing dependency
 versions without changing root manifests or lockfiles. It calls Windows APIs through
 documented unsafe boundaries, checks their results and bounds topology races. The raw
@@ -288,7 +288,7 @@ source identity and cleanup.
 5. Read actual WinRT UISettings.TextScaleFactor in Windows PowerShell 5.1. Registry absence is not substituted for this native value.
 6. Read application and system theme registry results, high-contrast state and system colors. A registry failure remains unavailable. The qualified effective-dark projection uses application appearance only when forced colors are absent.
 
-INFERRED (§1 GH481 envelope; `tools/windows_desktop_facts/EVIDENCE.md:70-89`): the proposed adapter envelope admits one primary logical display whose physical origin is (0,0).
+INFERRED (§1 GH481 envelope; `tools/windows_desktop_facts/EVIDENCE.md:70-89@a1ec4b68fd0ee13bcdb44895986a034a82f7bc72`): the proposed adapter envelope admits one primary logical display whose physical origin is (0,0).
 The proposed test-only projection refuses mixed-display layouts and forced colors while retaining their raw evidence.
 For qualified input, effective scale is device scale × native text scale. A DIP is a
 device-independent pixel. Logical rectangle edges are floor(left / scale), floor(top /
@@ -296,7 +296,7 @@ scale), ceil(right / scale), ceil(bottom / scale); width/height are differences 
 those enclosing edges. The conversion is tested against the actual oracle and
 negative/fractional deterministic cases.
 
-INFERRED (§1 envelope; `tools/windows_desktop_facts/EVIDENCE.md:191-195`): the single-primary rule requires the physical work area to remain within its monitor before identity allocation. It sits inside the approved one-monitor envelope in §1. It is not asserted as a universal Windows guarantee.
+INFERRED (§1 envelope; `tools/windows_desktop_facts/EVIDENCE.md:191-195@a1ec4b68fd0ee13bcdb44895986a034a82f7bc72`): the single-primary rule requires the physical work area to remain within its monitor before identity allocation. It sits inside the approved one-monitor envelope in §1. It is not asserted as a universal Windows guarantee.
 
 INFERRED (§1 GH481 envelope and non-goals): native failure, malformed identity, missing/contradicted appearance, nonphysical coordinates, invalid scale, impossible rectangle or unsupported projection must produce unavailable. No synthetic desktop fallback is proposed.
 
@@ -385,7 +385,7 @@ global changes.
 
 ### Migration unit and platforms
 
-INFERRED (§2 shared references; `tools/windows_desktop_facts/EVIDENCE.md:173-181`): the portable dependency comprises the existing desktop types/reexports, wire codec and
+INFERRED (§2 shared references; `tools/windows_desktop_facts/EVIDENCE.md:173-181@a1ec4b68fd0ee13bcdb44895986a034a82f7bc72`): the portable dependency comprises the existing desktop types/reexports, wire codec and
 error code, router/pending state, ordered transport application, WindowSource and both
 window-only consumer guards. Selection must be captured once by the Host and carried by
 the canonical preload; native capture, Core requirement and facade selection must
