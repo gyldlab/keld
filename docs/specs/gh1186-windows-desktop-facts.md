@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-1186
 - Owner: 0monish (draft owner; GH-481 and GH-446 retain shared approval)
-- Updated: 2026-12-14
+- Updated: 2026-12-30
 - Pin: 1b452353588b1c151d499150c78c08bb5821413b
 
 GH-1186 uses the #517 tracker exception.
@@ -24,9 +24,31 @@ owner decisions, not new authority. The [bounded S1
 decision](https://github.com/gyldlab/keld/issues/481#issuecomment-6556306946) defines
 the shared snapshot and pending-subscription behavior. Its [selection
 follow-up](https://github.com/gyldlab/keld/issues/481#issuecomment-6557264649) approves
-only a macOS development path. Windows selection, identity interpretation, projection
-and post-Init admission still require owner approval. Status remains draft until those
-exact decisions receive review.
+only a macOS development path.
+
+Two later owner decisions now bound the current Windows contract:
+
+- **Approved Windows envelope** ([GH481
+  approval](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450)):
+  exactly one connected monitor, one available active target, primary bounds at origin,
+  owned per-monitor-V2 UI-thread DPI evidence, text scale 1.0, high contrast off and an
+  observed light application appearance. Identity stays the bounded Host-session map.
+  The first sample precedes HostInitialized, and Subscribe replay stays ordered. A failed
+  or unsupported sample yields the existing unavailable result, `KELD-CORE-049`.
+  Post-Init refresh uses the two reviewed existing scale and theme events with
+  current-reader fencing. Ready and deadlines do not change.
+- **Approved caller deadline** ([GH446
+  decision](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320)): one
+  absolute 30-second deadline from the first admitted Subscribe. It splits into
+  10 seconds to UI-loop entry, the unchanged 15-second native Init and 5 seconds for
+  replay settlement. Nothing resets it.
+
+Production implementation of that envelope belongs to
+[#1531](https://github.com/gyldlab/keld/issues/1531). Broader appearance, topology and
+work-area notification coverage remain separate follow-up scope. The F1–F8 cells and
+AC-1 through AC-8 below are historical pinned evidence from the original, broader
+experiment. They used the original 5-second fixture deadline. Their receipts are kept
+unchanged and do not define the current contract.
 
 Explicit non-goals:
 
@@ -47,6 +69,8 @@ Explicit non-goals:
 | [GH481 S1 approval](https://github.com/gyldlab/keld/issues/481#issuecomment-6556306946) | Tag 7 complete optional desktop snapshot, bounded cache, pending Subscribe, typed unavailable, fixed deadlines. |
 | [GH481 follow-up](https://github.com/gyldlab/keld/issues/481#issuecomment-6557264649) | At most one preceding desktop event on the existing Init deadline; macOS-only development selection. |
 | [GH446 Ready approval](https://github.com/gyldlab/keld/issues/446#issuecomment-6371650353) | Facade Ready requires raw Ready, applied replay and accepted correlated Subscribe. |
+| [GH481 Windows envelope](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450) | Approved one-monitor, one-target, light-only, text-scale-1 Windows scope and post-Init refresh by the reviewed scale/theme events. |
+| [GH446 caller deadline](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320) | Approved 30-second absolute caller deadline: 10 seconds to loop entry, 15 seconds Init, 5 seconds replay. |
 
 Inspected source bases are main `df99602ef10abd2cd6f3b5c633ba6d1cffee97bc`, immutable S1 `e09b520eaee1e4bd69bd0bde2137ec52f0fed18a`, and tested W2 PR1403 `fe9a4ab8d69823c8ead58281ab1715a811a75835`. Earlier PR1397/PR1400 applicability checks are historical. Current-head equivalence is recorded below and never implies complete integration or compilation.
 
@@ -59,7 +83,9 @@ wholesale.
 
 ## 3. Acceptance criteria
 
-AC-1 through AC-8 correspond to historical feasibility cells F1 through F8.
+AC-1 through AC-8 correspond to historical feasibility cells F1 through F8. They record
+the original broader experiment and its 5-second fixture. AC-9 through AC-13 apply
+to the approved envelope in §1.
 AC-9 through AC-13 correspond to production gates P1 through P5. This draft
 cannot authorize those gates. A test plan is not a result. Executed counts,
 failures, and hashes stay in the evidence report and PR.
@@ -136,7 +162,7 @@ failures, and hashes stay in the evidence report and PR.
   - **At-risk precondition:** The original role applied a newer snapshot before retirement.
   - **Expected RED:** The fresh-role latest-snapshot assertion fails.
 
-### AC-8: Keep the existing Subscribe timeout (F8)
+### AC-8: Keep the original 5-second fixture timeout (F8, historical)
 - **Given:** The first desktop observation never completes.
 - **When:** Let the original 5,000-ms Subscribe caller deadline expire.
 - **Then:** The actual client rejects Subscribe and retains that rejected state through retirement.
@@ -144,13 +170,14 @@ failures, and hashes stay in the evidence report and PR.
   (`tools/windows_desktop_facts/subscribe_contract.test.ts:159-169`).
   The elapsed window is 4,900 ms inclusive to 7,000 ms exclusive.
   The test does not establish the 15-second Core watchdog.
+  The approved 30-second caller deadline in §1 supersedes this fixture value.
 - **Negative control:**
   - **Single fault:** Shorten the configured Subscribe caller timeout.
   - **At-risk precondition:** The fixture imports the actual shared caller timeout before sending Subscribe.
   - **Expected RED:** The configuration assertion rejects a timeout other than 5,000 ms.
 
 ### AC-9: Bind first capture to approved Windows Init (P1)
-- **Given:** The owner approves the Windows selector and applies the first-Init seam.
+- **Given:** The #1531 owner applies the first-Init seam for the approved envelope.
 - **When:** Run genuine first Tao Init for selected and unselected starts, including a selected native failure.
 - **Then:** For the selected start, collect one native sample. Emit DesktopObserved before HostInitialized.
   The unselected path performs no capture. Native failure takes the shared unavailable path.
@@ -171,10 +198,10 @@ failures, and hashes stay in the evidence report and PR.
   - **Expected RED:** The real Core replay sequence is incorrect.
 
 ### AC-11: Refresh without replaying Ready (P3)
-- **Given:** Init is accepted and the owners have approved a later native refresh path.
-- **When:** Deliver a genuine complete desktop refresh or invalidation to the existing router.
+- **Given:** Init is accepted under the approved envelope.
+- **When:** Deliver a genuine reviewed scale or theme event to the existing router for the current reader.
 - **Then:** Advance or invalidate the snapshot without republishing Ready or resetting its epoch or deadlines.
-  The current S1 coordinator rejects this path until the reviewed amendment is present.
+  The current S1 coordinator rejects this path until #1531 composes it.
 - **Negative control:**
   - **Single fault:** Republish Ready when a later refresh arrives.
   - **At-risk precondition:** A real subsequent refresh arrives after the first Ready.
@@ -243,7 +270,7 @@ scale), ceil(right / scale), ceil(bottom / scale); width/height are differences 
 those enclosing edges. The conversion is tested against the actual oracle and
 negative/fractional deterministic cases.
 
-The conservative single-primary proposal requires the physical work area to remain within its monitor before identity allocation. GH481 must approve or amend this bounded qualification rule; it is not asserted as a universal Windows guarantee.
+The single-primary rule requires the physical work area to remain within its monitor before identity allocation. It sits inside the approved one-monitor envelope in §1. It is not asserted as a universal Windows guarantee.
 
 Native failure, malformed identity, missing/contradicted appearance, nonphysical coordinates, invalid scale, impossible rectangle or unsupported projection produces unavailable. There is no synthetic desktop fallback.
 
@@ -277,8 +304,9 @@ The existing nonzero u64 epoch is checked and cannot wrap. Snapshot absence inva
 
 No channel, frame version, manifest capability, OS grant, public callback or permission
 rule is added. Production uses the same authenticated current-primary window
-subscription and writer. The caller deadline remains 5,000 ms and the native Init
-watchdog remains 15 seconds. Pending is not subscribed. Role retirement removes pending
+subscription and writer. The caller deadline is the approved absolute 30 seconds:
+10 seconds to UI-loop entry, the unchanged 15-second native Init watchdog and 5 seconds
+for replay settlement. Pending is not subscribed. Role retirement removes pending
 state and must make late capture inert in Core. Correlation counters restart per
 WorkerLink; correlation matching alone cannot distinguish an old completion sent to a
 successor link. The fixture does not claim that Core fence.
@@ -296,14 +324,15 @@ HostInitialized with that recorded time. Time before capture would backdate slow
 time after the first enqueue could make timely work late. No app-supplied environment
 toggle selects it.
 
-This is not a standalone compiling patch. Its prerequisite definitions and caller changes are enumerated in [integration-notes.md](../../tools/windows_desktop_facts/integration-notes.md). The lead applies it only after exact-hunk agreement and approval. It must compose with the lead's current release/lifecycle changes.
+This is not a standalone compiling patch. Its prerequisite definitions and caller changes are enumerated in [integration-notes.md](../../tools/windows_desktop_facts/integration-notes.md). The #1531 owner applies it only after exact-hunk agreement. It must compose with the lead's current release/lifecycle changes.
 
 The exact S1 router accepts updates, but its coordinator rejects DesktopObserved after
 Init or a previous desktop observation. Its native producer emits only at Init.
-Production refresh therefore needs an owner-reviewed distinction between the unique
-pre-Init requirement and later ordinary selected observations. Later updates must not
-rearm the watchdog, reset epochs or republish Ready. This fixture does not install a
-notification observer or claim delivery of global changes.
+The approved envelope settles this: later updates come only from the two reviewed scale
+and theme events, with current-reader fencing. #1531 must separate them from the unique
+pre-Init sample. Later updates must not rearm the watchdog, reset epochs or republish
+Ready. This fixture does not install a notification observer or claim delivery of
+global changes.
 
 ### Migration unit and platforms
 
@@ -336,17 +365,17 @@ Do not edit the lead's worktree or product `crates/keld-wv/src/webview2/mod.rs`,
 
 ### T-2: Publish the portable shared dependency
 - **Blocked by:** T-1
-- Shared owners review the exact Windows identity, units, appearance, selection, and post-Init decisions (Q-1 through Q-4).
+- The envelope and deadline decisions in §1 settle Q-1 through Q-4 for the approved scope.
 - Publish the minimal portable S1 dependency. Record the GH-481 and GH-446 approvals and the immutable source (Q-5).
 
 ### T-3: Compose and qualify the first-Init seam
 - **Blocked by:** T-2
-- The W2 and Core owners compose the reviewed first-Init seam and the Windows router, coordinator, and consumer gates (Q-6).
+- The #1531 owner composes the reviewed first-Init seam and the Windows router, coordinator, and consumer gates (Q-6).
 - Prove AC-9, AC-10, AC-12, and AC-13 on the current approved baseline. Preserve the W2 release semantics.
 
 ### T-4: Qualify later native observations
 - **Blocked by:** T-3
-- The shared and native owners implement and qualify the approved refresh and invalidation source.
+- The #1531 owner implements and qualifies refresh from the two reviewed scale and theme events.
 - Prove AC-11 using actual observations without changing global settings.
 - Qualify mixed-DPI layout and forced-colors behavior before widening the supported cases.
 
@@ -379,7 +408,7 @@ Record exact source HEAD, tool versions, command, exit status, test count, logs,
 ## 8. Review gates triggered
 
 - **Unsafe:** direct Windows FFI in the standalone probe needs an independent API, lifetime and cleanup review. Product import of this code would require a new review of its UI-thread/observer lifetime.
-- **Public API:** proposed Windows interpretation of existing display ID, logical units, effective appearance and unsupported cases needs GH481 review. This PR exports no production API.
+- **Public API:** GH481 approved the Windows envelope in §1. Cases outside it need a new GH481 review. This PR exports no production API.
 - **Permission model:** no change. Existing authenticated role/default-deny behavior is retained; the fixture cannot approve Windows activation.
 - **Dependency addition:** standalone fixture manifest/lock only, reusing existing pinned versions; independent review must confirm no root dependency or shipping closure change.
 - **Wire protocol:** no new schema invented; use exact S1 tag 7/049. Porting that unlanded dependency into Windows requires the shared owner gate and exact codec/conformance tests.
@@ -392,21 +421,21 @@ None on production: this PR is unimported feasibility code and documentation. Lo
 
 ## 10. Open questions, blockers & unknowns
 
-### Q-1: Approve the display identity rules
-GH-481: approve or amend the full target-set identity, case normalization, clone grouping, and 32 retained lifetime IDs.
-Confirm the one-display and non-forced qualification boundary.
+### Q-1: Display identity rules (resolved for the envelope)
+The GH481 envelope approval keeps the bounded Host-session identity map for one monitor and one target.
+Clone grouping and multi-target identity stay open until broader topology scope is reviewed.
 
-### Q-2: Approve the display projection
-GH-481: approve effective scale, text scale, and enclosing logical geometry for Windows.
+### Q-2: Display projection (resolved for the envelope)
+The envelope fixes text scale 1.0, high contrast off and light appearance.
 Define mixed-DPI layout and forced-colors conversion before widening support.
 
-### Q-3: Approve one Windows selector
-GH-446 and GH-1188: approve one immutable Host-owned selection for native capture, pending Subscribe, and facade Ready.
-Specify its canonical carrier without app-controlled environment selection.
+### Q-3: Windows selector (owned by #1531)
+#1531 carries one immutable Host-owned selection for native capture, pending Subscribe, and facade Ready.
+Its canonical carrier must not use app-controlled environment selection.
 
-### Q-4: Approve post-Init refresh
-GH-481 and GH-446: approve the separate refresh and invalidation admission path.
-Preserve Ready, the watchdog, epochs, and role retirement.
+### Q-4: Post-Init refresh (resolved for the envelope)
+Refresh uses the two reviewed scale and theme events with current-reader fencing.
+Ready, the watchdog, epochs, the 30-second caller deadline and role retirement stay unchanged.
 
 ### Q-5: Publish the portable S1 source
 The shared owner publishes the portable S1 subset and both window-only consumer fixes at one immutable public review head.
