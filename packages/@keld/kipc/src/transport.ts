@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:53b7024a278702e758f78829975303fd5771e1c079a36b8dfd782bd07eced388
+// @keld/kipc-transport sha256:54fbc49e4d6931a64e0f9f76bd2428da53f799de401f23e2cbe638cbae9e6cf0
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -116,11 +116,21 @@ export type HostLaunchFacts =
   | InstalledOriginalHostLaunchFacts;
 
 function invalidLaunchFacts(): never {
-  throw Object.assign(
+  // Define the typed code directly: inherited setters or read-only fields
+  // must not intercept refusal. Keep the former own property attributes.
+  const descriptor = {
+    __proto__: null,
+    value: "KELD-IPC-029",
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  };
+  throw Object.defineProperty(
     new Error(
       "KELD-IPC-029: invalid Host launch facts; restage through the qualified Host startup path",
     ),
-    { code: "KELD-IPC-029" },
+    "code",
+    descriptor,
   );
 }
 
@@ -139,7 +149,8 @@ export function captureHostLaunchFacts(
   const keys = Reflect.ownKeys(value);
   const baseKeys = ["schema", "kind", "name", "root"];
   for (const key of keys) {
-    if (!Object.getOwnPropertyDescriptor(value, key)?.hasOwnProperty("value"))
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
       return invalidLaunchFacts();
   }
   const record = value as Record<string, unknown>;
@@ -174,7 +185,13 @@ export function captureHostLaunchFacts(
   const validText = (text: unknown): text is string =>
     typeof text === "string" &&
     text.length > 0 &&
+    // UTF-8 uses at least as many bytes as the input has UTF-16 code units.
+    // Refuse an already overlong string before allocating an encoded copy.
+    text.length <= 4096 &&
     !text.includes("\0") &&
+    // Native installed-original facts contain Unicode scalar values only.
+    // Older schema admission retains its original string contract.
+    (schema !== 7 || text.isWellFormed()) &&
     encoder.encode(text).byteLength <= 4096;
   if (
     !validText(record.name) ||
@@ -240,7 +257,8 @@ export function captureHostLaunchFacts(
       if (key !== "appData" && key !== "userData" && key !== "documents")
         return invalidLaunchFacts();
       const descriptor = Object.getOwnPropertyDescriptor(input, key);
-      if (!descriptor?.hasOwnProperty("value")) return invalidLaunchFacts();
+      if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
+        return invalidLaunchFacts();
       const path: unknown = descriptor.value;
       if (
         !validText(path) ||
@@ -268,7 +286,8 @@ export function captureHostLaunchFacts(
     if (
       fields.length !== 1 ||
       fields[0] !== "verdict" ||
-      !descriptor?.hasOwnProperty("value") ||
+      descriptor === undefined ||
+      !Object.hasOwn(descriptor, "value") ||
       (descriptor.value !== "acquired" && descriptor.value !== "contended")
     )
       return invalidLaunchFacts();
@@ -313,7 +332,11 @@ export function captureHostLaunchFacts(
     >;
     for (const key of fields) {
       const descriptor = Object.getOwnPropertyDescriptor(input, key);
-      if (!descriptor?.hasOwnProperty("value") || !validText(descriptor.value))
+      if (
+        descriptor === undefined ||
+        !Object.hasOwn(descriptor, "value") ||
+        !validText(descriptor.value)
+      )
         return invalidLaunchFacts();
       copied[key] = descriptor.value;
     }
