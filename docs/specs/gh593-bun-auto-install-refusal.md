@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-593
 - Owner: 0monish (tracker)
-- Updated: 2026-11-06
+- Updated: 2026-12-30
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 ## 1. Goal & non-goals
@@ -18,6 +18,8 @@ A KELD-launched Bun application role may load its admitted installed dependencie
 - FACT: [Original issue observation](https://github.com/gyldlab/keld/issues/593#issuecomment-6026231344) records Bun 1.4.2 loading a missing Electron import from an install cache. It does not prove a cold-cache network request.
 - FACT: [Corrected resolution witness](https://github.com/gyldlab/keld/issues/593#issuecomment-6542603794) found an already installed ancestor Electron package under no-install. This was a resolution-only experiment. [GH497 M15–M18](https://github.com/gyldlab/keld/pull/1172) keeps graph admission distinct.
 - FACT: #502 owns the alias exports. #499 owns the pinned installed graph. #452 owns approved declared environment. `docs/architecture/06-runtime-and-tooling.md:1` describes the supervised Bun contract.
+- FACT: The local installed macOS startup helper adds `--no-install` at `crates/keld-runtime/src/primary.rs:54@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. Its source test checks the exact arguments at `crates/keld-runtime/src/primary.rs:123@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+- FACT: The installed Guardian invokes that helper at `crates/keld-host/src/main.rs:662@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. This source coverage does not establish native acceptance for every role or generation.
 
 ## 3. Acceptance criteria
 
@@ -75,9 +77,11 @@ A KELD-launched Bun application role may load its admitted installed dependencie
 
 ### D-1: Set policy in the trusted Bun launch recipe
 
+Retain the local installed macOS startup owner and argument test. Qualify the remaining launch modes and successors against this contract. Native acceptance remains open.
+
 Select the Bun command-line option `--no-install`, before the subcommand or entry. An application-controlled bunfig is not a policy owner. A cold cache, offline flag or missing network cannot substitute for the warm-cache control.
 
-Build the option once at the typed Bun role boundary shared by direct and contained launches. Distinguish generic process supervisors and non-Bun test executables. Keep the existing preload admission and validated define. Do not duplicate the policy by environment, OS or role name.
+For remaining Bun launches, build the option once at the typed role boundary shared by direct and contained launches. Distinguish generic process supervisors and non-Bun test executables. Keep the existing preload admission and validated define. Do not duplicate the policy by environment, OS or role name.
 
 Trace every production caller of RoleConfig and every special Host launch path before changing it. For Linux strict, pass the completed argument plan into the confined command builder. Verify the final child-visible arguments without logging credentials or the app-link secret. A helper-unit test cannot cover an omitted caller.
 
@@ -106,10 +110,10 @@ Runtime owns spawn preparation, leases and per-generation arguments. Host owns a
 - **Blocked by:** none
 - Record the KELD-specific oracle with its pinned Bun evidence and distinct expectation. Add positive local-shim and verified guard-off warm-cache tests.
 
-### T-2: Bind the trusted flag to every Bun role launch
+### T-2: Complete the trusted launch contract
 
 - **Blocked by:** T-1
-- Trace each constructor, complete the typed arguments before backend selection, and cover prepared direct and strict successors. Run AC-1 through AC-4.
+- Retain the current local installed macOS startup implementation. Complete remaining role launch coverage and successor qualification. Run AC-1 through AC-4.
 
 ### T-3: Qualify integrated failure and declared keys
 
