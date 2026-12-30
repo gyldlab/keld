@@ -77,10 +77,10 @@ Run alternative negative faults independently.
 
 ### AC-4: Wait for the matching document
 
-- **Given:** evaluation during load
-- **When:** the selected matching load has not finished
-- **Then:** evaluation waits; a cross-document identity change before completion rejects stale
-  work, while a proven hash-only change does not.
+- **Given:** evaluation during an admitted pending full-document load
+- **When:** the matching operation has not finished
+- **Then:** evaluation waits for that operation's completed document. Failure or cancellation rejects without evaluating;
+  an unrelated replacement rejects stale work, while a proven hash-only change does not.
 - **Negative control:**
   - **Single fault:** Evaluate immediately while loading or compare only current URL text.
   - **At-risk precondition:** Observe a pending load and its documented same-document and
@@ -194,8 +194,11 @@ before enabling arbitrary results. This draft does not mislabel a bounded JS dec
 
 ### 4.5 Lifetime and ordering
 
-Capture authenticated caller/view/navigation identity at admission. Wait for the corresponding completed document before
-evaluating. Rejection, destruction or retirement settles the caller once and fences stale delivery. Queued work must be removed
+Capture authenticated caller/view/navigation identity at admission. If a full-document load is pending, bind the queued evaluation to
+that view's admitted pending load operation rather than the previous document. On matching successful finish, evaluate in the
+operation's committed document; an unrelated replacement rejects stale work. A failed or cancelled pending load rejects with the descriptive terminal load-failure outcome, without evaluation,
+even if another document later finishes; section 4.6 retains exact typed-code allocation with the central error owner. For a completed current document retain its existing navigation identity.
+Rejection, destruction or retirement settles the caller once and fences stale delivery. Queued work must be removed
 before releasing its reservation; native-entered work follows section 4.3's independent quiescence rule. Callback completion
 posts to the existing owner and cannot touch native handles on an I/O thread. A hung page script is not safely preempted by a
 local timeout. No new role may inherit a retired call's correlation identity or freed-looking budget.
@@ -234,15 +237,17 @@ cells.
 
 - **Blocked by:** T-1
 
-- [ ] Implement one macOS native-to-Core-to-facade result slice with shared-codec vectors and error/rejection propagation.
+- [ ] Implement one macOS native-to-Core-to-facade result slice with shared-codec vectors, error/rejection propagation,
+load-wait, stale-navigation/destruction settlement, independently owned native retirement and host-session budget accounting.
+Expose the public result path only with these protections in the same slice.
 
 
 ### T-3: Complete the specified behaviors
 
 - **Blocked by:** T-2
 
-- [ ] Add load-wait and stale-navigation/destruction settlement, independently owned native retirement and host-session budget
-accounting with exact-boundary and restart controls.
+- [ ] Complete remaining value/lifetime cells and exact-boundary and restart controls for the existing reservation and retirement
+protections; keep the public result path fenced throughout.
 
 
 ### T-4: Qualify actual backend behavior
@@ -257,7 +262,9 @@ Every AC has a distinct observable and negative mutation in section 3. Map the r
 preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
 
 Use independent GH544 golden bytes plus native result fixtures. Do not use encode-then-decode alone as the oracle. Synchronize
-navigation/finish/destruction with explicit native attempts. AC-9 holds the native completion seam while local terminal paths
+navigation/finish/destruction with explicit native attempts. AC-4 independently observes no page execution before matching
+finish, on pending-load failure/cancellation, or on unrelated replacement; require a script-result positive for the matching finish.
+AC-9 holds the native completion seam while local terminal paths
 and generation turnover run; observe actual retained callback/closure owners separately from Promise and queue counts. Record
 releases and successful follow-up admission. A state-model test proves the reservation ledger; actual macOS callback teardown
 and release evidence must independently qualify the native boundary. Local rejection never proves native script termination.

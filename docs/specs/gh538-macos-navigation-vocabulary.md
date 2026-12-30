@@ -27,8 +27,10 @@ Non-goals: Navigation policy, new-window admission, other platforms and another 
 - [Navigation owner issue](https://github.com/gyldlab/keld/issues/538).
 - [Authority ordering correction](https://github.com/gyldlab/keld/issues/459#issuecomment-6371834142).
 
-Verified baseline: Current native engine seam exposes navigation admission and limited events, not this complete facade
-vocabulary. The issue assigns DOMContentLoaded and same-document reporting to the app world; those reports are informational and
+Verified baseline at `7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060`: selected-original navigation already has correlated native facts
+and [facade finish dispatch](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/browser-window.ts#L1159-L1177),
+plus current getURL/destroyed behavior. These are not the complete GH538 event vocabulary or GH537 qualification. The issue
+assigns DOMContentLoaded and same-document reporting to the app world; those reports are informational and
 cannot establish trusted navigation authority.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
@@ -151,7 +153,8 @@ never let it trigger commit or restore an old lease. No bridge-world exposure or
 
 ### 4.3 Shared completion state
 
-GH459 owns each load admission and completion record. This child extends its event and failure vocabulary, including explicit
+GH459 owns each load admission and completion record. Extend the current selected-original completion owner rather than
+reimplement its finish dispatch. This child extends its event and failure vocabulary, including explicit
 stop/supersession dispositions. isLoading/getURL/getTitle derive from the current qualified attempt and native observation, not
 optimistic command arguments. Late failure of an earlier attempt cannot reject a later Promise.
 
@@ -195,8 +198,8 @@ architecture, generated schemas, code and unrelated work remain with their exist
 
 - **Blocked by:** T-1
 
-- [ ] Implement correlated live native signal production and the shared completion/state consumer with old-attempt negative
-controls.
+- [ ] Extend existing correlated native observations and shared completion/state consumption for the missing signals, with
+old-attempt negative controls. Preserve the existing selected finish path without duplicate dispatch.
 
 
 ### T-3: Complete the specified behaviors

@@ -31,8 +31,10 @@ preload worlds, new-window admission and session ownership remain separate.
 - [Later D1 policy and package-pair adoption](https://github.com/gyldlab/keld/issues/553#issuecomment-6561790580).
 - [Scoped D1 native-positive and local integration handoff](https://github.com/gyldlab/keld/issues/553#issuecomment-6563380170).
 
-Verified baseline: Current main's WebContents facade has the destroyed surface but no loadURL. WebEngine.navigate returns command
-admission, not completion. The earlier N1 record identified a proposed wire-tag collision and policy gap. Later D1 comments adopt
+Verified baseline at `7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060`: selected-original `BrowserWindow.loadURL` waits for the actual
+Finished fact and WebContents exposes `getURL` and destruction. [Current facade](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/browser-window.ts#L785-L805).
+This does not establish WebContents.loadURL or every GH459 cell. WebEngine.navigate alone still returns admission. The earlier N1
+record identified a proposed wire-tag collision and policy gap. Later D1 comments adopt
 an exact scoped policy/Host-package pair and report local native positives; full independent review, mutation controls and
 whole-app acceptance remain open.
 
@@ -151,7 +153,10 @@ Same-document preservation requires trusted classification, not URL-string simil
 
 ### 4.3 Completion and failures
 
-Engine command success means admission only. Matching finish emits listeners, then settles that request. Engine refusal,
+Engine command success means admission only. The selected-original path already carries [MacOriginalNavigation](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-wv/src/engine.rs#L418-L427)
+with `NativeNavigationContext` (operation and view) and actual start/commit/finish/failure observations. Reuse that existing
+completion owner and correlate the matching attempt; `NavigationReady` is the initial startup milestone, not load completion.
+Matching finish emits listeners, then settles that request. Engine refusal,
 destruction and role/authority retirement terminalize pending state once; do not leave a Promise hanging because full
 did-fail-load vocabulary is deferred. GH538 supplies complete error-event semantics without creating another completion owner.
 
@@ -204,8 +209,8 @@ identity/order/registration cells without reopening approved scoped choices.
 
 - **Blocked by:** T-1
 
-- [ ] Implement authenticated load admission and one correlated completion record through the current native seam, including
-terminal failures.
+- [ ] Reconcile authenticated load admission and correlated completion with the existing selected-original native event seam and its shared
+engine declarations. Retain one completion record and terminal failures; add no parallel completion path.
 
 
 ### T-3: Complete the specified behaviors

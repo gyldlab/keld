@@ -53,9 +53,10 @@ Run alternative negative faults independently.
 
 ### AC-2: Observe native inspector closure
 
-- **Given:** an actually opened inspector
-- **When:** it closes or is closed by the user
-- **Then:** the mirror becomes false and one corresponding closed event is emitted.
+- **Given:** a qualified development window with an actually opened inspector, reset to open for each case
+- **When:** the user closes it, `closeDevTools` is called, or `toggleDevTools` is called while open
+- **Then:** each action closes the actual inspector; the mirror becomes false only from the corresponding native observation,
+  and exactly one `devtools-closed` event is emitted.
 - **Negative control:**
   - **Single fault:** Track only facade closeDevTools calls and ignore native user closure.
   - **At-risk precondition:** The inspector is open. Close it through the native user control
@@ -165,14 +166,15 @@ generated schemas, code and unrelated work remain with their existing owners.
 
 - **Blocked by:** T-1
 
-- [ ] Implement shared dev-mode admission and real open/close observations with native user-closure controls.
+- [ ] Implement shared dev-mode admission and real open/close observations with facade close and native user-closure controls.
 
 
 ### T-3: Complete the specified behaviors
 
 - **Blocked by:** T-2
 
-- [ ] Implement toggle/inspect only where qualified, with lifetime and coordinate tests and truthful unsupported outcomes.
+- [ ] Implement toggle/inspect only where qualified, including toggle-close of an open inspector, with lifetime and coordinate
+tests and truthful unsupported outcomes.
 
 
 ### T-4: Qualify actual backend behavior
@@ -190,6 +192,9 @@ Observe the actual native inspector and user close action; a mocked command coun
 point in a release binary. Record OS/API availability, view lifetime and native callback teardown.
 
 For AC-1, subscribe before calling openDevTools. Verify one `devtools-opened` event for the actual native opening.
+For AC-2, independently reopen and observe the inspector before each closure route. Test user close, facade close and open-state
+toggle separately. Each route must observe actual close, false mirror and exactly one closed event. A no-op facade close or an
+always-open toggle is an independent RED control for its own route.
 
 Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
 source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
