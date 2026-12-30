@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-1184
 - Owner: @0monish, GH531 Window Registry contract authority
-- Updated: 2026-12-08
+- Updated: 2026-12-30
 - Pin: 16a9545ccc417b72b2f0508520c360f9fd5e2ced
 
 ## 1. Goal & non-goals
@@ -20,6 +20,7 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
 - **FACT:** [GH1184 approved Windows XML scope](https://github.com/gyldlab/keld/issues/1184#issuecomment-6801094337), [GH1185](https://github.com/gyldlab/keld/issues/1185) and [GH1188](https://github.com/gyldlab/keld/issues/1188) own selected preload, native navigation and the Windows window adapter. Architecture 02 section 2 owns framing. Architecture 03 owns default-deny.
 - **FACT:** The pinned main defines the logical pair at `crates/keld-ipc/src/window.rs:27`. The published Windows candidate allocates the physical view independently at #1531 `crates/keld-wv/src/webview2/view_build.rs:277@1a8325d4262ea5cab5799aa2ecdb1987b2512e71`.
 - **FACT:** The published candidate has Window event ordinals 0 through 10 at #1531 `crates/keld-ipc/src/window.rs:95@1a8325d4262ea5cab5799aa2ecdb1987b2512e71`.
+- **FACT:** Main still defines only Window event tags 0 through 10 at `crates/keld-ipc/src/window.rs:93@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
 - **UNKNOWN:** The final shared base has not yet reconciled the qualified GH1185 finish at 11 or confirmed ordinal 12 is free. See B-3.
 
 ## 3. Acceptance criteria
@@ -290,12 +291,19 @@ The Registry can replay a surviving association independently of the retired cal
 
 Preserve the original writer outcome if publication fails or its receipt is unproved. Withhold later correlated success. If the reply write was attempted and its outcome is unknown, keep the exact writer's failure custody. An unknown receipt provides no proof of delivery. Never reissue the original success from replay.
 
-Accepted BuildOk changes Opening to Open before publication. A refusal before Created admission or an unproved write does not itself change that phase. Without a positive Created receipt, do not offer the binding. If the Host grants role recovery, keep the checked Open view and its WindowRef for the authenticated successor's ordered replay.
+This table owns the publication lifetime of one selected entry. Accepted BuildOk changes Opening to Open before publication. "Unproved" means refused, `OutcomeUnknown` or not yet receipted.
 
-Follow the existing [GH531 abandoned-close rule](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L809-L810) only for a close already pending at role loss. Preserve a native close that first arrives during the recovery gap and carry its sequence in the successor's
-[`Created.pending_close`](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L300-L317). An independently Closing or Destroyed entry stays outside replay.
+| State \ Event | Positive receipt | Unproved write | Role loss or Bun crash, recovery granted | Session end accepted | Native close | Successor Subscribe |
+| --- | --- | --- | --- | --- | --- | --- |
+| Opening | n/a | n/a | Late-build teardown (AC-13) | Late-build teardown (AC-13) | GH531 Opening rule | Excluded |
+| Open, Created unproved | Offer binding | Phase unchanged; no binding offer | Survivor (AC-16) | Closing (AC-17) | GH531 close rule | n/a |
+| Open, Created proved | Admit reply | Phase unchanged; no success (AC-19) | Survivor (AC-16) | Closing (AC-17) | GH531 close rule | n/a |
+| Open, bound | Reply done | Old writer keeps reply custody (AC-18) | Survivor (AC-18) | Closing (AC-17) | GH531 close rule | n/a |
+| Survivor | n/a | n/a | n/a | Closing (AC-17) | Pending; carried in `Created.pending_close` (AC-20) | Created census, then binding; unregistered (AC-2, AC-10) |
+| ClosePending at loss | n/a | n/a | n/a | Closing | n/a | [Abandoned-close rule](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L809-L810), then replay (AC-20) |
+| Closing or Destroyed | n/a | n/a | n/a | n/a | n/a | Excluded |
 
-If the Host accepts session end, move the same Open view to Closing and wait for its checked native release through normal teardown. Session end supplies no replay. If role loss or session end wins while the entry is still Opening, use the late-build cleanup from AC-13. An unproved native handoff cannot qualify for replay.
+**UNKNOWN:** Whether the primary writer reports a full queue or timeout as refusal or `OutcomeUnknown`. Both give the same row result. The [`Created.pending_close`](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L300-L317) field is GH531's. An unproved native handoff cannot qualify for replay.
 
 These cuts inherit GH531's [BuildOk and Opening rules](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L769-L779).
 
@@ -321,7 +329,7 @@ Use the existing admitted graph, distribution tuple and per-generation Runtime s
 
 A physical graph receipt alone does not prove either later import. Unproved custody takes the existing refusal path before selected output.
 
-Require an earlier installed decoder to refuse the new tag. E-2 reports the earlier BOOT8 decoder's refusal. Its original receipt remains unverified. This does not establish a result for every earlier decoder. Keep other dialects unchanged. Reuse the sealed GH540 delivery layout.
+Require an earlier installed decoder to refuse the new tag. **UNKNOWN:** E-2 reports the earlier BOOT8 decoder's refusal. Its original receipt remains unverified. This does not establish a result for every earlier decoder. Keep other dialects unchanged. Reuse the sealed GH540 delivery layout.
 
 **INFERRED:** Repeating the Window pair in every DATA frame or adding a second document acknowledgment would duplicate the ownership in this design. URL, focus and numeric coincidence do not provide the exact association; AC-1 tests identical URLs and equal document generations.
 
@@ -340,7 +348,7 @@ Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Up
 
 - **Blocked by:** T-1, B-4
 - Connect the real Built association, complete Created census, existing replay turn and checked admission. Apply the fact in the canonical WorkerLink before deferred dispatch. Keep selected traffic gated on provider qualification.
-- Consume the existing GH1188 W2 managed-window implementation. Its approved T1 startup-only slice does not admit product windows.
+- Consume the existing GH1188 W2 managed-window implementation. **FACT:** Its approved T1 startup-only slice does not admit product windows.
 
 ### T-3: Qualify both provider edges
 
@@ -352,7 +360,7 @@ Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Up
 
 - **Blocked by:** T-2, T-3, B-2, B-5, B-6
 - Join approved GH540 DATA and CONTROL using the existing Guard, writer and ledger. Run AC-1 through AC-22 on one exact Windows Host, CLI and SDK tuple.
-- GH540 T6 owns the listener/send facade. T7 owns the subsequent original draw.io two-request witness. Qualify both on the selected route. Do not treat T7 as a prerequisite to implementing T-2 or T-3.
+- **UNKNOWN:** GH540 T6 owns the listener/send facade. T7 owns the subsequent original draw.io two-request witness. Qualify both on the selected route. Do not treat T7 as a prerequisite to implementing T-2 or T-3.
 
 ## 7. Test plan & evidence
 
@@ -366,7 +374,7 @@ Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Up
 | T-4 | AC-3, AC-4, AC-9, AC-10, AC-11, AC-14, AC-15 | Delivery, readiness, retirement and deferred facade cases in section 3. |
 | T-4 | AC-1 through AC-22 | Final acceptance on one matched tuple, including earlier-stage checks. |
 
-Run stage checks after their existing prerequisites pass. Preserve every AC's distinct control. Stage evidence does not qualify selected traffic before the provider and owner gates pass. B-5 and B-6 remain open.
+Run stage checks after their existing prerequisites pass. Preserve every AC's distinct control. Stage evidence does not qualify selected traffic before the provider and owner gates pass.
 
 ### E-1: Source and wire evidence
 
@@ -384,7 +392,7 @@ Historical sources: [original E-1](https://github.com/gyldlab/keld/blob/db2c3a1c
 - **Environment:** Historical report: Windows x64 and Bun 1.4.4 on 2026-11-19.
 - **Limits:** The reported result covers the earlier decoder in isolation. **UNKNOWN:** Original run receipts, physical link ingress and the new provider boundary remain unverified.
 
-The [historical E-2 record](https://github.com/gyldlab/keld/blob/93e3f4a72b416089ad203176f28b199e70a6d2b6/docs/specs/gh1184-windows-original-renderer-view-binding.md#L325-L340) identifies an earlier local BOOT8 distribution. [#1531](https://github.com/gyldlab/keld/pull/1531) is a code structure reference, not the measurement receipt.
+**FACT:** The [historical E-2 record](https://github.com/gyldlab/keld/blob/93e3f4a72b416089ad203176f28b199e70a6d2b6/docs/specs/gh1184-windows-original-renderer-view-binding.md#L325-L340) identifies an earlier local BOOT8 distribution. [#1531](https://github.com/gyldlab/keld/pull/1531) is a code structure reference, not the measurement receipt.
 
 | Earlier provider | Reported tree SHA-256 |
 | --- | --- |
@@ -392,12 +400,11 @@ The [historical E-2 record](https://github.com/gyldlab/keld/blob/93e3f4a72b41608
 | API | `a0f3d878d278a19e5f45fcf7ded4e59f6be90d15673251b0c6c5d0de35381ac2` |
 | KIPC | `b7f34a14bdf4aa5de79aa1b2fb897dac878324e0d745d94025306985b184f009` |
 
-Historical report: the installed decoder SHA-256 is `668a9c6e284ffbda1b983dc6ff8fc2cd642e7cbde425e2eba684c544fd5e9c5c`. It accepted `06 01 82 02` and rejected `0c 01 82 02 07` with `KELD-IPC-003`.
+**UNKNOWN:** Historical report: the installed decoder SHA-256 is `668a9c6e284ffbda1b983dc6ff8fc2cd642e7cbde425e2eba684c544fd5e9c5c`. It accepted `06 01 82 02` and rejected `0c 01 82 02 07` with `KELD-IPC-003`.
 
 Keep byte, writer-frame, state-applier, listener and native-effect witnesses independent. Test the correct order and the specified single-fault schedule separately. Identify a source-owner probe separately from a live link test.
 
-Keep the two-view identity fixture in AC-1. Record the unchanged-app launch in AC-22 separately. Link its receipt from the GH1185 workflow report for the same tuple.
-The original application's two-window race has no accepted same-run receipt. Do not substitute the single-window case, source inspection or an older tuple's result (B-6).
+Link the AC-22 receipt from the GH1185 workflow report for the same tuple. Do not substitute the single-window case, source inspection or an older tuple's result for B-6.
 
 ## 8. Review gates triggered
 
@@ -407,7 +414,7 @@ Public API and wire protocol. The implementation requires independent architectu
 
 **INFERRED:** Construction or replay adds one WINDOW payload of at most 21 bytes per selected view, plus existing frame overhead. DATA adds no payload bytes. Use the existing writer and bounded accepted record lifetime. **UNKNOWN:** Actual retention remains unmeasured.
 
-The affected [architecture 01 section 5](../architecture/01-overview.md#5-target-performance-budgets-future-ci-gates) target rows are cold start to first paint (300 ms), one-window idle RSS (90 MiB), and cold dev to window (2 s). Score them only on the shipped hello app when applicable.
+**FACT:** The affected [architecture 01 section 5](../architecture/01-overview.md#5-target-performance-budgets-future-ci-gates) target rows are cold start to first paint (300 ms), one-window idle RSS (90 MiB), and cold dev to window (2 s). Score them only on the shipped hello app when applicable.
 
 Use existing benchmark fixtures and [budget evidence](../engineering/budget-scoreboard.md) for a comparable baseline and candidate.
 On the same Windows device and workload, separately record Create and Subscribe latency and retained/peak memory as diagnostic observations. Record tuple, sample count and limits. Apply the existing regression rule to valid scored measurements. No measurement or waiver is claimed.
@@ -440,7 +447,7 @@ On the same Windows device and workload, separately record Create and Subscribe 
 - **Status:** open
 - **Owner:** GH1188 W2 managed-window implementation owner.
 - **Impact:** T-2 cannot prove selected native publication using only the debug-gated, startup-only W2 T1 result.
-- **Check:** Verify the approved GH1188 W2 product-admission and native-window implementation on the exact selected head. [Merged T1 #1368](https://github.com/gyldlab/keld/pull/1368) is limited to Ready with no product window. [Continuation #1403](https://github.com/gyldlab/keld/pull/1403) retains its own review and native acceptance gates.
+- **Check:** Verify the approved GH1188 W2 product-admission and native-window implementation on the exact selected head. **FACT:** [Merged T1 #1368](https://github.com/gyldlab/keld/pull/1368) is limited to Ready with no product window. [Continuation #1403](https://github.com/gyldlab/keld/pull/1403) retains its own review and native acceptance gates.
 
 ### B-5: Settle the same-WindowRef rebind observable
 
