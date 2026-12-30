@@ -1419,7 +1419,7 @@ function reviewedWorkflowActionUse(value: string): boolean {
 }
 
 /** Validate security effects over parsed workflow objects, never YAML line shapes. */
-export function checkWorkflowSecurity(source: string): void {
+export function checkWorkflowSecurity(source: string, root?: string): void {
   if (Buffer.byteLength(source) > 1024 * 1024)
     fail("workflow exceeds the 1 MiB parsing budget.");
   let parsed: unknown;
@@ -1529,6 +1529,43 @@ export function checkWorkflowSecurity(source: string): void {
       }
       const action = actionRef(step.uses, label);
       const identity = actionName(action);
+      // The Rust hygiene gate already verifies the exact setup-bun version. Use
+      // that same value rather than creating another version pin to maintain.
+      if (
+        root !== undefined &&
+        jobName === "hygiene" &&
+        identity === "oven-sh/setup-bun"
+      ) {
+        const version = mapping(step.with, label)["bun-version"];
+        if (typeof version !== "string")
+          fail(`${label} requires a string Bun version.`);
+        const expected = `bun@${version}`;
+        for (const directory of [
+          ...["api", "electron", "electron-updater", "kipc"].map(
+            (name) => `packages/@keld/${name}`,
+          ),
+          "crates/keld-cli/templates/hello",
+        ]) {
+          const file = `${directory}/package.json`;
+          const manifest: unknown = JSON.parse(
+            readFileSync(resolve(root, file), "utf8"),
+          );
+          // The package manager and JSON.parse disagree on duplicate keys.
+          // Require the exact value through both readers, without a new parser.
+          const pin = Bun.spawnSync(
+            [process.execPath, "pm", "pkg", "get", "packageManager"],
+            {
+              cwd: resolve(root, directory),
+            },
+          );
+          if (
+            mapping(manifest, file).packageManager !== expected ||
+            pin.exitCode !== 0 ||
+            pin.stdout.toString().trim() !== JSON.stringify(expected)
+          )
+            fail(`${file} must set packageManager to "${expected}".`);
+        }
+      }
       // These two installers may run only with their existing native consumer.
       if (
         jobName === "macos-router" &&
@@ -2299,7 +2336,7 @@ if (import.meta.main) {
       resolve(root, ".github/workflows/ci.yml"),
       "utf8",
     );
-    checkWorkflowSecurity(workflowSource);
+    checkWorkflowSecurity(workflowSource, root);
     checkPythonToolchainPin(
       readFileSync(resolve(root, ".python-version"), "utf8"),
     );
