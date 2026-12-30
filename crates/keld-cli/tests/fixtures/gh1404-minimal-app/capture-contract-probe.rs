@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use keld_pack::{
     MacosBundleMetadata, MacosCopiedMemberKind, MacosExecutableInput, MacosGraphCompiled,
-    MacosPackageInput, produce_macos_local_with_graph,
+    MacosMainRequest, MacosPackageInput, produce_macos_local_with_graph,
 };
 
 fn require_file(root: &Path, copied: &Path, members: &[keld_pack::MacosCopiedMember], name: &str) {
@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             version: "0.0.1".into(),
             bundle_version: "1".into(),
             minimum_system_version: "14.0".into(),
+            compiled_main: false,
             bun_tree_sha256: [0; 32],
             boot_sha256: [0; 32],
             icon_sha256: None,
@@ -62,6 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             sha256: [0; 32],
             version: "unqualified".into(),
         },
+        main: MacosMainRequest::Ordinary,
         entry: "src/main.mjs".into(),
         renderer: None,
         resources,

@@ -15,6 +15,7 @@ fn fixture() -> MacosBundleMetadata {
         version: "1.2.3".to_owned(),
         bundle_version: "4".to_owned(),
         minimum_system_version: "13.0".to_owned(),
+        compiled_main: false,
         bun_tree_sha256: [0xab; 32],
         boot_sha256: [0xcd; 32],
         icon_sha256: Some([0xef; 32]),
