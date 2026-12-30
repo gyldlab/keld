@@ -10,37 +10,40 @@ import { describe, expect, test } from "bun:test";
 
 import {
   ALLOCATED_CHANNELS,
-  AUTH_CHANNEL,
+  type AllocatedChannel,
   APP_LINK_IO_DEADLINE_MS,
+  AUTH_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
+  connectKipcSocket,
+  decodeHeader,
+  decodePostcardStringAt,
+  decodeVarint,
+  DIALOG_CHANNEL,
   DrainSignal,
   ECHO_CHANNEL,
-  FLAG_RAW,
-  FS_CHANNEL,
-  FrameKind,
-  FrameReader,
-  HANDSHAKE_CHANNEL,
-  HEADER_LEN,
-  LIFECYCLE_CHANNEL,
-  MAX_FRAME_LEN,
-  MAX_PENDING_CHUNKS,
-  PROTOCOL_VERSION,
-  RECEIVE_POLICIES,
-  WINDOW_CHANNEL,
-  WriteQueue,
-  connectKipcSocket,
-  decodePostcardStringAt,
-  decodeHeader,
-  decodeVarint,
   echoReplyWaiter,
   encodeHeader,
   eventReceiver,
+  FLAG_RAW,
+  FrameKind,
+  FrameReader,
+  FS_CHANNEL,
+  HANDSHAKE_CHANNEL,
+  HEADER_LEN,
   isAllocatedChannel,
   kipcError,
+  LIFECYCLE_CHANNEL,
   lifecycleReplyWaiter,
+  MAX_FRAME_LEN,
+  MAX_PENDING_CHUNKS,
+  MENU_CHANNEL,
+  PROTOCOL_VERSION,
+  RECEIVE_POLICIES,
   replyWaiter,
   validateReceivedHeader,
+  WINDOW_CHANNEL,
   withIoDeadline,
-  type AllocatedChannel,
+  WriteQueue,
 } from "./transport.ts";
 
 const REPO_ROOT = join(import.meta.dir, "../../../..");
@@ -265,6 +268,9 @@ describe("GH-527 receive policy mirrors", () => {
       LIFECYCLE_CHANNEL,
       AUTH_CHANNEL,
       WINDOW_CHANNEL,
+      DIALOG_CHANNEL,
+      COMPAT_CONTROL_CHANNEL,
+      MENU_CHANNEL,
     ]);
     for (const channel of [
       ECHO_CHANNEL,
@@ -272,16 +278,19 @@ describe("GH-527 receive policy mirrors", () => {
       LIFECYCLE_CHANNEL,
       AUTH_CHANNEL,
       WINDOW_CHANNEL,
+      DIALOG_CHANNEL,
+      COMPAT_CONTROL_CHANNEL,
+      MENU_CHANNEL,
     ]) {
       expect(isAllocatedChannel(channel)).toBe(true);
     }
-    for (const unallocated of [HANDSHAKE_CHANNEL, 6, 9, 0xffff, 2.5, -1]) {
+    for (const unallocated of [HANDSHAKE_CHANNEL, 9, 0xffff, 2.5, -1]) {
       expect(isAllocatedChannel(unallocated)).toBe(false);
     }
     // Type-level negative control: if `replyWaiter` widened its parameter to
     // `number`, this directive would be unused and `bun run typecheck` fails.
-    // @ts-expect-error 6 is not an allocated channel
-    expect(() => replyWaiter(6, 7)).toThrow(
+    // @ts-expect-error 9 is not an allocated channel
+    expect(() => replyWaiter(9, 7)).toThrow(
       "KELD-IPC-005: channel is not allocated by the channel table",
     );
     for (const unallocated of [9, 0xffff]) {
@@ -574,7 +583,7 @@ describe("FrameReader chunk queue", () => {
     expect(reader.pendingChunkCount()).toBe(n);
   });
 
-  test("an incomplete max-size frame keeps a chunk queue, not a 16 MiB prefix", async () => {
+  test("an incomplete max-size frame reports exact byte and fragment counts without prefix concatenation", async () => {
     const header = encodeHeader({
       kind: FrameKind.Reply,
       flags: 0,
@@ -588,13 +597,18 @@ describe("FrameReader chunk queue", () => {
       reader.push(header.subarray(i, i + 1));
     }
     const extra = 128;
-    for (let i = 0; i < extra; i += 1) {
-      reader.push(new Uint8Array([i & 0xff]));
+    try {
+      for (let i = 0; i < extra; i += 1) {
+        reader.push(new Uint8Array([i & 0xff]));
+      }
+      expect(reader.bufferedBytes()).toBe(HEADER_LEN + extra);
+      expect(reader.pendingChunkCount()).toBe(HEADER_LEN + extra);
+      expect(reader.bufferedBytes()).toBeLessThan(MAX_FRAME_LEN);
+    } finally {
+      // Always release the reader: a leaked 5 s deadline timer would otherwise
+      // reject an unobserved promise inside a later deadline test.
+      reader.fail(new Error("test teardown: incomplete max-size frame"));
     }
-    expect(reader.bufferedBytes()).toBe(HEADER_LEN + extra);
-    expect(reader.pendingChunkCount()).toBe(HEADER_LEN + extra);
-    expect(reader.bufferedBytes()).toBeLessThan(MAX_FRAME_LEN);
-    reader.fail(new Error("test teardown: incomplete max-size frame"));
     await expect(pending).rejects.toThrow("test teardown");
   });
 
@@ -647,6 +661,142 @@ describe("FrameReader chunk queue", () => {
     expect(reader.bufferedBytes()).toBe(0);
     expect(reader.pendingChunkCount()).toBe(0);
     await expect(reader.readFrame()).rejects.toThrow("KELD-IPC-004");
+  });
+});
+
+describe("FrameReader direct payload fill", () => {
+  test("a fragmented payload is copied once with no per-fragment allocation", async () => {
+    const payloadBytes = 64 * 1024;
+    const chunkBytes = 256;
+    const expected = new Uint8Array(payloadBytes);
+    for (let i = 0; i < payloadBytes; i += 1) expected[i] = (i * 7) & 0xff;
+    // Views are built before the census so the producer's own `subarray`
+    // calls are not attributed to the reader.
+    const fragments: Uint8Array[] = [];
+    for (let offset = 0; offset < payloadBytes; offset += chunkBytes) {
+      fragments.push(expected.subarray(offset, offset + chunkBytes));
+    }
+    const reader = new FrameReader();
+    const pending = reader.readFrame();
+    reader.push(
+      encodeHeader(FrameKind.Reply, 0, ECHO_CHANNEL, 1, payloadBytes),
+    );
+    const constructorDescriptor = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "Uint8Array",
+    );
+    if (constructorDescriptor === undefined)
+      throw new Error("global Uint8Array missing");
+    const originalConstructor = globalThis.Uint8Array;
+    const originalSet = Uint8Array.prototype.set;
+    let constructions = 0;
+    let copiedBytes = 0;
+    Object.defineProperty(globalThis, "Uint8Array", {
+      ...constructorDescriptor,
+      value: new Proxy(originalConstructor, {
+        construct(target, args, newTarget) {
+          constructions += 1;
+          return Reflect.construct(target, args, newTarget);
+        },
+      }),
+    });
+    Object.defineProperty(Uint8Array.prototype, "set", {
+      configurable: true,
+      writable: true,
+      value(this: Uint8Array, source: ArrayLike<number>, offset?: number) {
+        copiedBytes += source.length;
+        originalSet.call(this, source, offset);
+      },
+    });
+    try {
+      for (const fragment of fragments) reader.push(fragment);
+    } finally {
+      Object.defineProperty(globalThis, "Uint8Array", constructorDescriptor);
+      Object.defineProperty(Uint8Array.prototype, "set", {
+        configurable: true,
+        writable: true,
+        value: originalSet,
+      });
+    }
+    expect(Uint8Array.prototype.set).toBe(originalSet);
+    const frame = await pending;
+    expect(frame.payload).toEqual(expected);
+    // Every payload byte moved exactly once, from the callback buffer into the
+    // payload, and no fragment allocated anything.
+    expect(copiedBytes).toBe(payloadBytes);
+    expect(constructions).toBe(0);
+    expect(reader.bufferedBytes()).toBe(0);
+    expect(reader.pendingChunkCount()).toBe(0);
+  });
+
+  test("a fragment that completes one frame and starts the next keeps both exact", async () => {
+    const reader = new FrameReader();
+    const first = reader.readFrame();
+    const opening = new Uint8Array(HEADER_LEN + 2);
+    opening.set(encodeHeader(FrameKind.Reply, 0, ECHO_CHANNEL, 1, 4), 0);
+    opening.set([0xa0, 0xa1], HEADER_LEN);
+    reader.push(opening);
+    expect(reader.bufferedBytes()).toBe(HEADER_LEN + 2);
+    expect(reader.pendingChunkCount()).toBe(1);
+    const straddle = new Uint8Array(2 + HEADER_LEN + 1);
+    straddle.set([0xa2, 0xa3], 0);
+    straddle.set(encodeHeader(FrameKind.Reply, 0, ECHO_CHANNEL, 2, 2), 2);
+    straddle[2 + HEADER_LEN] = 0xb0;
+    reader.push(straddle);
+    // The producer's buffer is reused after push returns: both the completed
+    // frame and the queued remainder must already be owned copies.
+    straddle.fill(0xff);
+    const a = await first;
+    expect(a.header.corr).toBe(1);
+    expect(a.payload).toEqual(new Uint8Array([0xa0, 0xa1, 0xa2, 0xa3]));
+    expect(reader.bufferedBytes()).toBe(HEADER_LEN + 1);
+    expect(reader.pendingChunkCount()).toBe(1);
+    const second = reader.readFrame();
+    reader.push(new Uint8Array([0xb1]));
+    const b = await second;
+    expect(b.header.corr).toBe(2);
+    expect(b.payload).toEqual(new Uint8Array([0xb0, 0xb1]));
+    expect(reader.bufferedBytes()).toBe(0);
+    expect(reader.pendingChunkCount()).toBe(0);
+  });
+
+  test("an incomplete direct fill expires on the frame deadline", async () => {
+    const reader = new FrameReader();
+    const pending = reader.readFrame();
+    const started = performance.now();
+    reader.push(encodeHeader(FrameKind.Reply, 0, ECHO_CHANNEL, 1, 2));
+    reader.push(new Uint8Array([0x41]));
+    expect(reader.bufferedBytes()).toBe(HEADER_LEN + 1);
+    await expect(pending).rejects.toThrow("KELD-IPC-006");
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeGreaterThanOrEqual(APP_LINK_IO_DEADLINE_MS - 25);
+    expect(elapsed).toBeLessThan(APP_LINK_IO_DEADLINE_MS + 1_500);
+    expect(reader.bufferedBytes()).toBe(0);
+  }, 8_000);
+
+  test("late completion of a direct fill cannot beat the frame deadline", async () => {
+    const reader = new FrameReader();
+    const pending = reader.readFrame();
+    reader.push(encodeHeader(FrameKind.Reply, 0, ECHO_CHANNEL, 1, 1));
+    const started = performance.now();
+    while (performance.now() - started < APP_LINK_IO_DEADLINE_MS + 10) {
+      // Hold the JS turn so the already-due timer callback cannot decide first.
+    }
+    reader.push(new Uint8Array([0x41]));
+    await expect(pending).rejects.toThrow("KELD-IPC-006");
+  }, 8_000);
+
+  test("a peer close during a direct fill rejects the truncated frame and releases it", async () => {
+    const reader = new FrameReader();
+    const pending = reader.readFrame();
+    reader.push(encodeHeader(FrameKind.Reply, 0, ECHO_CHANNEL, 1, 4));
+    reader.push(new Uint8Array([0x41, 0x42]));
+    expect(reader.bufferedBytes()).toBe(HEADER_LEN + 2);
+    reader.end(new Error("KELD-IPC-001: connection closed by peer"));
+    await expect(pending).rejects.toThrow("KELD-IPC-001");
+    expect(reader.bufferedBytes()).toBe(0);
+    expect(reader.pendingChunkCount()).toBe(0);
+    await expect(reader.readFrame()).rejects.toThrow("KELD-IPC-001");
   });
 });
 
@@ -812,7 +962,9 @@ describe("DrainSignal / WriteQueue", () => {
         1,
         new Uint8Array(MAX_FRAME_LEN + 1),
       ),
-    ).rejects.toThrow("KELD-IPC-004");
+    ).rejects.toThrow(
+      /KELD-IPC-004: .*Shrink the payload to fit one frame\. App-link has no bulk transport\./,
+    );
     expect(writes).toBe(0);
     await expect(
       queue.writeFrame(FrameKind.Ping, 0, 0, 2, new Uint8Array()),
@@ -929,4 +1081,46 @@ describe("deadline leftover I/O", () => {
       Bun.connect = originalConnect;
     }
   });
+});
+
+// Limits are selected from the canonical generated channel, before any body read.
+test("compat EVENT headers cap one document and terminal headers cap4KiB", () => {
+  const event = eventReceiver(COMPAT_CONTROL_CHANNEL);
+  const reply = replyWaiter(COMPAT_CONTROL_CHANNEL, 73);
+  for (const [policy, kind, corr, limit] of [
+    [event, FrameKind.Event, 0, 8_400_896],
+    [reply, FrameKind.Reply, 73, 4096],
+    [reply, FrameKind.Err, 73, 4096],
+  ] as const) {
+    const header = {
+      kind,
+      flags: 0,
+      channel: COMPAT_CONTROL_CHANNEL,
+      corr,
+      len: limit,
+    };
+    expect(validateReceivedHeader(policy, header)).toEqual(header);
+    expect(() =>
+      validateReceivedHeader(policy, { ...header, len: limit + 1 }),
+    ).toThrow("KELD-IPC-004");
+  }
+  expect(() => eventReceiver(MENU_CHANNEL)).toThrow("KELD-IPC-005");
+});
+
+test("an ordinary compat event survives a split at the body boundary", async () => {
+  const reader = new FrameReader();
+  const retained = reader.readFrame();
+  // Ordinary DocumentRetired event with webview 1 and navigation 2.
+  const payload = Uint8Array.of(1, 1, 2);
+  const frame = encodeFrame(
+    FrameKind.Event,
+    COMPAT_CONTROL_CHANNEL,
+    0,
+    payload,
+  );
+  reader.push(frame.subarray(0, HEADER_LEN));
+  reader.push(frame.subarray(HEADER_LEN));
+  const fact = await retained;
+  expect(fact.header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+  expect(fact.payload).toEqual(payload);
 });

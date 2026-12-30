@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import test from "node:test";
 import {
-  CORPUS,
-  caseById,
-  runCase,
   authenticPreload,
+  caseById,
+  CORPUS,
+  runCase,
 } from "./source_behavior_support.mjs";
 
 test("manual corpus retains the 32 pinned source-shape cases", () => {

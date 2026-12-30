@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Agent playbook router and unsafe-coverage inventory (root AGENTS.md:
+# Agent playbook router, instruction sizes and unsafe coverage (root AGENTS.md:
 # `just agents-md`). The one copy of this check: the justfile recipe and the
 # hosted change-router job both run this script (#650).
 set -euo pipefail
@@ -35,6 +35,11 @@ if [[ "${1:-}" == test ]]; then
     expect "unsafe without a crate AGENTS.md fails" fail
     printf 'rules\n' >"$temp/repo/crates/demo/AGENTS.md"
     expect "unsafe with a crate AGENTS.md passes" pass
+    head -c 4097 /dev/zero >"$temp/repo/crates/demo/AGENTS.md"
+    expect "an oversized instruction file fails" fail
+    fixture
+    printf 'x\n' >"$temp/repo/.agents/orphan.md"
+    expect "a playbook missing from the index fails" fail
     # Negative control: an unreadable crate directory is a grep error, not a
     # clean scan. A user who can still read a chmod 000 directory (root) cannot
     # provoke that error, so only this control is skipped, with a note.
@@ -59,21 +64,36 @@ if [[ ! -f ".agents/index.md" ]]; then
     echo "error: .agents/index.md is missing (create the agent playbook router)"
     fail=1
 fi
-for playbook in testing.md research.md dependencies.md; do
-    if [[ ! -f ".agents/$playbook" ]]; then
-        echo "error: .agents/$playbook is missing (restore the expected agent playbook)"
-        fail=1
-    elif [[ -f ".agents/index.md" ]] && ! grep -Fq "($playbook)" ".agents/index.md"; then
+for path in .agents/*.md; do
+    playbook="${path##*/}"
+    if [[ "$playbook" != index.md ]] && ! grep -Fq "($playbook)" .agents/index.md; then
         echo "error: .agents/index.md does not link $playbook (add it to the task router)"
         fail=1
     fi
 done
-matcher='allow\([[:space:]]*unsafe_code[[:space:]]*\)|unsafe[[:space:]]*(extern|fn|impl|trait|\{)'
+for path in AGENTS.md .agents/*.md docs/agents/workflow.md $(find crates -name AGENTS.md); do
+    [[ -f "$path" ]] || continue
+    limit=8192
+    if [[ "$path" == crates/* ]]; then limit=4096; fi
+    size=$(($(wc -c <"$path")))
+    if [[ "$size" -gt "$limit" ]]; then
+        echo "error: $path is $size bytes, limit $limit (remove text; do not raise the limit)"
+        fail=1
+    fi
+done
+# A suppression may list other lints or a reason, and rustfmt may split it over lines.
+matcher='(allow|expect)\(.*unsafe_code|^[[:space:]a-z_:,]*unsafe_code[[:space:]]*(,|$)|unsafe[[:space:]]*(extern|fn|impl|trait|\{)'
 # String fixtures — do not plant unsafe in crates/ just to exercise the matcher.
 # Arrays (not heredocs): just 1.58+ still lexes heredoc bodies as justfile syntax.
 must_match=(
     '#[allow(unsafe_code)]'
     '#[allow( unsafe_code )]'
+    '#[allow(unsafe_code, reason = "reviewed boundary")]'
+    '#[allow(clippy::panic, unsafe_code)]'
+    '#[expect(unsafe_code)]'
+    '    unsafe_code,'
+    '    clippy::panic, unsafe_code,'
+    '#[allow(clippy::panic, reason = "f() is fine", unsafe_code)]'
     'unsafe extern "C" fn f()'
     'unsafe fn f()'
     'unsafe impl Foo {}'
@@ -109,7 +129,7 @@ fi
 crates=$(printf '%s\n' "$files" | awk -F/ '$1=="crates" && NF>=2 {print $2}' | sort -u)
 for crate in $crates; do
     if [[ ! -f "crates/$crate/AGENTS.md" ]]; then
-        echo "error: crates/$crate uses unsafe but has no AGENTS.md (root AGENTS.md § Working invariants)"
+        echo "error: crates/$crate uses unsafe but has no AGENTS.md (root AGENTS.md § Rust, TypeScript, and naming)"
         fail=1
     fi
 done

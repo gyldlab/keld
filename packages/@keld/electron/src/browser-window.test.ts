@@ -248,6 +248,74 @@ describe("GH-455 constructor triage: no-Host negative controls", () => {
   });
 });
 
+describe("options that Keld does not apply", () => {
+  function warnings(options: object): string[] {
+    const original = console.warn;
+    const seen: string[] = [];
+    console.warn = (message: string) => void seen.push(message);
+    try {
+      expectNoHostWindow(options);
+    } finally {
+      console.warn = original;
+    }
+    return seen;
+  }
+
+  test("every unsupported option is named, never dropped without a word", () => {
+    expect(
+      warnings({
+        width: 800,
+        show: false,
+        frame: false,
+        webPreferences: { sandbox: false, partition: "persist:x" },
+      }),
+    ).toEqual([
+      "KELD window: these options are not supported and have no effect: " +
+        "show, frame, webPreferences.partition, webPreferences.sandbox",
+    ]);
+  });
+
+  test("naming them never reads a value twice or fails the constructor", () => {
+    let reads = 0;
+    const options = {
+      frame: undefined,
+      get webPreferences() {
+        reads += 1;
+        if (reads > 1) throw new Error("second read");
+        return { partition: undefined };
+      },
+    };
+    expect(warnings(options)).toEqual([]);
+    expect(reads).toBe(1);
+    const trap = () => {
+      throw new Error("trap");
+    };
+    expect(
+      warnings(
+        new Proxy({}, { ownKeys: trap, getOwnPropertyDescriptor: trap }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("options that Keld honours give no warning", () => {
+    expect(
+      warnings({
+        width: 800,
+        height: 600,
+        x: 1,
+        y: 2,
+        webPreferences: {
+          preload: "/preload.js",
+          additionalArguments: [],
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("GH-450 close API: no-Host negative controls", () => {
   // browser-window.md:193 "Calling `event.preventDefault()`\nwill cancel the close."
   // Ordered observable: a native close request emits 'close' once; its listener calls
