@@ -1,19 +1,20 @@
 # Spec: Windows native dialogs and synchronous dirty-close results
 
-- Status: draft
+- Status: approved
 - Tracker: GH-1189
-- Owner: Monish Khandelwal (@0monish; approval pending)
-- Updated: 2026-12-14
+- Owner: Monish Khandelwal (@0monish)
+- Updated: 2026-12-31
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 ## 1. Goal & non-goals
 
-Extend the shared dialog owner with a Windows native adapter. The adapter returns real Open, Save, and synchronous Message results. It binds each operation to the admitted
-role and current parent. It suppresses late presentation and proves physical cleanup.
+Extend the shared dialog owner with a Windows native adapter. The adapter returns real Open, Save, and synchronous Message results. It binds each operation to the admitted role and current parent. It suppresses late presentation and proves physical cleanup.
 
-FACT: the document pin tested the absence of synchronous Message, Open, and Save exports. At reviewed main `743d550976e7b29b161ae23d3bf49443a6e2142e`,
-these exports exist and return typed `KELD-COMPAT-013` refusals; see `packages/@keld/electron/src/dialog.test.ts:105-125@743d550976e7b29b161ae23d3bf49443a6e2142e`.
-The candidate macOS implementation is in #1306/#1308. This document creates no Windows implementation or acceptance result.
+Approval scope: Decided 2026-12-31 by agent under the Owner's delegated authority, [GH-1189 decision record](https://github.com/gyldlab/keld/issues/1189#issuecomment-8233240934). This is not a human sign-off. It approves only the Owner's part: Q-1, the Owner part of B-1, the B-3 first-lane scope, and the B-5 operator.
+B-1 through B-7 stay open for other owners or evidence. They still gate T-1 through T-4 as §6 states.
+
+FACT: the shared dialog owner is on main through #1507 (`5e1915e2579e3be3da8a2921b25cc145e8b0561b`). The synchronous Message and asynchronous Open and Save facades call the Host; see `packages/@keld/electron/src/dialog.ts:86-163@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
+FACT: Core compiles its dialog session for macOS only; see `crates/keld-core/src/app_session.rs:7-12@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. This document creates no Windows implementation or acceptance result.
 
 Non-goals:
 
@@ -34,10 +35,11 @@ FACT: these are the inspected source boundaries.
 | Window registry | `docs/specs/gh531-window-registry-close-state-machine.md:1` | Shared identity and close ownership |
 | WorkerLink | `docs/specs/gh527-worker-owned-blocking-call-transport.md:475` | Existing bounds and abandoned-call custody |
 | Windows transport | `docs/specs/gh527-worker-owned-blocking-call-transport.md:1417` | Landed terminal-byte and Quit-drain fixes |
-| Shared dialog contract | #1308 `docs/specs/gh478-guarded-macos-dialog-broker.md:845@526c504dbdbcbc383649d6243cec047c7b1f39da` | Approved macOS design, separate implementation gates |
-| Shared wire | #1308 `crates/keld-native/src/dialog.rs:207@526c504dbdbcbc383649d6243cec047c7b1f39da` | Existing request/reply variants |
-| Shared custody | #1308 `crates/keld-core/src/app_session/dialog_custody.rs:57@526c504dbdbcbc383649d6243cec047c7b1f39da` | Reservation, commit, terminal, quiescence |
-| Shared result check | #1308 `crates/keld-native/src/dialog.rs:404@526c504dbdbcbc383649d6243cec047c7b1f39da` | Current selected-path rule is POSIX-specific |
+| Shared dialog contract | #1308 `docs/specs/gh478-guarded-macos-dialog-broker.md:845@526c504dbdbcbc383649d6243cec047c7b1f39da` | Approved macOS design; #1308 is still open and this file is not on main |
+| Shared wire | `crates/keld-native/src/dialog.rs:209@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2` | Existing request/reply variants |
+| Shared custody | `crates/keld-core/src/app_session/dialog_custody.rs:67@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2` | Reservation, commit, terminal, quiescence; macOS-only |
+| Shared result check | `crates/keld-native/src/dialog.rs:404@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2` | Current selected-path rule is POSIX-specific |
+| Shared Host route | `crates/keld-core/src/app_session/dialog_session/host_route.rs:65-68@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2` | Parentless request gets typed unsupported refusal |
 | Sync consumer | #1163 `docs/specs/gh564-macos-sync-message-box.md:101@0853635db8bd9348ee716e9f3b46d548d8c3b46d` | One connected WorkerLink, no second transport |
 | Current Windows loop | `crates/keld-wv/src/webview2/mod.rs:3292` | Existing Tao event-loop owner |
 
@@ -108,7 +110,6 @@ An app patch must appear in that artifact record.
   - **Single fault:** (A) use the macOS Cancel/Discard index mapping. (B) always set the shared `checkbox_checked` reply to `false`. (C) ignore `checkbox_checked` without a valid `checkbox_label`.
   - **At-risk precondition:** (A) the operator selects Windows Discard Changes. (B) the native labeled checkbox starts unchecked and the user checks it. (C) the shared validator receives that invalid option combination.
   - **Expected RED:** (A) the observed index or resulting application continuation is wrong. (B) the shared reply disagrees with the independently observed checked state. (C) a native panel appears instead of a typed pre-presentation refusal.
-
 
 ### AC-6: synchronous park preserves event semantics
 
@@ -206,20 +207,18 @@ This table is the proposed Windows amendment. Shared owners keep their existing 
 | Terminal delivery | Existing WorkerLink/Core | Winner to correlated frame | Abandoned leak, AC-9 | Custody |
 | App continuation | Existing compat/app | Index to save or close path | Premature destroy, AC-12 | Terminal and W2 |
 
-OS cancellation and wire settlement are different observables. A returned error does not prove the panel disappeared. No new principal, broker process, or private transport is
-proposed.
+OS cancellation and wire settlement are different observables. A returned error does not prove the panel disappeared. No new principal, broker process, or private transport is proposed.
 
 ### D-2: reuse the current shared implementation
 
-FACT: #1308 already has `DialogRequestV1`, `DialogReplyV1`, and `DialogCustody`. Those are candidate-branch source facts, not landed Windows behavior. Extend their existing
-owners after B-1. Do not copy their policy or state into a Windows broker.
+FACT: main has `DialogRequestV1`, `DialogReplyV1`, and `DialogCustody` (§2). Core compiles them for macOS only, so main has no Windows dialog route. Extend their existing
+owners under B-1 and B-4. Do not copy their policy or state into a Windows broker.
 
 Use the existing guarded dialog channel and generated TypeScript codec. Preserve append-only variant order. Reuse `WindowRef` and authenticated role metadata. No Bun-supplied
 HWND, pointer, permission result, or role generation is accepted. The native adapter retains only the operation it owns.
 
-FACT: the shared result validator currently requires a POSIX path. See #1308 `crates/keld-native/src/dialog.rs:404@526c504dbdbcbc383649d6243cec047c7b1f39da`. Extend that
-single validator for the host-selected platform. Update its actual SDK consumers through their existing owner. Do not accept a caller-selected path platform or bypass
-validation on Windows.
+FACT: the shared result validator requires a leading `/`. See `crates/keld-native/src/dialog.rs:404-410@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. Extend that
+single validator for the host-selected platform. Update its actual SDK consumers through their existing owner. Do not accept a caller-selected path platform or bypass validation on Windows.
 
 The first lane uses the admitted Bun primary role. Additional role concurrency needs shared-owner acceptance. One role retains at most one active dialog reservation.
 Cancellation remains admissible when that reservation is occupied.
@@ -235,10 +234,10 @@ FACT: Microsoft's `IModalWindow::Show` takes the owner HWND. Its documentation s
 Resolve a supplied parent through W2 immediately before native presentation. Never substitute the currently focused window for a stale supplied parent. Retain the registry
 generation throughout custody. The first admitted dirty-close lane requires its visible parent.
 
-Parentless and hidden-parent behavior needs the Windows oracle in B-3. A hidden TaskDialog parent cannot be treated as automatically valid. FACT: Microsoft says, "The parent
+First-lane parent scope (§1 Approval scope): a parentless request, a hidden parent, and a disabled parent receive the typed `KELD-NATIVE-010` unsupported refusal before native presentation.
+This matches the shared Host route (§2). A later lane needs a spec change and the B-3 oracle. No silent parent retargeting is permitted. FACT: Microsoft says, "The parent
 window should not be hidden or disabled when this function is called." Source:
-[TaskDialogIndirect](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-taskdialogindirect), retrieved 2026-11-05. Until B-3 closes, those cases receive
-the existing explicit unsupported disposition. No silent parent retargeting is permitted.
+[TaskDialogIndirect](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-taskdialogindirect), retrieved 2026-11-05.
 
 FACT: WebView2 does not support modal reentry inside its callbacks. Its prescribed sequence is: "schedule the appropriate work to take place after completion of the event
 handler". Source: [WebView2 threading](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/threading-model), retrieved 2026-11-05.
@@ -262,8 +261,7 @@ FACT: pinned Electron documentation treats combined file/directory selection dif
 Windows branch without changing the macOS adapter.
 
 Message uses the caller's ordered button array. Map native button identifiers back to the original array index. Respect `defaultId`, `cancelId`, access keys, and
-`noLink:true`. For the pinned Windows caller: Save is 0, Discard Changes is 1, and Cancel is 2. Test Enter, Escape, the close button, and actual button clicks. Do not confuse
-native failure with button index zero.
+`noLink:true`. For the pinned Windows caller: Save is 0, Discard Changes is 1, and Cancel is 2. Test Enter, Escape, the close button, and actual button clicks. Do not confuse native failure with button index zero.
 
 Preserve the existing shared `MessageOptions.checkbox_label` / `checkbox_checked` inputs and
 `DialogReplyV1::Message { response, checkbox_checked }` reply, rather than reducing the wire result to an index.
@@ -275,8 +273,7 @@ initial checked state without a valid label is a shared-validation error **befor
 If a checkbox combination cannot be supported, fail with the existing typed pre-presentation refusal instead of
 showing a checkbox-less panel or inventing a result. Keep the Electron synchronous facade's primitive index
 semantics unchanged. Sources: [TASKDIALOGCONFIG](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/ns-commctrl-taskdialogconfig)
-and [TaskDialogIndirect](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-taskdialogindirect),
-verified 2026-11-10.
+and [TaskDialogIndirect](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-taskdialogindirect), verified 2026-11-10.
 
 FACT: the pinned API states: "Returns `Integer` - the index of the clicked button." Source: [pinned Message
 API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#L324-L327), retrieved 2026-11-05. The synchronous facade consumes
@@ -296,12 +293,11 @@ contract does not prove Keld can deliver the callback. B-2 and AC-10 must establ
 
 A TaskDialog adapter retains its real callback-provided HWND until destruction. A programmatic dismissal keeps its cleanup cause. It must not become an application Cancel
 click. FACT: `TDM_CLICK_BUTTON` "Simulates the action of a button click in a task dialog." Source:
-[TDM_CLICK_BUTTON](https://learn.microsoft.com/en-us/windows/win32/controls/tdm-click-button), retrieved 2026-11-05. The adapter must therefore distinguish cleanup from
-genuine user selection.
+[TDM_CLICK_BUTTON](https://learn.microsoft.com/en-us/windows/win32/controls/tdm-click-button), retrieved 2026-11-05. The adapter must therefore distinguish cleanup from genuine user selection.
 
 Use the shared 600-second interaction deadline. Keep the 10-second live-link timeout cleanup requirement. Keep the 5-second Host-observed role/link retirement cleanup
-requirement. FACT: #1308 records these approved design bounds at `docs/specs/gh478-guarded-macos-dialog-broker.md:853@526c504dbdbcbc383649d6243cec047c7b1f39da`. They are
-Windows acceptance targets, not measured Windows results. For parent-only retirement (destruction or replacement of the original parent generation while the role and link remain live),
+requirement. FACT: #1308 records these approved design bounds at `docs/specs/gh478-guarded-macos-dialog-broker.md:853@526c504dbdbcbc383649d6243cec047c7b1f39da`.
+FACT: main sets the 600-second deadline at `crates/keld-core/src/app_session/dialog_session.rs:30@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. These bounds are Windows acceptance targets, not measured Windows results. For parent-only retirement (destruction or replacement of the original parent generation while the role and link remain live),
 this Windows amendment proposes the same 5-second cleanup budget from Host observation of that retirement. B-1 must approve this mapping with the shared owners before T-2.
 Use the existing cleanup owner and clocks; do not add a timer or extend existing Host, IPC, or shutdown clocks.
 
@@ -310,9 +306,9 @@ ambiguous outcome. A cleanup failure enters the existing fatal/custody path.
 
 ### D-6: paths, grants, and migration seam
 
-Preserve the selected Windows spelling as data. Reject embedded NUL, malformed conversion, relative paths, and over-limit results. Do not use lossy UTF-16 conversion. The
-accepted Windows spelling set is decided in B-3. UNC, extended-length, device, and shell-namespace forms need explicit dispositions. A raw spelling cannot bypass the shared
-result validator.
+Preserve the selected Windows spelling as data. Reject embedded NUL, malformed conversion, relative paths, and over-limit results. Do not use lossy UTF-16 conversion. A raw spelling cannot bypass the shared result validator.
+First-lane path scope (§1 Approval scope): accept drive-qualified absolute paths, including mapped network drives.
+The shared validator refuses UNC, extended-length, device, and shell-namespace forms with its typed refusal. AC-11 declares no supported network path form in this lane.
 
 Dialog selection mints no filesystem grant, handle, bookmark, or scope. A guarded file operation still needs its independently approved permission. Legacy does not bypass the
 Host guard. The role's ambient filesystem authority remains the profile owner's separate disclosure.
@@ -325,23 +321,23 @@ facade under their existing owners. There is no temporary copied facade. No prot
 Future implementation extends `crates/keld-native/src/dialog`. Core's existing `dialog_session` and `dialog_custody` retain shared authority. W2 owns changes to
 `crates/keld-wv/src/webview2/mod.rs`. The existing API and Electron owners retain their facade/codegen files. Coordinate every shared-file edit through one designated writer.
 
-Do not change W1 preload, W3 navigation, W4 facts, packaging, or Strict grants here. Do not assume the current native unsafe allowlist covers Win32 dialogs. A narrowly scoped
-native/FFI amendment precedes production calls.
+Do not change W1 preload, W3 navigation, W4 facts, packaging, or Strict grants here. Do not assume the current native unsafe allowlist covers Win32 dialogs. A narrowly scoped native/FFI amendment precedes production calls.
 
 ## 6. Tasks
 
 ### T-1: qualify the deferred native primitive
 
-- **Blocked by:** B-5
-- Obtain separate test-only approval. For integrated qualification, also require the committed inputs in B-4.
-- Treat standalone API or message-hook results as preliminary, even with the same binary. They cannot resolve Q-1 or B-2.
+- **Blocked by:** B-4, B-5
+- Obtain the B-5 test-only approval and the committed B-4 inputs.
+- Treat standalone API or message-hook results as preliminary, even with the same binary. They cannot confirm Q-1 or close B-2.
+  A standalone run of the #1467 fixture under `crates/keld-wv/examples/AGENTS.md` may inform U-1 only.
 - Use the actual Core/W2/native route and intended modal entry point. Bind the fixture, integration diff, binaries,
   parent generation, role and profile admission, and independent observations to the accepted commits.
 - Observe WebView2 callback exit before native entry. Use Core for cancellation and retirement, not a fixture signal.
 - Exercise only the native mechanism portions of AC-7, AC-8, and AC-10. Keep product dispatch disabled.
   Verify visible UI where applicable, physical quiescence and separate settlement of the original CALL.
   Verify the same-Host native follow-ups in AC-7 and AC-8. Require independent witnesses for the applicable negative controls.
-- This test-only evidence may resolve Q-1 and B-2, not B-1. Obtain full B-1 approval before T-2.
+- This test-only evidence may confirm Q-1 and close B-2, not B-1. Obtain full B-1 approval before T-2.
 
 ### T-2: deliver guarded Open/Save end to end
 
@@ -387,8 +383,7 @@ On link loss, record the Host-side disposition without claiming reply delivery. 
 
 Use isolated subprocesses for lifetime and failure controls. Use observable barriers, never sleeps as synchronization. Record each dialog kind and each applicable retirement
 cause separately. A screenshot, API return, or acknowledged cancel alone cannot prove cleanup. A watchdog expiry is a failed run. If HWND reuse is not observed, AC-2's reuse
-cell is not run. Do not count an ordinary stale-id test as that native reuse proof. A controlled reuse hook still needs independent proof that the OS assigned the same HWND to
-a different live window.
+cell is not run. Do not count an ordinary stale-id test as that native reuse proof. A controlled reuse hook still needs independent proof that the OS assigned the same HWND to a different live window.
 
 ### E-1: source inspection
 
@@ -425,15 +420,15 @@ retained handles separately from user interaction time. No responsiveness or mem
 
 ### Q-1: modal delivery mechanism
 
-Prefer the existing Windows host UI thread with deferred entry outside engine callbacks. Require direct cancellation evidence while the real native dialog is active. If that
-path fails, compare a dedicated apartment with W2. Record the new handle and crash ownership before selecting that alternative.
+Decided (§1 Approval scope): use the existing Windows host UI thread. Enter native modal code only after the WebView2 callback returns.
+A dedicated apartment thread is not approved. It needs a spec change that records its handle and crash ownership. T-1 must still prove direct cancellation while the real dialog is active (U-1, B-2). If T-1 fails, reopen this choice.
 
 ### B-1: exact Windows amendment approval
 
 - **Status:** open
-- **Owner:** Monish Khandelwal and #478/#564/W2 architecture reviewers.
-- **Impact:** production Windows dialog implementation cannot start from this draft.
-- **Check:** approve the exact adapter contract, including D-5's parent-only retirement budget, task scope, and shared-owner integration sequence.
+- **Owner:** #478/#564/W2 shared owners. The Owner part is approved (§1 Approval scope).
+- **Impact:** production Windows dialog implementation (T-2 onward) cannot start.
+- **Check:** shared owners accept D-5's parent-only retirement budget and the Windows widening of the shared Core session, custody, and result validator (§5).
 
 ### B-2: modal dispatch and cleanup primitive
 
@@ -447,38 +442,41 @@ path fails, compare a dedicated apartment with W2. Record the new handle and cra
 ### B-3: Windows option, parent, and path oracle
 
 - **Status:** open
-- **Owner:** #1189 native operator with #478 compatibility owner.
-- **Impact:** parentless/hidden parents, full option mapping, and accepted Windows path forms remain unqualified.
-- **Check:** commit pinned Windows Electron observations and explicit support/refusal decisions for every branch.
+- **Owner:** #1189 operator (B-5) with #478 compatibility owner.
+- **Impact:** full option mapping and Save extension behavior remain unqualified. T-2 stays blocked. D-3 and D-6 decide the first-lane parent and path scope.
+- **Check:** commit pinned Windows Electron observations for every AC-4 branch and Save extension behavior. The #478 compatibility owner reviews the first-lane refusals.
 
 ### B-4: W2 and role/profile integration
 
 - **Status:** open
 - **Owner:** #1188 W2, #1187 W6 and #478/#564 shared Core dialog owners.
-- **Impact:** a standalone panel cannot establish product admission, parent identity, or role teardown.
-- **Check:** Before integrated T-1, obtain committed interfaces accepted by the W2, Core and W6 owners.
-  Record each path, commit, acceptance record and test-only bridge scope. Private or uncommitted candidates do not qualify.
+- **Impact:** a standalone panel cannot establish product admission, parent identity, or role teardown. T-1 cannot run.
+- **Check:** FACT: #1403 (`bb54f367001bf5d21de6a58f360cfa0b4afc6dd1`) landed W2 Windows windows. No Windows dialog route exists on main.
+  The Core session and DIALOG dispatch are macOS-only: `crates/keld-core/src/app_session.rs:7-12@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2` and `crates/keld-core/src/app_session.rs:9877-9883@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
+  W2 parent resolution is macOS-only: `crates/keld-core/src/app_session/window_registry.rs:895-896@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. #1187 has no spec on main.
+  Before integrated T-1, obtain a committed Windows dialog route accepted by the Core and W2 owners. Record each path, commit, acceptance record and test-only bridge scope. Private or uncommitted candidates do not qualify.
   Require W2 parent retention, generation and retirement. Require Core admission, custody, cancellation delivery and original CALL settlement.
   T-1 may use an owner-accepted test-only admission interface. It must preserve authenticated identity, the actual Guard and custody path, and explicit refusals.
-  Record the role, profile state and refusal behavior. This does not qualify Strict or Legacy for production.
-  These inputs do not require a W5 native pass or T-2 implementation.
+  Record the role, profile state and refusal behavior. This does not qualify Strict or Legacy for production. These inputs do not require a W5 native pass or T-2 implementation.
   Before T-2, accept the exact-head production W2/Core/W6 interfaces and profile artifacts separately.
   Repeat integrated qualification if admission, dispatch, lifetime, Windows native source, or native build inputs change.
 
 ### B-5: native safety and operator scope
 
 - **Status:** open
-- **Owner:** native safety reviewer and proposed operator Amisha Ramani.
-- **Impact:** this document authorizes neither native production calls nor execution of T-1's test-only fixture.
-- **Check:** approve the exact test-only scope, operator/device claim, and narrow FFI/feature plan before T-1.
-  Production integration separately requires B-1 and the production native-safety review.
+- **Owner:** independent native-safety reviewer. The Owner designated the operator (§1 Approval scope).
+- **Impact:** no native build or run of T-1's test-only fixture, and no native production calls.
+- **Check:** Operator: the Owner's Windows 11 PC (Home 10.0.26300), with a fresh GH-1189 claim and an exclusive device slot.
+  An independent review approves the exact source, manifest, Cargo features, unsafe calls, and process custody, as `crates/keld-wv/examples/AGENTS.md` requires.
+  It also approves the narrow FFI plan for the integrated route before T-1. Production integration separately requires B-1 and the production native-safety review.
 
 ### B-6: synchronous shared facade admission
 
 - **Status:** open
 - **Owner:** #564 and the existing API/WorkerLink owners.
-- **Impact:** no Windows synchronous compatibility result can be claimed.
-- **Check:** approve the exact existing-link facade contract and designate its implementation owner before T-3.
+- **Impact:** no Windows synchronous compatibility result can be claimed. T-3 cannot start.
+- **Check:** FACT: the existing-link facade is on main: `packages/@keld/api/src/app.ts:1081-1094@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
+  #564 owners accept its Windows use and designate the implementation owner before T-3.
   T-3 produces AC-5, AC-6, and AC-9 evidence afterward. Those results gate claims, not task entry.
 
 ### B-7: app artifact and continuation prerequisites
@@ -490,8 +488,7 @@ path fails, compare a dedicated apartment with W2. Record the new handle and cra
 
 ### U-1: native cancellation during real modal execution
 
-UNKNOWN: the existing Windows dispatcher can satisfy every native cancellation order. T-1 resolves this with real dialogs and separate event/callback witnesses. Microsoft's
-API contract alone is insufficient.
+UNKNOWN: the existing Windows dispatcher can satisfy every native cancellation order. T-1 resolves this with real dialogs and separate event/callback witnesses. Microsoft's API contract alone is insufficient.
 
 ### U-2: application recovery after a thrown dialog failure
 
