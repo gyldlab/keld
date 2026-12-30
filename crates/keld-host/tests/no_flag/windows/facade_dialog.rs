@@ -20,7 +20,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_CLICK, EnumChildWindows, FindWindowExW, GW_OWNER, GetClassNameW, GetDlgItem, GetParent,
     GetWindow, IDCANCEL, IDOK, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    SetForegroundWindow, WM_SETTEXT,
+    SetForegroundWindow, WM_GETTEXT, WM_SETTEXT,
 };
 
 /// Tao's class for a Keld window.
@@ -167,8 +167,8 @@ fn press(dialog: isize, id: i32) {
     send(button, BM_CLICK, 0);
 }
 
-/// Enter `path` in the dialog's file name box.
-fn enter_file_name(dialog: isize, path: &Path) {
+/// The Open dialog's file name box: the `Edit` in its file name combo box.
+fn open_file_name_edit(dialog: isize) -> HWND {
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (combo_class, edit_class) = (wide("ComboBox"), wide("Edit"));
     // SAFETY: read-only lookups under the live dialog; each class buffer is
@@ -191,8 +191,77 @@ fn enter_file_name(dialog: isize, path: &Path) {
         )
     };
     assert!(!edit.is_null(), "file name edit missing");
-    let text = wide(path.to_str().expect("UTF-8 sentinel path"));
-    send(edit, WM_SETTEXT, text.as_ptr() as isize);
+    edit
+}
+
+/// Enter `path` in the Open dialog's file name box.
+fn enter_file_name(dialog: isize, path: &Path) {
+    let text = path
+        .to_str()
+        .expect("UTF-8 sentinel path")
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<u16>>();
+    send(
+        open_file_name_edit(dialog),
+        WM_SETTEXT,
+        text.as_ptr() as isize,
+    );
+}
+
+/// A control's text, read with a bounded `WM_GETTEXT`.
+fn window_text(hwnd: HWND) -> String {
+    let mut text = [0_u16; 1024];
+    let mut copied = 0_usize;
+    assert_ne!(
+        // SAFETY: WM_GETTEXT into this local buffer, whose length in UTF-16
+        // units is `wparam`; the system marshals it and the timeout bounds a
+        // hung UI thread.
+        unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_GETTEXT,
+                text.len(),
+                text.as_mut_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                SEND_TIMEOUT_MS,
+                &raw mut copied,
+            )
+        },
+        0,
+        "WM_GETTEXT {hwnd:?}: {}",
+        std::io::Error::last_os_error()
+    );
+    String::from_utf16_lossy(&text[..copied.min(text.len())])
+}
+
+unsafe extern "system" fn visit_toolbar(hwnd: HWND, state: LPARAM) -> i32 {
+    // SAFETY: `toolbars` passes one exclusive slot, valid through this
+    // synchronous enumeration; the callback is not retained.
+    let found = unsafe { &mut *(state as *mut Vec<isize>) };
+    if class_of(hwnd) == "ToolbarWindow32" {
+        found.push(hwnd as isize);
+    }
+    1
+}
+
+/// The texts of the dialog's toolbars; the breadcrumb bar names the current
+/// folder ("Address: C:\..." on an English desktop).
+fn toolbar_texts(dialog: isize) -> Vec<String> {
+    let mut found = Vec::<isize>::new();
+    // SAFETY: the callback borrows only this stack slot for this call; the
+    // parent is the live, non-null dialog just observed.
+    unsafe {
+        EnumChildWindows(
+            dialog as HWND,
+            Some(visit_toolbar),
+            &raw mut found as LPARAM,
+        )
+    };
+    found
+        .into_iter()
+        .map(|hwnd| window_text(hwnd as HWND))
+        .collect()
 }
 
 fn class_of(hwnd: HWND) -> String {
@@ -697,6 +766,66 @@ fn windows_t2_save_admits_only_the_selected_filter_group() {
     assert!(
         !xml.exists() && !text.exists(),
         "Save must not create files"
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-2: Open with a filter group and a drive-rooted default path. The dialog
+/// opens in that folder with that name, and a selection outside the selected
+/// group fails typed.
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
+    let dialogs = Dialogs::new();
+    for name in ["hinted.xml", "hinted.txt"] {
+        fs::write(dialogs.file(name), name).expect("sentinel file");
+    }
+    let hint = dialogs.file("hinted.xml");
+    let hint_text = hint.to_str().expect("UTF-8 sentinel");
+    let folder = dialogs.files.path().to_str().expect("UTF-8 folder");
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+
+    run.send(&format!("OPEN {id} hinted {hint_text}"));
+    assert_eq!(run.read("OPEN_SENT")["token"], "hinted");
+    let dialog = wait_dialog(&mut run, parent);
+    let name = window_text(open_file_name_edit(dialog));
+    let toolbars = toolbar_texts(dialog);
+    println!("KELD_GH1189_T2_HINT name={name:?} toolbars={toolbars:?}");
+    assert_eq!(name, "hinted.xml", "the default file name");
+    assert!(
+        toolbars.iter().any(|text| text.ends_with(folder)),
+        "the default folder {folder} is not current: {toolbars:?}"
+    );
+    // Accept the proposed name as is: it resolves in the current folder.
+    press(dialog, IDOK);
+    let (elapsed, _) = wait_gone(&run, dialog, parent, Instant::now());
+    let (kind, value) = settled(&mut run, "hinted");
+    println!(
+        "KELD_GH1189_T2_HINTED gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
+    assert_eq!(value["filePaths"], serde_json::json!([hint_text]));
+
+    let text = dialogs.file("hinted.txt");
+    run.send(&format!("OPEN {id} outside {hint_text}"));
+    assert_eq!(run.read("OPEN_SENT")["token"], "outside");
+    let dialog = wait_dialog(&mut run, parent);
+    enter_file_name(dialog, &text);
+    press(dialog, IDOK);
+    let (elapsed, _) = wait_gone(&run, dialog, parent, Instant::now());
+    let (kind, value) = settled(&mut run, "outside");
+    println!(
+        "KELD_GH1189_T2_OUTSIDE gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(
+        kind, "OPEN_ERROR",
+        "a path outside the group was replied: {value}"
     );
     super::destroy(&mut run, id);
     quit(run);

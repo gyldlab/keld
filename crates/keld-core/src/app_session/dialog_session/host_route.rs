@@ -365,7 +365,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_refuses_message_and_unrooted_hints_with_010_before_reservation() {
+    fn windows_refuses_message_unrooted_hints_and_wide_patterns_with_010_before_reservation() {
         let (router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
         let (dialog, wake, _manifest) =
             super::super::tests::with_manifest(r#"{"app":{"system":["dialog"]}}"#);
@@ -387,6 +387,16 @@ mod tests {
             ),
             (712, DialogWorkOptions::Save(unc)),
             (713, DialogWorkOptions::Open(relative)),
+            (
+                714,
+                DialogWorkOptions::Open(keld_native::dialog::OpenDialogOptions {
+                    filters: vec![keld_native::dialog::FileDialogFilter {
+                        name: "Widened".to_owned(),
+                        extensions: vec!["xml;*".to_owned()],
+                    }],
+                    ..default_open()
+                }),
+            ),
         ] {
             {
                 let mut current = router.current.lock().expect("current generation");

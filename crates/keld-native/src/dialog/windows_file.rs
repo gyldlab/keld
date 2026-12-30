@@ -44,16 +44,33 @@ pub fn supports_hint(default_path: Option<&String>) -> bool {
     default_path.is_none_or(|path| selected_path(path))
 }
 
+/// Whether every filter extension is one plain `SetFileTypes` pattern. A
+/// `;`, `?`, `*` (other than the all-files `*`) or whitespace would make the
+/// dialog list files that the group check then refuses, so it gets 010.
+fn supports_filters(filters: &[FileDialogFilter]) -> bool {
+    filters
+        .iter()
+        .flat_map(|group| &group.extensions)
+        .all(|extension| {
+            extension == "*"
+                || !extension
+                    .chars()
+                    .any(|ch| matches!(ch, ';' | '?' | '*') || ch.is_whitespace())
+        })
+}
+
 /// Whether the Windows adapter admits these Open options.
 #[must_use]
 pub fn supports_open(options: &OpenDialogOptions) -> bool {
-    supports_hint(options.default_path.as_ref())
+    supports_hint(options.default_path.as_ref()) && supports_filters(&options.filters)
 }
 
 /// Whether the Windows adapter admits these Save options.
 #[must_use]
 pub fn supports_save(options: &SaveDialogOptions) -> bool {
-    supports_hint(options.default_path.as_ref()) && !options.security_scoped_bookmarks
+    supports_hint(options.default_path.as_ref())
+        && supports_filters(&options.filters)
+        && !options.security_scoped_bookmarks
 }
 
 /// Which Common Item dialog, for the Cancel reply shape.
@@ -156,6 +173,13 @@ pub fn filter_pattern(filter: &FileDialogFilter) -> String {
         .join(";")
 }
 
+/// Whether the dialog gets file types. `SetFileTypes` fails with
+/// `E_UNEXPECTED` under `FOS_PICKFOLDERS`, and filters do not apply to folder
+/// picking (as in Electron), so a folder picker gets none.
+const fn installs_file_types(has_filters: bool, picks_folders: bool) -> bool {
+    has_filters && !picks_folders
+}
+
 /// The one selected group, from the 1-based `GetFileTypeIndex` value.
 #[must_use]
 pub fn selected_group(one_based: u32) -> Option<usize> {
@@ -163,14 +187,8 @@ pub fn selected_group(one_based: u32) -> Option<usize> {
 }
 
 /// A returned path must match the selected group alone, never a union.
-fn path_in_group(
-    model: &MacFileFilterModel,
-    group: Option<usize>,
-    path: &str,
-    directory: bool,
-    allow_files: bool,
-) -> bool {
-    model.accepts_selected_path_at(group, Path::new(path), directory, allow_files, directory)
+fn path_in_group(model: &MacFileFilterModel, group: Option<usize>, path: &str) -> bool {
+    model.accepts_selected_path_at(group, Path::new(path), false, true, false)
 }
 
 /// How a shown dialog ended.
@@ -198,6 +216,16 @@ impl Dialog {
         }
     }
 
+    const fn picks_folders(&self) -> bool {
+        matches!(
+            self,
+            Self::Open {
+                directories: true,
+                ..
+            }
+        )
+    }
+
     const fn kind(&self) -> FileKind {
         match self {
             Self::Open { .. } => FileKind::Open,
@@ -214,7 +242,9 @@ pub struct WindowsFileDialog {
     filter: MacFileFilterModel,
     has_filters: bool,
     /// The filter strings and spec array given to `SetFileTypes`. The SDK
-    /// does not say whether it copies them, so they live as long as the dialog.
+    /// does not say whether it copies them, so they live as long as this
+    /// value. A [`WindowsDialogCloser`] clone must not outlive it; Core drops
+    /// its closer with the active modal right after `show` returns.
     _filter_text: Vec<(Vec<u16>, Vec<u16>)>,
     _filter_specs: Vec<COMDLG_FILTERSPEC>,
 }
@@ -430,9 +460,10 @@ impl WindowsFileDialog {
     ) -> Result<Self, IpcError> {
         let filter = MacFileFilterModel::new(filters)?;
         let base = dialog.base();
+        let has_filters = installs_file_types(!filters.is_empty(), dialog.picks_folders());
         let mut text: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
         let mut specs: Vec<COMDLG_FILTERSPEC> = Vec::new();
-        if !filters.is_empty() {
+        if has_filters {
             text = filters
                 .iter()
                 .map(|group| (wide(&group.name), wide(&filter_pattern(group))))
@@ -446,8 +477,9 @@ impl WindowsFileDialog {
                 .collect();
             // SAFETY: `specs` points into NUL-terminated buffers in `text`;
             // both move into the returned value (heap buffers do not move) and
-            // are dropped after the dialog. At most 32 groups (shared limit),
-            // so the count fits the u32 parameter.
+            // are dropped after the dialog, and no closer clone outlives that
+            // value (see `_filter_text`). At most 32 groups (shared limit), so
+            // the count fits the u32 parameter.
             // https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-setfiletypes
             unsafe { base.SetFileTypes(&specs) }
                 .map_err(|_| invalid("native dialog filters could not be set"))?;
@@ -485,7 +517,7 @@ impl WindowsFileDialog {
         Ok(Self {
             dialog,
             filter,
-            has_filters: !filters.is_empty(),
+            has_filters,
             _filter_text: text,
             _filter_specs: specs,
         })
@@ -528,14 +560,8 @@ impl WindowsFileDialog {
     /// The selection, checked against the one selected filter group.
     #[allow(unsafe_code, reason = "GH1189 GetFileTypeIndex and Save GetResult")]
     fn accepted(&self) -> Result<DialogReplyV1, IpcError> {
-        let directories = matches!(
-            self.dialog,
-            Dialog::Open {
-                directories: true,
-                ..
-            }
-        );
-        let group = if self.has_filters && !directories {
+        let directories = self.dialog.picks_folders();
+        let group = if self.has_filters {
             // SAFETY: live interface after Show; writes only its returned value.
             let index = unsafe { self.dialog.base().GetFileTypeIndex() }
                 .map_err(|_| invalid("native filter selection unavailable"))?;
@@ -564,7 +590,8 @@ impl WindowsFileDialog {
 }
 
 /// Admit a native selection only if the shared validator accepts it (drive-
-/// rooted paths, bounds) and every path matches the selected group alone.
+/// rooted paths, bounds) and every file path matches the selected group
+/// alone. Folder results have no group: filters do not apply to them.
 fn check_reply(
     model: &MacFileFilterModel,
     group: Option<usize>,
@@ -577,10 +604,7 @@ fn check_reply(
         DialogReplyV1::Save { file_path, .. } => std::slice::from_ref(file_path),
         DialogReplyV1::Message { .. } | DialogReplyV1::Cancel { .. } => &[],
     };
-    if paths
-        .iter()
-        .any(|path| !path_in_group(model, group, path, directories, !directories))
-    {
+    if !directories && paths.iter().any(|path| !path_in_group(model, group, path)) {
         return Err(invalid(
             "native selection is outside the selected filter group",
         ));

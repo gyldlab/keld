@@ -1,9 +1,9 @@
-//! Pure Windows Open mapping; the real COM dialog is a native-run gate.
+//! Pure Windows Open/Save mapping. Showing the real COM dialog is a native-run gate.
 
 use super::{
-    FileKind, HWND, ShowStatus, check_reply, dismiss, filter_pattern, hint_parts, map_show_hresult,
-    open_flags, path_in_group, save_flags, selected_group, supports_hint, supports_open,
-    supports_save,
+    FileKind, HWND, ShowStatus, WindowsFileDialog, check_reply, dismiss, filter_pattern,
+    hint_parts, installs_file_types, map_show_hresult, open_flags, path_in_group, save_flags,
+    selected_group, supports_hint, supports_open, supports_save, wide,
 };
 use crate::dialog::SaveDialogOptions;
 use crate::dialog::file_filter::MacFileFilterModel;
@@ -11,6 +11,7 @@ use crate::dialog::{DialogReplyV1, FileDialogFilter, OpenDialogOptions, OpenProp
 use std::cell::Cell;
 use std::path::Path;
 use windows::Win32::Foundation::{E_ABORT, E_FAIL, ERROR_CANCELLED, S_OK};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::UI::Shell::{
     FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_CREATEPROMPT, FOS_FORCEFILESYSTEM,
     FOS_NOTESTFILECREATE, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS,
@@ -124,34 +125,10 @@ fn filter_index_selects_one_group() {
     assert_eq!(svg_group, Some(1));
     assert_eq!(selected_group(0), None, "a 1-based index of 0 is no group");
     // Only the selected group admits a path: never a union of every filter.
-    assert!(path_in_group(
-        &model,
-        svg_group,
-        "C:\\d\\a.svg",
-        false,
-        true
-    ));
-    assert!(!path_in_group(
-        &model,
-        svg_group,
-        "C:\\d\\a.xml",
-        false,
-        true
-    ));
-    assert!(path_in_group(
-        &model,
-        selected_group(1),
-        "C:\\d\\a.xml",
-        false,
-        true
-    ));
-    assert!(!path_in_group(
-        &model,
-        selected_group(3),
-        "C:\\d\\a.xml",
-        false,
-        true
-    ));
+    assert!(path_in_group(&model, svg_group, "C:\\d\\a.svg"));
+    assert!(!path_in_group(&model, svg_group, "C:\\d\\a.xml"));
+    assert!(path_in_group(&model, selected_group(1), "C:\\d\\a.xml"));
+    assert!(!path_in_group(&model, selected_group(3), "C:\\d\\a.xml"));
 }
 
 #[test]
@@ -218,4 +195,87 @@ fn every_close_attempt_also_posts_wm_close_to_a_live_dialog_window() {
     assert!(dismiss(|| false, || Some(dialog), |_| true).is_ok());
     assert!(dismiss(|| false, || Some(dialog), |_| false).is_err());
     assert!(dismiss(|| false, || None, |_| true).is_err());
+}
+
+#[test]
+#[allow(
+    unsafe_code,
+    reason = "test-thread STA around a dialog that is never shown"
+)]
+fn directory_with_filters_prepares_and_accepts_a_folder_result() {
+    let filters = vec![group("Diagrams", &["drawio"])];
+    assert!(
+        !installs_file_types(true, true),
+        "a folder picker gets no file types"
+    );
+    assert!(installs_file_types(true, false));
+    // SAFETY: this test thread enters an STA once and leaves it below, after
+    // the dialog is released. No window is shown.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
+        .ok()
+        .expect("STA");
+    let prepared = WindowsFileDialog::prepare_open(&OpenDialogOptions {
+        default_path: None,
+        filters: filters.clone(),
+        properties: vec![OpenProperty::OpenDirectory, OpenProperty::OpenFile],
+    })
+    .map(drop);
+    // SAFETY: balances the CoInitializeEx above; the dialog was dropped.
+    unsafe { CoUninitialize() };
+    prepared.expect("SetFileTypes is not called under FOS_PICKFOLDERS");
+    let model = MacFileFilterModel::new(&filters).expect("one group");
+    let folder = DialogReplyV1::Open {
+        canceled: false,
+        file_paths: vec!["C:\\fixture\\folder".to_owned()],
+    };
+    assert!(check_reply(&model, None, true, folder.clone()).is_ok());
+    // The same path as a file result is outside the group.
+    assert!(check_reply(&model, Some(0), false, folder).is_err());
+}
+
+#[test]
+fn unicode_names_pass_through_unchanged() {
+    let unicode = group("\u{dc}n\u{ef}c\u{f8}d\u{e9}", &["drawio"]);
+    let name = wide(&unicode.name);
+    assert_eq!(name.last(), Some(&0));
+    assert_eq!(
+        String::from_utf16(&name[..name.len() - 1]).expect("UTF-16"),
+        unicode.name
+    );
+    assert_eq!(filter_pattern(&unicode), "*.drawio");
+    let path = "C:\\dir\\\u{e9}.drawio";
+    assert!(supports_hint(Some(&path.to_owned())));
+    let model = MacFileFilterModel::new(&[unicode]).expect("one group");
+    let reply = DialogReplyV1::Open {
+        canceled: false,
+        file_paths: vec![path.to_owned()],
+    };
+    assert!(check_reply(&model, selected_group(1), false, reply).is_ok());
+}
+
+#[test]
+fn a_zero_type_index_and_an_empty_group_fail_closed() {
+    let model = MacFileFilterModel::new(&[group("XML", &["xml"])]).expect("one group");
+    assert!(!path_in_group(&model, selected_group(0), "C:\\d\\a.xml"));
+    assert!(MacFileFilterModel::new(&[group("Empty", &[])]).is_err());
+}
+
+#[test]
+fn filter_patterns_the_dialog_would_widen_are_refused() {
+    let open = |extension: &str| OpenDialogOptions {
+        default_path: None,
+        filters: vec![group("G", &[extension])],
+        properties: vec![OpenProperty::OpenFile],
+    };
+    for extension in ["*", "drawio", "tar.gz", "\u{e9}"] {
+        assert!(supports_open(&open(extension)), "{extension}");
+    }
+    for extension in ["a;b", "a?", "a*", "a b", "a\tb", "a\u{a0}b"] {
+        assert!(!supports_open(&open(extension)), "{extension}");
+        assert!(!supports_save(&SaveDialogOptions {
+            default_path: None,
+            filters: open(extension).filters,
+            security_scoped_bookmarks: false,
+        }));
+    }
 }
