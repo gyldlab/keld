@@ -51,6 +51,20 @@ async function withoutNativeBase64(): Promise<typeof current> {
     );
   }
 }
+/** Load the fallback used by WebKit before String#isWellFormed. */
+async function withoutNativeWellFormed(): Promise<typeof current> {
+  const native = Object.getOwnPropertyDescriptor(
+    String.prototype,
+    "isWellFormed",
+  )!;
+  Reflect.deleteProperty(String.prototype, "isWellFormed");
+  try {
+    const path = "./preload-runtime.ts?without-native-well-formed";
+    return (await import(path)) as typeof current;
+  } finally {
+    Object.defineProperty(String.prototype, "isWellFormed", native);
+  }
+}
 function fixture(
   seed?: string,
   bound = true,
@@ -822,23 +836,43 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("page crossing refuses a lone surrogate in a value or a key", () => {
-    const f = fixture();
-    try {
-      const page = f.page.electron as {
-        sendMessage: (...args: unknown[]) => void;
-      };
-      for (const input of ["a\uD800", "\uDC00b", { "\uD800": 1 }])
-        expect(() => page.sendMessage(input)).toThrow(
+  test.each([true, false])(
+    "page crossing preserves Unicode validation (native=%s)",
+    async (native) => {
+      const runtime = native ? current : await withoutNativeWellFormed();
+      const f = fixture(undefined, true, true, undefined, runtime);
+      try {
+        const page = f.page.electron as {
+          sendMessage: (...args: unknown[]) => void;
+          registerMsgListener: (topic: string, callback: () => void) => void;
+        };
+        const topic = "\uFEFF\uD83D\uDE00";
+        const heard: unknown[] = [];
+        expect(() =>
+          f.call("registerMsgListener", topic, (value: unknown) => {
+            heard.push(value);
+          }),
+        ).not.toThrow();
+        expect(f.event(topic, [topic]).disposition).toEqual({
+          status: "consumed",
+        });
+        expect(heard).toEqual([topic]);
+        const before = f.pageMessages.length;
+        for (const input of ["a\uD800", "\uDC00b", { "\uD800": 1 }])
+          expect(() => page.sendMessage(input)).toThrow(
+            "local crossing contains invalid Unicode scalar data",
+          );
+        expect(() => page.registerMsgListener("a\uD800", () => {})).toThrow(
           "local crossing contains invalid Unicode scalar data",
         );
-      expect(f.pageMessages).toHaveLength(0);
-      page.sendMessage("\uFEFF\uD83D\uDE00");
-      expect(f.pageMessages.at(-1)?.args).toEqual(["\uFEFF\uD83D\uDE00"]);
-    } finally {
-      f.restore();
-    }
-  });
+        expect(f.pageMessages).toHaveLength(before);
+        page.sendMessage(topic);
+        expect(f.pageMessages.at(-1)?.args).toEqual([topic]);
+      } finally {
+        f.restore();
+      }
+    },
+  );
   test("page crossing shares one UTF-8 budget across keys and values", () => {
     const f = fixture();
     try {
