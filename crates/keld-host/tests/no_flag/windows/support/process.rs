@@ -258,8 +258,9 @@ pub(crate) fn read_pipe_on_thread(pipe: impl Read + Send + 'static) -> PipeText 
 }
 
 /// Like [`read_pipe_on_thread`], but the reader copies nothing until
-/// [`pipe_text_by`] starts to drain it (or [`PIPE_DRAIN_KILL_SWITCH`] passes).
-/// This models output that lands only after a failure is observed.
+/// [`pipe_text_by`] starts a drain with time left. If none starts within
+/// [`PIPE_DRAIN_KILL_SWITCH`], the reader drops the pipe unread. This models
+/// output that lands only after a failure is observed.
 pub(crate) fn read_pipe_when_drained(pipe: impl Read + Send + 'static) -> PipeText {
     let (requested, gate) = mpsc::channel();
     let mut text = read_pipe_after(pipe, Some(gate));
@@ -272,11 +273,13 @@ fn read_pipe_after(mut pipe: impl Read + Send + 'static, gate: Option<Receiver<(
     let (ended_tx, ended) = mpsc::channel();
     let shared = Arc::clone(&read);
     thread::spawn(move || {
-        if let Some(gate) = gate {
-            let _ = gate.recv_timeout(PIPE_DRAIN_KILL_SWITCH);
-        }
+        // A gated reader that is never drained copies nothing: it drops the pipe.
+        let drained = gate.is_none_or(|gate| gate.recv_timeout(PIPE_DRAIN_KILL_SWITCH).is_ok());
         let mut chunk = [0_u8; 4096];
         let failure = loop {
+            if !drained {
+                break Some("never drained before its kill switch".to_owned());
+            }
             match pipe.read(&mut chunk) {
                 Ok(0) => break None,
                 Ok(count) => shared
@@ -338,7 +341,12 @@ pub(crate) fn pipe_line_after(
 /// far followed by a marker; the reader thread stays blocked on the pipe and ends
 /// when the last write end closes.
 pub(crate) fn pipe_text_by(pipe: &PipeText, deadline: Instant) -> String {
-    if let Some(requested) = &pipe.drain_requested {
+    // A zero-time snapshot must not release a gated reader it cannot wait for.
+    if let Some(requested) = pipe
+        .drain_requested
+        .as_ref()
+        .filter(|_| deadline > Instant::now())
+    {
         let _ = requested.send(());
     }
     let _ = pipe
