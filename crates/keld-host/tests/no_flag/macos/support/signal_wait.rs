@@ -40,7 +40,7 @@ pub(crate) fn signal_group_and_await_exit(
 /// A CLI stand-in in its own process group. The guard kills and reaps it on
 /// every exit path, including a panic during setup or in the test body.
 fn signal_stand_in(script: &str) -> ReapOnDrop {
-    let mut child = ReapOnDrop(
+    let mut child = ReapOnDrop::new(
         Command::new("/bin/sh")
             .args(["-c", script])
             .process_group(0)

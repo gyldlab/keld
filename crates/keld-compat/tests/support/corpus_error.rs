@@ -197,8 +197,10 @@ pub enum CorpusError {
 }
 
 impl fmt::Display for CorpusError {
-    // One arm per typed rejection, each with its fix guidance; splitting would scatter it.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per typed rejection, each with its fix guidance; splitting would scatter it"
+    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io { path, error } => write!(

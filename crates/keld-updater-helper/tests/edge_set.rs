@@ -2,8 +2,14 @@
 //! (KEL-53 §4 "Helper launch and self-anchor", criterion 17), checked with `cargo tree`
 //! independently of the `cargo-deny` run in CI. `deny.toml` owns the list.
 #![cfg(windows)]
-#![allow(clippy::expect_used)] // extra test crate: expect is an assertion oracle
-#![allow(clippy::disallowed_methods)] // test-only: Command::output runs `cargo tree`, the independent edge-set observer
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is an assertion oracle"
+)]
+#![allow(
+    clippy::disallowed_methods,
+    reason = "test-only: Command::output runs `cargo tree`, the independent edge-set observer"
+)]
 
 use std::collections::BTreeSet;
 use std::path::Path;
