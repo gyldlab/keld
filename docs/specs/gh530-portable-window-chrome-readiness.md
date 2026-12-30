@@ -23,7 +23,8 @@ chrome tiering and hidden-source decisions.
 - [Owning issue GH-530](https://github.com/gyldlab/keld/issues/530); current public owner decisions remain authoritative.
 - [Linux adapter scope and residual boundary](https://github.com/gyldlab/keld/issues/1125).
 - [Windows window adapter](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh1188-windows-window-adapter.md).
-- [Active Windows managed-window integration](https://github.com/gyldlab/keld/pull/1403).
+- [Merged Windows managed-window integration](https://github.com/gyldlab/keld/pull/1403); [current Windows product status](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/docs/engineering/product-status.md#L54) remains Partial.
+  This is not qualification of the residual chrome or hidden-readiness scope.
 - [Chrome decision and source gaps](https://github.com/gyldlab/keld/issues/395#issuecomment-6022075165).
 - [Hidden-paint experiment owner](https://github.com/gyldlab/keld/issues/394).
 - [Shared hidden-readiness correction](https://github.com/gyldlab/keld/blob/d110221dae48df373ea7a57368c3b09a08aedf6d/docs/specs/gh535-hidden-window-readiness.md).
