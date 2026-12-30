@@ -308,13 +308,14 @@ try {
     }
     Assert-ReviewedSnapshot
     Assert-NoTargetAliases
-    # A fresh fingerprint can keep altered cached example bytes, and deleting the
-    # public EXE restores the cached copy. Cargo does not track /MANIFESTINPUT
-    # bytes either. Clean the package so both receipts attest a real compile.
-    & $cargo clean --manifest-path $manifestPath -p keld-wv --locked --target $target
-    if ($LASTEXITCODE -ne 0) { throw 'Cargo clean of keld-wv build outputs failed' }
-    foreach ($exe in @($fixture, $observer)) {
-        if (Test-Path -LiteralPath $exe) { throw "Stale executable survived cargo clean: $exe" }
+    # A fresh fingerprint can keep altered cached bytes in any crate, including
+    # host proc-macros and build scripts. Cargo does not track /MANIFESTINPUT
+    # bytes either. Remove every dev-profile output tree so both receipts attest
+    # a full compile. Earlier receipts under $probeDir stay intact.
+    foreach ($tree in @((Join-Path $actualTarget 'debug'), (Join-Path $actualTarget $target))) {
+        Assert-NoReparsePath $tree
+        if (Test-Path -LiteralPath $tree) { Remove-Item -LiteralPath $tree -Recurse -Force }
+        if (Test-Path -LiteralPath $tree) { throw "Cached build outputs could not be removed: $tree" }
     }
     & $cargo rustc --manifest-path $manifestPath -p keld-wv --locked --target $target --example gh1189_taskdialog_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
     if ($LASTEXITCODE -ne 0) { throw 'TaskDialog fixture build failed' }
