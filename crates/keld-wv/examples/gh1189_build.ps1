@@ -312,10 +312,10 @@ try {
     # host proc-macros and build scripts. Cargo does not track /MANIFESTINPUT
     # bytes either. Remove every dev-profile output tree so both receipts attest
     # a full compile. Earlier receipts under $probeDir stay intact.
-    foreach ($tree in @((Join-Path $actualTarget 'debug'), (Join-Path $actualTarget $target))) {
-        Assert-NoReparsePath $tree
-        if (Test-Path -LiteralPath $tree) { Remove-Item -LiteralPath $tree -Recurse -Force }
-        if (Test-Path -LiteralPath $tree) { throw "Cached build outputs could not be removed: $tree" }
+    foreach ($outputTree in @((Join-Path $actualTarget 'debug'), (Join-Path $actualTarget $target))) {
+        Assert-NoReparsePath $outputTree
+        if (Test-Path -LiteralPath $outputTree) { Remove-Item -LiteralPath $outputTree -Recurse -Force }
+        if (Test-Path -LiteralPath $outputTree) { throw "Cached build outputs could not be removed: $outputTree" }
     }
     & $cargo rustc --manifest-path $manifestPath -p keld-wv --locked --target $target --example gh1189_taskdialog_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
     if ($LASTEXITCODE -ne 0) { throw 'TaskDialog fixture build failed' }
