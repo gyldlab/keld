@@ -10,7 +10,7 @@ use keld_native::auth::{
 
 use super::{
     APP_LINK_READER_POLL, AppWindowCommand, Arc, AuthConfiguration, CorrelationId, FrameKind,
-    HashMap, HostAppError, Mutex, Ordering, PrimaryRouterHandle, Principal, Receiver,
+    HashMap, HostAppError, Mutex, OnceLock, Ordering, PrimaryRouterHandle, Principal, Receiver,
     RecvTimeoutError, TrySendError, VerifiedManifest, Weak, app_detail, app_io, app_ipc, encode,
     mpsc, thread, write_frame,
 };
@@ -27,6 +27,8 @@ pub(super) struct AuthSession {
     tail: super::AtomicBool,
     ownership_fault: super::AtomicBool,
     completion: Mutex<(bool, bool)>, // (physically drained, Quit requested)
+    /// The idle worker parks. New work and the tail unpark it.
+    worker: OnceLock<thread::Thread>,
     #[cfg(test)]
     after_ready_publication: Mutex<Option<ReadyPublicationHold>>,
 }
@@ -49,6 +51,7 @@ impl AuthSession {
             tail: super::AtomicBool::new(false),
             ownership_fault: super::AtomicBool::new(false),
             completion: Mutex::new((false, false)),
+            worker: OnceLock::new(),
             #[cfg(test)]
             after_ready_publication: Mutex::new(None),
         })
@@ -211,6 +214,13 @@ impl AuthSession {
     pub(super) fn stop_tail(&self) {
         self.accepting.store(false, Ordering::Release);
         self.tail.store(true, Ordering::Release);
+        self.wake_worker();
+    }
+
+    fn wake_worker(&self) {
+        if let Some(worker) = self.worker.get() {
+            worker.unpark();
+        }
     }
 }
 
@@ -284,6 +294,8 @@ impl AuthWorker {
                 )
             })
             .map_err(|source| app_io("auth worker startup", &source))?;
+        // No caller can submit work or stop the tail before this function returns.
+        let _ = session.worker.set(join.thread().clone());
         Ok(Self {
             join: Some(join),
             session,
@@ -355,7 +367,10 @@ impl PrimaryRouterHandle {
             request,
             cancellation: Arc::clone(cancellation),
         }) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                session.wake_worker();
+                Ok(())
+            }
             Err(TrySendError::Full(work) | TrySendError::Disconnected(work)) => {
                 session.take(&work.ticket)?;
                 Err(app_detail(
@@ -523,7 +538,7 @@ fn run_worker(
         if tail_started && operations.is_empty() {
             return finish_worker_tail(receiver, handle, session, failure);
         }
-        let incoming = receiver.recv_timeout(APP_LINK_READER_POLL);
+        let incoming = next_work(receiver, session, operations.is_empty());
         let work = match incoming {
             Ok(work) => work,
             Err(RecvTimeoutError::Timeout) => continue,
@@ -551,6 +566,27 @@ fn run_worker(
             &mut failure,
         );
     }
+}
+
+/// Without an operation only new work or a stop matters, and both unpark this thread.
+fn next_work(
+    receiver: &Receiver<AuthWork>,
+    session: &AuthSession,
+    idle: bool,
+) -> Result<AuthWork, RecvTimeoutError> {
+    if !idle {
+        return receiver.recv_timeout(APP_LINK_READER_POLL);
+    }
+    receiver.try_recv().map_err(|error| match error {
+        mpsc::TryRecvError::Empty => {
+            // A publication waits for the Guardian and can use up the unpark of a stop.
+            if !session.tail.load(Ordering::Acquire) {
+                thread::park();
+            }
+            RecvTimeoutError::Timeout
+        }
+        mpsc::TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+    })
 }
 
 fn publish_events(
@@ -584,6 +620,9 @@ fn finish_worker_tail(
     session: &AuthSession,
     failure: Option<HostAppError>,
 ) -> Result<(), HostAppError> {
+    // `enqueue_auth` holds this guard while it owns a lease. Admission is closed, so no
+    // caller can own one after this point.
+    drop(handle.shutdown.transition_guard());
     // Pending queued work has no native effects, and must not reenter.
     while let Ok(work) = receiver.try_recv() {
         session.take(&work.ticket)?;
@@ -655,14 +694,13 @@ fn dispatch_result(
 ) {
     match state {
         HandleState::Ready(response) => {
-            observe_auth_publication(
-                handle,
-                session,
-                failure,
-                handle.publish_auth(session, &ticket, response),
-            );
+            let publication = handle.publish_auth(session, &ticket, response);
             #[cfg(test)]
             session.hold_after_ready_publication(ticket.key.1);
+            // Tests call this beside a live worker. A failure wakes it, and its tail counts
+            // every lease.
+            drop(ticket);
+            observe_auth_publication(handle, session, failure, publication);
         }
         HandleState::Pending {
             operation,

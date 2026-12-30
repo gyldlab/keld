@@ -256,11 +256,14 @@ for input in bunfig.toml .gitignore crates/keld-cli/templates/hello/.gitignore c
 done
 
 # An ignore or package change must reach the hosted formatter, without a JS/TS edit.
-for input in packages/@keld/api/package.json crates/keld-cli/templates/hello/package.json crates/keld-cli/templates/hello/.GITIGNORE crates/keld-cli/templates/hello/.GitIgnore; do
+for input in packages/@keld/*/package.json crates/keld-cli/templates/hello/package.json crates/keld-cli/templates/hello/.GITIGNORE crates/keld-cli/templates/hello/.GitIgnore; do
     config_classification="$(result_for_paths "$input")"
     expect_exact_output "native config input $input selects hosted formatting" hygiene true "$config_classification"
     expect_exact_output "native config input $input selects local formatting" local_js-fmt-check true "$config_classification"
     expect_exact_output "native config input $input selects generator tests" ts true "$config_classification"
+    if [[ "$input" == */package.json ]]; then
+        expect_exact_output "manifest $input selects local pin admission" local_hygiene true "$config_classification"
+    fi
 done
 
 empty_classification="$(printf '' | "$router" classify)"
@@ -1351,7 +1354,7 @@ diagram_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 diagram_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$docs_sha" GITHUB_SHA="$diagram_sha" "$router" github)"
 expect_mermaid_flag "diagram addition selects Mermaid" true "$diagram_result"
 
-python3 - "$temp_dir/diagram.md" <<'PY'
+"$python_command" - "$temp_dir/diagram.md" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 path.write_text(path.read_text().replace("# Diagram", "# Prose-only edit"))
@@ -1360,7 +1363,7 @@ prose_diagram_sha="$(git -C "$temp_dir" add diagram.md && git -C "$temp_dir" com
 prose_diagram_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$diagram_sha" GITHUB_SHA="$prose_diagram_sha" "$router" github)"
 expect_mermaid_flag "prose-only edit in a diagram file skips Mermaid" false "$prose_diagram_result"
 
-python3 - "$temp_dir/diagram.md" <<'PY'
+"$python_command" - "$temp_dir/diagram.md" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 path.write_text(path.read_text().replace('A["external"]', 'A["changed external"]'))
@@ -1374,7 +1377,7 @@ renamed_diagram_sha="$(git -C "$temp_dir" commit -qm diagram-rename && git -C "$
 renamed_diagram_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$changed_diagram_sha" GITHUB_SHA="$renamed_diagram_sha" "$router" github)"
 expect_mermaid_flag "diagram file rename selects Mermaid" true "$renamed_diagram_result"
 
-python3 - "$temp_dir/renamed.md" <<'PY'
+"$python_command" - "$temp_dir/renamed.md" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 path.write_text(path.read_text().replace("```mermaid", "```mermaidx"))
@@ -1662,7 +1665,7 @@ case "$(uname -s)" in
     MINGW* | MSYS*) python_command=python ;;
     *) python_command=python3 ;;
 esac
-"$python_command" -B "$repo_root/tools/test_ci_local.py" InputContractTests ProductionConsumerTests RouterFailureBoundaryTests SelectionTests TempRepositoryMaintenanceTests FmtIncludedBashCompatibilityTests
+"$python_command" -B "$repo_root/tools/test_ci_local.py" InputContractTests ProductionConsumerTests RouterFailureBoundaryTests SelectionTests TempRepositoryMaintenanceTests RouterPythonCompatibilityTests FmtIncludedBashCompatibilityTests
 "$python_command" -B "$repo_root/tools/test_ci_impact.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_receipt.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_run.py"

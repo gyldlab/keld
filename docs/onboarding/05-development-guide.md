@@ -38,6 +38,19 @@ a demo observed with Bun 1.4.2 is separate evidence. The
 permissions. No private repository, optional checkout hook, or contributor-memory
 service is needed to build or contribute.
 
+**Offline package development (optional).** For example, from the repository root:
+
+```sh
+cd packages/@keld/kipc
+bun pm fetch                          # Online: populate the cache, not node_modules.
+bun install --offline --frozen-lockfile  # Later: install from that cache without network.
+```
+
+Use the same lockfile, platform and trusted local cache for both steps. If an
+entry is missing, the offline install fails; reconnect and repeat the fetch.
+For normal online work, use `bun install --frozen-lockfile` directly. This
+recipe does not require sharing a cache with pull-request jobs.
+
 ## 2. First run
 
 Follow [Run the current demo](README.md#run-the-current-demo), which builds the CLI
@@ -199,6 +212,11 @@ Recipes are grouped by developer task and lifecycle stage:
   - `just research-sync` · `just hooks-install`: maintainer research synchronization and
     checkout hook installation. These recipes are **strictly optional** and not required
     for public external contributions.
+
+For repeated local typechecks in `packages/@keld/electron-updater`, use
+`bun run typecheck -i --tsBuildInfoFile node_modules/.cache/typecheck.tsbuildinfo`.
+The cache stays in the ignored package dependencies. CI still runs
+`bun run typecheck` without a cache.
 
 #### 3.3.3 Command properties & safety reference
 
