@@ -5,6 +5,7 @@
 //! does not implement a second restart loop: spawn, backoff, crash-loop
 //! breaking, output capture, shutdown and reap stay in the generic supervisor.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -364,6 +365,46 @@ impl RolePrincipal {
     }
 }
 
+/// Runtime-owned proof that an exact old Bun process and registered group are gone.
+///
+/// Only the native group-clear owner constructs this after read-only absence
+/// observations. Logical revocation, a stream EOF, reader join and a successful
+/// kill signal cannot create this value. It carries no OS authority or readiness.
+///
+/// ```compile_fail
+/// use keld_runtime::primary::{RolePrincipal, RoleProcessDrained};
+/// fn forge(principal: RolePrincipal) -> RoleProcessDrained {
+///     RoleProcessDrained { principal, attempt: 1 }
+/// }
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleProcessDrained {
+    principal: RolePrincipal,
+    attempt: u32,
+}
+
+impl RoleProcessDrained {
+    /// Original Host-minted principal whose process/ring owner is physically gone.
+    #[must_use]
+    pub const fn principal(&self) -> RolePrincipal {
+        self.principal
+    }
+
+    /// Exact old supervisor attempt; never decoded from an app frame.
+    #[must_use]
+    pub const fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn after_attested_group_absence(
+        principal: RolePrincipal,
+        attempt: u32,
+    ) -> Self {
+        Self { principal, attempt }
+    }
+}
+
 /// One authenticated role generation handed to its host-side stream owner.
 ///
 /// The generation and attempt are host metadata. The stream has already
@@ -373,6 +414,7 @@ pub struct BoundRoleGeneration {
     principal: RolePrincipal,
     attempt: u32,
     stream: BootstrapStream,
+    runtime_versions: Option<BTreeMap<String, String>>,
 }
 
 impl BoundRoleGeneration {
@@ -395,6 +437,16 @@ impl BoundRoleGeneration {
     #[must_use]
     pub const fn attempt(&self) -> u32 {
         self.attempt
+    }
+
+    /// Actual runtime version strings captured by the qualified pre-app preload.
+    ///
+    /// Present only when the Host required the authenticated bootstrap facts.
+    /// These strings describe this generation; they grant no OS authority and
+    /// do not imply that the native UI Init/Ready barrier has completed.
+    #[must_use]
+    pub const fn runtime_versions(&self) -> Option<&BTreeMap<String, String>> {
+        self.runtime_versions.as_ref()
     }
 
     /// Transfers the authenticated stream to the host router.
@@ -483,6 +535,14 @@ pub enum RoleEvent {
         /// Stable error code only; no endpoint, token, or raw parser detail.
         code: &'static str,
     },
+    /// Actual native process/group absence after logical retirement.
+    ///
+    /// Emitted only by the macOS native clear owner, before successor release.
+    /// This physical fact cannot publish Ready or settle native consumer credit.
+    ProcessDrained {
+        /// Immutable exact-old-generation Runtime witness.
+        retirement: RoleProcessDrained,
+    },
     /// The generation was revoked before successor provisioning.
     Revoked {
         /// Revoked generation.
@@ -504,8 +564,11 @@ pub struct RoleConfig {
     env_remove: Vec<OsString>,
     current_dir: Option<PathBuf>,
     staged_bun_launch: Option<(PathBuf, bool)>,
+    #[cfg(windows)]
+    windows_primary_families: Option<crate::windows_job::WindowsPrimaryFamilies>,
     restart_policy: RestartPolicy,
     admission_timeout: Duration,
+    require_runtime_process_facts: bool,
     #[cfg(target_os = "linux")]
     linux_strict: Option<LinuxStrictProfile>,
     // Debug-only host observer, never an environment key for a strict child.
@@ -549,8 +612,11 @@ impl RoleConfig {
             env_remove: Vec::new(),
             current_dir: None,
             staged_bun_launch: None,
+            #[cfg(windows)]
+            windows_primary_families: None,
             restart_policy: RestartPolicy::default(),
             admission_timeout: DEFAULT_ADMISSION_TIMEOUT,
+            require_runtime_process_facts: false,
             #[cfg(target_os = "linux")]
             linux_strict: None,
             #[cfg(all(target_os = "linux", debug_assertions))]
@@ -559,6 +625,20 @@ impl RoleConfig {
             #[cfg(unix)]
             probe_tx: None,
         }
+    }
+
+    /// Attaches the session's retained Windows primary-generation family owner.
+    ///
+    /// Every spawn reserves membership before launch and binds its retained child
+    /// before authenticated admission. The host must retain a clone through release.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn windows_primary_families(
+        mut self,
+        families: crate::windows_job::WindowsPrimaryFamilies,
+    ) -> Self {
+        self.windows_primary_families = Some(families);
+        self
     }
 
     /// Lifecycle owner this command will run as.
@@ -596,6 +676,17 @@ impl RoleConfig {
     #[must_use]
     pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
         self.env_remove.push(key.into());
+        self
+    }
+
+    /// Requires pre-app runtime-process facts before this generation is handed off.
+    ///
+    /// Select only with the qualified canonical preload which publishes and
+    /// awaits the Init acknowledgment before evaluating the application entry.
+    /// This is metadata admission, independent of native UI readiness or grants.
+    #[must_use]
+    pub const fn require_runtime_process_facts(mut self) -> Self {
+        self.require_runtime_process_facts = true;
         self
     }
 
@@ -734,7 +825,7 @@ impl RoleSupervisor {
     ) -> Result<Self, RuntimeError> {
         let (events_tx, events_rx) = mpsc::channel();
         let policy = config.restart_policy;
-        let generation_owner = RoleGenerationOwner::new(
+        let mut generation_owner = RoleGenerationOwner::new(
             config.owner,
             config.admission_timeout,
             events_tx,
@@ -743,6 +834,9 @@ impl RoleSupervisor {
             #[cfg(unix)]
             config.probe_tx.clone(),
         );
+        if config.require_runtime_process_facts {
+            generation_owner.require_runtime_process_facts();
+        }
         let preparer = RolePreparer {
             config,
             generation_owner,
@@ -892,7 +986,24 @@ impl ChildPreparer for RolePreparer {
             .as_ref()
             .map(|(root, native_facade)| staged_bun_launch_args(root, *native_facade))
             .transpose()?;
+        #[cfg(windows)]
+        let enrollment = self
+            .config
+            .windows_primary_families
+            .as_ref()
+            .map(crate::windows_job::WindowsPrimaryFamilies::begin_generation)
+            .transpose()
+            .map_err(|source| RuntimeError::Lifecycle {
+                phase: "Windows primary family reservation",
+                source: std::io::Error::other(source),
+            })?;
         let provisioned = self.generation_owner.provision(attempt)?;
+        #[cfg(windows)]
+        let provisioned = {
+            let mut provisioned = provisioned;
+            provisioned.lease.windows_enrollment = enrollment;
+            provisioned
+        };
         #[cfg(target_os = "linux")]
         if let Some(profile) = &self.config.linux_strict {
             return prepare_linux_strict(&self.config, profile, provisioned);
@@ -938,7 +1049,14 @@ fn prepare_linux_strict(
     profile: &LinuxStrictProfile,
     provisioned: ProvisionedRoleGeneration,
 ) -> Result<PreparedChild<RoleGenerationLease>, RuntimeError> {
-    let ProvisionedRoleGeneration { app_link, lease } = provisioned;
+    let ProvisionedRoleGeneration {
+        app_link,
+        mut lease,
+    } = provisioned;
+    // Bubblewrap remains the supervisor's retained direct Child while the Bun
+    // target runs below it in the new PID namespace. Admission must therefore
+    // accept that exact process family rather than the outer Bubblewrap PID.
+    lease.allow_descendant_peer = true;
     let prepared = (|| {
         if config.current_dir.is_some() {
             return Err(RuntimeError::Lifecycle {
@@ -1011,6 +1129,7 @@ fn await_recovery_decision(
 pub(crate) struct RoleGenerationOwner {
     owner: RoleOwner,
     next_generation: u64,
+    require_runtime_process_facts: bool,
     last_endpoint: Option<String>,
     last_token: Option<SessionToken>,
     admission_timeout: Duration,
@@ -1034,6 +1153,7 @@ impl RoleGenerationOwner {
         Self {
             owner,
             next_generation: 1,
+            require_runtime_process_facts: false,
             last_endpoint: None,
             last_token: None,
             admission_timeout,
@@ -1043,6 +1163,10 @@ impl RoleGenerationOwner {
             #[cfg(unix)]
             probe_tx,
         }
+    }
+
+    pub(crate) const fn require_runtime_process_facts(&mut self) {
+        self.require_runtime_process_facts = true;
     }
 
     pub(crate) fn provision(
@@ -1085,13 +1209,18 @@ impl RoleGenerationOwner {
                 generation,
                 attempt,
                 admission_timeout: self.admission_timeout,
+                require_runtime_process_facts: self.require_runtime_process_facts,
                 listener: Some(listener),
                 cancellation,
                 admission_tx: Some(admission_tx),
                 admission_rx,
                 admission_thread: None,
                 admission_done: false,
+                #[cfg(windows)]
+                windows_enrollment: None,
                 link: Arc::new(Mutex::new(None)),
+                #[cfg(unix)]
+                allow_descendant_peer: false,
                 events_tx: self.events_tx.clone(),
                 bound_tx: self.bound_tx.clone(),
                 #[cfg(test)]
@@ -1141,18 +1270,173 @@ pub(crate) struct ProvisionedRoleGeneration {
     pub(crate) lease: RoleGenerationLease,
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct UnixRolePeer {
+    root_pid: u32,
+    allow_descendant: bool,
+}
+
+#[cfg(unix)]
+fn verify_unix_role_peer(
+    stream: &BootstrapStream,
+    expected: UnixRolePeer,
+) -> std::io::Result<bool> {
+    let peer_pid = unix_peer_process_id(stream)?;
+    #[cfg(target_os = "linux")]
+    {
+        unix_peer_is_in_role(peer_pid, expected)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(unix_peer_is_in_role(peer_pid, expected))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unix_peer_process_id(stream: &BootstrapStream) -> std::io::Result<u32> {
+    let credentials =
+        nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
+            .map_err(std::io::Error::from)?;
+    u32::try_from(credentials.pid()).map_err(|source| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Unix peer PID is not a positive u32: {source}"),
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn unix_peer_process_id(stream: &BootstrapStream) -> std::io::Result<u32> {
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)
+        .map_err(std::io::Error::from)?;
+    u32::try_from(pid).map_err(|source| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Unix peer PID is not a positive u32: {source}"),
+        )
+    })
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn unix_peer_process_id(_stream: &BootstrapStream) -> std::io::Result<u32> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unix app-link peer process authentication is unsupported on this platform",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn unix_peer_is_in_role(peer_pid: u32, expected: UnixRolePeer) -> std::io::Result<bool> {
+    if peer_pid == expected.root_pid {
+        return Ok(true);
+    }
+    if !expected.allow_descendant {
+        return Ok(false);
+    }
+
+    let mut cursor = peer_pid;
+    while cursor > 1 {
+        let Some(parent) = linux_parent_pid(cursor)? else {
+            return Ok(false);
+        };
+        if parent == expected.root_pid {
+            return Ok(true);
+        }
+        if parent == 0 || parent == cursor {
+            return Ok(false);
+        }
+        cursor = parent;
+    }
+    Ok(false)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unix_peer_is_in_role(peer_pid: u32, expected: UnixRolePeer) -> bool {
+    !expected.allow_descendant && peer_pid == expected.root_pid
+}
+
+#[cfg(target_os = "linux")]
+fn linux_parent_pid(pid: u32) -> std::io::Result<Option<u32>> {
+    let status = match std::fs::read(format!("/proc/{pid}/status")) {
+        Ok(status) => status,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(source),
+    };
+    parse_linux_parent_pid(&status).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_parent_pid(status: &[u8]) -> std::io::Result<u32> {
+    let invalid_parent = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Linux peer status has no valid PPid",
+        )
+    };
+    // Only the PPid field is interpreted; other fields, such as Name, can
+    // contain non-UTF-8 bytes.
+    let mut parents = status
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"PPid:"));
+    let parent = parents.next().ok_or_else(invalid_parent)?.trim_ascii();
+    if parents.next().is_some() || parent.is_empty() || !parent.iter().all(u8::is_ascii_digit) {
+        return Err(invalid_parent());
+    }
+
+    std::str::from_utf8(parent)
+        .ok()
+        .and_then(|text| text.parse::<u32>().ok())
+        .ok_or_else(invalid_parent)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_parent_pid_requires_one_ascii_decimal_field() {
+    for (status, expected) in [
+        (b"Name:\tworker\xff\nPPid:\t42\n".as_slice(), 42),
+        (b"PPid: 0\n".as_slice(), 0),
+        (b"PPid:\t4294967295".as_slice(), u32::MAX),
+    ] {
+        assert_eq!(parse_linux_parent_pid(status).unwrap(), expected);
+    }
+    for status in [
+        b"Name:\tworker\xff\n".as_slice(),
+        b"Name:\tPPid:42\n".as_slice(),
+        b"XPPid:42\n".as_slice(),
+        b" PPid:42\n".as_slice(),
+        b"PPid:\n".as_slice(),
+        b"PPid:+42\n".as_slice(),
+        b"PPid:-1\n".as_slice(),
+        b"PPid:4 2\n".as_slice(),
+        b"PPid:42\xff\n".as_slice(),
+        b"PPid:4294967296\n".as_slice(),
+        b"PPid:42\nPPid:42\n".as_slice(),
+    ] {
+        assert_eq!(
+            parse_linux_parent_pid(status).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData,
+        );
+    }
+}
+
 pub(crate) struct RoleGenerationLease {
     owner: RoleOwner,
     generation: RoleGeneration,
     attempt: u32,
     admission_timeout: Duration,
+    require_runtime_process_facts: bool,
     listener: Option<BootstrapListener>,
     cancellation: BootstrapCancellation,
     admission_tx: Option<Sender<AdmissionResult>>,
     admission_rx: Receiver<AdmissionResult>,
     admission_thread: Option<JoinHandle<()>>,
     admission_done: bool,
+    #[cfg(windows)]
+    windows_enrollment: Option<crate::windows_job::WindowsGenerationEnrollment>,
     link: Arc<Mutex<Option<BootstrapStream>>>,
+    #[cfg(unix)]
+    allow_descendant_peer: bool,
     events_tx: Sender<RoleEvent>,
     bound_tx: Option<Sender<BoundRoleGeneration>>,
     #[cfg(test)]
@@ -1161,6 +1445,19 @@ pub(crate) struct RoleGenerationLease {
 }
 
 impl GenerationLease for RoleGenerationLease {
+    #[cfg(windows)]
+    fn bind_child(&mut self, child: &std::process::Child) -> Result<(), RuntimeError> {
+        if let Some(enrollment) = self.windows_enrollment.as_mut() {
+            enrollment
+                .bind_child(child)
+                .map_err(|source| RuntimeError::Lifecycle {
+                    phase: "Windows primary family binding",
+                    source: std::io::Error::other(source),
+                })?;
+        }
+        Ok(())
+    }
+
     fn child_spawned(&mut self, pid: u32, attempt: u32) -> Result<(), RuntimeError> {
         let listener = self
             .listener
@@ -1180,19 +1477,42 @@ impl GenerationLease for RoleGenerationLease {
             .checked_add(self.admission_timeout)
             .unwrap_or_else(Instant::now);
         let owner = self.owner;
+        let require_runtime_process_facts = self.require_runtime_process_facts;
+        let retained_link = Arc::clone(&self.link);
+        let admission_cancellation = self.cancellation.clone();
         let observer = RoleBootstrapObserver {
             generation: self.generation,
             attempt: self.attempt,
             events_tx: self.events_tx.clone(),
             seen_rejections: AtomicU8::new(0),
         };
+        #[cfg(unix)]
+        let expected_peer = UnixRolePeer {
+            root_pid: pid,
+            allow_descendant: self.allow_descendant_peer,
+        };
         self.admission_thread = Some(
             thread::Builder::new()
                 .name(owner.admission_thread_name().to_owned())
                 .spawn(move || {
-                    let result = match listener.accept_authenticated_until(deadline, &observer) {
+                    #[cfg(unix)]
+                    let admission = listener.accept_authenticated_with_unix_peer_until(
+                        deadline,
+                        &observer,
+                        |stream| verify_unix_role_peer(stream, expected_peer),
+                    );
+                    #[cfg(windows)]
+                    let admission = listener.accept_authenticated_until(deadline, &observer);
+                    let result = match admission {
                         Ok(BootstrapAdmission::Authenticated(stream)) => {
-                            AdmissionResult::Bound(stream)
+                            AdmissionResult::from_authenticated(
+                                stream,
+                                require_runtime_process_facts,
+                                deadline,
+                                &retained_link,
+                                &admission_cancellation,
+                                owner,
+                            )
                         }
                         Ok(BootstrapAdmission::Cancelled) => AdmissionResult::Cancelled,
                         Ok(BootstrapAdmission::DeadlineElapsed) => AdmissionResult::DeadlineElapsed,
@@ -1225,8 +1545,23 @@ impl GenerationLease for RoleGenerationLease {
         self.poll_admission()
     }
 
+    #[cfg(target_os = "macos")]
+    fn needs_poll(&self) -> bool {
+        !self.admission_done
+    }
+
     fn revoke(mut self, cause: RevocationCause) -> Result<(), RuntimeError> {
         let _ = self.cancellation.cancel();
+        // The authenticated Init reader uses the same retained app-link owner.
+        // Closing before join interrupts a missing/partial Init during shutdown.
+        if let Some(stream) = self
+            .link
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            let _ = stream.shutdown_app_link();
+        }
         let mut first_error = self.poll_admission();
         if let Some(thread) = self.admission_thread.take()
             && thread.join().is_err()
@@ -1258,12 +1593,17 @@ impl GenerationLease for RoleGenerationLease {
 }
 
 impl RoleGenerationLease {
+    #[cfg(target_os = "macos")]
+    pub(crate) const fn principal(&self) -> RolePrincipal {
+        RolePrincipal::new(self.owner, self.generation)
+    }
+
     fn poll_admission(&mut self) -> Result<(), RuntimeError> {
         if self.admission_done {
             return Ok(());
         }
         match self.admission_rx.try_recv() {
-            Ok(AdmissionResult::Bound(stream)) => {
+            Ok(AdmissionResult::Bound(stream, runtime_versions)) => {
                 let bound =
                     self.retain_and_clone_bound_stream(stream, BootstrapStream::try_clone)?;
                 if let (Some(bound_tx), Some(stream)) = (&self.bound_tx, bound) {
@@ -1272,6 +1612,7 @@ impl RoleGenerationLease {
                             principal: RolePrincipal::new(self.owner, self.generation),
                             attempt: self.attempt,
                             stream,
+                            runtime_versions,
                         })
                         .map_err(|_| RuntimeError::Lifecycle {
                             phase: self.owner.bootstrap_admission_phase(),
@@ -1344,10 +1685,73 @@ impl RoleGenerationLease {
 }
 
 enum AdmissionResult {
-    Bound(BootstrapStream),
+    Bound(BootstrapStream, Option<BTreeMap<String, String>>),
     Cancelled,
     DeadlineElapsed,
     Failed(RuntimeError),
+}
+
+impl AdmissionResult {
+    fn from_authenticated(
+        mut stream: BootstrapStream,
+        require_runtime_process_facts: bool,
+        deadline: Instant,
+        retained_link: &Mutex<Option<BootstrapStream>>,
+        cancellation: &BootstrapCancellation,
+        owner: RoleOwner,
+    ) -> Self {
+        if !require_runtime_process_facts {
+            return Self::Bound(stream, None);
+        }
+        // Revoke and this handoff share both the cancellation latch and
+        // retained-link lock, so revoke cannot miss the stream during handoff.
+        {
+            let mut retained = retained_link.lock().unwrap_or_else(PoisonError::into_inner);
+            if cancellation.is_cancelled() {
+                return Self::Cancelled;
+            }
+            match stream.try_clone() {
+                Ok(clone) => *retained = Some(clone),
+                Err(source) => {
+                    return Self::Failed(RuntimeError::Lifecycle {
+                        phase: owner.bootstrap_admission_phase(),
+                        source,
+                    });
+                }
+            }
+        }
+        match keld_ipc::lifecycle::accept_runtime_process_facts_until(&mut stream, deadline) {
+            Ok(versions) if !cancellation.is_cancelled() => Self::Bound(stream, Some(versions)),
+            Ok(_) => Self::Cancelled,
+            Err(keld_ipc::IpcError::Io(ref source))
+                if cancellation.is_cancelled()
+                    && matches!(
+                        source.kind(),
+                        std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::NotConnected
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+            {
+                // Revocation shut the retained app link down. It is normal
+                // for this read or its reply write to have been interrupted.
+                Self::Cancelled
+            }
+            Err(source) => Self::Failed(RuntimeError::Lifecycle {
+                phase: owner.bootstrap_admission_phase(),
+                source: std::io::Error::new(
+                    if matches!(source, keld_ipc::IpcError::Timeout) {
+                        std::io::ErrorKind::TimedOut
+                    } else {
+                        std::io::ErrorKind::InvalidData
+                    },
+                    source,
+                ),
+            }),
+        }
+    }
 }
 
 struct RoleBootstrapObserver {
@@ -1502,7 +1906,11 @@ mod debug_attempt_witness_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic)] // unit-test fixture failures are assertion oracles
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "unit-test fixture failures are assertion oracles"
+)]
 mod staged_launch_tests {
     use super::{admit_staged_transport_sidecar, staged_bun_launch_args, strip_verbatim_prefix};
     use std::ffi::OsString;
@@ -1891,6 +2299,130 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn cancelled_runtime_facts_admission_never_binds_or_waits_for_peer_bytes() {
+        let listener = BootstrapListener::bind().expect("bootstrap owner");
+        let cancellation = listener.cancellation();
+        cancellation.cancel().expect("latched cancellation");
+        let retained = Mutex::new(None);
+        let (stream, _silent_peer) = connected_stream_pair();
+        let result = AdmissionResult::from_authenticated(
+            stream,
+            true,
+            Instant::now() + Duration::from_secs(10),
+            &retained,
+            &cancellation,
+            RoleOwner::Primary,
+        );
+        assert!(matches!(result, AdmissionResult::Cancelled));
+        assert!(retained.lock().expect("retained owner").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revocation_interrupts_admission_after_the_stream_is_retained() {
+        let listener = BootstrapListener::bind().expect("bootstrap owner");
+        let cancellation = listener.cancellation();
+        let retained = Mutex::new(None);
+        let (stream, _silent_peer) = connected_stream_pair();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                AdmissionResult::from_authenticated(
+                    stream,
+                    true,
+                    deadline,
+                    &retained,
+                    &cancellation,
+                    RoleOwner::Primary,
+                )
+            });
+            loop {
+                {
+                    let link = retained.lock().expect("retained owner");
+                    if let Some(stream) = link.as_ref() {
+                        cancellation.cancel().expect("request revocation");
+                        stream.shutdown_app_link().expect("interrupt Init");
+                        break;
+                    }
+                }
+                assert!(Instant::now() < deadline, "Init stream was not retained");
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(matches!(
+                reader.join().expect("admission worker"),
+                AdmissionResult::Cancelled
+            ));
+        });
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn peer_eof_without_revocation_still_fails_runtime_facts_admission() {
+        let listener = BootstrapListener::bind().expect("bootstrap owner");
+        let cancellation = listener.cancellation();
+        let retained = Mutex::new(None);
+        let (stream, peer) = connected_stream_pair();
+        drop(peer);
+        let result = AdmissionResult::from_authenticated(
+            stream,
+            true,
+            Instant::now() + Duration::from_secs(10),
+            &retained,
+            &cancellation,
+            RoleOwner::Primary,
+        );
+        assert!(matches!(
+            result,
+            AdmissionResult::Failed(RuntimeError::Lifecycle { source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert!(!cancellation.is_cancelled());
+    }
+
+    #[test]
+    fn bound_runtime_versions_are_optional_owned_generation_metadata() {
+        for runtime_versions in [
+            None,
+            Some(BTreeMap::from([(
+                String::from("bun"),
+                String::from("captured-before-app"),
+            )])),
+        ] {
+            let (events_tx, _events_rx) = mpsc::channel();
+            let (bound_tx, bound_rx) = mpsc::channel();
+            let mut owner = RoleGenerationOwner::new(
+                RoleOwner::Primary,
+                DEFAULT_ADMISSION_TIMEOUT,
+                events_tx,
+                Some(bound_tx),
+                #[cfg(test)]
+                #[cfg(unix)]
+                None,
+            );
+            let mut provisioned = owner.provision(1).expect("host generation");
+            let (stream, _peer) = connected_stream_pair();
+            provisioned
+                .lease
+                .admission_tx
+                .as_ref()
+                .expect("admission sender")
+                .send(AdmissionResult::Bound(stream, runtime_versions.clone()))
+                .expect("admitted result");
+            provisioned.lease.poll_admission().expect("handoff");
+            let bound = bound_rx
+                .recv_timeout(Duration::from_secs(1))
+                .expect("bound generation");
+            assert_eq!(bound.runtime_versions(), runtime_versions.as_ref());
+            assert_eq!(bound.principal().owner(), RoleOwner::Primary);
+            assert_eq!(bound.attempt(), 1);
+        }
+    }
+
+    #[test]
     fn bound_stream_clone_failure_is_latched_and_not_masked_during_revoke() {
         let listener = BootstrapListener::bind().expect("bootstrap listener");
         let cancellation = listener.cancellation();
@@ -1902,13 +2434,18 @@ mod lifecycle_tests {
             generation: RoleGeneration(1),
             attempt: 1,
             admission_timeout: DEFAULT_ADMISSION_TIMEOUT,
+            require_runtime_process_facts: false,
             listener: Some(listener),
             cancellation,
             admission_tx: None,
             admission_rx,
             admission_thread: None,
             admission_done: false,
+            #[cfg(windows)]
+            windows_enrollment: None,
             link: Arc::new(Mutex::new(None)),
+            #[cfg(unix)]
+            allow_descendant_peer: false,
             events_tx,
             bound_tx: Some(bound_tx),
             #[cfg(test)]
@@ -1985,6 +2522,53 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn unix_peer_credentials_identify_the_connecting_process() {
+        let (host, _peer) = std::os::unix::net::UnixStream::pair().expect("Unix stream pair");
+        assert_eq!(
+            unix_peer_process_id(&host).expect("connected peer PID"),
+            std::process::id(),
+            "the kernel credential must identify the process that owns the peer endpoint"
+        );
+    }
+
+    #[test]
+    fn token_bearing_foreign_process_never_mints_a_role_principal() {
+        let fixture = PrimaryFixture::new();
+        let (probe_tx, probe_rx) = mpsc::channel();
+        let supervisor = RoleSupervisor::start_with_bound_generations(
+            RoleConfig::primary("bun")
+                .arg(PrimaryFixture::script_path())
+                .arg(fixture.control_path())
+                .current_dir(fixture.dir())
+                .restart_policy(RestartPolicy {
+                    max_crashes: 1,
+                    window_secs: 30,
+                })
+                .admission_timeout(Duration::from_secs(5))
+                .with_probe(probe_tx),
+        )
+        .expect("spawn the legitimate role");
+        let provisioned = probe_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("provisioned app link");
+        let mut control = fixture.accept_control();
+        assert_ready_line(&mut control, &provisioned.app_link);
+
+        let (endpoint, token) = parse_app_link(&provisioned.app_link).expect("app link");
+        let mut relay = std::os::unix::net::UnixStream::connect(endpoint)
+            .expect("same-UID relay reaches the real listener");
+        keld_ipc::link::handshake_client(&mut relay, &token)
+            .expect("the relay possesses the client-first token");
+
+        let bound = supervisor.recv_bound_generation(Duration::from_secs(2));
+        supervisor.shutdown();
+        assert!(
+            bound.is_none(),
+            "token possession by a foreign Unix process must not emit BoundRoleGeneration"
+        );
+    }
 
     #[test]
     fn authenticated_bound_roles_preserve_owner_and_rotate_principal() {

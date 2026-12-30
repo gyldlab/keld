@@ -62,7 +62,10 @@ const SIZE_OF_IMAGE_DETAIL: &str =
     "SizeOfImage is not the last section's virtual end rounded up to SectionAlignment";
 
 /// One row per §7 row 6 mutation: name, mutation, expected `KELD-PACK-006` detail.
-#[allow(clippy::too_many_lines)] // One flat table keeps every row next to its oracle.
+#[allow(
+    clippy::too_many_lines,
+    reason = "One flat table keeps every row next to its oracle"
+)]
 pub(super) fn cases() -> Vec<(&'static str, Mutation, &'static str)> {
     vec![
         (
