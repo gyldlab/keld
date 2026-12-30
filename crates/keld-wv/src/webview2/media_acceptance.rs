@@ -1352,13 +1352,18 @@ mod tests {
         selection: crate::profile::WebProfileSelection,
         options: CoreWebView2EnvironmentOptions,
     ) -> Result<WebView2Engine, WvError> {
-        runtime_version()?;
+        let runtime = runtime_version()?;
+        if COM_LIFETIME_PHASES.with(Cell::get) {
+            println!("KELD_COM_RUNTIME version={runtime}");
+        }
         let (com, profile) = super::super::prepare_profile_before_event_loop(root, selection)?;
         let mut builder = EventLoopBuilder::<WindowsLoopEvent>::with_user_event();
         builder.with_any_thread(true).with_dpi_aware(false);
         let event_loop = super::super::activation_observer::EngineEventLoop::build(&mut builder);
+        observe_com_phase("environment-start");
         let environment =
             super::super::create_environment_for_profile_with_options(&profile, options)?;
+        observe_com_phase("environment-ready");
         WebView2Engine::from_selected_environment(com, event_loop, environment, profile)
     }
 

@@ -243,6 +243,8 @@ fn focus_case(hello: bool) -> Result<(), WvError> {
 #[test]
 #[ignore = "real Windows app activation/stale-event/child-focus controls"]
 fn windows_app_view_native_active_focus() -> Result<(), WvError> {
+    super::super::COM_LIFETIME_PHASES.with(|enabled| enabled.set(true));
+    super::super::observe_com_phase("focus-start");
     run_with_watchdog(FIXTURE_DEADLINE, || focus_case(false))
 }
 #[test]

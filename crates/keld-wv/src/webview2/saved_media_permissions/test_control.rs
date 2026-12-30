@@ -48,6 +48,7 @@ impl Drop for Fault {
     }
 }
 pub(in crate::webview2) fn record_build(deadline: Instant) {
+    super::super::media_acceptance::observe_com_phase("view-build-start");
     STATE.with_borrow_mut(|s| {
         if s.active {
             s.trace.build = Some(deadline);
@@ -55,6 +56,10 @@ pub(in crate::webview2) fn record_build(deadline: Instant) {
     });
 }
 pub(super) fn begin(site: Site, deadline: Instant) -> bool {
+    super::super::media_acceptance::observe_com_phase(match site {
+        Site::Read => "permission-read-call",
+        Site::Write => "permission-write-call",
+    });
     STATE.with_borrow_mut(|s| {
         if s.active {
             s.trace.calls.push((site, deadline));
@@ -63,6 +68,10 @@ pub(super) fn begin(site: Site, deadline: Instant) -> bool {
     })
 }
 pub(super) fn completed(site: Site, success: bool) {
+    super::super::media_acceptance::observe_com_phase(match site {
+        Site::Read => "permission-read-callback",
+        Site::Write => "permission-write-callback",
+    });
     STATE.with_borrow_mut(|s| {
         if s.active {
             s.trace.completed.push((site, success));
