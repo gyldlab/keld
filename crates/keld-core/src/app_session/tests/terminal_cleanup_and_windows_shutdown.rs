@@ -238,6 +238,77 @@ fn terminal_cleanup_reports_independent_router_and_guardian_failures() {
 
 #[test]
 #[cfg(target_os = "macos")]
+fn guardian_cause_stays_primary_over_its_window_and_router_symptoms() {
+    let symptoms = || {
+        [
+            Err(app_detail("macOS app window", "window ended fatally")),
+            Err(app_detail("guardian shutdown", "guardian owner stopped")),
+        ]
+    };
+    let source = keld_runtime::RuntimeError::Lifecycle {
+        phase: "guardian exit",
+        source: std::io::Error::other("guardian died"),
+    };
+    let error = super::collapse_session_results(
+        Err(super::app_guardian_fatal("guardian watcher", &source)),
+        symptoms(),
+    )
+    .expect_err("a dead guardian fails the session");
+    assert_eq!(error.code(), "KELD-CORE-033", "{error}");
+    for detail in ["guardian died", "window ended fatally", "owner stopped"] {
+        assert!(error.to_string().contains(detail), "lost {detail}: {error}");
+    }
+
+    let error = super::collapse_session_results(
+        Err(app_detail(
+            "CLI lease-loss shutdown owner",
+            "thread panicked",
+        )),
+        symptoms(),
+    )
+    .expect_err("independent failures stay aggregated");
+    assert_eq!(error.code(), "KELD-CORE-037", "{error}");
+    assert!(error.to_string().contains("thread panicked"), "{error}");
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn owner_failure_stays_first_during_quit_but_not_after_a_window_teardown() {
+    let failure =
+        || super::HostAppError::new("KELD-CORE-033", "primary owner", "owner died", "fixture");
+    let quit = SessionShutdownState::new();
+    assert!(quit.claim(super::SESSION_LIFECYCLE_QUIT));
+    let error = super::owner_failure_by_causality(failure(), &quit);
+    assert_eq!(error.code(), "KELD-CORE-033", "{error}");
+
+    let window_failed = SessionShutdownState::new();
+    window_failed.stop_reader();
+    let error = super::owner_failure_by_causality(failure(), &window_failed);
+    assert_eq!(error.code(), "KELD-CORE-037", "{error}");
+    assert!(error.to_string().contains("owner died"), "{error}");
+}
+
+#[test]
+#[cfg(any(target_os = "linux", windows))]
+fn direct_owner_ends_the_ui_fatally_only_when_it_failed_after_quit() {
+    let failed = || {
+        Err(app_detail(
+            "primary supervisor",
+            "capture retirement failed",
+        ))
+    };
+    let quit = SessionShutdownState::new();
+    assert!(quit.claim(super::SESSION_LIFECYCLE_QUIT));
+    assert!(super::owner_failed_after_quit(&failed(), &quit));
+    assert!(!super::owner_failed_after_quit(&Ok(()), &quit));
+
+    let lease_lost = SessionShutdownState::new();
+    assert!(lease_lost.claim(super::SESSION_CLI_LEASE_LOST));
+    assert!(!super::owner_failed_after_quit(&failed(), &lease_lost));
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn link_shutdown_accepts_already_closed_but_propagates_other_io_errors() {
     finish_link_shutdown(
         Err(std::io::Error::from(std::io::ErrorKind::NotConnected)),

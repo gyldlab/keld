@@ -6,6 +6,7 @@ use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::{
     NativeWindowObserver, await_same_native_windows, native_windows,
 };
+use crate::support::output_summary::output_summary;
 use crate::support::process::{
     await_process_gone, kill_pid, parent_process, process_exists, process_group,
 };
@@ -435,18 +436,8 @@ fn observation_stage(report: &Value) -> &'static str {
     }
 }
 
-fn output_summary(output: &Output) -> String {
-    format!(
-        "host_exit_success={} stdout_bytes={} stderr_bytes={}",
-        output.status.success(),
-        output.stdout.len(),
-        output.stderr.len()
-    )
-}
-
 #[test]
-fn observation_stage_and_output_summary_withhold_private_values() {
-    use std::os::unix::process::ExitStatusExt;
+fn observation_stage_withholds_private_values() {
     const PRIVATE: &str = "PRIVATE_FIXTURE_VALUE_DO_NOT_LOG";
     for (report, expected) in [
         (json!({"phase":"page-ready","token":PRIVATE}), "page-ready"),
@@ -459,13 +450,6 @@ fn observation_stage_and_output_summary_withhold_private_values() {
             "fixed observation stage"
         );
     }
-    let output = Output {
-        status: std::process::ExitStatus::from_raw(1 << 8),
-        stdout: PRIVATE.as_bytes().to_vec(),
-        stderr: PRIVATE.as_bytes().to_vec(),
-    };
-    let summary = output_summary(&output);
-    assert!(summary.contains("host_exit_success=false") && !summary.contains(PRIVATE));
 }
 
 fn assert_recovery_test_scope(
@@ -1378,14 +1362,6 @@ fn assert_app_identity(
     assert_eq!(parent_process(descendant), bun);
     assert_eq!(process_group(bun), bun);
     assert_eq!(process_group(descendant), bun);
-    let executable = Command::new("/bin/ps")
-        .args(["-p", &bun.to_string(), "-o", "comm="])
-        .output()
-        .expect("process display diagnostic");
-    eprintln!(
-        "KELD_KEL140_PROCESS_DISPLAY {}",
-        output_summary(&executable)
-    );
     let image = process_image_path(bun);
     assert!(
         fs::canonicalize(&image).expect("kernel Bun image")

@@ -3219,13 +3219,15 @@ fn run_app(
                     ],
                 ))
             }
-            result => collapse_app_results([
-                result.map_err(|source| app_webview_error("macOS app window", &source)),
-                event_result,
-                router_result,
-                renderer_result,
+            result => collapse_session_results(
                 guardian_result,
-            ]),
+                [
+                    result.map_err(|source| app_webview_error("macOS app window", &source)),
+                    event_result,
+                    router_result,
+                    renderer_result,
+                ],
+            ),
         }
     })
     .map_err(HostRunFailure::from)
@@ -5928,15 +5930,16 @@ impl GuardianOwner {
                             let primary = guardian.poll_fatal().err().map(|source| {
                                 app_guardian_fatal("guardian unexpected primary exit", &source)
                             });
-                            let shutdown = guardian
+                            let stopped = guardian
                                 .shutdown()
                                 .map_err(|source| app_guardian_fatal("guardian shutdown", &source));
                             let result = match primary {
                                 Some(primary) => {
-                                    Err(append_app_cleanup(primary, [shutdown.map(|_| ())]))
+                                    Err(append_app_cleanup(primary, [stopped.map(|_| ())]))
                                 }
-                                None => shutdown,
-                            };
+                                None => stopped,
+                            }
+                            .map_err(|error| owner_failure_by_causality(error, &shutdown));
                             let observed = result
                                 .as_ref()
                                 .map(|_| ())
@@ -6069,8 +6072,13 @@ impl GuardianOwner {
                         }
                     }
                     if let Err(source) = guardian.poll_fatal() {
+                        // Ranked before the Fatal that ends the window loop.
+                        let error = owner_failure_by_causality(
+                            app_guardian_fatal("guardian watcher", &source),
+                            &shutdown,
+                        );
                         let _ = window_commands.send(AppWindowCommand::Fatal);
-                        return Err(app_guardian_fatal("guardian watcher", &source));
+                        return Err(error);
                     }
                 }
             })
@@ -6384,6 +6392,17 @@ struct DirectPrimaryOwner {
     handle: Option<JoinHandle<Result<(), HostAppError>>>,
 }
 
+/// Whether the owner itself must end the UI loop fatally after an accepted
+/// `Quit`. Bun may exit normally before the router's shutdown request, so the
+/// router reads a closed owner as success; only the owner knows that it failed.
+#[cfg(any(target_os = "linux", windows))]
+fn owner_failed_after_quit(
+    result: &Result<(), HostAppError>,
+    shutdown: &SessionShutdownState,
+) -> bool {
+    result.is_err() && shutdown.cause() == SESSION_LIFECYCLE_QUIT
+}
+
 #[cfg(any(target_os = "linux", windows))]
 impl DirectPrimaryOwner {
     #[allow(
@@ -6488,7 +6507,7 @@ impl DirectPrimaryOwner {
                         }
                         // Ranked before the Fatal that ends the window loop.
                         .map_err(|error| owner_failure_by_causality(error, &shutdown));
-                        if session_running {
+                        if session_running || owner_failed_after_quit(&result, &shutdown) {
                             let _ = window_commands.send(AppWindowCommand::Fatal);
                         }
                         return finish_direct_primary_output(
@@ -6708,14 +6727,14 @@ const PRIMARY_PRE_READY_PHASE: &str = "primary generation before Ready";
 /// result. A terminal owner ends the loop, so its typed cause is the session's:
 /// a recovery-gate refusal (KELD-CORE-033), or a generation lost before the
 /// initial Ready.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn owner_cause_outranks_window(owner: &HostAppError) -> bool {
     owner.code == "KELD-CORE-033"
         || (owner.code == "KELD-CORE-037" && owner.phase == PRIMARY_PRE_READY_PHASE)
 }
 
 /// The phase of an owner cause first reached after session teardown began.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const PRIMARY_AFTER_TEARDOWN_PHASE: &str = "primary generation after teardown began";
 
 /// Ranks the owner's terminal failure by causality (PR #1300 review): only a
@@ -6723,8 +6742,10 @@ const PRIMARY_AFTER_TEARDOWN_PHASE: &str = "primary generation after teardown be
 /// loop. Teardown stops the readers (`reader_stop`) under the transition guard
 /// before it closes the app link, so a cause reached once that is set is that
 /// teardown's consequence: it keeps its text, but under a phase that
-/// [`owner_cause_outranks_window`] does not promote.
-#[cfg(any(target_os = "linux", windows))]
+/// [`owner_cause_outranks_window`] does not promote. A claimed session end
+/// (Quit, lease loss, handover) also stops the readers but is not a failure,
+/// so an owner that fails during it is still the first cause.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn owner_failure_by_causality(
     error: HostAppError,
     shutdown: &SessionShutdownState,
@@ -6733,7 +6754,9 @@ fn owner_failure_by_causality(
         return error;
     }
     let _transition = shutdown.transition_guard();
-    if shutdown.reader_stop.load(Ordering::Acquire) {
+    if shutdown.reader_stop.load(Ordering::Acquire)
+        && shutdown.reserved_cause.load(Ordering::Acquire) == SESSION_RUNNING
+    {
         app_detail(PRIMARY_AFTER_TEARDOWN_PHASE, error.to_string())
     } else {
         error
@@ -10173,6 +10196,21 @@ fn collapse_app_results(
         detail.push_str(&error.to_string());
     }
     Err(app_detail("session cleanup", detail))
+}
+
+/// Collapses the macOS session's results. The Guardian owner's typed cause ends
+/// the window loop and the router tail, so their errors are its cleanup detail.
+#[cfg(target_os = "macos")]
+fn collapse_session_results<const N: usize>(
+    owner: Result<(), HostAppError>,
+    others: [Result<(), HostAppError>; N],
+) -> Result<(), HostAppError> {
+    match owner {
+        Err(primary) if owner_cause_outranks_window(&primary) => {
+            Err(append_app_cleanup(primary, others))
+        }
+        owner => collapse_app_results(others.into_iter().chain([owner])),
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
