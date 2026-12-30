@@ -248,7 +248,11 @@ fn valid_workflow() -> String {
             "      - name: Build Linux media guard probe",
             "        run: |",
             "          cargo build -p keld-wv --example linux_media_guard",
-            "          cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic $(pkg-config --cflags webkit2gtk-4.1) crates/keld-wv/tests/fixtures/linux_media_interpose.c -o \"$RUNNER_TEMP/linux_media_interpose.so\" -ldl $(pkg-config --libs webkit2gtk-4.1)",
+            "          cflags=\"$(pkg-config --cflags webkit2gtk-4.1)\"",
+            "          libs=\"$(pkg-config --libs webkit2gtk-4.1)\"",
+            "          read -r -a cflags_args <<< \"$cflags\"",
+            "          read -r -a libs_args <<< \"$libs\"",
+            "          cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic \"${cflags_args[@]}\" crates/keld-wv/tests/fixtures/linux_media_interpose.c -o \"$RUNNER_TEMP/linux_media_interpose.so\" -ldl \"${libs_args[@]}\"",
             "      - name: Xvfb GUI smoke test — title, controls, and clean close",
             "        run: xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' crates/keld-wv/tests/linux_gui_smoke.sh \"$RUNNER_TEMP/linux_media_interpose.so\" target/debug/examples/linux_media_guard ./target/release/keld-host",
             deny_job.as_str(),
@@ -799,6 +803,32 @@ fn linux_media_guard_commands_are_mandatory_in_the_gui_lane() {
             "crates/keld-wv/tests/fixtures/linux_media_interpose.c",
             "removed-media-interposer.c",
         ),
+        (
+            "          cflags=\"$(pkg-config --cflags webkit2gtk-4.1)\"\n",
+            "          cflags=\"\"\n",
+        ),
+        (
+            "          libs=\"$(pkg-config --libs webkit2gtk-4.1)\"\n",
+            "          libs=\"\"\n",
+        ),
+        (
+            "          cflags=\"$(pkg-config --cflags webkit2gtk-4.1)\"\n",
+            "          cflags=\"$(pkg-config --cflags webkit2gtk-4.1)\" || true\n",
+        ),
+        (
+            "          libs=\"$(pkg-config --libs webkit2gtk-4.1)\"\n",
+            "          libs=\"$(pkg-config --libs webkit2gtk-4.1)\" || true\n",
+        ),
+        (
+            "          read -r -a cflags_args <<< \"$cflags\"\n",
+            "          :\n",
+        ),
+        (
+            "          read -r -a libs_args <<< \"$libs\"\n",
+            "          :\n",
+        ),
+        ("\"${cflags_args[@]}\"", ""),
+        ("\"${libs_args[@]}\"", ""),
         ("-Wall -Wextra -Werror -Wpedantic", "-Wall -Wextra"),
         (
             "xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' crates/keld-wv/tests/linux_gui_smoke.sh \"$RUNNER_TEMP/linux_media_interpose.so\" target/debug/examples/linux_media_guard ./target/release/keld-host",

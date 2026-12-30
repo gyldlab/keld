@@ -1612,13 +1612,17 @@ fn check_linux_media_guard_step(text: &str) -> Result<(), String> {
     })?;
     let expected_build = vec![
         String::from("cargo build -p keld-wv --example linux_media_guard"),
+        String::from("cflags=\"$(pkg-config --cflags webkit2gtk-4.1)\""),
+        String::from("libs=\"$(pkg-config --libs webkit2gtk-4.1)\""),
+        String::from("read -r -a cflags_args <<< \"$cflags\""),
+        String::from("read -r -a libs_args <<< \"$libs\""),
         String::from(
-            "cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic $(pkg-config --cflags webkit2gtk-4.1) crates/keld-wv/tests/fixtures/linux_media_interpose.c -o \"$RUNNER_TEMP/linux_media_interpose.so\" -ldl $(pkg-config --libs webkit2gtk-4.1)",
+            "cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic \"${cflags_args[@]}\" crates/keld-wv/tests/fixtures/linux_media_interpose.c -o \"$RUNNER_TEMP/linux_media_interpose.so\" -ldl \"${libs_args[@]}\"",
         ),
     ];
     if workflow_named_step_shell_commands(&build_block, build_step) != Some(expected_build) {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{build_step}` must contain exactly KEL-132's two executable build commands and no wrappers."
+            "CI-HYGIENE: `{WORKFLOW}` `{build_step}` must contain exactly KEL-132's reviewed build commands and no wrappers."
         ));
     }
     let gui_block = workflow_direct_named_step_block(&block, gui_step).ok_or_else(|| {

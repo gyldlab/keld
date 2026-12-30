@@ -2351,7 +2351,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "a0faacfebf87d781643e7b78d5236f0fd2fd65ef82365db9fb5be0bc23b33879";
+    "7f9c9d1e5baa7883b8876a453bce1569820337e701dbca3226e19772b1b4d0d7";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))

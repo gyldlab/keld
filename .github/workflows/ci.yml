@@ -140,8 +140,10 @@ jobs:
           mkdir -p target/source-budget
           if [[ ! "$KELD_BUDGET_BASE_SHA" =~ ^[0-9a-f]{40,64}$ ]] || ! git cat-file -e "${KELD_BUDGET_BASE_SHA}^{commit}" 2>/dev/null; then
             echo 'source-budget: comparison base unavailable; proposals not assessed'
-            echo '### Source budgets (advisory)' >> "$GITHUB_STEP_SUMMARY"
-            echo 'Comparison base unavailable; no hard cap is enforced.' >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo '### Source budgets (advisory)'
+              echo 'Comparison base unavailable; no hard cap is enforced.'
+            } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [[ ! "$KELD_BUDGET_HEAD_SHA" =~ ^[0-9a-f]{40,64}$ ]] || ! git cat-file -e "${KELD_BUDGET_HEAD_SHA}^{commit}" 2>/dev/null; then
@@ -152,11 +154,13 @@ jobs:
             --base "$KELD_BUDGET_BASE_SHA" --head "$KELD_BUDGET_HEAD_SHA" \
             --policy candidate --output target/source-budget/report.json \
             | tee target/source-budget/brief.json
-          echo '### Source budget simulation (no hard limits active)' >> "$GITHUB_STEP_SUMMARY"
-          echo 'No file is rejected for exceeding proposed caps.' >> "$GITHUB_STEP_SUMMARY"
-          echo '~~~json' >> "$GITHUB_STEP_SUMMARY"
-          cat target/source-budget/brief.json >> "$GITHUB_STEP_SUMMARY"
-          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '### Source budget simulation (no hard limits active)'
+            echo 'No file is rejected for exceeding proposed caps.'
+            echo '~~~json'
+            cat target/source-budget/brief.json
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # The router's full 56-second regression suite has no dependency on the
   # selected outputs. Keep it mandatory, but do not hold all routed jobs until
@@ -958,11 +962,15 @@ jobs:
       - name: Build Linux media guard probe
         run: |
           cargo build -p keld-wv --example linux_media_guard
+          cflags="$(pkg-config --cflags webkit2gtk-4.1)"
+          libs="$(pkg-config --libs webkit2gtk-4.1)"
+          read -r -a cflags_args <<< "$cflags"
+          read -r -a libs_args <<< "$libs"
           cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic \
-            $(pkg-config --cflags webkit2gtk-4.1) \
+            "${cflags_args[@]}" \
             crates/keld-wv/tests/fixtures/linux_media_interpose.c \
             -o "$RUNNER_TEMP/linux_media_interpose.so" \
-            -ldl $(pkg-config --libs webkit2gtk-4.1)
+            -ldl "${libs_args[@]}"
       # KEL-28's own DoD promised "a smoke test exists that CI can run
       # (headless/virtual display where needed)" but this job never existed
       # until now — closing a disclosed gap, not a new requirement.
