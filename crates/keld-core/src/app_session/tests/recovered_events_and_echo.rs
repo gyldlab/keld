@@ -155,8 +155,8 @@ fn renderer_dispatch_stop_does_not_depend_on_webview_sender_drop() {
     let (router, handle, _client, _owner_rx, _window_rx) = primary_echo_test_router();
     let (requests_tx, requests_rx) = mpsc::sync_channel(1);
     let (outcomes_tx, _outcomes_rx) = mpsc::channel();
-    let dispatch =
-        start_renderer_dispatch(requests_rx, outcomes_tx, handle).expect("renderer dispatch");
+    let dispatch = start_renderer_dispatch((requests_tx.clone(), requests_rx), outcomes_tx, handle)
+        .expect("renderer dispatch");
     let (done_tx, done_rx) = mpsc::channel();
     let joiner = std::thread::spawn(move || {
         let result = join_renderer_dispatch(dispatch);
@@ -173,6 +173,36 @@ fn renderer_dispatch_stop_does_not_depend_on_webview_sender_drop() {
         "renderer dispatch stop must not wait for WebKit to release its request sender"
     );
     router.shutdown().expect("renderer-stop router shutdown");
+}
+
+/// GH-1710: a blocking `read` lost about 1 of 160 of these wakes on macOS 26.7.3.
+#[test]
+#[cfg(target_os = "macos")]
+fn each_shutdown_of_the_link_and_each_stop_ends_a_wait_without_a_timer() {
+    use keld_ipc::link::AppLinkDeadlines as _;
+    for round in 0..3_000 {
+        let session = SessionShutdownState::new();
+        let stopped = session.reader_wake().expect("stop pipe");
+        let (reader, peer) = std::os::unix::net::UnixStream::pair().expect("link pair");
+        let writer = reader.try_clone().expect("writer clone");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _ = entered_tx.send(());
+            let _ = done_tx.send(super::await_app_link(&reader, &stopped));
+        });
+        entered_rx.recv().expect("waiter entry");
+        match round % 3 {
+            0 => writer.shutdown_app_link().expect("local shutdown"),
+            1 => peer.shutdown_app_link().expect("peer shutdown"),
+            _ => session.stop_reader(),
+        }
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the wait did not end")
+            .expect("link wait");
+        waiter.join().expect("waiter");
+    }
 }
 
 #[test]

@@ -415,8 +415,12 @@ fn run_joint() {
     let (forwarded, dispatch_requests) = mpsc::sync_channel(1);
     let (outcomes, renderer_outcomes) = mpsc::channel();
     let outcomes_wake = outcomes.clone();
-    let dispatch = start_renderer_dispatch(dispatch_requests, outcomes, handle.clone())
-        .expect("existing renderer dispatcher");
+    let dispatch = start_renderer_dispatch(
+        (forwarded.clone(), dispatch_requests),
+        outcomes,
+        handle.clone(),
+    )
+    .expect("existing renderer dispatcher");
     let mut engine = WkWebViewEngine::new_dev_ephemeral().expect("real process-main WK engine");
     let spec = WebviewSpec {
         title: joint.title.clone(),

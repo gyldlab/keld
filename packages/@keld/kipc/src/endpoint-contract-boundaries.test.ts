@@ -126,3 +126,26 @@ test("one document-sized value is admitted exactly to the limit", () => {
     "KELD-COMPAT-102",
   );
 });
+test("decoded strings keep their BOM and end at their declared length", () => {
+  // Two keys and values inside a larger buffer, at a nonzero view offset.
+  const wire = [7, 2, 0, 1, 0, 97, 5, 4, 0, 0xef, 0xbb, 0xbf, 120, 1, 0, 98, 1];
+  const framed = Uint8Array.from([255, ...wire, 255]).subarray(1, -1);
+  expect(codec.decodeEndpointValue(framed)).toEqual({ a: "\uFEFFx", b: null });
+  for (const bad of [
+    [5, 3, 0, 0xed, 0xa0, 0x80], // encoded lone surrogate
+    [5, 1, 0, 0xc3, 0xa9], // length splits a two-byte scalar
+    [5, 2, 0, 120], // length runs past the value
+    [7, 2, 0, 1, 0, 98, 1, 1, 0, 97, 1], // keys out of order
+  ]) {
+    const view = Uint8Array.from([...bad, 0xa9]).subarray(0, -1);
+    expect(() => codec.decodeEndpointValue(view)).toThrow("KELD-COMPAT-101");
+  }
+});
+test("values round-trip while the writer's scratch grows", () => {
+  for (let length = 0; length <= 600; length++) {
+    const value = ["x".repeat(length), length, "é".repeat(length % 70)];
+    expect(codec.decodeEndpointValue(codec.encodeEndpointValue(value))).toEqual(
+      value,
+    );
+  }
+});
