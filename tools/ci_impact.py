@@ -207,6 +207,32 @@ def plan(root, base, head, source, env, get=github):
     return {}, scope
 
 
+def no_cargo_config(root, env):
+    """Refuse reuse when Cargo can read configuration outside the key."""
+    try:
+        root = Path(root).resolve(strict=True)
+        cargo_home = env.get("CARGO_HOME")
+        if not cargo_home:
+            home = env.get("HOME")
+            if not home or not Path(home).is_absolute():
+                return False
+            cargo_home = str(Path(home) / ".cargo")
+        cargo_home = Path(cargo_home)
+        if not cargo_home.is_absolute():
+            cargo_home = root / cargo_home
+        directories = [parent / ".cargo" for parent in (root, *root.parents)] + [cargo_home]
+        for directory in directories:
+            for name in ("config", "config.toml"):
+                try:
+                    (directory / name).lstat()
+                except FileNotFoundError:
+                    continue
+                return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
+
+
 def native_key(root, env, spec, platform, inventory, version, observation):
     """Key for reviewed, deterministic integration tests with no runtime file reads."""
     import ci_validation_build_inputs as inputs
@@ -218,6 +244,8 @@ def native_key(root, env, spec, platform, inventory, version, observation):
     # A fixed loader path does not bind the library bytes at that path.
     if any(value and (name in ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH") or name.startswith("DYLD_"))
            for name, value in env.items()):
+        return None
+    if not no_cargo_config(root, env):
         return None
     image = [env.get(key) or env.get(key.upper()) for key in ("ImageOS", "ImageVersion", "RUNNER_ARCH")]
     if not isinstance(observation, dict) or observation.get("schema") != inputs.SCHEMA:
@@ -359,7 +387,7 @@ def run(root, env, output=None):
         if (before != inputs.observe(root, listing.stdout, tracked=tracked)
                 or hosted.route(root, env) != record):
             raise ValueError("test inputs or checkout changed during execution")
-        if key:
+        if key and no_cargo_config(root, env):
             fresh.append(key)
         reports.append({"package": spec["package"], "target": target, "command": args,
                         "inventory_sha256": digest,

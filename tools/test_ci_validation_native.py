@@ -411,6 +411,13 @@ class NativeValidationFixture(unittest.TestCase):
                   "reusable_tests": [package+"-basic"],
                   "registry_tests": [{"package":package, "target":{"kind":"lib","name":"tia_native_fixture"},
                                       "cases":["tests::alpha"], "whole":True}]}
+        self.write("tests/basic.rs", """#[test]
+fn integration() {
+    if let Some(path) = std::env::var_os("KELD_TIA_WRITE_CONFIG") {
+        std::fs::write(path, "[env]\\n").unwrap();
+    }
+}
+""")
         self.write("tools/ci-inputs.json", json.dumps(policy))
         self.command("git", "add", ".")
         self.command("git", "commit", "-qm", "workflow base")
@@ -450,6 +457,22 @@ class NativeValidationFixture(unittest.TestCase):
             self.assertIn("reusing tia-native-fixture-basic from run 37", second.stdout)
             self.assertNotIn("CI impact: tia-native-fixture basic", second.stdout)
         self.assertIn("CI impact: tia-native-fixture tia_native_fixture", second.stdout)
+        self.assertEqual(out.read_text().splitlines(), ["receipt_ok=true"])
+        out.unlink()
+        cargo_home = directory / "cargo-home"
+        cargo_home.mkdir()
+        (cargo_home / "config.toml").write_text("[env]\n", encoding="utf-8")
+        configured = self.command(*command, extra=env | {"CARGO_HOME": str(cargo_home)})
+        self.assertIn("CI impact: tia-native-fixture basic", configured.stdout)
+        self.assertNotIn("reusing tia-native-fixture-basic", configured.stdout)
+        self.assertEqual(out.read_text().splitlines(), ["receipt_ok=true"])
+        out.unlink()
+        config = cargo_home / "config.toml"
+        config.unlink()
+        created = self.command(*command, extra=env | {"CARGO_HOME": str(cargo_home),
+                               "KELD_CI_PROOFS": "{}", "KELD_TIA_WRITE_CONFIG": str(config)})
+        self.assertIn("CI impact: tia-native-fixture basic", created.stdout)
+        self.assertTrue(config.is_file())
         self.assertEqual(out.read_text().splitlines(), ["receipt_ok=true"])
         out.unlink()
         if sys.platform != "win32":

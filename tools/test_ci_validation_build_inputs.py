@@ -57,10 +57,49 @@ class BuildInputTests(unittest.TestCase):
     def observe(self):
         return inputs.observe(self.root, json.dumps(self.inventory()).encode())
 
+    def test_reuse_refuses_unbound_cargo_configuration(self):
+        self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
+        spec = {"package": "fixture", "path": "src/source file.rs"}
+        cargo_home = self.root / "cargo-home"
+        cargo_home.mkdir()
+        env = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture",
+               "CARGO_HOME": str(cargo_home)}
+        observed = self.observe()
+        with mock.patch.object(ci_impact, "git", return_value="base source"), \
+                mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"] * 3):
+            self.assertRegex(ci_impact.native_key(
+                self.root, env, spec, "macos-latest", "inventory", "version", observed), r"^[0-9a-f]{64}$")
+            for config in (cargo_home / "config.toml", self.root / ".cargo" / "config"):
+                with self.subTest(config=config):
+                    config.parent.mkdir(exist_ok=True)
+                    config.write_text("[env]\n", encoding="utf-8")
+                    self.assertIsNone(ci_impact.native_key(
+                        self.root, env, spec, "macos-latest", "inventory", "version", observed))
+                    config.unlink()
+
+    def test_cargo_configuration_discovery_fails_closed(self):
+        checkout = self.root / "checkout"
+        checkout.mkdir()
+        env = {"CARGO_HOME": "cargo-home"}
+        self.assertTrue(ci_impact.no_cargo_config(checkout, env))
+        for config in (checkout / ".cargo" / "config.toml",
+                       self.root / ".cargo" / "config",
+                       checkout / "cargo-home" / "config.toml"):
+            with self.subTest(config=config):
+                config.parent.mkdir(exist_ok=True)
+                config.write_text("[env]\n", encoding="utf-8")
+                self.assertFalse(ci_impact.no_cargo_config(checkout, env))
+                config.unlink()
+        self.assertFalse(ci_impact.no_cargo_config(checkout, {}))
+        self.assertFalse(ci_impact.no_cargo_config(checkout, {"HOME": "relative"}))
+        with mock.patch.object(Path, "lstat", side_effect=PermissionError):
+            self.assertFalse(ci_impact.no_cargo_config(checkout, env))
+
     def test_windows_reuse_refuses_unbound_runtime_libraries(self):
         self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
         spec = {"package": "fixture", "path": "src/source file.rs"}
-        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
+        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture",
+                 "CARGO_HOME": str(self.root / "cargo-home")}
         observed = self.observe()
         with mock.patch.object(ci_impact, "git", return_value="base source"), \
                 mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"]):
@@ -72,7 +111,8 @@ class BuildInputTests(unittest.TestCase):
     def test_reuse_refuses_library_search_overrides(self):
         self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
         spec = {"package": "fixture", "path": "src/source file.rs"}
-        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
+        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture",
+                 "CARGO_HOME": str(self.root / "cargo-home")}
         observed = self.observe()
         overrides = (("ubuntu-latest", "LD_LIBRARY_PATH"),
                      ("macos-latest", "DYLD_LIBRARY_PATH"),
@@ -93,7 +133,8 @@ class BuildInputTests(unittest.TestCase):
     def test_reuse_refuses_injected_runtime_libraries(self):
         self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
         spec = {"package": "fixture", "path": "src/source file.rs"}
-        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
+        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture",
+                 "CARGO_HOME": str(self.root / "cargo-home")}
         observed = self.observe()
         with mock.patch.object(ci_impact, "git", return_value="base source"), \
                 mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"] * 4):
@@ -113,7 +154,8 @@ class BuildInputTests(unittest.TestCase):
     def test_reuse_key_requires_the_same_executable_and_compile_settings(self):
         self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
         spec = {"package": "fixture", "path": "src/source file.rs"}
-        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
+        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture",
+                 "CARGO_HOME": str(self.root / "cargo-home")}
 
         def key(observed, platform="ubuntu-latest", **settings):
             # Hold the merge parents, toolchain and feature graph constant.
