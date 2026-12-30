@@ -16,7 +16,7 @@ fn keld_build_helper_process() {
     }
 }
 
-fn sha256(file: &Path) -> String {
+pub(crate) fn sha256(file: &Path) -> String {
     let output = Command::new("/usr/bin/shasum")
         .args(["-a", "256"])
         .arg(file)
@@ -26,14 +26,8 @@ fn sha256(file: &Path) -> String {
     String::from_utf8_lossy(&output.stdout[..64]).into_owned()
 }
 
-fn build_bundle(fixture: &ProductFixture, control: &str) -> PathBuf {
-    let project = &fixture.project;
-    // An installed application gets none of the caller's Keld variables.
-    let entry = format!(
-        "process.env.KELD_T1B_CONTROL = {};\n{}",
-        serde_json::json!(fixture.root.path().join(format!("{control}.sock"))),
-        fixture.entry_source
-    );
+/// Copies the Host and Bun under test into `project`; returns their pins for `keld.build.ts`.
+pub(crate) fn executable_pins(project: &Path) -> String {
     let bun = Command::new("bun")
         .args(["-e", "process.stdout.write(process.execPath)"])
         .output()
@@ -45,13 +39,27 @@ fn build_bundle(fixture: &ProductFixture, control: &str) -> PathBuf {
     ] {
         fs::copy(source, project.join(name)).expect("copy a build input");
     }
+    format!(
+        "host:{{path:'host',sha256:'{}',version:'1'}},bun:{{path:'bun',sha256:'{}',version:'1'}}",
+        sha256(&project.join("host")),
+        sha256(&project.join("bun")),
+    )
+}
+
+fn build_bundle(fixture: &ProductFixture, control: &str) -> PathBuf {
+    let project = &fixture.project;
+    // An installed application gets none of the caller's Keld variables.
+    let entry = format!(
+        "process.env.KELD_T1B_CONTROL = {};\n{}",
+        serde_json::json!(fixture.root.path().join(format!("{control}.sock"))),
+        fixture.entry_source
+    );
     let config = format!(
         "export default {{name:'{TITLE}',id:'dev.keld.installed-bundle-test',version:'1.0.0',entry:'src/main.ts',renderer:'index.html'}} as const;"
     );
     let build = format!(
-        "export default {{target:'macos-arm64',signing:'adhoc-local',bundleVersion:'1',minimumSystemVersion:'14.0',resources:['src'],host:{{path:'host',sha256:'{}',version:'1'}},bun:{{path:'bun',sha256:'{}',version:'1'}},outDir:'output'}} as const;",
-        sha256(&project.join("host")),
-        sha256(&project.join("bun")),
+        "export default {{target:'macos-arm64',signing:'adhoc-local',bundleVersion:'1',minimumSystemVersion:'14.0',resources:['src'],{},outDir:'output'}} as const;",
+        executable_pins(project),
     );
     for (name, text) in [
         ("src/main.ts", entry.as_str()),
