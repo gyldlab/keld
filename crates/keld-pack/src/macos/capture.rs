@@ -1025,6 +1025,19 @@ pub(super) fn copy_executable(
     ))
 }
 
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), MacosPackError> {
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o644)
+        .open(path)
+        .map_err(|error| MacosPackError::new("generated output", error))?;
+    file.write_all(bytes)
+        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o644)))
+        .and_then(|()| file.sync_all())
+        .map_err(|error| MacosPackError::new("generated output", error))
+}
+
 pub(super) fn digest_file(path: &Path) -> Result<[u8; 32], MacosPackError> {
     let file = open_absolute(path, false)?;
     digest_retained_file(&file)

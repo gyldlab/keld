@@ -45,6 +45,8 @@ pub(super) struct NativeBuild {
     pub(super) environment: ICoreWebView2Environment,
     pub(super) next_id: u32,
     pub(super) saved_permissions_reconciled: bool,
+    /// The owning engine's loader preflight, for GH-814 timeout telemetry only.
+    pub(super) diagnostic_runtime_version: Option<String>,
 }
 
 pub(super) struct InitialNavigation {
@@ -123,10 +125,21 @@ impl NativeBuild {
         }
         let managed_release = managed.map(|build| Rc::downgrade(build.release));
         let controller_result = if managed.is_some() {
-            create_controller_for_build(&self.environment, hwnd, deadline, managed_release.clone())
-                .and_then(PendingController::adopt)
+            create_controller_for_build(
+                &self.environment,
+                hwnd,
+                deadline,
+                managed_release.clone(),
+                self.diagnostic_runtime_version.as_deref(),
+            )
+            .and_then(PendingController::adopt)
         } else {
-            create_controller(&self.environment, hwnd, deadline)
+            create_controller(
+                &self.environment,
+                hwnd,
+                deadline,
+                self.diagnostic_runtime_version.as_deref(),
+            )
         };
         let controller = match controller_result {
             Ok(controller) => controller,
