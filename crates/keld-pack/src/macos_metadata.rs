@@ -130,6 +130,9 @@ pub struct MacosBundleMetadata {
     pub bundle_version: String,
     /// One to three numeric minimum-macOS components.
     pub minimum_system_version: String,
+    /// The bundled executable is a compiled main (GH-1704 D-2), not the pinned Bun.
+    /// Pack fills it.
+    pub compiled_main: bool,
     /// Exact bytes of the bundled Bun executable, as [`macos_bun_tree_sha256`]
     /// digests them. Pack fills it from the sealed file, after it compared that
     /// file with the separately qualified input.
@@ -233,7 +236,14 @@ impl MacosBundleMetadata {
             emit_string(&mut xml, key, value);
         }
         xml.push_str("</dict>\n");
-        xml.push_str("<key>KELDLocalBundle</key><dict>\n<key>schema</key><integer>2</integer>\n");
+        // Schema 3 is the compiled variant. Schema 2 stays the ordinary package.
+        xml.push_str("<key>KELDLocalBundle</key><dict>\n");
+        if self.compiled_main {
+            xml.push_str("<key>schema</key><integer>3</integer>\n");
+            emit_string(&mut xml, "main", "compiled");
+        } else {
+            xml.push_str("<key>schema</key><integer>2</integer>\n");
+        }
         emit_string(&mut xml, "target", MACOS_LOCAL_TARGET);
         for (key, sha256) in [
             ("bunTreeSha256", Some(&self.bun_tree_sha256)),
@@ -302,10 +312,13 @@ impl MacosBundleMetadata {
                 "local bundle record is missing or is not a dictionary",
             ));
         };
-        if !matches!(local.remove("schema"), Some(Value::Integer(2)))
-            || take_text(&mut local, "target")? != MACOS_LOCAL_TARGET
-        {
-            return Err(invalid("unsupported local schema or target"));
+        let compiled_main = match local.remove("schema") {
+            Some(Value::Integer(2)) => false,
+            Some(Value::Integer(3)) if take_text(&mut local, "main")? == "compiled" => true,
+            _ => return Err(invalid("unsupported local schema")),
+        };
+        if take_text(&mut local, "target")? != MACOS_LOCAL_TARGET {
+            return Err(invalid("unsupported local target"));
         }
         let bun_tree_sha256 = parse_digest(&take_text(&mut local, "bunTreeSha256")?)?;
         let boot_sha256 = parse_digest(&take_text(&mut local, "bootSha256")?)?;
@@ -332,6 +345,7 @@ impl MacosBundleMetadata {
             version: take_text(&mut fields, "CFBundleShortVersionString")?,
             bundle_version: take_text(&mut fields, "CFBundleVersion")?,
             minimum_system_version: take_text(&mut fields, "LSMinimumSystemVersion")?,
+            compiled_main,
             bun_tree_sha256,
             boot_sha256,
             icon_sha256,
@@ -580,6 +594,7 @@ mod tests {
             version: "1.2.3".to_owned(),
             bundle_version: "4".to_owned(),
             minimum_system_version: "13.0".to_owned(),
+            compiled_main: false,
             bun_tree_sha256: [0xab; 32],
             boot_sha256: [0xcd; 32],
             icon_sha256: Some([0xef; 32]),
@@ -644,12 +659,39 @@ mod tests {
     }
 
     #[test]
+    fn a_compiled_main_is_its_own_closed_variant() {
+        let mut compiled = metadata();
+        compiled.compiled_main = true;
+        let xml = String::from_utf8(compiled.to_plist().expect("valid fixture")).expect("UTF-8");
+        assert_eq!(
+            xml,
+            encoded().replace(
+                "<integer>2</integer>",
+                "<integer>3</integer>\n<key>main</key><string>compiled</string>"
+            )
+        );
+        assert_eq!(
+            MacosBundleMetadata::from_plist(xml.as_bytes()),
+            Ok(compiled)
+        );
+    }
+
+    #[test]
     fn single_fault_metadata_controls_refuse_before_facts() {
         let xml = encoded();
         for (from, to) in [
             ("<integer>2</integer>", "<string>2</string>"),
             ("<integer>2</integer>", "<integer>1</integer>"),
+            // A changed schema alone does not turn one variant into the other.
             ("<integer>2</integer>", "<integer>3</integer>"),
+            (
+                "<integer>2</integer>",
+                "<integer>2</integer><key>main</key><string>compiled</string>",
+            ),
+            (
+                "<integer>2</integer>",
+                "<integer>3</integer><key>main</key><string>ordinary</string>",
+            ),
             ("<key>bootSha256</key>", "<key>bootDigest</key>"),
             ("<key>bunTreeSha256</key>", "<key>bunTree</key>"),
             ("<string>cdcd", "<string>CDCD"),

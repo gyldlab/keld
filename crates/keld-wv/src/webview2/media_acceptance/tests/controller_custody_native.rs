@@ -163,7 +163,7 @@ fn case(mode: Mode) -> Result<Result<(), WvError>, WvError> {
         anchor_window = Some(backend::RecoveryWindow::new()?);
         let anchor_hwnd = anchor_window.as_ref().expect("anchor window").0;
         anchor = Some(
-            backend::create_controller_observed_until(env, anchor_hwnd, deadline)
+            backend::create_controller_observed_until(env, anchor_hwnd, deadline, None)
                 .map_err(backend::ControllerCreationError::into_wv_error)?,
         );
         let controller = anchor.as_ref().expect("anchor controller");
@@ -204,6 +204,7 @@ fn case(mode: Mode) -> Result<Result<(), WvError>, WvError> {
             hwnd,
             request_deadline,
             Some(Rc::downgrade(&release)),
+            None,
         );
         if matches!(mode, Mode::Healthy) {
             let adopted = result
