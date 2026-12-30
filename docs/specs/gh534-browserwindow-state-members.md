@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-534
 - Owner: @0monish
-- Updated: 2026-11-06
+- Updated: 2026-12-30
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 ## 1. Goal & non-goals
@@ -18,9 +18,15 @@ The [approved registry contract][registry] owns identities, ordering and lifetim
 access][appts] and [architecture 02](../architecture/02-ipc.md) before adding fields. [#533](https://github.com/gyldlab/keld/issues/533) owns the reference cells.
 [#449](https://github.com/gyldlab/keld/issues/449) owns the registry and [#459](https://github.com/gyldlab/keld/issues/459) owns the WebContents identity.
 
-Electron 44.4.5 [BrowserWindow][bwdoc], [BaseWindow][basedoc] and the [JS wrapper][upstream] define the reference. The historical issue language predates the pinned main facade. Main already has getSize, getPosition, existing move/resize handling, getFocusedWindow and a private WebContents wrapper. Reuse these paths.
+Electron 44.4.5 [BrowserWindow][bwdoc], [BaseWindow][basedoc] and the [JS wrapper][upstream] define the reference. The historical issue language predates the current facade.
 
-FACT: The current app mirror type declares geometry, focus, maximization and full-screen state. `packages/@keld/api/src/window-codec.ts:31`.
+FACT: Current main reuses canonical wrappers by incarnation in getAllWindows at `packages/@keld/electron/src/browser-window.ts:690@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. The existing focused-window lookup is at `packages/@keld/electron/src/browser-window.ts:766@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+
+FACT: Local getSize and getPosition read the mirror at `packages/@keld/electron/src/browser-window.ts:830@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. Bounds and focus listener dispatch is at `packages/@keld/electron/src/browser-window.ts:1178@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+
+FACT: The private contents association validates the admitted WindowRef at `packages/@keld/electron/src/browser-window.ts:399@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. It does not expose the proposed public lookups.
+
+FACT: WindowState still carries bounds, focus, maximization and full-screen at `packages/@keld/api/src/types/wire.ts:16@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. Visibility, minimization and title are not part of this state. The public GH-534 additions and native acceptance remain open.
 
 FACT: Upstream documents show as “Shows and gives focus to the window.” [BaseWindow][basedoc]. Sources retrieved 2026-11-06.
 
@@ -155,19 +161,19 @@ Reconcile #533 reference rows against main. Pin immediate versus eventual semant
 
 - **Blocked by:** T-1, B-1
 
-Deliver stateful show/hide/focus/blur/minimize/restore end to end. Exercise replay, two-window focus, callbacks and stale-role refusal. Add missing fields and event variants only in the owning codec revision.
+Reuse the existing focus and bounds fact dispatch. Deliver stateful show/hide/focus/blur/minimize/restore end to end. Exercise replay, two-window focus, callbacks and stale-role refusal. Add missing fields and event variants only in the owning codec revision.
 
 ### T-3: Deliver geometry and native title
 
 - **Blocked by:** T-2
 
-Deliver geometry and title vertical slices with native-change paths, partial-write race controls and zero-traffic getter checks. Classify any remaining animation divergence with its observed result.
+Retain the existing bounds mirror, local getSize/getPosition and move/resize dispatch. Complete the geometry and native title slices with native-change paths, partial-write race controls and zero-traffic getter checks. Classify any remaining animation divergence with its observed result.
 
 ### T-4: Qualify live lookups and recovery
 
 - **Blocked by:** T-3
 
-Bind lookups to canonical owned live wrappers, run destruction/recovery controls, and qualify each named #533 cell independently on macOS.
+Reuse the existing canonical wrapper registry and private contents association. Complete the remaining public lookups. Run destruction/recovery controls and qualify each named #533 cell independently on macOS.
 
 
 ## 7. Test plan & evidence
