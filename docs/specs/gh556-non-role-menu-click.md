@@ -17,16 +17,23 @@ Do not repeat GH480 role actions in Bun. Do not authorize the selected callback'
 
 ## 2. Spec refs
 
-FACT: At the header pin, `packages/@keld/electron/src/native-surface.test.ts:44` tests the absence of template construction.
+Historical FACT: At the header pin, `packages/@keld/electron/src/native-surface.test.ts:44` tests the absence of template construction.
 `packages/@keld/electron/src/native-surface.test.ts:55` tests a missing MenuItem constructor. Neither test runs an application menu.
+
+Current main FACT (`7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060`): [#1507](https://github.com/gyldlab/keld/pull/1507) supplies branded Menu/MenuItem construction, local label/enabled/checked state and one bounded installation snapshot.
+[Current facade](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/menu.ts#L270-L334) retains non-role callbacks but projects UnsupportedClick.
+[Native dispatch](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-native/src/menu/macos.rs#L373-L399) does not invoke these callbacks.
+[Menu getter and null setter](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/menu.ts#L398-L420) remain unsupported.
+[#1510](https://github.com/gyldlab/keld/pull/1510) supplies the [pre-ready launch event](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/app.ts#L113-L124), not a default menu builder.
+These source facts are reusable foundations, not GH556 native or Zettlr acceptance.
 `crates/keld-compat/tests/support/corpus_manifest.rs:306` identifies the existing native conformance owner.
 `docs/specs/gh508-kipc-channel-table.md:588` distinguishes guarded tree submission from future activation delivery.
 `docs/specs/gh531-window-registry-close-state-machine.md:605` gives a window reference both identity and incarnation.
 
-FACT: #1166 `docs/specs/gh480-guarded-macos-application-menu.md:22@83ded4df3c2355d69bf88d6f4202749febd40eb1` leaves non-role interaction to GH556.
-#1166 `docs/specs/gh480-guarded-macos-application-menu.md:238@83ded4df3c2355d69bf88d6f4202749febd40eb1` owns atomic native replacement and retirement.
-#1166 `docs/specs/gh480-guarded-macos-application-menu.md:444@83ded4df3c2355d69bf88d6f4202749febd40eb1` requires root and nested menus to preserve Host-controlled enabled state.
-Its native probes do not qualify this future activation path.
+FACT: [#1166 index](https://github.com/gyldlab/keld/blob/65a327ccfea03c6a312f5639d3515106c77333d1/docs/specs/gh480-guarded-macos-application-menu/index.md#L25-L33) leaves non-role interaction and dynamic item updates to GH556.
+Its [contract M10](https://github.com/gyldlab/keld/blob/65a327ccfea03c6a312f5639d3515106c77333d1/docs/specs/gh480-guarded-macos-application-menu/contract.md#L133-L150) owns atomic replacement and retirement.
+Its [design](https://github.com/gyldlab/keld/blob/65a327ccfea03c6a312f5639d3515106c77333d1/docs/specs/gh480-guarded-macos-application-menu/design.md#L184-L194) retains native tree enabled-state handling.
+Its native probes do not qualify this future activation path. Existing role Close/Quit handling remains with GH480/GH450/GH563.
 
 FACT: [GH556](https://github.com/gyldlab/keld/issues/556) is the tracker. [GH1358](https://github.com/gyldlab/keld/issues/1358) maps GH480 then GH556 for Zettlr Save.
 [GH1354](https://github.com/gyldlab/keld/issues/1354) owns that application proof. The next-milestone implementation hold remains.
@@ -266,7 +273,7 @@ Do not use the app's argument, guessed keyboard layout or a synthetic key-match 
 
 ### D-5: Bounded transport and migration
 
-Inherit the bounds eventually approved by GH480. Its current tree/depth limits are proposals, not approved capacities.
+Inherit the bounds eventually approved by GH480. Reuse the existing tree/depth checks as the source foundation; they do not approve new callback/event retention capacities.
 B-1 must freeze event bytes, pending event records, snapshot bytes and callback-map lifetime.
 Use a role-wide ceiling across current, pending and retiring snapshots and events. Refuse new retention before it exceeds the shared budget.
 Freeze bounded sequence width, overflow action, per-generation limits and reconciliation deadline. No sequence wrap or generation reset may revive old commands.
@@ -299,12 +306,12 @@ Preserve the old diagnosed behavior for unsupported/disabled feature configurati
 - **Blocked by:** T-1, B-1, B-2
 - Register a pinned GH477/GH566 click-signature case before implementation. Preserve existing role cells and denominator rules.
 - Exercise the pure or controlled-transport portions of AC-2 through AC-5 and AC-8 through AC-10. Keep native and app portions open.
-- Cover constructors, pre-install structure, getter identity, default/custom/null order and callback exception/reentrancy. No enabled native event path yet.
+- Reuse existing Menu/MenuItem constructors and local state; complete residual pre-install structure, getter identity, default/custom/null order and callback exception/reentrancy. No enabled native event path yet.
 
 ### T-3: Integrate authenticated native selections under test
 
 - **Blocked by:** T-2, B-3
-- Use a scoped isolated build with the approved GH480 projection and event contract. Implement both native and Bun guards before activation.
+- Use the existing GH480 projection and retirement owner in a scoped isolated build, subject to B-3 and the approved non-role event contract. Implement both native and Bun guards before activation.
 - Execute AC-1 through AC-11 with real native effects where required. Mutate one owner predicate at a time.
 - Verify rollback, role loss, overflow, parked-main and replacement behavior. Preserve native role execution exactly once.
 
