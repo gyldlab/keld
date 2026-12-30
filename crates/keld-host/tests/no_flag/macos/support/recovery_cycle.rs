@@ -100,7 +100,7 @@ impl RecoveryCycle {
                 let mut host = cleanup.release();
                 let _ = host.kill();
                 // Retain the original failure if bounded capture itself times out.
-                eprintln!("initial recovery control unavailable");
+                eprintln!("initial recovery control unavailable: {error}");
                 let output = wait_child_output(host, EVENT_DEADLINE);
                 panic!("{error}; {}", recovery_output_summary(&output));
             }
