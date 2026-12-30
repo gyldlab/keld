@@ -12,8 +12,8 @@ import {
 
 const evidence = process.env.W4_NATIVE_EVIDENCE;
 const enabled = Boolean(evidence);
-/** Unvalidated receipt JSON; each test asserts the fields it reads. */
-function read(name: string): ReturnType<typeof JSON.parse> {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- receipt JSON is untyped external data with six shapes; each test asserts the fields it reads.
+function read(name: string): any {
   assert.ok(evidence, "select fresh native evidence explicitly");
   return JSON.parse(readFileSync(join(evidence, name), "utf8"));
 }
