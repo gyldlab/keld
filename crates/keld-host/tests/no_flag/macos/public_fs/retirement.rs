@@ -121,7 +121,10 @@ pub(super) fn run_launch_without_window_census(
             .reports
             .recv_timeout(EVENT_DEADLINE)
             .expect("real public FS component result before Quit");
-        assert!(result["phase"] == "app-result", "expected app result before Quit");
+        assert!(
+            result["phase"] == "app-result",
+            "expected app result before Quit"
+        );
         evidence.reports.push(result);
     }
     assert_component_outcomes(

@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 #[test]
 fn native_release_byte_read_after_timely_precheck_must_not_authorize_expired_ack() {
     let (mut guardian, mut controller) = UnixStream::pair().expect("own native ACK endpoints");
-    guardian.set_nonblocking(true).expect("bound native gate read");
+    guardian
+        .set_nonblocking(true)
+        .expect("bound native gate read");
     let deadline = Instant::now() + Duration::from_millis(250);
     let mut prechecked = None;
     let mut sent = None;

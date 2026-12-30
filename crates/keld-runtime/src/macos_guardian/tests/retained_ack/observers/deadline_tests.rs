@@ -16,7 +16,8 @@ fn native_late_lf_after_timely_precheck_cannot_complete_retained_ack_receipt() {
     let listener = UnixListener::bind(&socket).expect("own native event listener");
     listener.set_nonblocking(true).expect("bound native accept");
     let mut peer = UnixStream::connect(&socket).expect("own event peer");
-    peer.write_all(PREFIX).expect("queue prefix without final LF");
+    peer.write_all(PREFIX)
+        .expect("queue prefix without final LF");
 
     let deadline = Instant::now() + Duration::from_millis(250);
     let mut prechecked = None;

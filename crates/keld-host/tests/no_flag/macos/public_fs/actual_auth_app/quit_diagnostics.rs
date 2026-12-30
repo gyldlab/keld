@@ -80,9 +80,9 @@ fn cli_tail_contains_marker(path: &Path, marker: &[u8]) -> bool {
 
 fn marker_seen_for_case(project: &Path, marker: &str, case: &str) -> bool {
     let qualified = format!("{marker} {case}");
-    ["cli.stderr", "cli.stdout"].into_iter().any(|name| {
-        cli_tail_contains_marker(&project.join(name), qualified.as_bytes())
-    })
+    ["cli.stderr", "cli.stdout"]
+        .into_iter()
+        .any(|name| cli_tail_contains_marker(&project.join(name), qualified.as_bytes()))
 }
 
 /// Return only syntactically complete, recognized diagnostic codes, never
@@ -232,7 +232,13 @@ pub(super) fn wait_for_auth_cli_quit(
             // captured stderr_bytes=0 is not a Bun/Host logging observation.
             // Never echo any contents, private paths, endpoints or tokens.
             emit_quit_boundary(
-                project, case, observation, family, "cli-timeout", None, &live,
+                project,
+                case,
+                observation,
+                family,
+                "cli-timeout",
+                None,
+                &live,
             );
             std::panic::resume_unwind(original);
         }
@@ -242,8 +248,8 @@ pub(super) fn wait_for_auth_cli_quit(
 #[cfg(test)]
 mod tests {
     use super::{
-        Duration, Instant, cli_tail_contains_marker, cli_tail_known_codes,
-        marker_seen_for_case, sample_before_deadline,
+        Duration, Instant, cli_tail_contains_marker, cli_tail_known_codes, marker_seen_for_case,
+        sample_before_deadline,
     };
 
     #[test]
@@ -251,11 +257,9 @@ mod tests {
         let temp = tempfile::tempdir().expect("private checkpoint fixture");
         let log = temp.path().join("cli.stderr");
         let marker = "KELD_KEL89_QUIT_API_ACK";
-        std::fs::write(&log, format!("{marker} original-other\n"))
-            .expect("wrong-case checkpoint");
+        std::fs::write(&log, format!("{marker} original-other\n")).expect("wrong-case checkpoint");
         assert!(!marker_seen_for_case(temp.path(), marker, "original"));
-        std::fs::write(&log, format!("{marker} original\n"))
-            .expect("qualified checkpoint");
+        std::fs::write(&log, format!("{marker} original\n")).expect("qualified checkpoint");
         assert!(marker_seen_for_case(temp.path(), marker, "original"));
         assert!(!marker_seen_for_case(
             temp.path(),
@@ -269,17 +273,19 @@ mod tests {
         let before = Instant::now();
         let deadline = before + Duration::from_secs(1);
         let mut times = [before, deadline].into_iter();
-        assert!(
-            sample_before_deadline(deadline, || times.next().expect("clock"), || 1).is_none()
-        );
+        assert!(sample_before_deadline(deadline, || times.next().expect("clock"), || 1).is_none());
         assert!(
             sample_before_deadline(deadline, || deadline, || -> u8 { panic!("late probe ran") })
                 .is_none()
         );
-        let timely = sample_before_deadline(deadline, || before, || {
-            [std::process::id(), 0, std::process::id(), u32::MAX]
-                .map(crate::support::process::process_exists_native)
-        });
+        let timely = sample_before_deadline(
+            deadline,
+            || before,
+            || {
+                [std::process::id(), 0, std::process::id(), u32::MAX]
+                    .map(crate::support::process::process_exists_native)
+            },
+        );
         assert_eq!(timely, Some([true, false, true, false]));
     }
 

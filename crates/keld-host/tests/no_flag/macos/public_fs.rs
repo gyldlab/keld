@@ -361,7 +361,9 @@ fn run_launch_with_controls(
     // observer's response-written phase or an untrusted Host log string.
     if body_receipt.is_some() {
         quit_body_receipt::assert_http_and_body_receipts(
-            observer.quit_progress.load(std::sync::atomic::Ordering::Acquire),
+            observer
+                .quit_progress
+                .load(std::sync::atomic::Ordering::Acquire),
             body_receipt.as_deref(),
         );
     }

@@ -42,7 +42,9 @@ impl DescendantQuit {
                 true
             }
             Err(std::env::VarError::NotPresent) => false,
-            Err(_) => panic!("negative-control oracle configuration must be Unicode"),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                panic!("negative-control oracle configuration must be Unicode")
+            }
         };
         let owned = tempfile::Builder::new()
             .prefix("keld-118-")
@@ -113,11 +115,26 @@ impl DescendantQuit {
         self.writer = Some(stream.try_clone().expect("fixture control writer"));
         let mut reader = BufReader::new(stream);
         let ready = read_record(&mut reader).expect("actual descendant ready record");
-        assert!(ready["phase"] == "child-ready", "expected child-ready phase");
-        assert!(ready["token"] == self.token, "descendant ready token mismatch");
-        assert!(ready["pid"] == family.descendant, "descendant ready identity mismatch");
-        assert!(ready["ppid"] == family.bun, "descendant ready parent mismatch");
-        assert!(ready["pgid"] == family.bun, "descendant ready group mismatch");
+        assert!(
+            ready["phase"] == "child-ready",
+            "expected child-ready phase"
+        );
+        assert!(
+            ready["token"] == self.token,
+            "descendant ready token mismatch"
+        );
+        assert!(
+            ready["pid"] == family.descendant,
+            "descendant ready identity mismatch"
+        );
+        assert!(
+            ready["ppid"] == family.bun,
+            "descendant ready parent mismatch"
+        );
+        assert!(
+            ready["pgid"] == family.bun,
+            "descendant ready group mismatch"
+        );
         assert_eq!(parent_process(family.descendant), family.bun);
         assert_eq!(process_group(family.descendant), family.bun);
         assert!(
@@ -177,7 +194,10 @@ impl DescendantQuit {
         let observed = writer.write_all(&encoded).and_then(|()| read_record(peer));
         let alive_after_parent = match observed {
             Ok(reply) => {
-                assert!(reply["phase"] == "child-alive", "expected child-alive phase");
+                assert!(
+                    reply["phase"] == "child-alive",
+                    "expected child-alive phase"
+                );
                 assert!(
                     reply["pid"] == self.child_pid.expect("exact descendant"),
                     "descendant reply identity mismatch"

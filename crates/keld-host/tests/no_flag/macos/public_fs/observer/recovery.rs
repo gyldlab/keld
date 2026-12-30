@@ -132,8 +132,8 @@ fn unexpected_route_failure_does_not_report_private_route() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("owned listener");
-    let client = TcpStream::connect(listener.local_addr().expect("local address"))
-        .expect("owned client");
+    let client =
+        TcpStream::connect(listener.local_addr().expect("local address")).expect("owned client");
     let (stream, _) = listener.accept().expect("owned accepted peer");
     let (_send, receive) = mpsc::channel();
     let mut observer = RecoveryObserver::new(receive);

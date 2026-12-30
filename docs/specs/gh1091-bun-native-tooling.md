@@ -28,7 +28,7 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
 1. Every active setup-bun step, packageManager field and strict runtime assertion
    selects exactly 1.5.0; stale versions, canary, latest or prefix-lookalikes fail pin admission.
 2. The existing package tests and Rust gates pass with the selected stable binary.
-   The three package type checks use native Bun on the same strict TypeScript projects.
+   The four package type checks use native Bun on the same strict TypeScript projects.
    A type error fails the check. No build output is written. Identify unrun platforms.
 3. Repository JavaScript/TypeScript formatting uses native `bun fmt --no-script`;
    its check variant returns nonzero for deliberately unformatted input without
@@ -62,7 +62,8 @@ Reuse the upstream Bun binary and existing `just`/CI inventory, input-fingerprin
 generator, package manifests and CLI template owner. Do not add a second formatter
 implementation or a formatter runtime dependency.
 
-The `typecheck` scripts for `@keld/api`, `@keld/electron` and `@keld/kipc` run
+The `typecheck` scripts for `@keld/api`, `@keld/electron`, `@keld/electron-updater`
+and `@keld/kipc` run
 `bun check --no-script -p tsconfig.json` on pinned stable Bun. Keep the existing
 strict project configurations, input coverage and semantic tests. Formatting,
 linting and the Node compatibility tests remain separate contracts.
@@ -175,7 +176,7 @@ The original combined request applied to 1.4.4. GH-1673 tracks the 1.5.0 upgrade
 AC1: existing CI-hygiene tests plus stale-pin/canary/latest/prefix negative controls.
 AC2: frozen package installs, strict package typechecks/tests, `just ci`, format,
 warning-denied workspace clippy and full workspace nextest; hosted OS-specific gates.
-Compare native Bun with `tsc --noEmit` in the same three TypeScript projects.
+Compare native Bun with `tsc --noEmit` in the same four TypeScript projects.
 Compare checked repository files. Use an invalid-type control in each included
 source directory to verify both checkers refuse it. Record platform results separately.
 AC3–5: real native formatter subprocesses, exact file hashes before/after check,

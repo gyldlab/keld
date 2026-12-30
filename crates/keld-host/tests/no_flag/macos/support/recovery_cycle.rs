@@ -166,7 +166,10 @@ impl RecoveryCycle {
             evidence.endpoint != successor.endpoint,
             "successor reused endpoint"
         );
-        assert!(evidence.token != successor.token(), "successor reused token");
+        assert!(
+            evidence.token != successor.token(),
+            "successor reused token"
+        );
         assert_eq!(
             await_same_native_windows(self.host_pid, TITLE, &self.window),
             self.window,
@@ -313,22 +316,23 @@ impl RecoveryGeneration {
         label: &str,
         deadline: Instant,
     ) -> Result<Self, String> {
-        let mut stream =
-            try_accept_before_observing(listener, deadline, || {}).map_err(
-                |failure| match failure {
-                    AcceptFailure::Deadline => {
-                        format!("{label}: Bun did not connect the fixture control")
-                    }
-                    AcceptFailure::Accept(error) => {
-                        format!("{label}: accept fixture control: {error}")
-                    }
-                    AcceptFailure::Normalize(error) => {
-                        format!("{label}: normalize T3 control stream: {error}")
-                    }
-                },
-            )?;
+        let mut stream = try_accept_before_observing(listener, deadline, || {}).map_err(
+            |failure| match failure {
+                AcceptFailure::Deadline => {
+                    format!("{label}: Bun did not connect the fixture control")
+                }
+                AcceptFailure::Accept(error) => {
+                    format!("{label}: accept fixture control: {error}")
+                }
+                AcceptFailure::Normalize(error) => {
+                    format!("{label}: normalize T3 control stream: {error}")
+                }
+            },
+        )?;
         if Instant::now() >= deadline {
-            return Err(format!("{label}: accepted control completed after deadline"));
+            return Err(format!(
+                "{label}: accepted control completed after deadline"
+            ));
         }
         // Keep the subsequent steady-state timeout installed before reading
         // either initial record: a closed Darwin peer can refuse late setup.
@@ -360,7 +364,9 @@ impl RecoveryGeneration {
             .set_nonblocking(false)
             .map_err(|error| format!("{label}: T3 control normalization: {:?}", error.kind()))?;
         if Instant::now() >= deadline {
-            return Err(format!("{label}: initial control normalization exceeded deadline"));
+            return Err(format!(
+                "{label}: initial control normalization exceeded deadline"
+            ));
         }
         let mut descendant_fields = descendant.split_whitespace();
         if descendant_fields.next() != Some("DESCENDANT") {
@@ -374,7 +380,9 @@ impl RecoveryGeneration {
                 .map_err(|error| format!("{label}: T3 control reader: {:?}", error.kind()))?,
         );
         if Instant::now() >= deadline {
-            return Err(format!("{label}: initial control admission exceeded deadline"));
+            return Err(format!(
+                "{label}: initial control admission exceeded deadline"
+            ));
         }
         Ok(Self {
             guardian_pid,
@@ -466,7 +474,12 @@ fn read_initial_record_until(
             {
                 std::thread::yield_now();
             }
-            Err(error) => return Err(format!("{record}: control read failed ({:?})", error.kind())),
+            Err(error) => {
+                return Err(format!(
+                    "{record}: control read failed ({:?})",
+                    error.kind()
+                ));
+            }
             Ok(_) => unreachable!("one byte requested"),
         }
     }
@@ -486,9 +499,8 @@ fn recovery_initial_records_share_clock_without_prefetching_ready() {
         hello == "HELLO 123 /tmp/fixture#private",
         "exact HELLO bytes"
     );
-    let descendant =
-        read_initial_record_until(&mut reader, deadline, "DESCENDANT", Instant::now)
-            .expect("timely second record");
+    let descendant = read_initial_record_until(&mut reader, deadline, "DESCENDANT", Instant::now)
+        .expect("timely second record");
     assert_eq!(descendant, "DESCENDANT 456");
     reader.set_nonblocking(false).expect("steady-state control");
     assert_eq!(read_control_line(&mut BufReader::new(reader)), "READY");
@@ -506,7 +518,10 @@ fn recovery_initial_lf_observed_after_deadline_refuses_both_record_stages() {
         let result = read_initial_record_until(&mut reader, deadline, record, || {
             clock.next().expect("deterministic clock")
         });
-        assert_eq!(result, Err(format!("{record}: LF completed after deadline")));
+        assert_eq!(
+            result,
+            Err(format!("{record}: LF completed after deadline"))
+        );
     }
 }
 
@@ -523,7 +538,9 @@ fn recovery_initial_malformed_records_refuse_without_payload_diagnostics() {
     ] {
         let (mut reader, mut writer) = UnixStream::pair().expect("owned control pair");
         reader.set_nonblocking(true).expect("nonblocking control");
-        writer.write_all(&bytes).expect("actual queued malformed record");
+        writer
+            .write_all(&bytes)
+            .expect("actual queued malformed record");
         drop(writer);
         let failure = read_initial_record_until(
             &mut reader,

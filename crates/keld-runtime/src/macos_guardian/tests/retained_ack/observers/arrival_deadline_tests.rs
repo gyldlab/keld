@@ -44,8 +44,14 @@ fn observed_native_group_absence_cannot_complete_after_original_phase_deadline()
     let mut owned = OwnedSleep::spawn(true);
     let group = i32::try_from(owned.0.id()).expect("original owned native leader pid_t");
     assert_ne!(Pid::from_raw(group), nix::unistd::getpgrp());
-    assert_eq!(getpgid(Some(Pid::from_raw(group))), Ok(Pid::from_raw(group)));
-    owned.0.kill().expect("kill only the exact owned native Child");
+    assert_eq!(
+        getpgid(Some(Pid::from_raw(group))),
+        Ok(Pid::from_raw(group))
+    );
+    owned
+        .0
+        .kill()
+        .expect("kill only the exact owned native Child");
     owned.0.wait().expect("reap exact original native leader");
     assert_eq!(kill(Pid::from_raw(-group), None), Err(Errno::ESRCH));
 

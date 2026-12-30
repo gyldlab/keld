@@ -74,6 +74,7 @@ check_results() {
     fi
 
     require_success "change router" "$1" || return 1
+    require_success "gitleaks" "$8" || return 1
     # This independent job is unconditionally required even if no Rust/TS/docs
     # sources changed. Its tests must not delay the router's output emission.
     require_success "independent router contract tests" "${35}" || return 1
@@ -81,7 +82,13 @@ check_results() {
         fail "Only a documentation-only Rust selection may omit rustfmt."
         return 1
     fi
-    require_routed_result "rustfmt" "$2" "${36}" || return 1
+    # Full Rust matrices run rustfmt on the Ubuntu check runner. A
+    # documentation-only matrix has no Ubuntu leg and retains the fallback.
+    if [[ "${36}:${29}" == true:false ]]; then
+        require_routed_result "standalone rustfmt" "$2" false || return 1
+    else
+        require_routed_result "rustfmt" "$2" "${36}" || return 1
+    fi
     require_routed_result "cross-platform clippy + test" "$3" "${11}" || return 1
     require_routed_result "Bun TypeScript tests" "$4" "${12}" || return 1
     require_routed_result "Linux GUI smoke" "$5" "${13}" || return 1
@@ -91,7 +98,6 @@ check_results() {
         return 1
     fi
     require_routed_result "cargo-deny" "$7" "${15}" || return 1
-    require_success "gitleaks" "$8" || return 1
     case "${16}:${17}" in
         true:true | true:false | false:true)
             require_routed_result "documentation and repository hygiene" "$9" true || return 1
@@ -298,6 +304,7 @@ macos_shard_self_test() {
 # routing (20 arguments, one always-selected CodeQL result). Widen them with
 # the meaning they had then; check_results accepts only the current 36.
 normalize_self_test_args() {
+    local original_count="$#"
     local -a args=("$@")
     if [[ "${#args[@]}" -eq 18 ]]; then
         args=("${args[@]:0:9}" skipped "${args[@]:9:7}" false "${args[@]:16:2}")
@@ -331,6 +338,11 @@ normalize_self_test_args() {
     # Historical fixtures tied rustfmt to the Rust job.
     if [[ "${#args[@]}" -eq 35 ]]; then
         args=("${args[@]}" "${args[10]}")
+    fi
+    # Historical rows assumed the full Rust matrix used a separate formatter.
+    if [[ "$original_count" -lt 36 && "${args[10]}" == true &&
+          "${args[28]}" == false && "${args[1]}" == success ]]; then
+        args[1]=skipped
     fi
     normalized_args=("${args[@]}")
 }
@@ -591,6 +603,14 @@ rustfmt_self_test() {
     row[28]=false
     row[29]="$ALL_CHECK_OS"
     expect_fail "Rust source cannot drop formatting" "${row[@]}" false
+    expect_pass "full Rust matrix embeds formatting and skips standalone runner" "${row[@]}" true
+    for result in failure cancelled missing ''; do
+        row[2]="$result"
+        expect_fail "embedded rustfmt rejects native matrix '$result'" "${row[@]}" true
+    done
+    row[2]=success
+    row[1]=success
+    expect_fail "full Rust matrix must not allocate standalone rustfmt" "${row[@]}" true
 }
 
 router_contract_self_test() {
@@ -603,6 +623,14 @@ router_contract_self_test() {
         expect_fail "independent router contracts '$outcome' are not admissible" \
             "${row[@]}" "$outcome"
     done
+    local -a normalized_args=()
+    local diagnostic
+    row[7]=failure
+    normalize_self_test_args "${row[@]}" failure
+    if diagnostic="$(check_results "${normalized_args[@]}" 2>&1)" || [[ "$diagnostic" != *gitleaks* ]]; then
+        fail "a failed scan must be identified even when its shared router job also fails"
+    fi
+    row[7]=success
     if check_results "${row[@]}" >/dev/null 2>&1; then
         fail "the 34-argument hosted handoff omitting independent router contracts was accepted"
         return 1

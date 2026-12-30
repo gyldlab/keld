@@ -2624,14 +2624,17 @@ mod tests {
             },
         ];
         for error in errors {
-            let cloned_source = match error.clone() {
-                RuntimeError::Spawn(source)
-                | RuntimeError::Lifecycle { source, .. }
-                | RuntimeError::GuardianExited {
-                    cleanup_error: Some(source),
-                    ..
-                } => source,
-                _ => panic!("cloned runtime diagnostic lost its source"),
+            let (RuntimeError::Spawn(cloned_source)
+            | RuntimeError::Lifecycle {
+                source: cloned_source,
+                ..
+            }
+            | RuntimeError::GuardianExited {
+                cleanup_error: Some(cloned_source),
+                ..
+            }) = error.clone()
+            else {
+                panic!("cloned runtime diagnostic lost its source");
             };
             assert_eq!(cloned_source.raw_os_error(), Some(22));
             assert_eq!(cloned_source.kind(), native().kind());
