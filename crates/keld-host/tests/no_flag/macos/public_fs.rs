@@ -351,10 +351,7 @@ fn run_launch_with_controls(
         evidence.reports.len(),
         output_summary(&output),
     );
-    if let Err(failure) = observation_result {
-        resume_unwind(failure);
-    }
-    if let Err(failure) = descendant_result {
+    if let Err(failure) = observation_result.and(descendant_result) {
         resume_unwind(failure);
     }
     // Require the independent Bun-authored *native* receipt, not the

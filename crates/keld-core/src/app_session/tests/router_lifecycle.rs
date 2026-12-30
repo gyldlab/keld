@@ -173,9 +173,7 @@ fn accepted_quit_with_failed_owner_shutdown_still_ends_the_ui_loop_as_fatal() {
         else {
             panic!("accepted Quit tail must request owner shutdown");
         };
-        entered_tx
-            .send(())
-            .expect("owner terminal shutdown reached");
+        entered_tx.send(()).expect("owner shutdown reached");
         release_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("release owner failure after link retirement");
