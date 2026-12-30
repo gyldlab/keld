@@ -227,10 +227,20 @@ const TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV: &str = "KELD_TEST_WINDOWS_ENVIRON
 #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
 const TEST_WINDOWS_NATIVE_DIALOG_ENV: &str = "KELD_TEST_WINDOWS_NATIVE_DIALOG";
 
+#[cfg(all(test, windows))]
+thread_local! {
+    /// Unit tests admit the route on their own thread, never through the process env.
+    static TEST_ADMIT_WINDOWS_DIALOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The only Windows dialog admission. It is `false` in every release or
 /// non-test-hook build, so no product session constructs a dialog owner.
 #[cfg(windows)]
 fn windows_native_dialog_enabled() -> bool {
+    #[cfg(test)]
+    if TEST_ADMIT_WINDOWS_DIALOG.with(std::cell::Cell::get) {
+        return true;
+    }
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     {
         std::env::var_os(TEST_WINDOWS_NATIVE_DIALOG_ENV).as_deref()
@@ -9803,7 +9813,7 @@ fn dispatch_primary_frames(
                 if entry.id() == keld_ipc::channel_table::COMPAT_CONTROL.id() {
                     return handle.compat_call_admission(caller, corr);
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if entry.id() == keld_ipc::channel_table::DIALOG.id() {
                     // Unlike a new Message, Cancel must remain decodable when
                     // the original physically retained panel is at capacity.

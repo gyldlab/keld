@@ -82,20 +82,20 @@ fn dialog_guard_denial_never_allocates_or_wakes_native_owner() {
 // Removing either the channel registration or its reader dispatch arm must fail
 // the correlated Guard ERR; direct handler tests cannot prove that connection.
 // The paired-stream fixture proves routing, not Runtime admission or native UI.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn native_guard_denial_through_primary_reader(channel: keld_ipc::ChannelId) {
     use crate::app_session as app;
     use keld_ipc::codec::{decode, encode};
     use keld_ipc::echo::{EchoRequest, EchoResponse};
     use keld_ipc::frame::FrameKind;
     use keld_ipc::link::{AppLinkDeadlines as _, read_frame, write_frame};
-    use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
     let (source, _source_wake, _temp) = with_manifest(r#"{"app":{"system":[]}}"#);
     let snapshot = app::GuardSnapshot::prepare(source.verified.clone())
         .expect("prepare the existing immutable Guard snapshot");
-    let (server, mut peer) = UnixStream::pair().expect("actual primary socket pair");
+    // A Unix socket pair, or an authenticated named-pipe pair on Windows.
+    let (server, mut peer) = app::tests::primary_test_stream_pair();
     peer.set_app_link_deadlines(Some(Duration::from_secs(3)))
         .expect("bounded wire observations");
     let (window_tx, window_rx) = mpsc::channel();
@@ -175,9 +175,12 @@ fn native_guard_denial_through_primary_reader(channel: keld_ipc::ChannelId) {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn primary_reader_routes_dialog_guard_denial_and_keeps_link_healthy() {
+    // Windows constructs the dialog owner only behind its test gate.
+    #[cfg(windows)]
+    crate::app_session::TEST_ADMIT_WINDOWS_DIALOG.with(|admit| admit.set(true));
     native_guard_denial_through_primary_reader(keld_ipc::channel_table::DIALOG.id());
 }
 
