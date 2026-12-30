@@ -26,8 +26,9 @@ KEL-102 is a Linear reference.
   `setStateApplier` per channel; host facts before blocking REPLY apply before Bun
   synchronous continuation, but user listeners run after that continuation.
 - [GH449 active window registry/consumer stack](https://github.com/gyldlab/keld/issues/449),
-  including [draft #1153](https://github.com/gyldlab/keld/pull/1153). **Not on
-  main:** there is no live screen/theme mirror or compatible facade today.
+  including [draft #1153](https://github.com/gyldlab/keld/pull/1153). **Historical baseline at the spec pin:** no compatible display/theme facade.
+  Later [GH558 owner reconciliation](https://github.com/gyldlab/keld/issues/558#issuecomment-8220340305) records the existing display and dark-color getters.
+  Same-machine physical macOS Electron 44.4.5 parity and GH481 acceptance remain unqualified.
 - Pinned upstream Electron **v44.4.5** tag commit
   [`694f45852a0f1726cd23bfd379854de489cccb65`](https://github.com/electron/electron/tree/694f45852a0f1726cd23bfd379854de489cccb65),
   exact [`docs/api/screen.md`](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/screen.md),
