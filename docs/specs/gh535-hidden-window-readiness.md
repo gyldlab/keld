@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-535
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
+- Updated: 2026-12-30
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 Related tracking: #517.
@@ -28,9 +28,13 @@ Non-goals: Windows/Linux hidden painting, performance first-paint claims and unq
 - [GH533 conformance cell owner](https://github.com/gyldlab/keld/issues/533#issuecomment-6026125554).
 - [Implementation owner](https://github.com/gyldlab/keld/issues/535).
 
-Verified baseline: Pinned Electron docs say ready-to-show never fires when paintWhenInitiallyHidden is false. The issue's
-unconditional hidden-window criterion therefore needs this explicit exception. Keld's engine rules distinguish navigation-finished
-from first paint; neither a load callback nor a requested visibility boolean proves compositing.
+FACT: Pinned Electron docs say ready-to-show never fires when paintWhenInitiallyHidden is false. The older issue's unconditional criterion
+needs this exception. Keld's engine rules distinguish navigation-finished from first paint.
+FACT (current-main reconciliation): [Public BrowserWindow options/events](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/types/browser-window.ts#L1-L24)
+do not declare show, paintWhenInitiallyHidden or ready-to-show. The [native constructor](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-wv/src/wkwebview/managed_windows.rs#L220-L231)
+does not select initial visibility. The [native window test](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-host/tests/no_flag/macos/facade_window.rs#L633-L675)
+observes visible construction, not absence throughout construction. GH-394 and GH-533 remain open.
+Neither load completion nor requested visibility establishes compositing.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.

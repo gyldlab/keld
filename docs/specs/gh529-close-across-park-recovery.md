@@ -2,7 +2,7 @@
 - Status: draft
 - Tracker: GH-529
 - Owner: @0monish
-- Updated: 2026-11-06
+- Updated: 2026-12-30
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 Program reference: GH-517. Approval is pending.
@@ -26,9 +26,15 @@ make a wedged native call finish.
 - [Registry implementation](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-core/src/app_session/window_registry.rs).
 - [Close recovery owner issue](https://github.com/gyldlab/keld/issues/529).
 
-Verified baseline: The issue's old KEL-143 Backlog/no-artifact wording is stale: an approved recovery spec exists on main. That
-spec still distinguishes caller rejection from actual native retirement and says a wedged synchronous operation can stall
-recovery. Its product acceptance is not established by this draft.
+FACT (current-main reconciliation): The issue's old KEL-143 Backlog/no-artifact wording is stale. Reuse the approved recovery owner.
+The [registry/router tests](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-core/src/app_session/window_router/tests/close_policy.rs#L203-L295)
+exercise one coalesced new close after role loss. The [facade fixture](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/browser-window-recovery.test-role.ts#L205-L252)
+covers queued fact/close order and the veto request. The [native window fixture](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-host/tests/no_flag/macos/facade_window.rs#L1157-L1189)
+covers recovered-window retention and veto. These are source/test mappings, not a fresh native parked-close receipt.
+The [registry](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-core/src/app_session/window_registry.rs#L1485-L1487)
+already coalesces repeated pending closes. The [router](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-core/src/app_session/window_router.rs#L2136-L2138)
+handles that merged outcome silently. GH-529 still requires the single bounded diagnostic in AC-2.
+KEL-143 distinguishes caller rejection from native retirement; a wedged synchronous operation can still stall recovery.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
@@ -166,7 +172,8 @@ The tasks are ordered and independently reviewable.
 
 - **Blocked by:** T-1
 
-- [ ] Implement ordered close delivery across park plus repeated-request diagnostic suppression in the existing owners.
+- [ ] Verify ordered close delivery and correlated settlement across park in the existing owners. Reuse their coalescence.
+  Qualify the single bounded diagnostic in AC-2. Fix only demonstrated gaps.
 
 ### T-3: Verify the existing recovery contract at the park boundary
 

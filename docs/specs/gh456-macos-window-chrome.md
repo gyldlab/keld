@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-456
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
+- Updated: 2026-12-30
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 Related tracking: #517.
@@ -29,9 +29,14 @@ retain explicit divergence rows until qualified.
   [setTitleBarOverlay](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/base-window.md#L1557).
 - [Chrome owner issue](https://github.com/gyldlab/keld/issues/456).
 
-Verified baseline: Main's facade currently diagnoses backgroundColor/icon as accepted without application. The engine already has
-UI-owned WindowBuilt and native state observations. This pack proposes the missing chrome contract; the older issue's statement
-that no backend has any chrome option is not used as a current inventory.
+FACT (current-main reconciliation): [BrowserWindow getters and actions](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/browser-window.ts#L830-L875)
+already expose selected geometry, maximize and full-screen state. The [managed builder](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-wv/src/wkwebview/managed_windows.rs#L388-L454)
+applies geometry and delegates maximize/full-screen actions. [Native snapshots](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-wv/src/wkwebview/managed_windows.rs#L803-L827)
+read AppKit state. Reuse these owners.
+[The facade](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/browser-window.ts#L242-L273)
+still diagnoses backgroundColor/icon as accepted without application. The [native builder](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-wv/src/wkwebview/managed_windows.rs#L220-L231)
+uses fixed true values for resize, minimize and close capabilities. The requested chrome mappings and per-option qualification remain open.
+The older issue's zero-support wording is historical. Source presence does not establish native acceptance.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
