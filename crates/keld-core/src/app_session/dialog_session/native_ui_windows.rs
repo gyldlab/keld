@@ -50,6 +50,10 @@ const CLOSE_RETRY: Duration = Duration::from_millis(50);
 /// If `Show` is still on the stack one retry after this many attempts
 /// (40 x 50 ms, two seconds), the loop ends as Fatal, held until `Show`
 /// returns, and no further attempt is sent. Only `Show` returning is proof.
+///
+/// Accepted limit (L1): `WM_CLOSE` reaches only the dialog window. If a nested
+/// window of the dialog (a confirmation or error box) is open during cleanup,
+/// the dialog may not end within the bound and the session ends as Fatal.
 const CLOSE_ATTEMPTS: u32 = 40;
 
 /// The native Open panel. Production is [`WindowsOpenDialog`]; tests use a

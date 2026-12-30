@@ -58,6 +58,11 @@ impl EngineEventLoop {
 }
 
 /// Dispatch the message in hand exactly as Tao would after a `false` hook.
+///
+/// Accepted limit (L3): in an unwinding (test) build, a handler panic during
+/// this dispatch is stored by Tao and rethrown only after the hook returns, so
+/// the modal entered next runs un-serviced until then. The release profile
+/// uses `panic = "abort"`, where the process ends at the panic instead.
 #[allow(
     unsafe_code,
     reason = "GH1189 dispatch Tao's MSG before a native modal"
