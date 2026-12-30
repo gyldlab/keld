@@ -90,7 +90,7 @@ function Invoke-ObservedCase([string]$label, [string]$fault, [string]$expected) 
         $script:startPath = Join-Path $evidence 'attempt.json'
         $script:startBytes = [IO.File]::ReadAllText($script:startPath)
     }
-    $record = [pscustomobject]@{ Stdout = "source-only $script:marker $label"; Stderr = "source-only $script:marker $label" }
+    $record = [pscustomobject]@{ Stdout = "source-only stdout $script:marker $label"; Stderr = "source-only stderr $script:marker $label" }
     . $script:caseWriters
     if ($label -eq $script:failOnCase) {
         if ($script:marker -eq 'D') {
@@ -173,9 +173,11 @@ if ($failure.status -ne 'FAILED' -or $failure.attempt_id -ne $start.attempt_id -
     throw 'Terminal failure identity, provenance, reason, case or completion time is wrong'
 }
 if ($failure.results.Count -ne 1 -or $failure.results[0].Case -ne 'healthy-initial') { throw 'Failure receipt lost accepted progress' }
-if (-not [IO.File]::ReadAllText((Join-Path $first[0].FullName 'healthy-initial.stdout.txt')).Contains('source-only A') -or
-    -not [IO.File]::ReadAllText((Join-Path $second[0].FullName 'healthy-initial.stdout.txt')).Contains('source-only B')) {
-    throw 'Attempt case logs were mixed'
+if (-not [IO.File]::ReadAllText((Join-Path $first[0].FullName 'healthy-initial.stdout.txt')).Contains('source-only stdout A healthy-initial') -or
+    -not [IO.File]::ReadAllText((Join-Path $first[0].FullName 'healthy-initial.stderr.txt')).Contains('source-only stderr A healthy-initial') -or
+    -not [IO.File]::ReadAllText((Join-Path $second[0].FullName 'healthy-initial.stdout.txt')).Contains('source-only stdout B healthy-initial') -or
+    -not [IO.File]::ReadAllText((Join-Path $second[0].FullName 'healthy-initial.stderr.txt')).Contains('source-only stderr B healthy-initial')) {
+    throw 'Attempt case logs or streams were mixed'
 }
 $script:marker = 'C'
 $script:failOnCase = ''
