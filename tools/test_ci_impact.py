@@ -775,5 +775,11 @@ esac
         for extra in ["Cargo.lock", "crates/keld-core/src/lib.rs", "unknown.test.rs"]:
             self.assertEqual(impact.focus(root, [mac, extra]), "")
 
+    def test_clock_bound_raw_bytes_stays_focused_but_runs_fresh(self):
+        root = Path(__file__).resolve().parents[1]
+        raw = "crates/keld-ipc/tests/raw_bytes.rs"
+        self.assertEqual(impact.focus(root, [raw]), "keld-ipc-raw_bytes")
+        self.assertNotIn("keld-ipc-raw_bytes", impact.ci_inputs.load(root)["reusable_tests"])
+
 if __name__ == "__main__":
     unittest.main()

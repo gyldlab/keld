@@ -459,6 +459,23 @@ class NativeValidationFixture(unittest.TestCase):
         changed = self.command(*command, extra=env | {"ImageVersion":"2"})
         self.assertIn("CI impact: tia-native-fixture basic", changed.stdout)
         self.assertNotIn(lines["fresh"], out.read_text())
+        out.unlink()
+
+        # Feed an otherwise matching prior proof to the raw-bytes policy identity.
+        # The current policy must run this clock-bound target even when focused.
+        self.command("git", "checkout", "-q", "--detach", merge + "^2")
+        policy["test_targets"] = {"keld-ipc-raw_bytes": policy["test_targets"][package+"-basic"]}
+        policy["reusable_tests"] = json.loads((WRAPPER.parent / "ci-inputs.json").read_text())["reusable_tests"]
+        self.write("tools/ci-inputs.json", json.dumps(policy))
+        self.command("git", "commit", "-qam", "use current raw-bytes policy")
+        raw_merge = self.command("git", "commit-tree", "HEAD^{tree}", "-p", base, "-p", "HEAD",
+                                 "-m", "raw preview").stdout.strip()
+        self.command("git", "checkout", "-q", "--detach", raw_merge)
+        raw_env = env | {"KELD_CI_FOCUS": "keld-ipc-raw_bytes", "GITHUB_SHA": raw_merge}
+        raw = self.command(*command, extra=raw_env)
+        self.assertIn("CI impact: tia-native-fixture basic", raw.stdout)
+        self.assertNotIn("reusing keld-ipc-raw_bytes", raw.stdout)
+        self.assertEqual(out.read_text().splitlines(), ["receipt_ok=true"])
 
     def test_literal_hosted_receipt_loop_fresh_coverage_and_failure(self):
         import ci_validation_hosted_receipt as hosted

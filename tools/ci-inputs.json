@@ -572,7 +572,7 @@
       "crates/keld-ipc/build.rs"
     ]
   },
-  "reusable_tests": ["echo", "keld-ipc-raw_bytes"],
+  "reusable_tests": ["echo"],
   "test_targets": {
     "update": {
       "path": "crates/keld-update/src/windows_extraction/lpac_probe.rs",
