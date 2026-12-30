@@ -218,12 +218,15 @@ def native_key(root, env, spec, platform, inventory, version, observation):
     graph = subprocess.check_output(
         ["cargo", "tree", "--locked", "--offline", "-p", spec["package"], "--prefix", "depth",
          "--edges", "normal,build,dev", "--format", "{p}|{f}"], cwd=root, text=True)
-    # Select compiler settings explicitly. Cargo's environment also carries credentials.
-    # MSVC link.exe prepends LINK and appends _LINK_ to its command line.
+    # Select build and loader settings explicitly; the environment also carries credentials.
+    # MSVC link.exe prepends LINK and appends _LINK_ to its command line. These
+    # settings do not prove the identity of runtime libraries loaded from disk.
     flags = {key: value for key, value in env.items()
              if key.startswith(("RUST", "NEXTEST_", "CARGO_PROFILE_", "CARGO_TARGET_",
-                                "CARGO_BUILD_", "CARGO_ENCODED_"))
-             or key in ("CARGO_INCREMENTAL", "LINK", "_LINK_")}
+                                "CARGO_BUILD_", "CARGO_ENCODED_", "LD_", "DYLD_"))
+             or key in ("CARGO_INCREMENTAL", "LINK", "_LINK_", "GLIBC_TUNABLES")
+             or (platform == "windows-latest"
+                 and key.upper() in ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR"))}
     key = [parents[0], spec, direct, suite["binary_sha256"], platform, image, rustc, graph,
            flags, version, inventory]
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()

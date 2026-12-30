@@ -99,6 +99,25 @@ class BuildInputTests(unittest.TestCase):
                     self.assertRegex(changed, r"^[0-9a-f]{64}$")
                     self.assertNotIn(changed, linker_keys)
                     linker_keys.add(changed)
+        for platform, name in (("ubuntu-latest", "LD_LIBRARY_PATH"),
+                               ("ubuntu-latest", "LD_PRELOAD"),
+                               ("ubuntu-latest", "GLIBC_TUNABLES"),
+                               ("macos-latest", "DYLD_LIBRARY_PATH"),
+                               ("macos-latest", "DYLD_INSERT_LIBRARIES"),
+                               ("windows-latest", "PATH"),
+                               ("windows-latest", "Path"),
+                               ("windows-latest", "PATHEXT"),
+                               ("windows-latest", "SYSTEMROOT"),
+                               ("windows-latest", "SystemRoot"),
+                               ("windows-latest", "WINDIR")):
+            with self.subTest(platform=platform, setting=name):
+                baseline = key(observed, platform)
+                first = key(observed, platform, **{name: "first"})
+                second = key(observed, platform, **{name: "second"})
+                self.assertRegex(first, r"^[0-9a-f]{64}$")
+                self.assertRegex(second, r"^[0-9a-f]{64}$")
+                self.assertNotEqual(baseline, first)
+                self.assertNotEqual(first, second)
         binary = bytearray(self.binary.read_bytes())
         binary[-1] ^= 1
         self.binary.write_bytes(binary)
