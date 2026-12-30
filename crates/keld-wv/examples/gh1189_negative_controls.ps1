@@ -126,12 +126,12 @@ foreach ($item in @(
 # attestation. Require exactly these reviewed fixture, observer, manifest,
 # instruction and crate files and their immutable approved hashes.
 $expectedSourcePins = @{
-    'crates/keld-wv/examples/gh1189_taskdialog_fixture.rs' = 'BD92FA05F3EE09070A022D27D9503D0594CE55268E43830930690686724FB496'
-    'crates/keld-wv/examples/gh1189_winevent_observer.rs' = 'F9A265AE12D6CEEF79D51E67AC3E525DD9580EBEE2383EE82BCAEB8721314246'
+    'crates/keld-wv/examples/gh1189_taskdialog_fixture.rs' = '8CA489DC138A2A93B84E6C1AD2EE953AB8E131B61DE3AD033271E957EBFE3318'
+    'crates/keld-wv/examples/gh1189_winevent_observer.rs' = '7EB46A30F15B76060B0005F13D7B9AB18730BBFB9D3E79D468FC1C02AD591C37'
     'crates/keld-wv/examples/gh1189_taskdialog_v6.manifest' = '3CBF2DF66E7AACB0A4992FF2F50C2F2A6010C20BF133CD6E6E29C1822B56D84E'
-    'crates/keld-wv/examples/AGENTS.md' = '2032F4FF2D26B50BEB6C3B626C95DFCEA2D5153B814D46519BE3C32C41F69BEB'
-    'crates/keld-wv/AGENTS.md' = '03B9209D0BE29D4F73EBB15ADF798912BD3606A503D7A2553968B7BBA1781C1E'
-    'crates/keld-wv/Cargo.toml' = '2FD5837FBDD1B03D7B85CAAEC69D59BF183DC454ABC6FCAB2A4BF3B4D752916A'
+    'crates/keld-wv/examples/AGENTS.md' = '36FBD22606A02F9333FC8D2BD48C0E9DA1277207C59A1ECEB6A7A5FFC0E97BFB'
+    'crates/keld-wv/AGENTS.md' = 'B75E432346FAFACCC0EB93824AAC9CFE6FB6022BAD8CE33C6CAC75BA985DF785'
+    'crates/keld-wv/Cargo.toml' = '6E8E8A6AA6045E8345D02309939B777A7C97FFEC9EBECA9E724083F5AE6E8689'
 }
 if (@($buildReceipt.pinned_inputs).Count -ne $expectedSourcePins.Count) {
     throw 'Build receipt lacks complete pinned source set'

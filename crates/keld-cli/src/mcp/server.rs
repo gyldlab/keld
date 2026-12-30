@@ -69,8 +69,10 @@ impl KeldMcpServer {
                        (offline, embedded corpus). Returns ranked {title, source_path, \
                        snippet} chunks. Read-only."
     )]
-    // `&self` required by rmcp `#[tool]` instance methods even when unused.
-    #[allow(clippy::unused_self)]
+    #[allow(
+        clippy::unused_self,
+        reason = "`&self` required by rmcp `#[tool]` instance methods even when unused"
+    )]
     fn keld_docs_search(
         &self,
         Parameters(args): Parameters<DocsSearchArgs>,
@@ -86,7 +88,10 @@ impl KeldMcpServer {
                        the file. Missing manifest returns KELD-MCP010. A present \
                        `channel` returns KELD-MCP014 (v0 does not evaluate channel grants)."
     )]
-    #[allow(clippy::unused_self)] // `&self` required by rmcp `#[tool]` instance methods even when unused.
+    #[allow(
+        clippy::unused_self,
+        reason = "`&self` required by rmcp `#[tool]` instance methods even when unused"
+    )]
     fn keld_permissions_explain(
         &self,
         Parameters(args): Parameters<PermissionsExplainArgs>,
@@ -113,7 +118,10 @@ impl ServerHandler for KeldMcpServer {
     /// Fixed order for prompt-cache stability (spec AC2) — router sorts alphabetically.
     // Preserve the async handler's evaluation timing: the body runs when rmcp polls the
     // returned future, not when the trait method is called.
-    #[allow(clippy::unused_async_trait_impl)]
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "rmcp requires this async trait method"
+    )]
     async fn list_tools(
         &self,
         _request: Option<rmcp::model::PaginatedRequestParams>,
