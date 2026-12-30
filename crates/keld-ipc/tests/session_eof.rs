@@ -1,6 +1,10 @@
 //! macOS real-socket regression for the second IPC session entry changed by AC9.
 #![cfg(target_os = "macos")]
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles"
+)]
 
 use std::io::Write;
 use std::net::Shutdown;

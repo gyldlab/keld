@@ -15,7 +15,10 @@
 //! Windows-only: the env var and the backend both exist only there.
 
 #![cfg(target_os = "windows")]
-#![allow(clippy::expect_used)] // extra test crate: expect is the assertion oracle
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is the assertion oracle"
+)]
 
 use std::process::Command;
 use std::sync::mpsc;

@@ -1,20 +1,19 @@
-# Spec: Bun 1.4.4 and native JavaScript tooling
+# Spec: Stable Bun and native JavaScript tooling
 
 Status: implementing
-Linear: KEL-177 · Public: GH-1091 (user-requested combined PR) · Owner: GYLDLAB · Updated: 2026-10-23
+Linear: KEL-177 · Public: GH-1091 (user-requested combined PR) · Owner: GYLDLAB · Updated: 2026-12-28
 
 Approved by the repository owner in this session, 2026-10-23: continue with stable
 Bun 1.4.4 native formatting; track native lint until it is available in stable.
 
 ## 1. Goal & non-goals
 
-Use stable Bun 1.4.4 consistently for active repository runtime pins, CI and current
-setup guidance. Give contributors and newly created Keld applications native Bun
-formatting commands with a non-writing check suitable for CI. The user also requests
-native linting; this remains blocked because the verified stable binary has no native
-`bun lint`, and upstream documents lint as canary-only.
+PR #1674 proposes stable Bun 1.5.0 for active runtime pins, CI and setup guidance.
+Keep native formatting and its non-writing check for contributors and generated apps.
+The [1.5.0 release](https://bun.com/blog/release-notes/bun-v1.5.0) includes `bun lint`.
+PR #1675, not the upgrade, proposes activating it in KELD.
 
-Non-goals: relabel historical receipts, replace TypeScript's strict checker, change
+Non-goals: weaken strict TypeScript checks, relabel historical receipts, change
 application runtime ownership or permissions, claim faster builds, add a third-party
 formatter/linter, or silently upgrade the application runtime to canary.
 
@@ -27,9 +26,10 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
 ## 3. Acceptance criteria (binary, each becomes a test)
 
 1. Every active setup-bun step, packageManager field and strict runtime assertion
-   selects 1.4.4; a stale 1.4.2, canary, latest or prefix-lookalike fails pin admission.
-2. The existing package tests, strict TypeScript checks and Rust workspace gates pass
-   with the selected stable binary. Each unrun platform is explicitly unverified.
+   selects exactly 1.5.0; stale versions, canary, latest or prefix-lookalikes fail pin admission.
+2. The existing package tests and Rust gates pass with the selected stable binary.
+   The four package type checks use native Bun on the same strict TypeScript projects.
+   A type error fails the check. No build output is written. Identify unrun platforms.
 3. Repository JavaScript/TypeScript formatting uses native `bun fmt --no-script`;
    its check variant returns nonzero for deliberately unformatted input without
    modifying it, formatting repairs it, and a second check leaves it unchanged.
@@ -43,15 +43,30 @@ their oracles. Public claims remain independently owned by CONTRIBUTING.md.
    including scaffold and generator inputs. Removing the command or its required
    admission dependency makes a negative control fail.
 7. No successful lint check, native lint script or shipped-lint claim exists unless
-   the selected, exact upstream tool version actually supports native lint. On the
-   stable choice, the missing capability remains explicitly tracked on GH-1091.
+   the selected, exact upstream tool version actually supports native lint. Upstream
+   support alone is not evidence that KELD runs it.
+
+8. `bun lint --no-script` passes on the repository with zero warnings. For each rule
+   family that the hook test plants (unawaited promise, `any`, `@ts-ignore`, empty
+   catch, import order, import cycle, shared-type placement, member order) the staged
+   violation is refused by rule name and its repair is accepted.
+9. Exported types of `@keld/api` and `@keld/electron` live in `src/types/`. Public
+   exports from each `index.ts` are unchanged.
+10. Workspace clippy with warnings denied passes with the T3 Rust rules on the macOS,
+   Windows and Linux targets. No suppression in the workspace lacks a reason.
+11. The hook gives the same verdicts with and without AI-agent environment variables.
 
 ## 4. Design
 
 Reuse the upstream Bun binary and existing `just`/CI inventory, input-fingerprint
 generator, package manifests and CLI template owner. Do not add a second formatter
-implementation or a formatter runtime dependency. Keep `tsc --noEmit` and existing
-semantic tests; formatting and linting are separate contracts from type checking.
+implementation or a formatter runtime dependency.
+
+The `typecheck` scripts for `@keld/api`, `@keld/electron`, `@keld/electron-updater`
+and `@keld/kipc` run
+`bun check --no-script -p tsconfig.json` on pinned stable Bun. Keep the existing
+strict project configurations, input coverage and semantic tests. Formatting,
+linting and the Node compatibility tests remain separate contracts.
 
 Repository formatting calls native Bun directly with
 `"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"`, including tests, tooling and nonignored
@@ -59,12 +74,10 @@ untracked sources. Root `bunfig.toml` owns formatter configuration; its empty
 `ignorePatterns` adds no exclusions beyond Bun's native ignore rules. The native
 inventory contains no source requiring an additional exclusion. Existing CI tests
 cover all eight extensions, native ignores and unchanged non-JS/TS files.
-Bun also resolves path-scoped package, Prettier, oxfmt and EditorConfig settings.
-The shared CI input contract admits their verified filenames, including Windows
-case variants, to both local and hosted formatter checks and the generator's
-TypeScript tests. A config-only change cannot bypass those checks merely because
-the TypeScript bytes are unchanged. Root manifests retain the existing unknown
-input fallback rather than narrowing shared build-graph changes.
+Bun can also read other formatters' config files. Keld uses none of them, so every
+format command passes `--no-config --no-editorconfig --ignore-path=.gitignore`. Only
+the root `.gitignore` can then hide a source, and a change to it selects the checks.
+Root manifests keep the existing unknown-input fallback.
 Do not run an unrestricted formatter
 over instruction Markdown, historical evidence, nested research or vendor files.
 Use Bun defaults unless an existing project contract requires an explicit setting;
@@ -81,6 +94,36 @@ for Bun options; it preserves the manual transport body. It computes all outputs
 before any write so a late computation failure leaves destinations unchanged.
 Filesystem write errors are not a multi-file transaction. Read-only local/hosted
 checks run explicit codegen freshness and the direct native formatter check.
+
+### Lint (T3, GH-1167)
+
+The repository owner asked on 2026-12-28 for one PR that covers Rust as well as
+TypeScript, with ordered types, one home for shared types, and rules aimed at mistakes
+agents repeat. The rules stay in the two existing owners: `[workspace.lints]` plus
+`clippy.toml`, and `bunfig.toml`. No plugin, package or new script is added.
+
+- JS/TS rule categories stay off and each rule is named, so a Bun upgrade cannot
+  change the policy. Warnings fail.
+- `no-restricted-syntax` rejects exported types outside `src/types/`. `transport.ts`,
+  `launch-facts.ts` and `process-facts.ts` are exempt because each ships to applications
+  as one checked file. Generated files are
+  exempt because their generator owns them.
+- `member-ordering` applies in `src/types/` except `wire.ts`, which mirrors Rust field
+  order. No built-in rule checks the order of declarations within a file.
+- `BrowserWindow` keeps its interface beside the class: TypeScript merges the two.
+- `disallowed_methods` bans `std::thread::sleep`. `keld-updater-helper` has its own
+  `clippy.toml` and restates the entry.
+- JS/TS linting, formatting and type checking use Bun only. The hook calls
+  `bun lint --staged` and `bun fmt --staged --check` directly. It is a convenience that
+  `--no-verify` skips, so it does not defend against a hostile checkout; CI is the gate.
+- The hosted lint step has no installed packages, so type-aware rules cannot see types
+  from `@types/bun` or `node:` there. They still see KELD's own functions. Local runs
+  with installed packages see both.
+- Rejected after measuring on this repository: `arbitrary_source_item_ordering` (2,508
+  findings, and postcard uses enum order), `let_underscore_must_use` (about 390),
+  `unreachable_pub` (360), `map_err_ignore` (about 244) and `sort-keys` (1,391).
+
+`tools/fmt_included.sh` now also covers `tools/*.rs`, which no Cargo package owns.
 
 Generated applications expose `format` invoking `bun fmt --no-script` over the
 JS/TS family glob and `format:check = bun run format --check`, forwarding the
@@ -102,8 +145,9 @@ their corresponding tests. No inference from one OS to another.
 Migration unit: active Bun CI pins, strict runtime expectations, packageManager
 metadata, setup docs, JS formatting recipes/CI admission, scaffold scripts and any
 formatter-incompatible generated source owner. Historical evidence stays historical.
-Compatibility fallback: existing semantic tests and type checker remain required;
-there is no false-green fallback for unavailable native lint.
+Compatibility fallback: existing semantic tests and strict type checks stay
+required. An unavailable native checker fails the type-check step. There is no
+false-green fallback for unavailable native lint.
 
 ## 5. Boundaries
 
@@ -117,33 +161,43 @@ wire parsing, historical compatibility receipts or unrelated public readiness wo
 
 ## 6. Tasks (each ≈ one PR; ordered; no placeholders — vertical slices only)
 
-The user explicitly requests these slices in the same PR as the public-claims fix.
+The original combined request applied to 1.4.4. GH-1673 tracks the 1.5.0 upgrade.
 
 - [ ] T1: update active stable pins and current docs; prove existing pin rejection
-  controls accept only 1.4.4 and execute existing semantic gates with that binary.
+  controls accept only 1.5.0 and execute existing semantic gates with that binary.
 - [ ] T2, approved: integrate native formatting into the repository
   and generated apps, with failure-first check/mutation tests and CI admission.
-- [ ] T3, deferred on GH-1091: when native lint is available in an official stable
-  release, verify its actual command contract and integrate it through a reviewed
-  update. Keep the current runtime/tooling stable; do not install canary for lint.
+- [ ] T3, separate from the pin upgrade: PR #1675 proposes native lint under GH-1167.
+  Verify the stable command before enabling it; do not install canary for lint.
+  Includes the Rust rules, `src/types/` and the staged-source hook (criteria 8-11).
 
 ## 7. Test plan
 
 AC1: existing CI-hygiene tests plus stale-pin/canary/latest/prefix negative controls.
 AC2: frozen package installs, strict package typechecks/tests, `just ci`, format,
 warning-denied workspace clippy and full workspace nextest; hosted OS-specific gates.
+Compare native Bun with `tsc --noEmit` in the same four TypeScript projects.
+Compare checked repository files. Use an invalid-type control in each included
+source directory to verify both checkers refuse it. Record platform results separately.
 AC3–5: real native formatter subprocesses, exact file hashes before/after check,
 idempotent output and real generated app tests; regenerate using current generators.
 AC6: existing CI router/hygiene suites with command-removal negative control.
-AC7: exact stable binary `bun lint --help` exit1 and `Script not found "lint"`;
-recheck upstream capability before any future claim. Tests use isolated temporary
-directories, awaited subprocess exit, no sleep synchronization or external network.
+AC7: the 1.4.4 failure below is historical. Verify actual native lint execution in
+PR #1675, not in the pin upgrade. Tests use isolated temporary directories,
+awaited subprocess exit, no sleep synchronization or external network.
+
+AC8, AC9, AC11: `tools/hooks_test.sh`, package type checks and tests. AC10: warning-denied
+clippy per target; CI runs it on each OS.
 
 ## 8. Review gates triggered
 
+T3: `unsafe` for proof comments moved in production files, with no changed operation;
+TypeScript type declarations move without a changed public export.
 Dependency (Bun runtime bump); independent architecture/dependency review of exact
 diff. Unsafe, public Rust/TS API, permission model and wire protocol: none.
 CI/shared input owners also require independent review under existing policy.
+Independently review the exact type-check and agent-instruction changes before merge.
+The 2026-10-23 formatting approval does not approve this type-check amendment.
 
 ## 9. Perf impact
 
@@ -152,9 +206,8 @@ is claimed from the language or upstream benchmark numbers.
 
 ## 10. Open questions
 
-None for the approved formatter implementation. Native lint is explicitly deferred
-until an official stable release supports it, tracked on GH-1091 and KEL-177. Its
-future update must verify release provenance, actual native execution and CI/app
+None for the approved formatter implementation. GH-1167 tracks native lint in KELD.
+PR #1675 must verify release provenance, actual native execution and CI/app
 acceptance before changing the current stable tooling contract.
 
 Upstream evidence (retrieved 2026-10-23):

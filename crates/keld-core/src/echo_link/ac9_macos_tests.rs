@@ -1,7 +1,7 @@
 //! Physical macOS AC9 observations at the production accepted-stream owner.
 //! The IPC fixture owns bytes and outcomes; the existing worker owns closure.
 
-#![allow(clippy::expect_used, clippy::panic)] // Test assertion oracles.
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use std::cell::RefCell;
 use std::io::{ErrorKind, Read, Write};
