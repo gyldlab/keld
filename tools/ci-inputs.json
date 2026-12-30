@@ -104,6 +104,7 @@
         "crates/keld-ipc/src/channel_table.rs",
         "crates/keld-ipc/src/window.rs",
         "crates/keld-ipc/src/compat_control.rs",
+        "crates/keld-pack/src/macos/compile_main.mjs",
         "crates/keld-native/src/menu.rs",
         "crates/keld-native/src/dialog.rs",
         "crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js",
@@ -119,7 +120,7 @@
         "[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]",
         "*/[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]"
       ],
-      "contract": "Bun tests read the Rust code-generation inputs, the pinned Electron app documentation, the generated preload bundle and its Draw.io fixture. The electron-updater provenance test reads the error-code registry to verify its refusal code and crate owner. Bun reads IPC constants and CLI templates, generates and drift-checks the channel-table region from crates/keld-ipc/src/channel_table.rs, scans production TypeScript and the macOS bridge's injected scripts for channel-id literals, echo declaration ownership scans every production .ts under crates and packages, and transport tests census every public-tree filename ending receiver-semantics-v0.tsv. The bounded native FS generator/check reads crates/keld-native/src/fs.rs, and its semantic tests read crates/keld-native/tests/fixtures/fs-payload-v0.tsv. The bounded native auth generator/check and its semantic tests read crates/keld-native/src/auth/mod.rs. Source-reader drift invalidates exclusions. Ignore inputs also control destination-aware stdin normalization used by codegen and generated freshness tests.",
+      "contract": "Bun tests read the Rust code-generation inputs, the pinned Electron app documentation, the generated preload bundle and its Draw.io fixture. The macOS compiled-main test reads crates/keld-pack/src/macos/compile_main.mjs. The electron-updater provenance test reads the error-code registry to verify its refusal code and crate owner. Bun reads IPC constants and CLI templates, generates and drift-checks the channel-table region from crates/keld-ipc/src/channel_table.rs, scans production TypeScript and the macOS bridge's injected scripts for channel-id literals, echo declaration ownership scans every production .ts under crates and packages, and transport tests census every public-tree filename ending receiver-semantics-v0.tsv. The bounded native FS generator/check reads crates/keld-native/src/fs.rs, and its semantic tests read crates/keld-native/tests/fixtures/fs-payload-v0.tsv. The bounded native auth generator/check and its semantic tests read crates/keld-native/src/auth/mod.rs. Source-reader drift invalidates exclusions. Ignore inputs also control destination-aware stdin normalization used by codegen and generated freshness tests.",
       "reader_set": "bun-readers"
     },
     {

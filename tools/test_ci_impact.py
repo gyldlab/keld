@@ -661,7 +661,9 @@ esac
                       "crates/keld-ipc/src/window.rs", "crates/keld-ipc/src/compat_control.rs",
                       "crates/keld-ipc/src/lifecycle.rs")
         bundle = "crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js"
-        readers = (bundle, "crates/keld-wv/tests/fixtures/drawio-original-preload.json", docs + "app.md")
+        pack_generator = "crates/keld-pack/src/macos/compile_main.mjs"
+        readers = (bundle, "crates/keld-wv/tests/fixtures/drawio-original-preload.json",
+                   docs + "app.md", pack_generator)
         unrelated = ("crates/keld-ipc/src/codec.rs", docs + "dialog.md")
         env = os.environ | {"KELD_CI_BASE_REF": base, "KELD_CI_EVENT_NAME": "pull_request",
                             "KELD_CI_BASE_SHA": base, "KELD_CI_PR": "12", "GITHUB_OUTPUT": "",
@@ -678,7 +680,7 @@ esac
                                                      cwd=snapshot, text=True, env=env)
                     route = dict(line.split("=", 1) for line in result.splitlines())
                     bun = "false" if path in unrelated else "true"
-                    fmt = "true" if path in generators or path == bundle else "false"
+                    fmt = "true" if path in generators or path in (bundle, pack_generator) else "false"
                     self.assertEqual((route["ts"], route["local_typescript"], route["hygiene"],
                                       route["local_js-fmt-check"]), (bun, bun, fmt, fmt))
                     self.assertCountEqual(route["ts_packages"].split(), [] if path in unrelated else BUN_SUITES)
