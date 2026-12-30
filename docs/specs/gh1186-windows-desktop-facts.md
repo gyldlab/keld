@@ -315,8 +315,7 @@ The first selected replay is one existing-writer batch: desktop snapshot, all su
 
 ### Runtime seam and post-Init gap
 
-The unapplied patch `tools/windows_desktop_facts/integration.patch:1` proposes
-only a Host-supplied `Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>` at
+The earlier W4 patch proposed only a Host-supplied `Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>` at
 the existing W2 native entry. Outer None means unselected. A selected capture returning
 None means native unavailable. The capture runs once on genuine first Init. After
 capture completes, it records the timestamp before sending DesktopObserved and then
@@ -324,7 +323,7 @@ HostInitialized with that recorded time. Time before capture would backdate slow
 time after the first enqueue could make timely work late. No app-supplied environment
 toggle selects it.
 
-This is not a standalone compiling patch. Its prerequisite definitions and caller changes are enumerated in [integration-notes.md](../../tools/windows_desktop_facts/integration-notes.md). The #1531 owner applies it only after exact-hunk agreement. It must compose with the lead's current release/lifecycle changes.
+That patch and its helper proof no longer apply to main and were removed; they stay in history at commit `09d49aa76`. #1531 owns the production seam and keeps this order: capture completes, the timestamp is recorded, the desktop event is enqueued before the Init event. Prerequisite definitions and callers are listed in [integration-notes.md](../../tools/windows_desktop_facts/integration-notes.md).
 
 The exact S1 router accepts updates, but its coordinator rejects DesktopObserved after
 Init or a previous desktop observation. Its native producer emits only at Init.
@@ -351,7 +350,7 @@ Implement the authorized executable proposal only in:
 - `docs/specs/gh1186-windows-desktop-facts.md`.
 - `docs/engineering/keld-error-codes.md`, only the exact already approved S1 `KELD-CORE-049` entry, under the [narrow catalog-key claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855). Its original macOS S1 classification and error meaning are unchanged; registration is not Windows activation.
 - `llms-full.txt`, regenerated from that catalog entry with the current repository generator under the [generated-corpus claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646939854). The only generated delta is the same seven-line entry; `llms.txt` is unchanged.
-- `tools/windows_desktop_facts/`: standalone native probe, native-to-existing-schema adapter, real-client test Host/roles, immutable shared-input manifest/export helper, the measured-results report (`EVIDENCE.md`), and the unapplied integration patch. Raw run receipts are not committed; they stay in history at commit `99642ad3f`.
+- `tools/windows_desktop_facts/`: standalone native probe, native-to-existing-schema adapter, real-client test Host/roles, immutable shared-input manifest/export helper, the measured-results report (`EVIDENCE.md`), and the integration notes. Raw run receipts are not committed; they stay in history at commit `99642ad3f`.
 - Owned session evidence under the common Git closeout directory.
 
 Do not edit the lead's worktree or product `crates/keld-wv/src/webview2/mod.rs`, `crates/keld-core/src/app_session.rs`, Host lifecycle/main/release paths, root Cargo manifests/lockfile, shared mirror/transport, generated public contracts or BrowserWindow implementation. No product file imports the fixture. Read-only exact-source inspection and patch applicability checks are allowed.
@@ -402,7 +401,7 @@ Record exact source HEAD, tool versions, command, exit status, test count, logs,
 - **n:** 1 implementation blob.
 - **Environment:** W2 source comparison on 2026-11-05 11:36:57Z. W2 head `f7b5848556154aa1c356a214270e342369267c0e` matched the tested input
   `fe9a4ab8d69823c8ead58281ab1715a811a75835` at blob `ec493b0bc16250a19dd4cc0d8615d7870a364748`.
-- **Limits:** The draft v3 helper results carry only for that unchanged source. No complete integration or compilation is established.
+- **Limits:** The draft v3 helper results (removed proof, in history at `09d49aa76`) carry only for that unchanged source. No complete integration or compilation is established.
   Portable composition and production gate approval remain pending.
 
 ## 8. Review gates triggered
@@ -442,6 +441,6 @@ The shared owner publishes the portable S1 subset and both window-only consumer 
 The Mac-local object is a test dependency, not a consumable merged baseline.
 
 ### Q-6: Qualify the integration
-The W2 lead applies the first-Init patch after the preceding decisions and qualification of the current release baseline.
+The #1531 owner composes the first-Init seam on the current release baseline.
 Run the actual Core and native tests for AC-9, AC-10, AC-12, and AC-13 in T-3.
 Qualify post-Init refresh for AC-11 in T-4 after T-3.

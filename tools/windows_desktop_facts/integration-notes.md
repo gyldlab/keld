@@ -1,67 +1,26 @@
-# W4 integration proposal — unapplied owner handoff
+# W4 integration proposal — owner handoff
 
-Status: draft executable proposal. The current conditional v3 supersedes the historical fragments below. No Windows product activation is implied.
+Status: draft proposal. No Windows product activation is implied.
 
 Current owner decisions: the [GH481 Windows envelope](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450) approves one monitor, one active target, primary bounds at origin, per-monitor-V2 DPI evidence, text scale 1.0, high contrast off and light appearance. Post-Init refresh uses the two reviewed scale and theme events with current-reader fencing. The [GH446 deadline decision](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320) sets one absolute 30-second caller deadline: 10 seconds to UI-loop entry, the unchanged 15-second Init and 5 seconds for replay. [#1531](https://github.com/gyldlab/keld/issues/1531) owns the production integration. The broader F1–F8 experiment, its 5-second fixture deadline and the pending-approval wording below are historical pinned evidence.
 
 Owning issue: [GH1186](https://github.com/gyldlab/keld/issues/1186). Shared contract owners: [GH481](https://github.com/gyldlab/keld/issues/481), [GH446](https://github.com/gyldlab/keld/issues/446), and the existing GH531 window subscription. The GH1188/W2 lead owns application of any native-loop or Core-coordinator change.
 
-## Current conditional v3
+## First-Init ordering handed to #1531
 
-Actual tested immutable W2 PR1403 input: `fe9a4ab8d69823c8ead58281ab1715a811a75835`, `webview2/mod.rs` blob `ec493b0bc16250a19dd4cc0d8615d7870a364748`. The current `integration.patch` has 20 additions/5 removals in five hunks; SHA-256 `e0b5ceca8c735e57d03f4088550d4de40cfebbc719572c16985fcc6543a76a27`. It remains unapplied and is not independently buildable: the portable desktop types/event, callers and Core admission are absent from this base.
-
-At 2026-11-05 11:36:57Z, current pushed PR1403 was OPEN/draft at `f7b5848556154aa1c356a214270e342369267c0e`. Its native-loop source has the identical blob and SHA-256 `03bc98199f767d24cce99e9f1db3c242301491ad07ddca7fb91d3d2e8a53c370`. The unchanged patch targets only that file; the existing application and bounded helper proof carry forward by exact input equivalence, not a relabeled rerun.
-
-The private optional Host callback is taken once under the existing genuine first-Init guard. Its result preserves three states: no callback means unselected/no desktop event; a callback returning `None` publishes a genuine unavailable observation; populated facts publish the snapshot. The callback runs synchronously on the UI owner and must not re-enter that owner's borrowed context.
-
-The corrected order is **capture completes, timestamp is recorded, DesktopObserved is sent, then HostInitialized carries that timestamp**. A scheduling pause after the first enqueue must not make timely completed capture late. Genuinely slow capture must still expire, so recording time before capture is also wrong. This follows the retained e09b S1 producer and owner specification, without a new clock/deadline exception.
-
-[The exact-source v3 review](https://github.com/gyldlab/keld/issues/1186#issuecomment-6656342047) records isolated check/apply success and unchanged failure-to-fatal/Option behavior. The source-derived helper fixture and its actual commands, results and limitations are described in EVIDENCE.md. They do not establish Windows UI execution, Core admission or old-generation completion fencing.
-
-The preceding v2 (SHA-256 `ba87decaf3157ba07be47f6edb02c657e3cf240fa43fc09f0a6ac253593ab25a`, 15 additions/4 removals) applies to fe9a but timestamps after the first enqueue. It is retained only as the negative input `integration-v2-negative.patch`. Before production application, W2 must recheck its then-current source and qualify the complete approved composition. Do not apply this fragment to the W4 product tree to manufacture compilation.
+[#1531](https://github.com/gyldlab/keld/issues/1531) owns the production first-Init integration. Required order: native capture completes, then the timestamp is recorded, then the desktop event is enqueued before the Init event, which carries that timestamp. The earlier conditional patches and their helper proof no longer apply to main; they stay in history at commit `09d49aa76`.
 
 ## Historical source bases
 
 | Source | Inspected revision | Meaning |
 | --- | --- | --- |
 | Current main / this task worktree | `df99602ef10abd2cd6f3b5c633ba6d1cffee97bc` | No shared desktop extension is present on this base. |
-| Lead PR1397 | `50dcc36afc0a10fcfe97846d244ff63342de35c0` on `agent/gh-1188-release-receipt-drain-20261104` | Exact source for the native seam patch; PR was open/draft when inspected. |
+| Lead PR1397 | `50dcc36afc0a10fcfe97846d244ff63342de35c0` on `agent/gh-1188-release-receipt-drain-20261104` | Source the removed native seam patch targeted; PR was open/draft when inspected. |
 | Shared S1 implementation | `e09b520eaee1e4bd69bd0bde2137ec52f0fed18a` | Immutable existing implementation, inspected with `git show` on the Mac owner repository. It is not on main or PR1397. |
 | Branch containing S1 | `agent/gh-502-macos-mvp-composition-20261101`, inspected head `22f845714515f337c3d51b82c04335afa7d6f827` | The inspected desktop mirror, codec, router, and canonical specification are unchanged from e09b. |
 | Published GH481 draft PR1164 | `5de312ec0c8517cbb57733baaebc63e5d9ccd343` | This published specification draft is not the S1 implementation or a Windows approval. |
 
 The complete e09b commit changes 50 files. Do not cherry-pick that entire composition into the W4 tree. The shared owner must publish or explicitly compose the portable subset onto the approved lead baseline. W4 feasibility uses immutable existing shared-source inputs; it must not create another maintained mirror.
-
-## Historical v1 fragment (superseded)
-
-The original v1 patch contained five hunks in `crates/keld-wv/src/webview2/mod.rs`: 17 additions and 4 removals. This section is historical; current v3 ordering is specified above.
-
-The only proposed entry-point parameter is an optional, Host-supplied first-Init capture:
-
-```rust
-Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>
-```
-
-The outer option is selection: `None` keeps the current unselected path. The inner option is the actual native result: `Some(capture)` returning `None` emits the existing S1 unavailable observation. These meanings must not be collapsed. The callback is a private Rust composition input, never an application-provided callback or a new transport operation. It must own or reference only the native sampler's ordinary Host-session state and execute synchronously on the UI owner.
-
-On the actual Tao first Init turn, the selected callback is taken and invoked exactly once. The helper sends the existing S1 `DesktopObserved { facts }`, then sends `HostInitialized { observed_at: Instant::now() }`. Thus the native timestamp follows completion of capture, validation, and enqueueing of the desktop result. The patch leaves the existing fatal return path, release-receipt handling, and loop-entry watch in place. The two existing helper tests are adjusted to pass `None`; no claimed ordering tests are supplied by those trivial argument changes.
-
-The patch deliberately does not choose a Windows selector encoding, add a sampler stub, manufacture launch facts, add a public Ready event, or implement post-Init refreshes. It depends on the owner work described below. All callers of the changed method require coordinated updates by the W2/Core owner. Existing/unqualified paths must pass `None`; only an approved selected Host path may pass the native capture.
-
-### Historical mechanical checks
-
-- All five old hunk ranges match the exact fetched PR1397 `50dcc36a` source, including original line numbers. The source blob is `83ddb34abf2dfc78a685324af44c44912d31658f`.
-- On Ramani, `git apply --check tools/windows_desktop_facts/integration.patch` passed against this worktree's `df99602e` source. This is a context/applicability check, not application or compilation.
-- `git apply --numstat` reported `17 4 crates/keld-wv/src/webview2/mod.rs`.
-- After the check, the actual product file and HEAD both had Git blob `6e00f50b0d1d009b48cd1f103c7433aa9509430e`; the product file was unchanged.
-- Patch SHA-256: `14ffc09e134dfee41d2038a44d6942128b1f7f20ae576b98ae659ef011c4664d`.
-- No Cargo/Bun build, GUI run, native process, or production patch application was performed for this artifact.
-
-The later PR1397 head `a12b996bb75105da8e2f1b54eb8a8cbe309d5dbb` was fetched by exact Git object for a second check. Its `webview2/mod.rs` blob was `831bed27fb3f2324a8465fcfb1423fff0521c927`. The unchanged patch passed `git apply --check` in an isolated temporary Git fixture containing those exact bytes; the live lead worktree was not used or modified. Receipt: `D:\\WORK\\keld\\.git\\keld-closeout\\chatgpt-w4-desktop-20261105\\seam-current\\receipt.json`.
-
-The lead's subsequent draft PR1400 was also checked at `2aed1f944a072d2c84469924c107b3ca5df9bc13` on `agent/gh-1188-exit-wake-retirement-20261105` (base: the PR1397 branch). Its native-loop blob was `922c33231a1c96298cf0a48f0806ba8958dcfd22`. The identical patch passed another isolated context check, with an empty product diff. This records applicability to that exact evolving head, not approval of its lifecycle changes or authority to apply the seam.
-
-The current fragment must be checked against its reviewed W2 source in an isolated directory, as the helper driver does. Do not replay the historical v1 command against the W4 product tree. A context check is not a compiling integrated slice.
 
 ## Required shared-owner composition, split from the native seam
 

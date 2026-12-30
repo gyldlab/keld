@@ -12,7 +12,7 @@ This directory contains executable native evidence and a tested contract proposa
 | `shared-pin.json`, `prepare_shared.py` | Verify and export exact immutable shared source. No shared implementation copy is committed here. |
 | `run_native.py`, `verify_native.test.ts`, `oracle.cjs` | Owned native run, fresh receipt assertions and preserved independent Electron oracle. The held Subscribe test is the first native query. |
 | `owned_process.py`, `test_owned_process.py` | Test-only Windows Job ownership, bounded cleanup, and actual harmless process regressions. No production Host or security policy is replaced. |
-| `integration.patch`, `integration-notes.md` | Unapplied shared-owner handoff, dependencies, and review decisions. |
+| `integration-notes.md` | Shared-owner handoff, dependencies, and review decisions for #1531. |
 
 ## 1. Prepare the existing shared implementation
 
@@ -29,8 +29,8 @@ The helper verifies every path and Git blob ID in `shared-pin.json`, then verifi
 Run from this task worktree when the source repository contains the commit:
 
 ```powershell
-$sourceRepo = 'D:\WORK\keld'
-$shared = 'D:\WORK\keld\.git\keld-closeout\chatgpt-w4-desktop-20261105\shared-s1-fresh'
+$sourceRepo = '<keld-checkout>'
+$shared = '<fresh-empty-dir>\shared-s1'
 python -B tools/windows_desktop_facts/prepare_shared.py --repo $sourceRepo --out $shared
 if ($LASTEXITCODE -ne 0) { throw 'Shared export failed; do not run the fixture against other bytes.' }
 $env:W4_SHARED_ROOT = $shared
@@ -40,7 +40,7 @@ Successful output is a JSON receipt containing the immutable commit, file/byte c
 
 ### Current missing-object dependency
 
-At this task's inspection, Ramani's `D:\WORK\keld` did **not** contain e09b. The implementation existed in the Mac owner's repository. A different commit, a new mirror, or source pasted from an unverified branch is not a substitute.
+At this task's inspection, Ramani's Keld checkout did **not** contain e09b. The implementation existed in the Mac owner's repository. A different commit, a new mirror, or source pasted from an unverified branch is not a substitute.
 
 The owner can export from the repository that has the immutable object, with the helper and pin file supplied as standalone inputs. For example, this is an **owner-run command**, not a request to modify its checkout:
 
@@ -66,7 +66,7 @@ The adapter's loader checks all 11 pinned blobs before importing shared code. A 
 The helper itself was tested on Ramani using an isolated Git object fixture under the task's closeout directory. The fixture contains the exact read-only commit/tree objects and already verified shared blobs; it does not alter the live Git repository or the Mac owner. Its receipt is:
 
 ```text
-D:\WORK\keld\.git\keld-closeout\chatgpt-w4-desktop-20261105\prepare-shared-check-20261105\receipt.json
+<closeout-dir>\prepare-shared-check-20261105\receipt.json
 ```
 
 Executed helper controls were: changed transport dependency hash rejected before output creation; 11-file, 211,352-byte exact export accepted; Windows junction verified; nonempty destination refused; and actual Ramani repository's missing commit refused before output creation. The non-Windows symlink branch was also exercised in a temporary directory and cleaned up.
@@ -127,8 +127,8 @@ The oracle executable must be the preserved Electron 44.4.5 binary with SHA-256 
 ```powershell
 $env:W4_RUN_NATIVE = '1'
 $probe = Join-Path $target 'debug\keld-windows-desktop-facts-probe.exe'
-$oracle = 'D:\WORK\keld\.git\keld-closeout\chatgpt-w4-desktop-20261105\electron-44.4.5\electron.exe'
-$out = 'D:\WORK\keld\.git\keld-closeout\chatgpt-w4-desktop-20261105\native-run-01'
+$oracle = '<path-to-electron-44.4.5>\electron.exe'
+$out = '<fresh-empty-dir>\native-run'
 python -B tools/windows_desktop_facts/run_native.py --probe $probe --shared $env:W4_SHARED_ROOT --oracle-exe $oracle --out $out
 if ($LASTEXITCODE -ne 0) { throw 'Native fixture failed; preserve all outputs before diagnosing.' }
 ```
@@ -166,20 +166,6 @@ The proposed nonzero u32 display ID is an opaque Host-session association with t
 
 This one-shot native evidence does not prove global notification delivery, mixed-DPI multi-monitor layout, both physical appearance modes, production startup integration, or production Core recovery. Ordered updates and replay at the shared client boundary use clearly labeled scripted facts. No display, theme, registry, or accessibility setting is changed to manufacture evidence.
 
-The current conditional `integration.patch` has 20 additions and 5 removals. It was tested against PR1403 `fe9a4ab8d69823c8ead58281ab1715a811a75835` and bound to current head `f7b5848556154aa1c356a214270e342369267c0e` by identical native-loop source bytes. The patch remains unapplied and depends on shared S1 composition, narrow desktop cfg changes, immutable Windows selection, and the approved first-sample ordering. W2 must recheck its source before applying it.
+#1531 owns the production first-Init integration. The required order is: capture completes, then the timestamp is recorded, then the desktop event is enqueued before the Init event. The old conditional patch and its helper proof no longer apply to main; they stay in history at commit `09d49aa76`.
 
 The exact S1 coordinator admits only its initial desktop event; its router's later-update support is not proof of a production post-Init delivery path. That path, Windows identity/units/appearance conversion, and Windows activation require the shared owners' review. Read [integration-notes.md](integration-notes.md) for the precise dependency map. Keep the work draft/open; no merge or auto-merge is part of this fixture.
-## 5. Replay the conditional first-Init helper proof
-
-`verify_init_seam.py` extracts the exact private helper from a pinned Git source after applying each actual patch in an isolated directory. `init_seam_harness.rs` compiles it with a deterministic clock and Rust's real channel. The retained `integration-v2-negative.patch` is an intentionally failing historical proposal, never a production patch.
-
-With a source repository containing the reviewed immutable object, run:
-
-```powershell
-python -B tools/windows_desktop_facts/verify_init_seam.py --repo D:\WORK\keld --source-ref ec493b0bc16250a19dd4cc0d8615d7870a364748 --expected-source-sha256 03bc98199f767d24cce99e9f1db3c242301491ad07ddca7fb91d3d2e8a53c370 --patch tools/windows_desktop_facts/integration.patch --red-patch tools/windows_desktop_facts/integration-v2-negative.patch --harness tools/windows_desktop_facts/init_seam_harness.rs --out D:\WORK\keld\.git\keld-closeout\chatgpt-w4-desktop-20261105\init-seam-fresh
-if ($LASTEXITCODE -ne 0) { throw 'First-Init helper proof failed; preserve its receipts.' }
-```
-
-Use a new output directory. The driver requires the exact reviewed source hash and records the compiler, patched input, generated source, binary, commands and test results. Expected outcomes are v2: one failed timing assertion; v3: eight passing cases; timestamp-before-capture mutation: one failed slow-capture assertion; no-op mutation: all eight cases fail. A compiler or selection error is not an expected negative result.
-
-The proof establishes capture completion before timestamping, then desktop enqueue before Init enqueue. It also distinguishes an omitted callback from unavailable facts and refuses disconnected receivers. It injects time to expose the queue boundary; it does not claim real scheduler preemption. The native first-Init guard and `.take()` call site are inspected as source, not executed by this harness. Windows APIs, Core generation admission, facade Ready and the real deadlines require their separate owner-integrated tests.
