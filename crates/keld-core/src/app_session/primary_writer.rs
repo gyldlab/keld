@@ -137,8 +137,9 @@ pub(super) struct Reservation {
 
 /// Owns the only encoded allocation before its final admission. No Clone exists.
 pub(super) struct PreparedFrame {
-    reservation: Reservation,
+    // Fields drop in order. Free an unsent payload before returning its slot.
     packet: Option<Packet>,
+    reservation: Reservation,
 }
 
 impl PrimaryWriter {
