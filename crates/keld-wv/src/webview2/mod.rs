@@ -762,7 +762,10 @@ fn wait_for_launch_with_message_pump_until<T>(
             // Never query the loader synchronously here: it could block the
             // typed WV-009 and prevent the Host's original failure cleanup.
             let runtime = preflight_runtime_version.unwrap_or("unavailable");
-            eprintln!(
+            // Best effort: `eprintln!` panics on a failed write, and a panic
+            // aborts release builds before the typed WV-009 can return.
+            let _ = writeln!(
+                std::io::stderr(),
                 "KELD_GH814_WEBVIEW2_LAUNCH_TIMEOUT phase={} elapsed_ms={elapsed_ms} remaining_ms_at_phase_start={remaining_ms} launch_call_returned_ms={launch_call_returned_ms} launch_call_deadline_state={launch_call_deadline_state} callback_channel_state={callback_channel_state} callback_captured_ms={callback_captured_ms} callback_thread_relation={callback_thread_relation} pump_returned_ms={pump_returned_ms} pump_observed_ms={elapsed_ms} loader_runtime_version={runtime}",
                 phase.name(),
             );
@@ -4337,9 +4340,16 @@ mod tests {
                 .into_iter()
                 .map(super::gh814_validated_preflight_version)
                 .collect::<Vec<_>>(),
-            "real" => vec![
-                super::gh814_engine_preflight_version().expect("real Windows Evergreen preflight"),
-            ],
+            "real" => {
+                let preflight = super::gh814_engine_preflight_version()
+                    .expect("real Windows Evergreen preflight");
+                // The parent compares against this receipt, not its own query.
+                eprintln!(
+                    "KELD_GH814_CHILD_PREFLIGHT version={}",
+                    preflight.as_deref().unwrap_or("unavailable")
+                );
+                vec![preflight]
+            }
             _ => panic!("unknown test-owned generation oracle"),
         };
         for preflight in preflights {

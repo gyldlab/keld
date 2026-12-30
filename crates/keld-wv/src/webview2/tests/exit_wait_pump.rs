@@ -230,6 +230,32 @@ fn expired_launch_reports_callback_channel_without_changing_refusal() {
     );
 }
 
+/// The timeout line is best effort: a stderr whose reader has gone must not
+/// panic (an abort in release) before the typed WV-009 returns.
+#[test]
+fn expired_launch_returns_refusal_when_stderr_is_broken() {
+    let mut child = std::process::Command::new(
+        std::env::current_exe().expect("current keld-wv test executable"),
+    )
+    .args([
+        "--exact",
+        "webview2::tests::gh814_launch_timeout_log_child",
+        "--nocapture",
+    ])
+    .env("KELD_GH814_LAUNCH_LOG_PHASE", "controller")
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .expect("spawn expired-launch child");
+    // Close the only read end before the child writes, so its write fails.
+    drop(child.stderr.take());
+    let status = child.wait().expect("wait for expired-launch child");
+    assert!(
+        status.success(),
+        "a failed diagnostic write must not replace WV-009: {status}"
+    );
+}
+
 /// Fault injection proves that an already-expired `WebView2` launch does not
 /// call the synchronous Evergreen version API as a prerequisite for WV-009.
 /// In this dedicated child a late call traps immediately instead of allowing
@@ -315,12 +341,11 @@ fn expired_launch_uses_current_generation_version_after_warm_preflight() {
 /// Native positive control: the same production preflight helper used by a
 /// real engine must pass the actual installed Evergreen version into this
 /// subprocess's failure-only deadline receipt. If preflight propagation is
-/// accidentally deleted, an `unavailable` receipt fails this test.
+/// accidentally deleted, an `unavailable` receipt fails this test. The child
+/// reports its own preflight, so an Evergreen update between a parent query
+/// and the child's query cannot fail a correct diagnostic.
 #[test]
 fn expired_launch_records_actual_windows_preflight_version() {
-    let observed = super::runtime_version().expect("physical Windows Evergreen runtime");
-    let expected = super::super::gh814_validated_preflight_version(&observed)
-        .expect("installed native version must be bounded dotted digits");
     let output = std::process::Command::new(
         std::env::current_exe().expect("current keld-wv test executable"),
     )
@@ -342,6 +367,14 @@ fn expired_launch_records_actual_windows_preflight_version() {
         .lines()
         .find(|line| line.contains("KELD_GH814_WEBVIEW2_LAUNCH_TIMEOUT"))
         .expect("preflight must produce failure-only runtime evidence");
+    let expected = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("KELD_GH814_CHILD_PREFLIGHT version="))
+        .expect("child must report the preflight it selected");
+    assert_ne!(
+        expected, "unavailable",
+        "the real Windows preflight must yield a bounded version"
+    );
     assert!(
         emitted.contains(&format!("loader_runtime_version={expected}"))
             && emitted.contains("phase=controller")
