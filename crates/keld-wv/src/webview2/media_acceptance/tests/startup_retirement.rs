@@ -150,14 +150,20 @@ fn windows_unstarted_facade_retirement_keeps_an_unproved_ephemeral_profile() -> 
                     Err(failure("injected startup Host-witness refusal"))
                 }
             });
-            let retained = plan.control_dir.exists() && plan.user_data_dir.exists();
+            let control_retained = plan.control_dir.exists();
+            let user_data_retained = plan.user_data_dir.exists();
+            let retained = control_retained && user_data_retained;
             drop(engine);
             std::fs::remove_dir_all(&root).map_err(failure)?;
             println!(
                 "KELD_T3_PREPARED_EPHEMERAL accept={accept} retained={retained} calls={} root_removed=true result={result:?}",
                 calls.get()
             );
-            if calls.get() != 1 || retained == accept || result.is_ok() != accept {
+            if calls.get() != 1
+                || control_retained == accept
+                || user_data_retained == accept
+                || result.is_ok() != accept
+            {
                 first.get_or_insert_with(|| {
                     failure("unstarted ephemeral deletion bypassed the Host witness")
                 });

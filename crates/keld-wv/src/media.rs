@@ -508,18 +508,38 @@ mod tests {
         // The shared native builder must reconcile saved permissions and register
         // both live guards before first navigation can consume the witness.
         let engine = include_str!("webview2/view_build.rs");
-        let saved = engine
-            .find("reconcile_saved_media_permissions(&view.webview, deadline)?")
-            .expect("saved media permission reconciliation exists");
-        let guard = engine
+        // Locate the call sites inside the bodies, not the helper definitions.
+        let (build_body, rest) = engine
+            .split_once("pub(super) fn build(")
+            .and_then(|(_, tail)| tail.split_once("fn reconcile_permissions("))
+            .expect("NativeBuild::build precedes reconcile_permissions");
+        let reconcile = build_body
+            .find("self.reconcile_permissions(&view, deadline)")
+            .expect("NativeBuild::build reconciles saved permissions");
+        let configure_call = build_body
+            .find("Self::configure(&view")
+            .expect("NativeBuild::build configures the view");
+        assert!(
+            reconcile < configure_call,
+            "saved permission reconciliation must precede view configuration in NativeBuild::build"
+        );
+        assert!(
+            rest.contains("reconcile_saved_media_permissions(&view.webview, deadline)?"),
+            "reconcile_permissions must reconcile saved media permissions"
+        );
+        let configure = rest
+            .split_once("fn configure(")
+            .expect("configure exists")
+            .1;
+        let guard = configure
             .find("let guard = install_guarded_media_permissions(")
-            .expect("engine installs the live permission guard");
-        let initial = engine
+            .expect("configure installs the live permission guard");
+        let initial = configure
             .find("navigate_initial(&guard, &spec.initial)?")
             .expect("first navigation consumes the installed guard");
         assert!(
-            saved < guard && guard < initial,
-            "saved permission denial and live popup/media guards must precede initial navigation"
+            guard < initial,
+            "live popup/media guards must precede initial navigation in configure"
         );
     }
 

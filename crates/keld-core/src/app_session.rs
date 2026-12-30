@@ -3938,6 +3938,7 @@ fn windows_primary_config(
         .env_remove(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV)
         .env_remove(keld_wv::TEST_STALL_BEFORE_INIT_ENV)
         .env_remove(keld_wv::TEST_WINDOWS_FAIL_BUILD_ENV)
+        .env_remove(keld_wv::TEST_WINDOWS_HANG_GUARD_SECS_ENV)
         .env_remove(keld_wv::TEST_WINDOWS_NATIVE_HOLD_ENV)
         .env_remove(keld_wv::TEST_WINDOWS_PAGE_READBACK_ENV)
         .env_remove(keld_wv::TEST_WINDOWS_WITHHOLD_LATER_GENERATION_RECEIPT_ENV);

@@ -175,6 +175,13 @@ fn windows_electron_browser_window_uses_native_host_and_vetoes_wm_close() {
 
     // AC7 and AC10 NC2 duration oracles: neither the legacy navigation deadline nor
     // an incorrectly armed shortened release guard may retire either managed view.
+    assert!(
+        run.trace()
+            .lines()
+            .any(|line| line.trim_end() == "HANG_GUARD secs=3"),
+        "the shortened D16 release guard was not in effect:\n{}",
+        run.trace(),
+    );
     #[allow(
         clippy::disallowed_methods,
         reason = "only elapsed time can pass the deadline under test"

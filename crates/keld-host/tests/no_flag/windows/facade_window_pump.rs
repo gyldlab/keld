@@ -3,7 +3,7 @@
 use super::destroy;
 use super::fixture::{
     FacadeFixture, FacadeRun, NATIVE_HOLD, assert_retired, capture, census, marker_number, number,
-    ordered, same_tree,
+    ordered, pre_close_tree, same_tree,
 };
 use crate::support::window::native_control::PhysicalCoordinates;
 use crate::support::window::{app_top_level_windows, post_close};
@@ -55,6 +55,7 @@ fn windows_close_buffered_during_a_controller_pump_is_delivered_once() {
     assert_eq!(run.read("RAW_SENT")["token"], "second");
     let (marker, cursor) = run.marker("BUILD_PUMP_HELD ", cursor);
     let second_build = marker_number(&marker);
+    let before_close = pre_close_tree(&first_native, run.pid());
     post_close(first_native.hwnd as u64);
     let (_, close_cursor) = run.marker(&format!("PUMP_SAW_CLOSE {}", first_native.hwnd), cursor);
     println!(
@@ -95,17 +96,16 @@ fn windows_close_buffered_during_a_controller_pump_is_delivered_once() {
         isize::try_from(first_native.hwnd).expect("original HWND"),
         run.pid(),
     );
-    // Chromium's GPU process may add its `Intermediate D3D Window` child at any
-    // time after first paint, so require every creation-time child to remain
-    // (as `pre_close_tree` does); a lost or replaced controller still fails.
-    // `same_tree` below then holds the full post-pump tree exactly.
+    // Every child present just before WM_CLOSE must survive the veto. Chromium's
+    // GPU process may still add its `Intermediate D3D Window` after that read, so
+    // additions are allowed; `same_tree` below then holds the post-pump tree exactly.
     assert!(
-        first_native
+        before_close
             .children
             .iter()
             .all(|child| first_after_pump.children.contains(child)),
         "the original controller must survive: before={:?} after={:?}",
-        first_native.children,
+        before_close.children,
         first_after_pump.children
     );
     same_tree(&first_after_pump, run.pid());

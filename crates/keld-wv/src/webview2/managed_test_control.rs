@@ -7,7 +7,7 @@
 #![cfg(all(feature = "profile-test-hooks", debug_assertions))]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tao::event_loop::EventLoopProxy;
 use tao::window::WindowId;
@@ -29,11 +29,15 @@ pub const TEST_WINDOWS_FAIL_BUILD_ENV: &str = "KELD_TEST_WINDOWS_FAIL_BUILD";
 pub const TEST_WINDOWS_NATIVE_HOLD_ENV: &str = "KELD_TEST_WINDOWS_NATIVE_HOLD";
 /// Fixed page observation interval in positive whole milliseconds.
 pub const TEST_WINDOWS_PAGE_READBACK_ENV: &str = "KELD_TEST_WINDOWS_PAGE_READBACK";
+/// Host release hang guard in whole seconds, shorter than the production bound
+/// (GH1188 D16), so an erroneously armed barrier faults within a cell.
+pub const TEST_WINDOWS_HANG_GUARD_SECS_ENV: &str = "KELD_TEST_WINDOWS_HANG_GUARD_SECS";
 
 pub(super) struct TestControl {
     failure: failure::FailureControl<WindowId>,
     native_hold: Option<native_hold::NativeHold>,
     withhold_later_generation_receipt: bool,
+    hang_guard: Option<Duration>,
     deferred_destroyed_proxy: EventLoopProxy<WindowsLoopEvent>,
 }
 
@@ -53,10 +57,15 @@ impl TestControl {
             .as_deref()
             .map(native_hold::NativeHold::parse)
             .transpose()?;
+        let hang_guard = read_env(TEST_WINDOWS_HANG_GUARD_SECS_ENV)?
+            .as_deref()
+            .map(parse_hang_guard)
+            .transpose()?;
         Ok(Self {
             failure: failure::FailureControl::new(failure),
             native_hold,
             withhold_later_generation_receipt,
+            hang_guard,
             deferred_destroyed_proxy,
         })
     }
@@ -64,6 +73,11 @@ impl TestControl {
     /// Apply the captured receipt test control to the existing release owner.
     pub(super) const fn withholds_later_generation_receipts(&self) -> bool {
         self.withhold_later_generation_receipt
+    }
+
+    /// The captured shortened Host release hang guard, if requested.
+    pub(super) const fn hang_guard(&self) -> Option<Duration> {
+        self.hang_guard
     }
 
     /// Claim the next-build fault at build entry, even if an earlier real step
@@ -149,6 +163,21 @@ fn read_env(name: &'static str) -> Result<Option<String>, WvError> {
         .transpose()
 }
 
+/// Only a strictly shorter bound is admitted: the hook may expose a wrongly
+/// armed barrier sooner, never extend the production kill switch.
+fn parse_hang_guard(value: &str) -> Result<Duration, WvError> {
+    let reason = "expected whole seconds below the production hang guard";
+    if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid_hook(TEST_WINDOWS_HANG_GUARD_SECS_ENV, reason));
+    }
+    value
+        .parse::<u64>()
+        .ok()
+        .map(Duration::from_secs)
+        .filter(|guard| !guard.is_zero() && *guard < super::BROWSER_SHUTDOWN_HANG_GUARD)
+        .ok_or_else(|| invalid_hook(TEST_WINDOWS_HANG_GUARD_SECS_ENV, reason))
+}
+
 fn invalid_hook(name: &'static str, reason: &'static str) -> WvError {
     WvError::Webview(format!("invalid {name}: {reason}"))
 }
@@ -180,3 +209,7 @@ fn checked_receipt_controls(later: bool, all_generations: bool) -> Result<bool, 
 #[cfg(test)]
 #[path = "managed_test_control/tests/receipt_controls.rs"]
 mod receipt_control_tests;
+
+#[cfg(test)]
+#[path = "managed_test_control/tests/hang_guard.rs"]
+mod hang_guard_tests;

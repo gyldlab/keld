@@ -220,6 +220,13 @@ fn windows_pending_duplicate_wm_close_emits_one_close_event() {
 fn guard_survival(run: &mut FacadeRun, native: &crate::support::window::NativeWindowSnapshot) {
     // Duration oracle: strictly outlive the same three-second D16 guard supplied
     // below while the original native browser/controller remains alive.
+    assert!(
+        run.trace()
+            .lines()
+            .any(|line| line.trim_end() == "HANG_GUARD secs=3"),
+        "the shortened D16 release guard was not in effect:\n{}",
+        run.trace(),
+    );
     #[allow(
         clippy::disallowed_methods,
         reason = "only elapsed time can pass the deadline under test"

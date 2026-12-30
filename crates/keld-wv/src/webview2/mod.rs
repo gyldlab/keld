@@ -62,8 +62,8 @@ mod view_build;
 mod view_host;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 pub use managed_test_control::{
-    TEST_WINDOWS_FAIL_BUILD_ENV, TEST_WINDOWS_NATIVE_HOLD_ENV, TEST_WINDOWS_PAGE_READBACK_ENV,
-    TEST_WINDOWS_WITHHOLD_LATER_GENERATION_RECEIPT_ENV,
+    TEST_WINDOWS_FAIL_BUILD_ENV, TEST_WINDOWS_HANG_GUARD_SECS_ENV, TEST_WINDOWS_NATIVE_HOLD_ENV,
+    TEST_WINDOWS_PAGE_READBACK_ENV, TEST_WINDOWS_WITHHOLD_LATER_GENERATION_RECEIPT_ENV,
 };
 
 use activation_observer::{ActivationObserver, EngineEventLoop};
@@ -2819,6 +2819,15 @@ impl ProfileReleaseWait {
         self
     }
 
+    /// AC10 shortens the shutdown hang guard so an erroneously armed barrier
+    /// faults within a cell (GH1188 D16), and names the bound in effect.
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    fn with_test_hang_guard(mut self, hang_guard: Duration) -> Self {
+        self.hang_guard = hang_guard;
+        eprintln!("HANG_GUARD secs={}", self.hang_guard.as_secs());
+        self
+    }
+
     /// Registers the wake that drives [`Self::poll`] from the tao loop once
     /// the browser process exits; the registration then owns the handle.
     /// Without a handle there is nothing to wait on and the post-exit grace
@@ -3707,6 +3716,15 @@ impl WebView2Engine {
             release.withholding_later_generation_receipt(TEST_BARRIER_GRACE_EXPIRY_GRACE)
         } else {
             release
+        };
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let release = match self
+            .managed_test_control
+            .as_ref()
+            .and_then(managed_test_control::TestControl::hang_guard)
+        {
+            Some(hang_guard) => release.with_test_hang_guard(hang_guard),
+            None => release,
         };
         let release = Rc::new(release.with_loop_wake(proxy.clone())?);
         let release_in_loop = Rc::clone(&release);
