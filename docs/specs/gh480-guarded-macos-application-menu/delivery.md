@@ -175,7 +175,7 @@ GH450 command: dirty-window/close-seq control fails
 ### M7 - native Quit lifecycle
 
 Positive observable: In the selected original app, real native Quit selection
-and keyboard Cmd+Q each emit the real `before-quit` and enter the GH563/GH451
+and keyboard Cmd+Q each emit exactly one real `before-quit` and enter the GH563/GH451
 lifecycle. For each action, Cancel retains the same dirty window/document
 and Host; Discard without another veto completes terminal Quit. The generic
 live-window facade retains one GH563 diagnostic and no fabricated

@@ -97,7 +97,7 @@ next healthy close still works. A key-equivalent handler which calls
 
 **M7 — role Quit follows the existing lifecycle owner.** The selected original
 app routes native Quit selection and Cmd+Q to GH-563/GH-451's cancelable Quit.
-In the exact native menu test, each action must emit the real `before-quit`
+In the exact native menu test, each attempted Quit must emit exactly one real `before-quit`
 and enter the per-window veto: Cancel retains the same dirty window/document
 and running Host; Discard without another veto completes the established
 terminal Quit path. Other unqualified live-window facade sessions retain one
