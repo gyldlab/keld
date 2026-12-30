@@ -246,13 +246,14 @@ failures, and hashes stay in the evidence report and PR.
 
 ### AC-14: Reacquire desktop facts for a replacement primary (P6)
 - **Given:** A selected primary applied desktop facts, then retired. Core retains the Host-session epoch and display-ID history.
-- **When:** A replacement primary sends Subscribe before its fresh acquisition completes, and again after it completes. Repeat with a failed acquisition and with facts equal to the retired snapshot.
+- **When:** In separate sessions, a fresh replacement primary sends its first Subscribe before its acquisition completes. Another sends its first Subscribe after it completes.
+  Repeat with a failed acquisition and with facts equal to the retired snapshot.
 - **Then:** Subscribe stays pending until the fresh sample, then replays desktop, windows, Subscribed in one batch.
   A failed acquisition gives correlated `KELD-CORE-049` with zero replay. Equal facts still advance the epoch.
 - **Negative control:**
-  - **Single fault:** Complete the replacement Subscribe from the retired role's cached snapshot.
-  - **At-risk precondition:** The retired role's facts are still cached when the replacement subscribes.
-  - **Expected RED:** The replay-before-acquisition, zero-replay or epoch-advance assertion fails.
+  - **Single fault:** Retirement keeps the retired role's cached desktop facts eligible.
+  - **At-risk precondition:** A fresh replacement sends its first Subscribe before its acquisition completes.
+  - **Expected RED:** The replacement replays the stale facts, and the replay-before-acquisition assertion fails.
 
 ## 4. Design
 
