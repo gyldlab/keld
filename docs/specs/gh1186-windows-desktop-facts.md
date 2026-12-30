@@ -26,9 +26,11 @@ the shared snapshot and pending-subscription behavior. Its [selection
 follow-up](https://github.com/gyldlab/keld/issues/481#issuecomment-6557264649) approves
 only a macOS development path.
 
+Current-contract paragraphs in §1 and §4 carry one label each: FACT (an owner decision or code at a cited pin), INFERRED (this proposal's reasoning) or UNKNOWN (no check has decided it). Historical evidence (AC-1 through AC-8, E-1) is not labelled.
+
 Two later owner decisions now bound the current Windows contract:
 
-- **Approved Windows envelope** ([GH481
+- FACT. **Approved Windows envelope** ([GH481
   approval](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450)):
   exactly one connected monitor, one available active target, primary bounds at origin,
   owned per-monitor-V2 UI-thread DPI evidence, text scale 1.0, high contrast off and an
@@ -37,13 +39,13 @@ Two later owner decisions now bound the current Windows contract:
   or unsupported sample yields the existing unavailable result, `KELD-CORE-049`.
   Post-Init refresh uses the two reviewed existing scale and theme events with
   current-reader fencing. Ready and deadlines do not change.
-- **Approved caller deadline** ([GH446
+- FACT. **Approved caller deadline** ([GH446
   decision](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320)): one
   absolute 30-second deadline from the first admitted Subscribe. It splits into
   10 seconds to UI-loop entry, the unchanged 15-second native Init and 5 seconds for
   replay settlement. Nothing resets it.
 
-Production implementation of that envelope belongs to
+FACT: production implementation of that envelope belongs to
 [#1531](https://github.com/gyldlab/keld/issues/1531). Broader appearance, topology and
 work-area notification coverage remain separate follow-up scope. The F1–F8 cells and
 AC-1 through AC-8 below are historical pinned evidence from the original, broader
@@ -232,7 +234,7 @@ failures, and hashes stay in the evidence report and PR.
 
 ### Ownership, trust and reuse
 
-The Host/UI owner obtains native facts. Core owns the admitted primary role, latest desktop epoch/snapshot, window registry and one ordered writer. Bun owns the existing S1 WindowSource view. Native IDs are references to observations, not identities for authorization. A test Host may exercise the real client but cannot prove Core's role admission.
+FACT (architecture 01, S1 at the pin): the Host/UI owner obtains native facts. Core owns the admitted primary role, latest desktop epoch/snapshot, window registry and one ordered writer. Bun owns the existing S1 WindowSource view. Native IDs are references to observations, not identities for authorization. A test Host may exercise the real client but cannot prove Core's role admission.
 
 | Option | Decision and unmet requirement |
 | --- | --- |
@@ -276,13 +278,13 @@ Native failure, malformed identity, missing/contradicted appearance, nonphysical
 
 ### Proposed Host-session display IDs
 
-The map key is the explicit lexicographically sorted set of serialized target tuples:
+FACT ([GH481 proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913)): the map key is the explicit lexicographically sorted set of serialized target tuples:
 
 `[adapterLuid.highPart, adapterLuid.lowPart, targetId, completeTargetDevicePath.toLowerCase()]`
 
-Each high word is a signed 32-bit integer; low word and target ID are unsigned 32-bit integers. There are 1–32 unique target tuples per logical identity. The full path is retained, not truncated to fit the u32 output. Missing, duplicated or overlong native paths are refused.
+FACT: each high word is a signed 32-bit integer; low word and target ID are unsigned 32-bit integers. There are 1–32 unique target tuples per logical identity. The full path is retained, not truncated to fit the u32 output. Missing, duplicated or overlong native paths are refused.
 
-The bounded map retains at most 32 distinct identities for one Host session. After all
+FACT ([GH481 proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913)): the bounded map retains at most 32 distinct identities for one Host session. After all
 input/rectangle validation succeeds, a new complete identity gets the next nonzero u32.
 Existing keys keep their IDs across removal, enumeration reorder and Bun-role recovery.
 No eviction or reuse is permitted. The 33rd distinct identity yields unavailable
@@ -290,7 +292,16 @@ without changing the map; a later known identity can still resolve. A Host resta
 start a new map. The map stores only native-key/opaque-ID associations; Core and
 WindowSource remain the only desktop snapshot owners.
 
-On a single-display machine, live ID 1 is an expected allocation result, not sufficient evidence by itself. Distinct-target and history controls must detect a constant-ID implementation. Case normalization, clone-group meaning and the 32-lifetime bound are explicit review decisions.
+FACT ([GH481 proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913)), except the timeout column, which is INFERRED: no rule ties the map to the caller deadline.
+
+| State \ Event | Seen in a qualified sample | Removal: absent from a qualified sample | Primary retirement or recovery | Caller timeout | Capacity: 33rd distinct identity | Host crash or restart |
+| --- | --- | --- | --- | --- | --- | --- |
+| Unknown | Gets the next nonzero u32; becomes Active | Stays Unknown | Stays Unknown | Map unchanged | Sample is unavailable; map unchanged; stays Unknown | Map ends: Retired |
+| Active | Keeps its ID | Becomes Removed; ID kept | ID kept; the replacement must reacquire facts | Map unchanged; Subscribe fails at the deadline | Not applicable: a known identity still resolves | Map ends: Retired |
+| Removed | Becomes Active with the same ID | Stays Removed | ID kept | Map unchanged | Not applicable: a known identity still resolves | Map ends: Retired |
+| Retired | A new Host session may start a new map; old IDs do not carry over | — | — | — | — | — |
+
+INFERRED: on a single-display machine, live ID 1 is an expected allocation result, not sufficient evidence by itself. Distinct-target and history controls must detect a constant-ID implementation. Case normalization, clone-group meaning and the 32-lifetime bound are explicit review decisions.
 
 ### Existing types, channel and ordering
 
@@ -300,9 +311,10 @@ Reuse the existing S1 data:
 DesktopSnapshot { epoch: u64, snapshot: Option<DesktopFacts> }
 ```
 
-The existing nonzero u64 epoch is checked and cannot wrap. Snapshot absence invalidates the desktop. Retain tag 7, at most 32 active displays, unique nonzero u32 display IDs, exactly one primary, representable positive rectangles, finite positive scales and a complete event no larger than 32 KiB. Equal epoch/equal facts is idempotent; regression or equal-epoch contradiction is a protocol failure.
+FACT (S1 at the pin): the existing nonzero u64 epoch is checked and cannot wrap.
+Snapshot absence invalidates the desktop. Retain tag 7, at most 32 active displays, unique nonzero u32 display IDs, exactly one primary, representable positive rectangles, finite positive scales and a complete event no larger than 32 KiB. Equal epoch/equal facts is idempotent; regression or equal-epoch contradiction is a protocol failure.
 
-No channel, frame version, manifest capability, OS grant, public callback or permission
+FACT ([GH446 deadline](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320), S1): no channel, frame version, manifest capability, OS grant, public callback or permission
 rule is added. Production uses the same authenticated current-primary window
 subscription and writer. The caller deadline is the approved absolute 30 seconds:
 10 seconds to UI-loop entry, the unchanged 15-second native Init watchdog and 5 seconds
@@ -311,11 +323,11 @@ state and must make late capture inert in Core. Correlation counters restart per
 WorkerLink; correlation matching alone cannot distinguish an old completion sent to a
 successor link. The fixture does not claim that Core fence.
 
-The first selected replay is one existing-writer batch: desktop snapshot, all surviving windows, then the correlated Subscribed acknowledgement. Facade Ready remains the already-approved conjunction of raw Ready, replay application and accepted Subscribe.
+FACT ([GH446 Ready approval](https://github.com/gyldlab/keld/issues/446#issuecomment-6371650353)): the first selected replay is one existing-writer batch: desktop snapshot, all surviving windows, then the correlated Subscribed acknowledgement. Facade Ready remains the already-approved conjunction of raw Ready, replay application and accepted Subscribe.
 
 ### Replacement primary acquisition
 
-The [approved GH481 proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913) (§5) chooses replacement resampling, separate from the ongoing scale and theme refresh:
+FACT: the [approved GH481 proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913) (§5) chooses replacement resampling, separate from the ongoing scale and theme refresh:
 
 - Retiring the current primary removes its pending and subscribed eligibility and clears the eligible cached desktop facts. The Host-session epoch and display-ID history stay.
 - A replacement primary needs a fresh native acquisition after Init. Its first Subscribe cannot complete from the retired role's cached snapshot.
@@ -323,11 +335,11 @@ The [approved GH481 proposal](https://github.com/gyldlab/keld/issues/481#issueco
 - A failed or unsupported replacement acquisition gives the existing unavailable result: its Subscribe receives correlated `KELD-CORE-049` with no replay and no survivor adoption.
 - The first accepted replacement observation advances the retained epoch, even when its facts equal the retired snapshot. The epoch never resets or wraps.
 
-#1531 implements this under the same 30-second caller deadline.
+FACT: #1531 implements this under the same 30-second caller deadline.
 
 ### Runtime seam and post-Init gap
 
-The earlier W4 patch proposed only a Host-supplied `Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>` at
+FACT (patch in history at `09d49aa76`): the earlier W4 patch proposed only a Host-supplied `Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>` at
 the existing W2 native entry. Outer None means unselected. A selected capture returning
 None means native unavailable. The capture runs once on genuine first Init. After
 capture completes, it records the timestamp before sending DesktopObserved and then
@@ -335,9 +347,10 @@ HostInitialized with that recorded time. Time before capture would backdate slow
 time after the first enqueue could make timely work late. No app-supplied environment
 toggle selects it.
 
-That patch and its helper proof no longer apply to main and were removed; they stay in history at commit `09d49aa76`. #1531 owns the production seam and keeps this order: capture completes, the timestamp is recorded, the desktop event is enqueued before the Init event. Prerequisite definitions and callers are listed in [integration-notes.md](../../tools/windows_desktop_facts/integration-notes.md).
+FACT: that patch and its helper proof no longer apply to main and were removed; they stay in history at commit `09d49aa76`.
+#1531 owns the production seam and keeps this order: capture completes, the timestamp is recorded, the desktop event is enqueued before the Init event. Prerequisite definitions and callers are listed in [integration-notes.md](../../tools/windows_desktop_facts/integration-notes.md).
 
-The exact S1 router accepts updates, but its coordinator rejects DesktopObserved after
+FACT (S1 at the pin, GH481 approval): the exact S1 router accepts updates, but its coordinator rejects DesktopObserved after
 Init or a previous desktop observation. Its native producer emits only at Init.
 The approved envelope settles this: later updates for the current reader come only from
 the two reviewed scale and theme events, with current-reader fencing. Replacement
