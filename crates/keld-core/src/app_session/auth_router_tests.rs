@@ -139,6 +139,9 @@ impl Fixture {
             fs_worker_commands: None,
             auth: None,
             auth_commands: None,
+            dialog: None,
+            menu: None,
+            compat: None,
             guardian: GuardianOwnerHandle {
                 command_tx: guardian_tx,
             },
@@ -155,6 +158,7 @@ impl Fixture {
             None,
             None,
             Some((verified.clone(), configuration, None)),
+            None,
         )?;
         router
             .handle
@@ -296,6 +300,54 @@ fn begin(hint: Option<String>) -> AuthRequest {
     }
 }
 
+/// GH-1710: the idle worker has no timer, so a lost wake hangs this test.
+#[test]
+fn each_call_and_each_stop_wakes_the_parked_auth_worker() -> FixtureResult<()> {
+    for round in 0..200 {
+        let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
+        for corr in 1..=round % 4 {
+            assert_eq!(fixture.call(&begin(None), corr)?.code, "KELD-GUARD001");
+        }
+        fixture.finish()?;
+    }
+    Ok(())
+}
+
+/// A failure stops the worker without the admission lock, so a caller can still be inside.
+/// Its lease is not a leak.
+#[test]
+fn the_stopped_auth_worker_waits_for_a_caller_inside_admission() -> FixtureResult<()> {
+    let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
+    let handle = fixture.router.handle.clone();
+    let session = Arc::clone(handle.auth.as_ref().ok_or("host auth owner absent")?);
+    let admission = handle.shutdown.transition_guard();
+    let ticket = session.reserve(1, CorrelationId(1))?;
+    let mut worker = fixture.router.auth_worker.take().ok_or("worker absent")?;
+    let (done, ended) = mpsc::channel();
+    let stop = std::thread::spawn(move || done.send(worker.stop_and_join()));
+    // Without the wait, the worker counts the lease now and fails.
+    assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
+    drop(ticket);
+    drop(admission);
+    ended.recv_timeout(Duration::from_secs(5))??;
+    stop.join().map_err(|_| "stop panicked")??;
+    fixture.finish()?;
+    Ok(())
+}
+
+/// A wait inside a publication can use up the unpark of a stop, so the flag must count too.
+#[test]
+fn a_stop_whose_unpark_is_used_up_does_not_park_the_auth_worker() {
+    let session = AuthSession::new();
+    session.stop_tail(); // no worker is registered, so nothing is unparked
+    let (_work, receiver) = mpsc::sync_channel(1);
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(super::next_work(&receiver, &session, true).is_err());
+    });
+    assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(true));
+}
+
 #[test]
 fn actual_primary_auth_begin_not_granted_precedes_missing_client_and_bad_hint() -> FixtureResult<()>
 {
@@ -416,9 +468,41 @@ fn auth_capacity_refuses_one_call_without_fatal_or_stream_desynchronization() ->
     assert!(session.take(&released)?);
     drop(released);
     assert_eq!(session.used.load(Ordering::Acquire), 31);
+    // Arm the test-owned gate for the permitted caller only. The worker
+    // delivers a real Ready denial while retaining its own ticket until the
+    // gate releases. This is the scheduling cut behind hosted GH-821's
+    // historical `left=1, right=0`, not a physical lease leak.
+    let (reached_tx, reached_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    *session
+        .after_ready_publication
+        .lock()
+        .map_err(|_| "test publication gate poisoned")? = Some(super::ReadyPublicationHold {
+        correlation: CorrelationId(102),
+        reached: reached_tx,
+        release: release_rx,
+    });
     assert_eq!(fixture.call(&begin(None), 102)?.code, "KELD-GUARD001");
+    reached_rx.recv_timeout(Duration::from_secs(5))?;
     session.retire(1)?;
     drop(tickets);
+    assert_eq!(
+        session
+            .pending
+            .lock()
+            .map_err(|_| "pending poisoned")?
+            .len(),
+        0,
+        "terminal caller and all retained callers were logically retired"
+    );
+    assert_eq!(
+        session.used.load(Ordering::Acquire),
+        1,
+        "the worker still owns one ticket after the client received its reply"
+    );
+    release_tx.send(())?;
+    // stop_and_join synchronizes with the physical worker owner. A leaked
+    // ticket still fails its production finish_worker_tail zero check.
     let joined = join_and_observe_callers(&mut fixture, &session)?;
     assert!(
         joined.pending_empty,
@@ -1284,7 +1368,7 @@ fn anchor_close_keeps_host_auth_and_real_token_denials_live() -> FixtureResult<(
         let fatal = fixture
             .window
             .try_iter()
-            .any(|command| command == super::super::AppWindowCommand::Fatal);
+            .any(|command| matches!(command, super::super::AppWindowCommand::Fatal));
         // Join the actual reader/Native worker before any predicate can panic.
         let cleanup = fixture.finish();
         assert_eq!(

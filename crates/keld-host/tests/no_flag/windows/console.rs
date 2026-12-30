@@ -285,9 +285,9 @@ pub(crate) fn run_console_ctrl_c_case() {
         wait_for_dev_stage_count(&fixture.project, 0, Instant::now() + PRODUCT_DEADLINE);
         drop(reader);
         let mut host_status = 0;
-        // SAFETY: the retained, signaled process handle has query access and the
-        // output points to a live u32 for the duration of the call.
         assert_ne!(
+            // SAFETY: the retained, signaled process handle has query access and the
+            // output points to a live u32 for the duration of the call.
             unsafe { GetExitCodeProcess(host.as_raw_handle().cast(), &raw mut host_status) },
             0
         );
