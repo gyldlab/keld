@@ -274,6 +274,13 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Environment:** Same as E-7, without the Host.
 - **Limits:** FACT: both unchanged forms shared one transport module, completed HELLO and evaluated the entry once. Both edited forms refused with `KELD-IPC-005` and made no connection. The form without the separate entry point also opened its link, so this run does not show that the entry point is necessary. It is not installed acceptance.
 
+### E-11: Installed acceptance of the shipping option
+
+- **Run:** `compiled_main` in `crates/keld-host/tests/no_flag/macos/compiled_main.rs` runs `keld build --aot` output with the shipping Host. The compiled case in `packages/@keld/api/src/runtime-packed-startup.test.ts` holds each Host reply against the output of the shipping generator. `compile_tests.rs` in `keld-pack` has the compiler controls.
+- **n:** One run per case. AC-1: 2 builds. AC-2: 2 programs, exchanged before a restart and before a launch. AC-3: Init and the final subscription held, denied and timed out. AC-4: 4 ends of a generation or a session, 17 changed packages. AC-5: 2 forms, moved. AC-6: 1 mapping, 2 versions. AC-7: 1 moved program without its other sources, 1 edited transport.
+- **Environment:** Apple M4, macOS 26.7.3, Bun 1.5.0+9749a871a, debug Host, a small windowless application.
+- **Limits:** FACT: all cases passed, and each control of AC-1 to AC-3 and AC-5 to AC-7 failed for its own reason. The held replies use a test listener, not the Host. Not run here: the document cycle of AC-4, a second Mac, and size, memory or startup.
+
 ## 8. Review gates triggered
 
 Public API: one proposed AOT build mode, an optional trim modifier and the accepted-warning entry in `keld.build.ts`. Permission model: review admission and pre-entry ordering. Private launch protocol: review any closed variant encoding before implementation. No new dependency or unsafe operation proposed.

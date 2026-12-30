@@ -299,9 +299,9 @@ before packaging; ordinary relative imports and package exports remain supported
 Development launch behavior is unchanged. Real Bun controls cover wildcard and
 exact preload/entry aliases, including removal of the override as a negative control.
 
-The transport remains a separately packaged canonical `kipc-transport.ts` or
-`.js` with the existing release build/stamp requirements. Do not inline it into
-entry code or use `bun build --compile` to bypass that contract.
+The transport remains a separate canonical `kipc-transport.ts` or `.js` with the existing release build/stamp
+requirements. Do not inline it into entry code or use `bun build --compile` to bypass that contract. Only a compiled
+main ([GH-1704 D-2](../gh1704-compiled-main.md)) embeds it, as its own entry point with its name and bytes unchanged.
 
 Cleanup is a capability selected by verified origin: DevStage may delete its exact
 owned nonce under existing rules; LocalDevelopment retires owned processes and

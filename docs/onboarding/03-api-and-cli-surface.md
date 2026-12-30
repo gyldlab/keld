@@ -53,7 +53,8 @@ non-Unicode argument is **`KELD-CLI-051`**, exit **2**, before any verb is selec
 | `keld hello` | `keld_core::run_hello_window` | opens the WKWebView hello window (macOS) |
 | `keld ipc-echo` | `main.rs::run_ipc_echo_demo` | in-process kipc round-trip demo |
 | `keld ipc-client echo --link <path>` | [`echo_link.rs`](../../crates/keld-core/src/echo_link.rs) | one-shot echo against an existing app-link; the hello template speaks kipc via `AppLinkSession` instead |
-| `keld build` / `migrate` / `gen` / `ext` | [`verb.rs`](../../crates/keld-cli/src/verb.rs) | **`KELD-CLI-045`**, usage, exit **2** — reserved, not live |
+| `keld build --target macos-arm64 [--aot]` | [`build.rs`](../../crates/keld-cli/src/build.rs) | local ad-hoc signed macOS app and disk image; [architecture 06 §3](../architecture/06-runtime-and-tooling.md#3-keld-pack-packaging--cross-compilation) describes `--aot` |
+| `keld migrate` / `gen` / `ext` | [`verb.rs`](../../crates/keld-cli/src/verb.rs) | **`KELD-CLI-045`**, usage, exit **2** — reserved, not live |
 | anything else | [`verb.rs`](../../crates/keld-cli/src/verb.rs) | **`KELD-CLI-046`**, usage, exit **2** |
 
 ### 1.3 `keld --version`
@@ -81,11 +82,11 @@ commands:
   ipc-echo        Run the typed kipc echo round-trip demo
   ipc-client      Internal: kipc client helpers for templates
   --version       Print version
-reserved (not live): build, migrate, gen, ext
+reserved (not live): migrate, gen, ext
 ```
 
 Two things worth knowing: the usage block goes to **stderr**, not stdout, and running
-with no arguments exits **0**. A reserved verb (`migrate`, `build`, `gen`, `ext`)
+with no arguments exits **0**. A reserved verb (`migrate`, `gen`, `ext`)
 prints **`KELD-CLI-045`** first, then the same block, and exits **2**. A garbage verb
 prints **`KELD-CLI-046`** first, then the same block, and exits **2**.
 
@@ -378,7 +379,7 @@ Codes are `KELD-<AREA>-<NNN>`, and by convention every message states the fix
 | `KELD-CLI-030/031/032` | `dev.rs` | dev I/O error / dev session failed / environment checks failed |
 | `KELD-CLI-040` | `main.rs` | `ipc-client echo` called without `--link` |
 | `KELD-CLI-044` | `flags.rs` | unknown `create` / `dev` / `doctor` / `hello` flag (exit 2); `--template` / `--watch` / `--permissions` are not live |
-| `KELD-CLI-045` | `verb.rs` | reserved verb `build` / `migrate` / `gen` / `ext` is not implemented (exit 2) |
+| `KELD-CLI-045` | `verb.rs` | reserved verb `migrate` / `gen` / `ext` is not implemented (exit 2) |
 | `KELD-CLI-046` | `verb.rs` | unknown command (exit 2) |
 | `KELD-CLI-051` | `keld_core::unicode_args` ([`argv.rs`](../../crates/keld-core/src/argv.rs)) | a process argument, including the program path, is not valid Unicode; refused by position without echoing its bytes (exit 2) |
 | `KELD-IPC-001..007` | [`keld-ipc/src/lib.rs`](../../crates/keld-ipc/src/lib.rs) | I/O · bad frame header · codec · payload too large · protocol error · I/O deadline · HELLO session token |
