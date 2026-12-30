@@ -192,6 +192,8 @@ console.log(JSON.stringify({
   main: Bun.main, joined: join(import.meta.dir, "x"), resources: process.resourcesPath,
   environment: [process.env.NODE_ENV ?? null, NODE_ENV ?? null, process.env.BUN_ENV ?? null],
 }));
+process.env = { NODE_ENV: "replaced" };
+console.log(process.env.NODE_ENV);
 "#,
     );
     app.write(
@@ -546,4 +548,11 @@ fn an_accepted_warning_must_match_the_installed_version() {
         .expect("an accepted warning of another version")
         .to_string();
     assert!(error.contains("TS100064 plugins@1.0.0"), "{error}");
+
+    // The entry already selects the ordinary main, so an unused accepted warning is no defect.
+    let refused = reasons(
+        "a CommonJS entry with an accepted warning",
+        App::new("module.exports = {};\n").compile(&accepted),
+    );
+    assert!(refused.contains("CommonJS"), "{refused}");
 }

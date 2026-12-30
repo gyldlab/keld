@@ -76,6 +76,7 @@ keld 0.0.1 (pre-alpha)
 commands:
   create <name>   Scaffold the hello-world template
   dev             Run the app (Bun main + IPC echo + window)
+  build --target macos-arm64 [--aot]  Produce a locally signed macOS app and DMG
   doctor [--json] Check local toolchain and project layout
   mcp serve       Speak MCP over stdio (doctor/docs/permissions)
   hello           Open the macOS WKWebView hello window

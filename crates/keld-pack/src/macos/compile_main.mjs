@@ -109,9 +109,9 @@ function withInstalledIdentity(file, source, loader) {
       "require.main": "undefined",
       "require.resolve": UNSUPPORTED,
       "process.mainModule": UNSUPPORTED,
-      // The compiler replaces these two with "production"; `Bun.env` stays a read.
-      "process.env.NODE_ENV": "globalThis.Bun.env.NODE_ENV",
-      "process.env.BUN_ENV": "globalThis.Bun.env.BUN_ENV",
+      // The compiler replaces these two with "production"; this form stays a read.
+      "process.env.NODE_ENV": "globalThis.process.env.NODE_ENV",
+      "process.env.BUN_ENV": "globalThis.process.env.BUN_ENV",
     },
   };
   const parse = (as) =>
@@ -320,6 +320,8 @@ if (reasons.length === 0) {
     ([path]) => inRoot(resolve(root, path)) === entry,
   )?.[1].format;
   if (format !== "esm") refuse(entry, "the entry is a CommonJS module");
+}
+if (reasons.length === 0) {
   for (const { message, position } of built.logs) {
     const file = position?.file ? inRoot(position.file) : "(no file)";
     if (isKeldModule(file)) continue;

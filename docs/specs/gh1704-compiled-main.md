@@ -30,7 +30,7 @@ FACT: `packages/@keld/api/src/app.ts:94` requires Host-selected entry loading af
   - **At-risk precondition:** The module exists within the approved package. The ordinary fixture loads it successfully.
   - **Expected RED:** Reporting compiled success for the opaque fixture fails the mode assertion. No late launch fallback counts.
 
-Reuse the build-selection fixture for the three D-1 modes. A trim-only invocation and unexpected compiler failure must exit nonzero. A known trim-only ineligible input must return untrimmed AOT, its actual mode, and reason. Assert both exit and selected artifact.
+Reuse the build-selection fixture for the three D-1 modes. A trim-only invocation and unexpected compiler failure must exit nonzero. After D-3 passes, a known trim-only ineligible input must return untrimmed AOT, its actual mode, and reason. Assert both exit and selected artifact.
 
 ### AC-2: Admit the executable that will actually run
 
@@ -102,7 +102,7 @@ Proposal: keep one AOT mode with an optional trim modifier. Keep the explicit ta
 |---|---|
 | `keld build --target macos-arm64` | Ordinary package |
 | `keld build --target macos-arm64 --aot` | Compiled main, untrimmed |
-| `keld build --target macos-arm64 --aot --trim` | Compiled main, trimmed if qualified |
+| `keld build --target macos-arm64 --aot --trim` | Refused until D-3 passes. Then: compiled main, trimmed if qualified |
 
 | Build or launch event | Result |
 |---|---|
@@ -286,7 +286,7 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Run:** Package draw.io with the shipping generator and Host, ordinary and compiled. In a real window, open a document through the native panel, change its label, save, cancel a quit, discard a quit, start again and reopen. Read the saved file after each step. Run the compiled application from another folder with a space and a non-ASCII letter in its path.
 - **n:** One complete run per form for draw.io 31.7.0 and 33.0.9.
 - **Environment:** Same as E-11, release Host. The packages come from the trial packer, not from `keld build`.
-- **Limits:** FACT: every step passed in all four applications, and both forms saved identical bytes. All processes ended after each quit. The input tool missed some keys in both forms and typed them again. A run with an unchanged label failed the file check. After an edit and an immediate discard, 33.0.9 kept its own draft file in both forms. Not run: export, the original Electron application.
+- **Limits:** FACT: every step passed in all four applications, and both forms saved identical bytes. All processes ended after each quit. A run with an unchanged label failed the file check. After an edit and an immediate discard, 33.0.9 kept its own draft file in both forms. Not run: export, the original Electron application, the no-op write that AC-4 names.
 
 | Installed bytes | Ordinary | Compiled | Change |
 |---|---|---|---|

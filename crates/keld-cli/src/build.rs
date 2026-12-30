@@ -316,7 +316,8 @@ fn main_report(main: &MacosMain) -> String {
     let mut report = format!("Main process: {mode}\n");
     for detail in details {
         report.push_str("  ");
-        report.push_str(&detail);
+        // A dependency chooses its package name, so it must not write lines of its own.
+        report.push_str(&detail.replace(char::is_control, " "));
         report.push('\n');
     }
     report
@@ -561,8 +562,8 @@ mod tests {
         };
         assert_eq!(ordinary(&[]), "Main process: ordinary\n");
         assert_eq!(
-            ordinary(&["src/a.mjs: TS100064", "src/b.cjs: module"]),
-            "Main process: ordinary, because it cannot be compiled:\n  src/a.mjs: TS100064\n  src/b.cjs: module\n"
+            ordinary(&["src/a.mjs: TS100064", "src/b.cjs: \nMain process: compiled"]),
+            "Main process: ordinary, because it cannot be compiled:\n  src/a.mjs: TS100064\n  src/b.cjs:  Main process: compiled\n"
         );
         assert_eq!(
             main_report(&MacosMain::Compiled {
