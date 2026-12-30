@@ -14,8 +14,8 @@ use crate::support::control::{
 };
 use crate::support::process::{
     PIPE_DRAIN_KILL_SWITCH, PipeText, open_process_for_wait, pipe_text_by, read_pipe_on_thread,
-    wait_for_child_process, wait_for_child_process_reporting, wait_for_cleanup_sentinel,
-    wait_for_cleanup_sentinel_reporting, wait_for_process_signal,
+    read_pipe_when_drained, wait_for_child_process, wait_for_child_process_reporting,
+    wait_for_cleanup_sentinel, wait_for_cleanup_sentinel_reporting, wait_for_process_signal,
 };
 use crate::{CONTROL_LINE_LIMIT, PRODUCT_DEADLINE, startup_kill_switch, wait_child};
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -336,27 +336,6 @@ fn leased_ready_eof_reports_the_actual_exited_host_and_drained_output() {
 /// instead of a zero-time snapshot.
 #[test]
 fn leased_ready_failure_drains_output_not_yet_copied() {
-    /// Hands its bytes to the reader thread only after a delay, like a pipe
-    /// whose final write lands after the failure is observed.
-    struct LateRead(&'static [u8]);
-    impl std::io::Read for LateRead {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            if self.0.is_empty() {
-                return Ok(0);
-            }
-            // Only elapsed time models a reader thread that has not copied
-            // the bytes yet when the failure is reported.
-            #[allow(
-                clippy::disallowed_methods,
-                reason = "only a delayed copy reproduces the zero-time snapshot gap"
-            )]
-            thread::sleep(Duration::from_millis(200));
-            let count = self.0.len().min(buf.len());
-            buf[..count].copy_from_slice(&self.0[..count]);
-            self.0 = &self.0[count..];
-            Ok(count)
-        }
-    }
     let mut host = Command::new("cmd.exe")
         .args(["/d", "/c", "more"])
         .stdin(Stdio::piped())
@@ -368,8 +347,10 @@ fn leased_ready_failure_drains_output_not_yet_copied() {
         .stdin(Stdio::piped())
         .spawn()
         .expect("live CLI stand-in");
-    let stdout = read_pipe_on_thread(LateRead(b"GH814_LATE_STDOUT\n"));
-    let stderr = read_pipe_on_thread(LateRead(b"KELD-CORE-037: late Host failure\n"));
+    // These bytes reach the captures only once the failure report drains
+    // them, so a zero-time snapshot cannot see them on any schedule.
+    let stdout = read_pipe_when_drained(&b"GH814_LATE_STDOUT\n"[..]);
+    let stderr = read_pipe_when_drained(&b"KELD-CORE-037: late Host failure\n"[..]);
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("lease control listener");
     let mut peer = TcpStream::connect(listener.local_addr().expect("control address"))
         .expect("lease control peer");

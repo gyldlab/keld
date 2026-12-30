@@ -8,9 +8,10 @@ use crate::support::handles::assert_dev_lease_handle_isolation;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 use crate::support::process::{PIPE_DRAIN_KILL_SWITCH, pipe_text_by};
 use crate::support::process::{
-    assert_process_signaled, open_process_for_wait, process_exists, read_pipe_on_thread,
-    terminate_test_process, wait_child, wait_for_child_process, wait_for_child_process_reporting,
-    wait_for_cleanup_sentinel, wait_for_cleanup_sentinel_reporting, wait_process_gone,
+    PipeText, assert_process_signaled, drained_output, open_process_for_wait, process_exists,
+    read_pipe_on_thread, terminate_test_process, wait_child, wait_for_child_process,
+    wait_for_child_process_reporting, wait_for_cleanup_sentinel,
+    wait_for_cleanup_sentinel_reporting, wait_process_gone,
 };
 use crate::support::product::ProductFixture;
 use crate::support::product_cycle::run_product_cycle;
@@ -23,7 +24,7 @@ use crate::{
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+use std::os::windows::io::{AsHandle as _, AsRawHandle as _, OwnedHandle};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -249,6 +250,30 @@ fn accept_hello(
     (reader, pid)
 }
 
+/// A Host that is gone before its handle opens must still report the captured
+/// startup output, not only the `OpenProcess` error.
+fn open_host_or_report(
+    cli: &mut std::process::Child,
+    host_pid: u32,
+    stdout: &PipeText,
+    stderr: &PipeText,
+) -> OwnedHandle {
+    match std::panic::catch_unwind(|| open_process_for_wait(host_pid, false)) {
+        Ok(host) => host,
+        Err(failure) => {
+            // Kill only the test-owned CLI helper, so its pipes can end.
+            let _ = cli.kill();
+            let detail = failure
+                .downcast_ref::<String>()
+                .map_or("open Host handle failed", String::as_str);
+            panic!(
+                "{detail}; actual_host_pid={host_pid} actual_host_state=unproven; observed helper/Host {}",
+                drained_output(stdout, stderr)
+            );
+        }
+    }
+}
+
 #[test]
 fn shipping_windows_cli_death_reaps_the_delegated_host_and_bun() {
     let fixture = ProductFixture::new();
@@ -294,7 +319,7 @@ fn shipping_windows_cli_death_reaps_the_delegated_host_and_bun() {
     let captured = Some((&stdout, &stderr));
     let deadline = Instant::now() + PRODUCT_DEADLINE;
     let host_pid = wait_for_child_process_reporting(&mut cli, captured, "keld-host.exe", deadline);
-    let host = open_process_for_wait(host_pid, false);
+    let host = open_host_or_report(&mut cli, host_pid, &stdout, &stderr);
     let deadline = Instant::now() + PRODUCT_DEADLINE;
     let cleanup_pid = wait_for_cleanup_sentinel_reporting(&mut cli, captured, deadline);
     let runtime = keld_wv::webview2::runtime_version()

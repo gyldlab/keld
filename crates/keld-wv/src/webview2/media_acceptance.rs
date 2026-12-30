@@ -1443,17 +1443,11 @@ mod tests {
         root: &Path,
         selection: crate::profile::WebProfileSelection,
     ) -> Result<WebView2Engine, WvError> {
-        let options = CoreWebView2EnvironmentOptions::default();
-        if COM_LIFETIME_PHASES.with(Cell::get) {
-            let plan = super::super::windows_profile_plan(root, selection)?;
-            COM_BROWSER_LOG.with_borrow_mut(|path| {
-                *path = Some(plan.user_data_dir.join("chrome_debug.log"));
-            });
-            // Preserve production-default browser options in the acceptance case.
-            // A runtime may emit a diagnostic log on failure; reading it is optional
-            // evidence and never a prerequisite for success or permission admission.
-        }
-        profile_fixture_engine_with_options(root, selection, options)
+        profile_fixture_engine_with_options(
+            root,
+            selection,
+            CoreWebView2EnvironmentOptions::default(),
+        )
     }
 
     /// Only the native COM lifetime case needs to inspect the exact selected
@@ -1484,6 +1478,15 @@ mod tests {
         selection: crate::profile::WebProfileSelection,
         options: CoreWebView2EnvironmentOptions,
     ) -> Result<(WebView2Engine, Option<String>), WvError> {
+        if COM_LIFETIME_PHASES.with(Cell::get) {
+            // Each engine generation names its own selected user-data log.
+            // A runtime may emit it on failure; reading it is optional
+            // evidence and never a prerequisite for success or admission.
+            let plan = super::super::windows_profile_plan(root, selection)?;
+            COM_BROWSER_LOG.with_borrow_mut(|path| {
+                *path = Some(plan.user_data_dir.join("chrome_debug.log"));
+            });
+        }
         // This native fixture owns an engine just like production does.
         // Keep its actual preflight for both environment and controller
         // failure diagnostics; never re-query Evergreen after a deadline.

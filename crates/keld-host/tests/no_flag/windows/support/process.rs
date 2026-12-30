@@ -6,7 +6,7 @@ pub(crate) mod lineage;
 use std::io::Read;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -241,6 +241,8 @@ pub(crate) const PIPE_DRAIN_KILL_SWITCH: Duration = Duration::from_secs(10);
 pub(crate) struct PipeText {
     read: Arc<Mutex<PipeRead>>,
     ended: Receiver<()>,
+    /// Set only by [`read_pipe_when_drained`]: releases its reader thread.
+    drain_requested: Option<Sender<()>>,
 }
 
 #[derive(Default)]
@@ -251,11 +253,28 @@ struct PipeRead {
 }
 
 /// Reads `pipe` to its end on its own thread.
-pub(crate) fn read_pipe_on_thread(mut pipe: impl Read + Send + 'static) -> PipeText {
+pub(crate) fn read_pipe_on_thread(pipe: impl Read + Send + 'static) -> PipeText {
+    read_pipe_after(pipe, None)
+}
+
+/// Like [`read_pipe_on_thread`], but the reader copies nothing until
+/// [`pipe_text_by`] starts to drain it (or [`PIPE_DRAIN_KILL_SWITCH`] passes).
+/// This models output that lands only after a failure is observed.
+pub(crate) fn read_pipe_when_drained(pipe: impl Read + Send + 'static) -> PipeText {
+    let (requested, gate) = mpsc::channel();
+    let mut text = read_pipe_after(pipe, Some(gate));
+    text.drain_requested = Some(requested);
+    text
+}
+
+fn read_pipe_after(mut pipe: impl Read + Send + 'static, gate: Option<Receiver<()>>) -> PipeText {
     let read = Arc::new(Mutex::new(PipeRead::default()));
     let (ended_tx, ended) = mpsc::channel();
     let shared = Arc::clone(&read);
     thread::spawn(move || {
+        if let Some(gate) = gate {
+            let _ = gate.recv_timeout(PIPE_DRAIN_KILL_SWITCH);
+        }
         let mut chunk = [0_u8; 4096];
         let failure = loop {
             match pipe.read(&mut chunk) {
@@ -275,7 +294,11 @@ pub(crate) fn read_pipe_on_thread(mut pipe: impl Read + Send + 'static) -> PipeT
         drop(state);
         let _ = ended_tx.send(());
     });
-    PipeText { read, ended }
+    PipeText {
+        read,
+        ended,
+        drain_requested: None,
+    }
 }
 
 /// Finds one complete line in the existing capture, preserving all bytes for
@@ -315,6 +338,9 @@ pub(crate) fn pipe_line_after(
 /// far followed by a marker; the reader thread stays blocked on the pipe and ends
 /// when the last write end closes.
 pub(crate) fn pipe_text_by(pipe: &PipeText, deadline: Instant) -> String {
+    if let Some(requested) = &pipe.drain_requested {
+        let _ = requested.send(());
+    }
     let _ = pipe
         .ended
         .recv_timeout(deadline.saturating_duration_since(Instant::now()));

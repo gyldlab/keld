@@ -239,6 +239,10 @@ fn expired_launch_reports_callback_channel_without_changing_refusal() {
 /// panic (an abort in release) before the typed WV-009 returns.
 #[test]
 fn expired_launch_returns_refusal_when_stderr_is_broken() {
+    // Close the only read end before the child exists, so every child write
+    // to stderr fails whatever the scheduling order.
+    let (reader, writer) = std::io::pipe().expect("anonymous stderr pipe");
+    drop(reader);
     let mut child = std::process::Command::new(
         std::env::current_exe().expect("current keld-wv test executable"),
     )
@@ -249,11 +253,9 @@ fn expired_launch_returns_refusal_when_stderr_is_broken() {
     ])
     .env("KELD_GH814_LAUNCH_LOG_PHASE", "controller")
     .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::piped())
+    .stderr(writer)
     .spawn()
     .expect("spawn expired-launch child");
-    // Close the only read end before the child writes, so its write fails.
-    drop(child.stderr.take());
     let status = child.wait().expect("wait for expired-launch child");
     assert!(
         status.success(),
