@@ -453,8 +453,11 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertNotIn("reusing tia-native-fixture-basic", changed_loader.stdout)
         loader_lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
         self.assertEqual(loader_lines["receipt_ok"], "true")
-        self.assertRegex(loader_lines["fresh"], r"^[0-9a-f]{64}$")
-        self.assertNotEqual(loader_lines["fresh"], lines["fresh"])
+        if sys.platform == "darwin":
+            self.assertNotIn("fresh", loader_lines)
+        else:
+            self.assertRegex(loader_lines["fresh"], r"^[0-9a-f]{64}$")
+            self.assertNotEqual(loader_lines["fresh"], lines["fresh"])
         out.unlink()
         changed = self.command(*command, extra=env | {"ImageVersion":"2"})
         self.assertIn("CI impact: tia-native-fixture basic", changed.stdout)

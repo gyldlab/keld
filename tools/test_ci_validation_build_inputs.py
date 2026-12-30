@@ -57,6 +57,26 @@ class BuildInputTests(unittest.TestCase):
     def observe(self):
         return inputs.observe(self.root, json.dumps(self.inventory()).encode())
 
+    def test_reuse_refuses_library_search_overrides(self):
+        self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
+        spec = {"package": "fixture", "path": "src/source file.rs"}
+        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
+        observed = self.observe()
+        overrides = (("macos-latest", "DYLD_LIBRARY_PATH"),
+                     ("macos-latest", "DYLD_FALLBACK_LIBRARY_PATH"),
+                     ("macos-latest", "DYLD_FRAMEWORK_PATH"),
+                     ("macos-latest", "DYLD_IMAGE_SUFFIX"))
+        with mock.patch.object(ci_impact, "git", return_value="base source"), \
+                mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"] * 4):
+            for platform, name in overrides:
+                with self.subTest(platform=platform, setting=name):
+                    self.assertIsNone(ci_impact.native_key(
+                        self.root, image | {name: "/tmp/runtime-library"}, spec, platform,
+                        "inventory", "version", observed))
+                    self.assertRegex(ci_impact.native_key(
+                        self.root, image | {name: ""}, spec, platform,
+                        "inventory", "version", observed), r"^[0-9a-f]{64}$")
+
     def test_reuse_refuses_injected_runtime_libraries(self):
         self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
         spec = {"package": "fixture", "path": "src/source file.rs"}
@@ -121,7 +141,6 @@ class BuildInputTests(unittest.TestCase):
                     linker_keys.add(changed)
         for platform, name in (("ubuntu-latest", "LD_LIBRARY_PATH"),
                                ("ubuntu-latest", "GLIBC_TUNABLES"),
-                               ("macos-latest", "DYLD_LIBRARY_PATH"),
                                ("windows-latest", "PATH"),
                                ("windows-latest", "Path"),
                                ("windows-latest", "PATHEXT"),

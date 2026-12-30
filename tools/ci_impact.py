@@ -188,8 +188,9 @@ def native_key(root, env, spec, platform, inventory, version, observation):
     import ci_validation_build_inputs as inputs
     import ci_validation_hosted_receipt as hosted
 
-    # A fixed injection path does not bind the library bytes at that path.
-    if any(env.get(name) for name in ("LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES")):
+    # A fixed loader path does not bind the library bytes at that path.
+    if any(value and (name in ("LD_PRELOAD", "LD_AUDIT") or name.startswith("DYLD_"))
+           for name, value in env.items()):
         return None
     image = [env.get(key) or env.get(key.upper()) for key in ("ImageOS", "ImageVersion", "RUNNER_ARCH")]
     if not isinstance(observation, dict) or observation.get("schema") != inputs.SCHEMA:
