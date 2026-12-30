@@ -5,12 +5,14 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { verifyShared } from "../native_adapter.ts";
 
 const sharedRoot = process.env.W4_SHARED_ROOT;
 assert.ok(
   sharedRoot,
   "W4_SHARED_ROOT must identify verified immutable S1 files",
 );
+verifyShared(sharedRoot);
 const transport = await import(
   pathToFileURL(join(sharedRoot, "packages/@keld/kipc/src/transport.ts")).href
 );

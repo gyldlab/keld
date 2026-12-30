@@ -1,6 +1,15 @@
 /** Deterministic proposal tests. Values here are synthetic, never native receipts. */
 import { expect, test } from "bun:test";
 import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
   enclosingDip,
   loadShared,
   type NativeDisplay,
@@ -445,5 +454,49 @@ test("non-Boolean or absent primary observations refuse before ID allocation", (
     expect(() => nativeFacts(malformed, text, ids)).toThrow("unqualified");
     expect(ids.retainedIdentities).toBe(0);
     expect(nativeFacts(raw(), text, ids).primary_id).toBe(1);
+  }
+});
+
+function syntheticExport(linkToDecoy: boolean): string {
+  const root = mkdtempSync(join(tmpdir(), "w4-shared-"));
+  const pkg = (dir: string) => {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "@keld/kipc",
+        type: "module",
+        exports: { ".": "./src/transport.ts" },
+      }),
+    );
+    writeFileSync(join(dir, "src", "transport.ts"), "export {};\n");
+  };
+  pkg(join(root, "packages", "@keld", "kipc"));
+  pkg(join(root, "decoy", "kipc"));
+  mkdirSync(join(root, "packages", "@keld", "api", "src"), { recursive: true });
+  mkdirSync(join(root, "node_modules", "@keld"), { recursive: true });
+  symlinkSync(
+    join(root, linkToDecoy ? "decoy" : "packages/@keld", "kipc"),
+    join(root, "node_modules", "@keld", "kipc"),
+    "junction",
+  );
+  return root;
+}
+
+test("shared loader refuses a @keld/kipc resolution other than the pinned transport", async () => {
+  const roots = [syntheticExport(false), syntheticExport(true)];
+  const refusal = (root: string) =>
+    loadShared(root).then(
+      () => "loaded",
+      (error: unknown) => String(error),
+    );
+  try {
+    // The correct link passes resolution; the synthetic files then fail the blob pin.
+    expect(await refusal(roots[0])).not.toContain("does not resolve");
+    expect(await refusal(roots[1])).toContain(
+      "does not resolve to the pinned transport",
+    );
+  } finally {
+    for (const root of roots) rmSync(root, { recursive: true, force: true });
   }
 });

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { verifyShared } from "../native_adapter.ts";
 
 export type Notice = Record<string, unknown>;
 export type Frame = {
@@ -17,6 +18,7 @@ export type Frame = {
 };
 
 export async function dependencies(root: string) {
+  verifyShared(root);
   const transport = await import(
     pathToFileURL(join(root, "packages/@keld/kipc/src/transport.ts")).href
   );

@@ -4,7 +4,7 @@
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -106,8 +106,22 @@ function sameRect(left: Rect, right: Rect): boolean {
   );
 }
 
-/** Validate the immutable dependency rather than maintaining a second mirror. */
+/**
+ * Validate the immutable dependency rather than maintaining a second mirror.
+ * The shared API modules import `@keld/kipc` through the export's package link,
+ * so that resolution must land on the pinned transport file.
+ */
 export function verifyShared(root: string): void {
+  const pinned = realpathSync(
+    join(root, "packages/@keld/kipc/src/transport.ts"),
+  );
+  const resolved = realpathSync(
+    Bun.resolveSync("@keld/kipc", join(root, "packages/@keld/api/src")),
+  );
+  requireFact(
+    resolved === pinned,
+    "@keld/kipc does not resolve to the pinned transport: " + resolved,
+  );
   const pin = JSON.parse(
     readFileSync(join(import.meta.dir, "shared-pin.json"), "utf8"),
   ) as { files: Record<string, string> };
