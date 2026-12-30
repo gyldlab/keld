@@ -819,8 +819,9 @@ Every run and the scripts are in
 - **Keld:** `093c80e21423c6d410303c5c59aff888b8f1651b`, Bun 1.5.0+9749a871a, ad hoc signature.
 - **Electron:** the official draw.io 33.0.9 (Electron 45.8.2) and 31.7.0 (44.5.1). The small app
   is one page and one main file, the same on both frameworks, on Electron 45.8.2.
-- **Compiled:** a hand-built trial of [GH-1704](https://github.com/gyldlab/keld/issues/1704). `keld build`
-  cannot make it yet, so it is not a product number.
+- **Compiled:** a hand-built trial of [GH-1704](https://github.com/gyldlab/keld/issues/1704), made before
+  `keld build --aot`. The numbers of that option are in
+  [its specification](../specs/gh1704-compiled-main.md), E-13.
 - **Launch:** ordinary `open`, or in the background with `open -g`. Window visibility was not checked.
 - Sizes are in MB (10^6 bytes), memory in MiB (2^20 bytes). Cells are medians, with the range in brackets.
 
@@ -888,7 +889,8 @@ cached, which helps Keld and not Electron.
 | | Keld compiled | 309 (301 to 351) | 398 (386 to 490) | 399 (366 to 424) |
 
 The last visible change of 33.0.9 comes later on Keld: 2468 (2425 to 2549) against 1506 (1068 to
-3837). The test app has an ad hoc signature, so macOS keeps no page storage for it, and
+3837). It has two values on both stacks, about 660 to 1000 ms apart, so compare it only within one session.
+The Keld build of 28 December had 2501 in this session. The test app has an ad hoc signature, so macOS keeps no page storage for it, and
 draw.io shows its first-run notice at every start. A signed app is not measured.
 
 ### Size

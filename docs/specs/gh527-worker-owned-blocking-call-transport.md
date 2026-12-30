@@ -1180,8 +1180,8 @@ passed 3/3; the bound moved to the host producer, which deferred 9,976 EVENTs.
 
     A build path (`keld build`) MUST keep that staged basename rule: no hashed chunk
     names and no `bun build --compile`. It MUST also stamp the transport file it
-    stages (#653). `keld build` is not built yet (KEL-19), so no stamping code exists
-    for it.
+    stages (#653). A [compiled main](gh1704-compiled-main.md) embeds it as an
+    entry point.
   - **Transport identity: the stamp (#653).** A transport Worker evaluates only the
     stamped canonical transport. The name checks above cannot ensure that: a bundle
     named `transport.js` that `main.js` imports passes all three, and before #653 the
