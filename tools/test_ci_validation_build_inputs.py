@@ -62,12 +62,13 @@ class BuildInputTests(unittest.TestCase):
         spec = {"package": "fixture", "path": "src/source file.rs"}
         image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
         observed = self.observe()
-        overrides = (("macos-latest", "DYLD_LIBRARY_PATH"),
+        overrides = (("ubuntu-latest", "LD_LIBRARY_PATH"),
+                     ("macos-latest", "DYLD_LIBRARY_PATH"),
                      ("macos-latest", "DYLD_FALLBACK_LIBRARY_PATH"),
                      ("macos-latest", "DYLD_FRAMEWORK_PATH"),
                      ("macos-latest", "DYLD_IMAGE_SUFFIX"))
         with mock.patch.object(ci_impact, "git", return_value="base source"), \
-                mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"] * 4):
+                mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"] * 10):
             for platform, name in overrides:
                 with self.subTest(platform=platform, setting=name):
                     self.assertIsNone(ci_impact.native_key(
@@ -139,8 +140,7 @@ class BuildInputTests(unittest.TestCase):
                     self.assertRegex(changed, r"^[0-9a-f]{64}$")
                     self.assertNotIn(changed, linker_keys)
                     linker_keys.add(changed)
-        for platform, name in (("ubuntu-latest", "LD_LIBRARY_PATH"),
-                               ("ubuntu-latest", "GLIBC_TUNABLES"),
+        for platform, name in (("ubuntu-latest", "GLIBC_TUNABLES"),
                                ("windows-latest", "PATH"),
                                ("windows-latest", "Path"),
                                ("windows-latest", "PATHEXT"),

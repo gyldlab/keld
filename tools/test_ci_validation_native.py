@@ -425,6 +425,9 @@ class NativeValidationFixture(unittest.TestCase):
         env = {"KELD_CI_FOCUS": package+"-basic", "KELD_CI_PACKAGES":package,
                "KELD_CI_UBUNTU_PACKAGES":package, "RUNNER_TEMP":str(directory), "GITHUB_SHA":merge,
                "GITHUB_OUTPUT":str(out), "ImageOS":"test", "ImageVersion":"1", "RUNNER_ARCH":"fixture"}
+        if sys.platform == "linux":
+            # Exercise clean-context reuse even when setup-python sets this globally.
+            env["LD_LIBRARY_PATH"] = ""
         first = self.command(*command, extra=env)
         self.assertIn("CI impact: tia-native-fixture basic", first.stdout)
         lines = dict(line.split("=",1) for line in out.read_text().splitlines())
@@ -453,7 +456,7 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertNotIn("reusing tia-native-fixture-basic", changed_loader.stdout)
         loader_lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
         self.assertEqual(loader_lines["receipt_ok"], "true")
-        if sys.platform == "darwin":
+        if sys.platform in ("darwin", "linux"):
             self.assertNotIn("fresh", loader_lines)
         else:
             self.assertRegex(loader_lines["fresh"], r"^[0-9a-f]{64}$")
