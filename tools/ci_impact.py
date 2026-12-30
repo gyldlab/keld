@@ -188,6 +188,9 @@ def native_key(root, env, spec, platform, inventory, version, observation):
     import ci_validation_build_inputs as inputs
     import ci_validation_hosted_receipt as hosted
 
+    # Windows can resolve DLLs from the executable directory regardless of PATH.
+    if platform == "windows-latest":
+        return None
     # A fixed loader path does not bind the library bytes at that path.
     if any(value and (name in ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH") or name.startswith("DYLD_"))
            for name, value in env.items()):

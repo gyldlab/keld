@@ -431,12 +431,21 @@ class NativeValidationFixture(unittest.TestCase):
         first = self.command(*command, extra=env)
         self.assertIn("CI impact: tia-native-fixture basic", first.stdout)
         lines = dict(line.split("=",1) for line in out.read_text().splitlines())
-        self.assertRegex(lines["fresh"], "^[0-9a-f]{64}$")
-        env["KELD_CI_PROOFS"] = json.dumps({"run":37,"tree":base,"jobs":{platform:[lines["fresh"]]}})
+        if sys.platform == "win32":
+            self.assertNotIn("fresh", lines)
+            proof = "0" * 64
+        else:
+            proof = lines["fresh"]
+            self.assertRegex(proof, "^[0-9a-f]{64}$")
+        env["KELD_CI_PROOFS"] = json.dumps({"run":37,"tree":base,"jobs":{platform:[proof]}})
         out.unlink()
         second = self.command(*command, extra=env)
-        self.assertIn("reusing tia-native-fixture-basic from run 37", second.stdout)
-        self.assertNotIn("CI impact: tia-native-fixture basic", second.stdout)
+        if sys.platform == "win32":
+            self.assertIn("CI impact: tia-native-fixture basic", second.stdout)
+            self.assertNotIn("reusing tia-native-fixture-basic", second.stdout)
+        else:
+            self.assertIn("reusing tia-native-fixture-basic from run 37", second.stdout)
+            self.assertNotIn("CI impact: tia-native-fixture basic", second.stdout)
         self.assertIn("CI impact: tia-native-fixture tia_native_fixture", second.stdout)
         self.assertEqual(out.read_text().splitlines(), ["receipt_ok=true"])
         out.unlink()
@@ -456,15 +465,11 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertNotIn("reusing tia-native-fixture-basic", changed_loader.stdout)
         loader_lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
         self.assertEqual(loader_lines["receipt_ok"], "true")
-        if sys.platform in ("darwin", "linux"):
-            self.assertNotIn("fresh", loader_lines)
-        else:
-            self.assertRegex(loader_lines["fresh"], r"^[0-9a-f]{64}$")
-            self.assertNotEqual(loader_lines["fresh"], lines["fresh"])
+        self.assertNotIn("fresh", loader_lines)
         out.unlink()
         changed = self.command(*command, extra=env | {"ImageVersion":"2"})
         self.assertIn("CI impact: tia-native-fixture basic", changed.stdout)
-        self.assertNotIn(lines["fresh"], out.read_text())
+        self.assertNotIn(proof, out.read_text())
         out.unlink()
 
         # Feed an otherwise matching prior proof to the raw-bytes policy identity.

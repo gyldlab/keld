@@ -57,6 +57,18 @@ class BuildInputTests(unittest.TestCase):
     def observe(self):
         return inputs.observe(self.root, json.dumps(self.inventory()).encode())
 
+    def test_windows_reuse_refuses_unbound_runtime_libraries(self):
+        self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
+        spec = {"package": "fixture", "path": "src/source file.rs"}
+        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
+        observed = self.observe()
+        with mock.patch.object(ci_impact, "git", return_value="base source"), \
+                mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"]):
+            self.assertRegex(ci_impact.native_key(
+                self.root, image, spec, "macos-latest", "inventory", "version", observed), r"^[0-9a-f]{64}$")
+            self.assertIsNone(ci_impact.native_key(
+                self.root, image, spec, "windows-latest", "inventory", "version", observed))
+
     def test_reuse_refuses_library_search_overrides(self):
         self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
         spec = {"package": "fixture", "path": "src/source file.rs"}
@@ -130,16 +142,13 @@ class BuildInputTests(unittest.TestCase):
                 self.assertRegex(changed, r"^[0-9a-f]{64}$")
                 self.assertNotEqual(changed, original)
         windows = key(observed, "windows-latest")
-        self.assertRegex(windows, r"^[0-9a-f]{64}$")
+        self.assertIsNone(windows)
         self.assertEqual(key(observed, "windows-latest", LINK_TOKEN="unrelated"), windows)
-        linker_keys = {windows}
         for name in ("LINK", "_LINK_"):
             for value in ("", "/NOLOGO"):
                 with self.subTest(setting=name, value=value):
                     changed = key(observed, "windows-latest", **{name: value})
-                    self.assertRegex(changed, r"^[0-9a-f]{64}$")
-                    self.assertNotIn(changed, linker_keys)
-                    linker_keys.add(changed)
+                    self.assertIsNone(changed)
         for platform, name in (("ubuntu-latest", "GLIBC_TUNABLES"),
                                ("windows-latest", "PATH"),
                                ("windows-latest", "Path"),
@@ -151,6 +160,11 @@ class BuildInputTests(unittest.TestCase):
                 baseline = key(observed, platform)
                 first = key(observed, platform, **{name: "first"})
                 second = key(observed, platform, **{name: "second"})
+                if platform == "windows-latest":
+                    self.assertIsNone(baseline)
+                    self.assertIsNone(first)
+                    self.assertIsNone(second)
+                    continue
                 self.assertRegex(first, r"^[0-9a-f]{64}$")
                 self.assertRegex(second, r"^[0-9a-f]{64}$")
                 self.assertNotEqual(baseline, first)
