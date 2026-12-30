@@ -933,10 +933,10 @@ fn window_router_existing_primary_reader_admits_the_named_window_policy() -> Tes
         decode::<WindowResponse>(&bytes).expect("Create response"),
         WindowResponse::Created { window }
     );
-    caller.reader_stop.store(true, Ordering::Release);
+    fixture.handle.shutdown.stop_reader();
     join.join()
         .expect("join actual reader")
-        .expect("bounded poll exits on existing reader-stop owner");
+        .expect("the reader ends when its owner stops it");
     Ok(())
 }
 

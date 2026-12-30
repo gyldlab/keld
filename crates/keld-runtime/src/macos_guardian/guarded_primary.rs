@@ -1,6 +1,7 @@
 //! Host-owned persistent guardian and exact registered-generation lifecycle.
 use super::generation_host::{
-    GenerationHostAdmission, is_initial_recovery_denied, is_post_shutdown_spawn_refused,
+    GenerationChanges, GenerationHostAdmission, WorkerEnd, is_initial_recovery_denied,
+    is_post_shutdown_spawn_refused,
 };
 use super::process_group::{GroupIdentity, terminate_attested_group};
 #[cfg(test)]
@@ -36,6 +37,7 @@ pub struct GuardedPrimary {
     pub(super) current_generation: Arc<Mutex<Option<RegisteredPrimaryGeneration>>>,
     pub(super) recovery_decision: Arc<Mutex<RecoveryState>>,
     pub(super) updates_rx: Receiver<GuardedPrimaryUpdate>,
+    pub(super) changes: Arc<GenerationChanges>,
     pub(super) worker: Option<JoinHandle<Result<(), RuntimeError>>>,
     pub(super) shutdown_attributed: bool,
     /// An earlier shutdown returned a fatal error after consuming OS/worker
@@ -128,9 +130,12 @@ impl GuardedPrimary {
         // A valid control token alone does not authorize an arbitrary PGID.
         let mut admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
         admission.require_runtime_process_facts = require_runtime_process_facts;
+        let changes = Arc::clone(&admission.changes);
+        let worker_end = WorkerEnd(Arc::clone(&changes));
         let worker = match thread::Builder::new()
             .name("keld-runtime-guardian-generation-host".to_owned())
             .spawn(move || {
+                let _worker_end = worker_end;
                 run_generation_host(
                     admission,
                     control,
@@ -159,6 +164,7 @@ impl GuardedPrimary {
             current_generation,
             recovery_decision,
             updates_rx,
+            changes,
             worker: Some(worker),
             shutdown_attributed: false,
             shutdown_failed: false,
@@ -220,6 +226,15 @@ impl GuardedPrimary {
     #[must_use]
     pub fn recv_update(&self, timeout: Duration) -> Option<GuardedPrimaryUpdate> {
         self.updates_rx.recv_timeout(timeout).ok()
+    }
+
+    /// Calls `on_change` now and after each new update, so its owner needs no timer.
+    ///
+    /// `true` means that the Guardian or its generation worker ends. This is said a moment
+    /// before [`Self::poll_fatal`] can see it: poll until it does. `on_change` runs on the
+    /// worker thread, so it must not block and must not call this value.
+    pub fn on_change(&self, on_change: impl Fn(bool) + Send + 'static) {
+        self.changes.watch(Box::new(on_change));
     }
 
     /// Records accepted host shutdown before a correlated reply is published.

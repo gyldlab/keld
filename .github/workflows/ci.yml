@@ -165,11 +165,58 @@ jobs:
     name: Router contract tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      gitleaks: ${{ steps.gitleaks_scan.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Install gitleaks 8.30.1
+        run: |
+          set -euo pipefail
+          version=8.30.1
+          directory="$RUNNER_TEMP/keld-gitleaks"
+          mkdir -p "$directory"
+          name="gitleaks_${version}_linux_x64.tar.gz"
+          archive="$directory/$name"
+          curl -fsSL -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${name}"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$directory" gitleaks
+          "$directory/gitleaks" version
+      # Scan exactly what this event admits: a pull request's own commits, or the pushed
+      # branch's history. Other fetched refs (for example unmerged research branches) are
+      # not merge input, so their content must not fail unrelated pull requests.
+      - name: Scan
+        id: gitleaks_scan
+        env:
+          KELD_GITLEAKS_EVENT: ${{ github.event_name }}
+          KELD_GITLEAKS_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          KELD_GITLEAKS_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          case "$KELD_GITLEAKS_EVENT" in
+            pull_request)
+              for sha in "$KELD_GITLEAKS_PR_BASE" "$KELD_GITLEAKS_PR_HEAD"; do
+                if [ -z "$sha" ] || ! git cat-file -e "${sha}^{commit}"; then
+                  echo "gitleaks: a pull_request base or head SHA is missing or not a local commit; refusing an unresolvable range" >&2
+                  exit 1
+                fi
+              done
+              KELD_GITLEAKS_RANGE="$KELD_GITLEAKS_PR_BASE..$KELD_GITLEAKS_PR_HEAD"
+              ;;
+            push)
+              KELD_GITLEAKS_RANGE=HEAD
+              ;;
+            *)
+              echo "gitleaks: unsupported event $KELD_GITLEAKS_EVENT; refusing to choose a scan range" >&2
+              exit 1
+              ;;
+          esac
+          echo "gitleaks log range: $KELD_GITLEAKS_RANGE"
+          "$RUNNER_TEMP/keld-gitleaks/gitleaks" detect --source . --verbose --redact --exit-code 1 --log-opts="$KELD_GITLEAKS_RANGE"
+
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
@@ -184,7 +231,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: changes
-    if: needs.changes.outputs.rustfmt == 'true'
+    # Documentation-only Rust routes have no Ubuntu check runner.
+    if: needs.changes.outputs.rustfmt == 'true' && needs.changes.outputs.rust_documentation_only == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,6 +279,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15.3"
+      - name: Ubuntu rustfmt
+        id: ubuntu_rustfmt
+        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rustfmt == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check
+          tools/fmt_included.sh test
+          tools/fmt_included.sh --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -566,8 +624,14 @@ jobs:
         shell: bash
         env:
           KELD_TIA_RECEIPT_OK: ${{ steps.native_tests.outputs.receipt_ok }}
+          KELD_UBUNTU_RUSTFMT: ${{ steps.ubuntu_rustfmt.outcome }}
+          KELD_RUSTFMT_REQUIRED: ${{ needs.changes.outputs.rustfmt }}
+          KELD_MATRIX_OS: ${{ matrix.os }}
         run: |
-          test "$KELD_TIA_RECEIPT_OK" = true
+          test "$KELD_TIA_RECEIPT_OK" = true || exit 1
+          if [ "$KELD_MATRIX_OS" = ubuntu-latest ] && [ "$KELD_RUSTFMT_REQUIRED" = true ]; then
+            test "$KELD_UBUNTU_RUSTFMT" = success
+          fi
 
   # The Windows WebView2 media oracle has a long bounded native lifecycle.
   # Run it on its own hosted Windows runner, concurrently with the cross-OS
@@ -903,57 +967,6 @@ jobs:
       - name: Updater helper edge set (KEL-53 T4d S9c)
         run: |
           "$RUNNER_TEMP/cargo-deny/cargo-deny" --log-level warn --manifest-path crates/keld-updater-helper/Cargo.toml --all-features --config crates/keld-updater-helper/deny.toml check bans
-
-  secrets:
-    name: gitleaks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Install gitleaks 8.30.1
-        run: |
-          set -euo pipefail
-          version=8.30.1
-          archive="gitleaks_${version}_linux_x64.tar.gz"
-          curl -fsSL -o "$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${archive}"
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum -c -
-          tar -xzf "$archive" gitleaks
-          sudo mv gitleaks /usr/local/bin/gitleaks
-          gitleaks version
-      # Scan exactly what this event admits: a pull request's own commits, or the pushed
-      # branch's history. Other fetched refs (for example unmerged research branches) are
-      # not merge input, so their content must not fail unrelated pull requests.
-      - name: Scan
-        env:
-          KELD_GITLEAKS_EVENT: ${{ github.event_name }}
-          KELD_GITLEAKS_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          KELD_GITLEAKS_PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          case "$KELD_GITLEAKS_EVENT" in
-            pull_request)
-              for sha in "$KELD_GITLEAKS_PR_BASE" "$KELD_GITLEAKS_PR_HEAD"; do
-                if [ -z "$sha" ] || ! git cat-file -e "${sha}^{commit}"; then
-                  echo "gitleaks: a pull_request base or head SHA is missing or not a local commit; refusing an unresolvable range" >&2
-                  exit 1
-                fi
-              done
-              KELD_GITLEAKS_RANGE="$KELD_GITLEAKS_PR_BASE..$KELD_GITLEAKS_PR_HEAD"
-              ;;
-            push)
-              KELD_GITLEAKS_RANGE=HEAD
-              ;;
-            *)
-              echo "gitleaks: unsupported event $KELD_GITLEAKS_EVENT; refusing to choose a scan range" >&2
-              exit 1
-              ;;
-          esac
-          echo "gitleaks log range: $KELD_GITLEAKS_RANGE"
-          gitleaks detect --source . --verbose --redact --exit-code 1 --log-opts="$KELD_GITLEAKS_RANGE"
 
   hygiene:
     name: CODEOWNERS + templates
@@ -1356,7 +1369,6 @@ jobs:
       - bun-test
       - linux-gui-smoke
       - deny
-      - secrets
       - hygiene
       - mermaid
       - codeql-rust
@@ -1383,7 +1395,7 @@ jobs:
           KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}
           KELD_RESULT_MSRV: ${{ needs.check.result }}
           KELD_RESULT_DENY: ${{ needs.deny.result }}
-          KELD_RESULT_SECRETS: ${{ needs.secrets.result }}
+          KELD_RESULT_SECRETS: ${{ needs['router-contracts'].outputs.gitleaks }}
           KELD_RESULT_HYGIENE: ${{ needs.hygiene.result }}
           KELD_RESULT_MERMAID: ${{ needs.mermaid.result }}
           KELD_ROUTE_RUST: ${{ needs.changes.outputs.rust }}

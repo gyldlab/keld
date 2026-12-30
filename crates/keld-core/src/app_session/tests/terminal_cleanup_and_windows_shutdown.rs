@@ -22,6 +22,7 @@ fn terminal_tail_failure_wakes_the_ui_fatal_path() {
             }
             GuardianOwnerCommand::ArmRecovery(_, _) => panic!("unexpected recovery arm"),
             GuardianOwnerCommand::DenyRecovery => panic!("unexpected recovery denial"),
+            GuardianOwnerCommand::GuardianChanged(_) => panic!("unexpected Guardian change"),
         };
         prepare_reply
             .send(Err(String::from("forced attribution failure")))
