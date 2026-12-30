@@ -23,6 +23,10 @@ FACT: Zettlr subscribes to `AppleInterfaceThemeChangedNotification` separately f
 
 FACT: [Zettlr proof owner #1354](https://github.com/gyldlab/keld/issues/1354) selects v4.9.0 for application acceptance. Its Electron lock is 44.9.1. The KELD API oracle stays 44.4.5. The older demand sample e6c7fd8 remains historical.
 
+FACT (2026-12-30): The current [nativeTheme facade](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/packages/@keld/electron/src/native-theme.ts#L14-L37) already includes an effective-appearance getter on the supported path.
+Its event methods remain unsupported, and `systemPreferences` is absent from the [public export surface](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/packages/@keld/electron/src/index.ts).
+This partial coverage does not qualify the proposed subscriptions or resolve B-1, B-2 or Q-1.
+
 ## 3. Acceptance criteria
 
 ### AC-1: Record the reference behavior
