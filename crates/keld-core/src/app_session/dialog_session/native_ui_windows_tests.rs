@@ -2,8 +2,8 @@
 //! The real COM dialog and its physical dismissal are a native-run gate.
 
 use super::{
-    ActiveModal, CLOSE_ATTEMPTS, CLOSE_RETRY, CleanupCause, DialogModalOwner, NativeClose,
-    OpenPanel, native_outcome,
+    ActiveModal, CLOSE_ATTEMPTS, CLOSE_RETRY, CleanupCause, DialogModalOwner, ModalPanel,
+    NativeClose, native_outcome,
 };
 use crate::app_session::dialog_session::tests::{next_operation_sequence, with_manifest};
 use crate::app_session::dialog_session::{DialogFault, DialogWorkOptions};
@@ -162,7 +162,7 @@ struct StandIn<'a> {
     outcome: RefCell<Option<WindowsFileOutcome>>,
 }
 
-impl OpenPanel for StandIn<'_> {
+impl ModalPanel for StandIn<'_> {
     fn owner_accepts_input(&self, _owner: HWND) -> bool {
         self.accepts
     }
@@ -518,4 +518,125 @@ fn the_hook_sees_pending_work_only_while_no_modal_is_shown() {
         escalated: false,
     });
     assert!(!fixture.modal.pending(), "a shown modal is never stacked");
+}
+
+impl Session {
+    fn queue_message(&self) -> super::DialogOwner {
+        let owner = owner();
+        self.modal
+            .session
+            .reserve(
+                owner,
+                crate::app_session::dialog_session::tests::options(),
+                PARENT,
+            )
+            .expect("one admitted Message");
+        owner
+    }
+}
+
+fn clicked(response: u32, checkbox_checked: bool) -> WindowsFileOutcome {
+    WindowsFileOutcome::Reply(DialogReplyV1::Message {
+        response,
+        checkbox_checked,
+    })
+}
+
+#[test]
+fn a_message_click_is_a_selection_and_a_keld_close_is_a_dismissal() {
+    assert_eq!(
+        native_outcome(Ok(clicked(2, true)), None),
+        (
+            MacDialogUiOutcome::Selected {
+                response: 2,
+                checkbox_checked: true
+            },
+            None
+        )
+    );
+    // A task dialog closed by Keld ends as the cancel index: never a click.
+    for cleanup in [
+        CleanupCause::Stopping,
+        CleanupCause::Custody,
+        CleanupCause::ParentGone,
+        CleanupCause::Deadline,
+    ] {
+        assert_eq!(
+            native_outcome(Ok(clicked(2, false)), Some(cleanup)),
+            (MacDialogUiOutcome::Dismissed, None)
+        );
+    }
+}
+
+#[test]
+fn a_shown_message_returns_the_clicked_index_and_final_checkbox_once() {
+    for (response, checked) in [(0, false), (1, true), (2, false)] {
+        let fixture = session();
+        fixture.queue_message();
+        let (shown, closes) = present(
+            &fixture,
+            &mut |_| Some(window(7)),
+            true,
+            &|| {},
+            clicked(response, checked),
+        );
+        assert_eq!((shown, closes), (vec![window(7)], 0));
+        assert_eq!(
+            fixture.terminal(),
+            (
+                MacDialogUiOutcome::Selected {
+                    response,
+                    checkbox_checked: checked
+                },
+                Ok(DialogReplyV1::Message {
+                    response,
+                    checkbox_checked: checked
+                })
+            )
+        );
+        assert!(fixture.events.try_recv().is_err(), "exactly one terminal");
+    }
+}
+
+#[test]
+fn a_message_closed_for_each_cleanup_cause_keeps_that_cause() {
+    let far = Instant::now() + Duration::from_secs(601);
+    for (cause, terminal) in [
+        (CleanupCause::Stopping, DialogFault::NativeFailure),
+        (CleanupCause::Custody, DialogFault::Cancelled),
+        (CleanupCause::ParentGone, DialogFault::NativeFailure),
+        (CleanupCause::Deadline, DialogFault::Expired),
+    ] {
+        let fixture = session();
+        let owner = fixture.queue_message();
+        let modal = &fixture.modal;
+        let during = || {
+            if cause == CleanupCause::Custody {
+                fixture.cancel(owner);
+            }
+            let (live, stopping, now) = match cause {
+                CleanupCause::Stopping => (true, true, Instant::now()),
+                CleanupCause::ParentGone => (false, false, Instant::now()),
+                CleanupCause::Deadline => (true, false, far),
+                CleanupCause::Custody => (true, false, Instant::now()),
+            };
+            modal
+                .service_active(&mut |_| live, stopping, now)
+                .expect("service under the task dialog");
+        };
+        // WM_CLOSE ends the task dialog as IDCANCEL: the cancel index 1.
+        let (_, closes) = present(
+            &fixture,
+            &mut |_| Some(window(1)),
+            true,
+            &during,
+            clicked(1, false),
+        );
+        assert_eq!(closes, 1);
+        assert_eq!(
+            fixture.terminal(),
+            (MacDialogUiOutcome::Dismissed, Err(terminal)),
+            "{cause:?}"
+        );
+    }
 }

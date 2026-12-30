@@ -548,6 +548,55 @@ try {
           }),
         (error) => report("SAVE_ERROR", { token, code: code(error) }),
       );
+    } else if (verb === "MESSAGE" || verb === "MESSAGE_ASYNC") {
+      // GH-1189 T-3: the pinned draw.io Windows dirty-close Message, through
+      // the real sync facade (it parks this thread, so no SENT record), or
+      // the async facade with a checkbox that starts unchecked or checked.
+      const value = item(first);
+      const token = second;
+      const drawio = {
+        type: "question" as const,
+        buttons: ["&Save", "&Discard Changes", "Cancel"],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+        normalizeAccessKeys: true,
+        title: "Confirm",
+        message: "The document has unsaved changes. Do you want to save them?",
+      };
+      const options =
+        mode === "checkbox-off" || mode === "checkbox-on"
+          ? {
+              ...drawio,
+              checkboxLabel: "Remember my choice",
+              checkboxChecked: mode === "checkbox-on",
+            }
+          : drawio;
+      if (verb === "MESSAGE") {
+        try {
+          const response = dialog.showMessageBoxSync(value.win, options);
+          // Recorded by the statement after the call: the index was there.
+          report("MESSAGE_RESULT", {
+            token,
+            response,
+            primitive: typeof response === "number",
+          });
+        } catch (error) {
+          report("MESSAGE_ERROR", { token, code: code(error) });
+        }
+      } else {
+        const pending = dialog.showMessageBox(value.win, options);
+        report("MESSAGE_SENT", { id: value.ref.id, token });
+        void pending.then(
+          (result) =>
+            report("MESSAGE_RESULT", {
+              token,
+              response: result.response,
+              checkboxChecked: result.checkboxChecked,
+            }),
+          (error) => report("MESSAGE_ERROR", { token, code: code(error) }),
+        );
+      }
     } else if (verb === "CRASH") {
       await new Promise<void>((resolve, reject) =>
         control.write(

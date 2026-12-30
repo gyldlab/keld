@@ -67,14 +67,17 @@ impl PrimaryRouterHandle {
             // CFRunLoop contract; never run a blocking AppKit modal loop here.
             return write_error(active, correlation, &DialogFault::Unsupported.call_error());
         };
-        // GH-1189 T-2 implements Windows Open and Save. Message (T-3) and a
-        // path hint that is not drive-rooted get the typed refusal before any
-        // reservation.
+        // GH-1189 T-2/T-3 implement Windows Open, Save and Message. Options the
+        // Windows adapter cannot show faithfully (a path hint that is not
+        // drive-rooted, a widening filter, text with NUL) get the typed
+        // refusal before any reservation.
         #[cfg(windows)]
         if !match &options {
             DialogWorkOptions::Open(open) => keld_native::dialog::windows_file::supports_open(open),
             DialogWorkOptions::Save(save) => keld_native::dialog::windows_file::supports_save(save),
-            DialogWorkOptions::Message(_) => false,
+            DialogWorkOptions::Message(message) => {
+                keld_native::dialog::windows_message::supports_message(message)
+            }
         } {
             return write_error(active, correlation, &DialogFault::Unsupported.call_error());
         }
@@ -365,7 +368,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_refuses_message_unrooted_hints_and_wide_patterns_with_010_before_reservation() {
+    fn windows_refuses_nul_text_unrooted_hints_and_wide_patterns_with_010_before_reservation() {
         let (mut router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
         // An empty window session: options that pass the adapter check reach
         // the parent lookup and get 011, so a 010 below comes from the check.
@@ -385,10 +388,19 @@ mod tests {
             filters: Vec::new(),
             security_scoped_bookmarks: false,
         };
+        let nul_label = keld_native::dialog::MessageOptions {
+            buttons: vec!["Save".to_owned(), "Dis\0card".to_owned()],
+            ..super::super::tests::options()
+        };
         for (corr, code, options) in [
             (
                 711,
                 "KELD-NATIVE-010",
+                DialogWorkOptions::Message(nul_label),
+            ),
+            (
+                716,
+                "KELD-NATIVE-011",
                 DialogWorkOptions::Message(super::super::tests::options()),
             ),
             (712, "KELD-NATIVE-010", DialogWorkOptions::Save(unc)),
@@ -442,6 +454,59 @@ mod tests {
         assert!(wake.try_recv().is_err());
     }
 
+    /// Spec AC-5 (C): an initial checkbox state without a label is refused by
+    /// the shared validator with 009 before any reservation or Tao wake.
+    #[cfg(windows)]
+    #[test]
+    fn windows_message_checkbox_state_without_a_label_is_refused_before_reservation() {
+        let (mut router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
+        router.windows = Some(Arc::new(Mutex::new(WindowSession::new(true))));
+        let (dialog, wake, _manifest) =
+            super::super::tests::with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+        let dialog = Arc::new(dialog);
+        router.dialog = Some(Arc::clone(&dialog));
+        peer.set_app_link_deadlines(Some(Duration::from_secs(5)))
+            .expect("bounded observation");
+        let caller = {
+            let current = router.current.lock().expect("current generation");
+            let active = current.as_ref().expect("active writer");
+            PrimaryCallerContext {
+                attempt: active.attempt,
+                identity: active.identity,
+                reader_stop: Arc::clone(&active.reader_stop),
+            }
+        };
+        for (corr, label) in [(721, None), (722, Some(String::new()))] {
+            let payload = keld_ipc::codec::encode(&keld_native::dialog::DialogRequestV1::Message {
+                nonce: super::super::tests::next_operation_sequence(),
+                parent: Some(WindowRef {
+                    id: WindowId(1),
+                    incarnation: WindowGeneration(1),
+                }),
+                options: keld_native::dialog::MessageOptions {
+                    checkbox_label: label,
+                    checkbox_checked: Some(true),
+                    ..super::super::tests::options()
+                },
+            })
+            .expect("encodable request");
+            router
+                .dispatch_dialog(&caller, CorrelationId(corr), &payload)
+                .expect("correlated refusal");
+            let (header, body) = read_frame(&mut peer).expect("actual refusal");
+            assert_eq!(
+                (header.kind, header.corr),
+                (FrameKind::Err, CorrelationId(corr))
+            );
+            assert_eq!(
+                decode::<CallError>(&body).expect("typed refusal").code,
+                "KELD-NATIVE-009"
+            );
+        }
+        assert!(dialog.fully_drained());
+        assert!(wake.try_recv().is_err());
+    }
+
     #[test]
     fn invalid_supplied_parent_returns_011_without_reserving_dialog() {
         let (mut router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
@@ -450,10 +515,11 @@ mod tests {
         router.windows = Some(Arc::new(Mutex::new(WindowSession::new(true))));
         peer.set_app_link_deadlines(Some(Duration::from_secs(5)))
             .expect("bounded observation");
-        // Windows refuses Message before the parent check; filtered Open and
-        // a drive-rooted Save pass its gate and reach the parent check.
+        // On Windows, Message, filtered Open and a drive-rooted Save pass the
+        // adapter gate and reach the parent check.
         let admitted = if cfg!(windows) {
             vec![
+                DialogWorkOptions::Message(super::super::tests::options()),
                 DialogWorkOptions::Open(default_open()),
                 DialogWorkOptions::Open(keld_native::dialog::OpenDialogOptions {
                     default_path: Some("C:\\fixture".to_owned()),

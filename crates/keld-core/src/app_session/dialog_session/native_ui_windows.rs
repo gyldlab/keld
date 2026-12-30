@@ -1,4 +1,5 @@
-//! GH-1189 T-1 Windows dialog UI owner on the existing STA UI thread.
+//! GH-1189 Windows dialog UI owner (Open/Save T-1/T-2, Message T-3) on the
+//! existing STA UI thread.
 //!
 //! keld-wv calls `present` only from Tao's outer message hook, so the modal
 //! starts after the `WebView2` callback that produced the request has
@@ -18,6 +19,7 @@ use keld_native::dialog::DialogReplyV1;
 use keld_native::dialog::windows_file::{
     HWND, WindowsFileDialog, WindowsFileOutcome, owner_accepts_input,
 };
+use keld_native::dialog::windows_message::WindowsMessageDialog;
 use keld_wv::WvError;
 use keld_wv::webview2::{ModalParent, NativeModalOwner};
 
@@ -40,7 +42,8 @@ enum CleanupCause {
     Deadline,
 }
 
-/// Dismisses the shown dialog. Production holds an `AddRef`ed `IFileDialog`.
+/// Dismisses the shown dialog. Production holds an `AddRef`ed `IFileDialog`
+/// or the task dialog's callback state.
 type NativeClose = Rc<dyn Fn() -> Result<(), IpcError>>;
 
 /// A dismissal can fail, arrive before the dialog window exists, or be an
@@ -56,27 +59,46 @@ const CLOSE_RETRY: Duration = Duration::from_millis(50);
 /// the dialog may not end within the bound and the session ends as Fatal.
 const CLOSE_ATTEMPTS: u32 = 40;
 
-/// The native Open or Save panel. Production is [`WindowsFileDialog`]; tests use a
-/// stand-in, because the real one needs a COM apartment and a desktop.
-trait OpenPanel {
+/// The native Open, Save or Message panel. Production is [`WindowsPanel`];
+/// tests use a stand-in, because the real one needs a desktop.
+trait ModalPanel {
     /// Spec D-3: the resolved owner is visible and enabled.
     fn owner_accepts_input(&self, owner: HWND) -> bool;
     fn closer(&self) -> NativeClose;
     fn show(&self, owner: HWND) -> Result<WindowsFileOutcome, IpcError>;
 }
 
-impl OpenPanel for WindowsFileDialog {
+/// A Common Item dialog or a task dialog.
+enum WindowsPanel {
+    File(WindowsFileDialog),
+    Message(WindowsMessageDialog),
+}
+
+impl ModalPanel for WindowsPanel {
     fn owner_accepts_input(&self, owner: HWND) -> bool {
         owner_accepts_input(owner)
     }
 
     fn closer(&self) -> NativeClose {
-        let closer = Self::closer(self);
-        Rc::new(move || closer.close())
+        match self {
+            Self::File(dialog) => {
+                let closer = dialog.closer();
+                Rc::new(move || closer.close())
+            }
+            Self::Message(dialog) => {
+                let closer = dialog.closer();
+                Rc::new(move || closer.close())
+            }
+        }
     }
 
+    /// A Message reply has the same shape as a file reply: a value, never
+    /// a cleanup. `native_outcome` tells the two operations apart.
     fn show(&self, owner: HWND) -> Result<WindowsFileOutcome, IpcError> {
-        Self::show(self, owner)
+        match self {
+            Self::File(dialog) => dialog.show(owner),
+            Self::Message(dialog) => dialog.show(owner).map(WindowsFileOutcome::Reply),
+        }
     }
 }
 
@@ -103,15 +125,18 @@ pub(crate) struct DialogModalOwner {
     active: RefCell<Option<ActiveModal>>,
 }
 
-/// Build the native panel for admitted work. The host route refuses Message
-/// on Windows until T-3, so Message here is a defect and fails the request.
-fn prepare_file(options: &DialogWorkOptions) -> Result<WindowsFileDialog, IpcError> {
+/// Build the native panel for admitted work.
+fn prepare_panel(options: &DialogWorkOptions) -> Result<WindowsPanel, IpcError> {
     match options {
-        DialogWorkOptions::Open(open) => WindowsFileDialog::prepare_open(open),
-        DialogWorkOptions::Save(save) => WindowsFileDialog::prepare_save(save),
-        DialogWorkOptions::Message(_) => Err(IpcError::Protocol {
-            detail: "native Message dialog is not implemented on Windows",
-        }),
+        DialogWorkOptions::Open(open) => {
+            WindowsFileDialog::prepare_open(open).map(WindowsPanel::File)
+        }
+        DialogWorkOptions::Save(save) => {
+            WindowsFileDialog::prepare_save(save).map(WindowsPanel::File)
+        }
+        DialogWorkOptions::Message(message) => {
+            WindowsMessageDialog::prepare(message).map(WindowsPanel::Message)
+        }
     }
 }
 
@@ -126,21 +151,45 @@ fn active_error() -> HostAppError {
     )
 }
 
-/// A selection or genuine user Cancel is a reply only while Keld has not
-/// begun a cleanup. Once a cause is recorded, whatever `Show` returns (its
+/// A selection, clicked button or genuine user Cancel is a reply only while
+/// Keld has not begun a cleanup. Once a cause is recorded, whatever `Show` returns (its
 /// `E_ABORT`, a late `ERROR_CANCELLED`, even a selection) is a dismissal whose
 /// cause custody or retirement owns. An `E_ABORT` Keld did not request, or any
-/// native failure, is a failure. Neither ever becomes a user Cancel.
+/// native failure, is a failure. Neither ever becomes a user Cancel or a
+/// Message button: a task dialog closed by Keld ends as the cancel index.
 fn native_outcome(
     shown: Result<WindowsFileOutcome, IpcError>,
     cleanup: Option<CleanupCause>,
 ) -> (MacDialogUiOutcome, Option<DialogReplyV1>) {
     match (shown, cleanup) {
         (Ok(_), Some(_)) => (MacDialogUiOutcome::Dismissed, None),
-        (Ok(WindowsFileOutcome::Reply(reply)), None) => {
-            (MacDialogUiOutcome::FileResult, Some(reply))
-        }
-        (Ok(WindowsFileOutcome::Cleanup), None) | (Err(_), _) => (MacDialogUiOutcome::Failed, None),
+        (
+            Ok(WindowsFileOutcome::Reply(DialogReplyV1::Message {
+                response,
+                checkbox_checked,
+            })),
+            None,
+        ) => (
+            MacDialogUiOutcome::Selected {
+                response,
+                checkbox_checked,
+            },
+            None,
+        ),
+        (
+            Ok(WindowsFileOutcome::Reply(
+                reply @ (DialogReplyV1::Open { .. } | DialogReplyV1::Save { .. }),
+            )),
+            None,
+        ) => (MacDialogUiOutcome::FileResult, Some(reply)),
+        (
+            Ok(
+                WindowsFileOutcome::Cleanup
+                | WindowsFileOutcome::Reply(DialogReplyV1::Cancel { .. }),
+            ),
+            None,
+        )
+        | (Err(_), _) => (MacDialogUiOutcome::Failed, None),
     }
 }
 
@@ -163,7 +212,7 @@ impl DialogModalOwner {
             .publish_native_outcome(&self.events, owner, outcome, file_result)
     }
 
-    fn present_work<P: OpenPanel>(
+    fn present_work<P: ModalPanel>(
         &self,
         prepare: impl FnOnce(&DialogWorkOptions) -> Result<P, IpcError>,
         parent: &mut ModalParent<'_>,
@@ -195,7 +244,7 @@ impl DialogModalOwner {
             Err(error) => {
                 eprintln!(
                     "{}",
-                    app_detail("native file dialog preparation", error.to_string())
+                    app_detail("native dialog preparation", error.to_string())
                 );
                 return self.finish(owner, MacDialogUiOutcome::Failed, None);
             }
@@ -252,7 +301,7 @@ impl DialogModalOwner {
             .take()
             .and_then(|active| active.cleanup);
         if let Err(error) = &shown {
-            eprintln!("{}", app_detail("native file dialog", error.to_string()));
+            eprintln!("{}", app_detail("native dialog", error.to_string()));
         }
         let (outcome, file_result) = native_outcome(shown, cleanup);
         self.finish(owner, outcome, file_result)
@@ -327,7 +376,7 @@ impl NativeModalOwner for DialogModalOwner {
         stopping: bool,
         arm: &dyn Fn(),
     ) -> Result<(), WvError> {
-        self.present_work(prepare_file, parent, stopping, arm)
+        self.present_work(prepare_panel, parent, stopping, arm)
             .map_err(|error| loop_error(&error))
     }
 

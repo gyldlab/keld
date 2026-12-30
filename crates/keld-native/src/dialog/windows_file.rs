@@ -335,7 +335,7 @@ impl WindowsDialogCloser {
     /// this thread, so a recycled handle can only be one of this thread's.
     #[allow(
         unsafe_code,
-        reason = "GH1189 IOleWindow::GetWindow, IsWindow and owner thread of the shown dialog"
+        reason = "GH1189 IOleWindow::GetWindow of the shown dialog"
     )]
     fn dialog_window(&self) -> Option<HWND> {
         // `cast` is windows-rs's safe QueryInterface; an AddRef'd IOleWindow.
@@ -344,31 +344,39 @@ impl WindowsDialogCloser {
         // GetWindow writes only its returned HWND and fails before the dialog
         // window exists.
         // https://learn.microsoft.com/windows/win32/api/oleidl/nf-oleidl-iolewindow-getwindow
-        let handle = unsafe { window.GetWindow() }.ok()?;
-        // SAFETY: IsWindow takes the handle by value and only reads window
-        // state. The dialog window belongs to this thread, so it cannot be
-        // destroyed before `post_close` runs on the same thread.
-        // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindow
-        if !unsafe { IsWindow(Some(handle)) }.as_bool() {
-            return None;
-        }
-        // SAFETY: GetWindowThreadProcessId takes the handle by value and a
-        // null process-id pointer (`None`), so it writes no Rust memory;
-        // GetCurrentThreadId takes nothing. A handle of another thread is
-        // refused before any message is posted to it.
-        // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid
-        let owner = unsafe { GetWindowThreadProcessId(handle, None) };
-        // SAFETY: as above; reads the calling thread's id only.
-        (owner != 0 && owner == unsafe { GetCurrentThreadId() }).then_some(handle)
+        own_live_window(unsafe { window.GetWindow() }.ok()?)
     }
+}
+
+/// `handle` if it is a live window owned by the calling thread. A dialog
+/// window of this thread cannot be destroyed before a same-thread post.
+#[allow(
+    unsafe_code,
+    reason = "GH1189 IsWindow and owner thread of a shown dialog window"
+)]
+pub(super) fn own_live_window(handle: HWND) -> Option<HWND> {
+    // SAFETY: IsWindow takes the handle by value and only reads window
+    // state.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindow
+    if !unsafe { IsWindow(Some(handle)) }.as_bool() {
+        return None;
+    }
+    // SAFETY: GetWindowThreadProcessId takes the handle by value and a
+    // null process-id pointer (`None`), so it writes no Rust memory;
+    // GetCurrentThreadId takes nothing. A handle of another thread is
+    // refused before any message is posted to it.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid
+    let owner = unsafe { GetWindowThreadProcessId(handle, None) };
+    // SAFETY: as above; reads the calling thread's id only.
+    (owner != 0 && owner == unsafe { GetCurrentThreadId() }).then_some(handle)
 }
 
 #[allow(
     unsafe_code,
     reason = "GH1189 PostMessageW(WM_CLOSE) to the shown dialog"
 )]
-fn post_close(window: HWND) -> bool {
-    // SAFETY: `window` is the live dialog window that `dialog_window` just
+pub(super) fn post_close(window: HWND) -> bool {
+    // SAFETY: `window` is a live dialog window that `own_live_window` just
     // checked on, and found owned by, this thread. WM_CLOSE carries no pointers (both parameters
     // are zero) and the message is posted, so nothing runs re-entrantly here.
     // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-postmessagew
@@ -376,7 +384,7 @@ fn post_close(window: HWND) -> bool {
 }
 
 /// UTF-16 with a terminating NUL, for one borrowed `PCWSTR` argument.
-fn wide(text: &str) -> Vec<u16> {
+pub(super) fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
