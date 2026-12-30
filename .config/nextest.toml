@@ -66,11 +66,12 @@ test-group = "macos-native-dmg"
 # does not require independent test processes to contend for one desktop.
 # Preserve every assertion/deadline and serialize this native-GUI binary
 # without retries, matching the existing Windows/Linux ownership rule.
+# The original-preload and dialog cases open real windows too, so they share it.
 [test-groups.macos-no-flag-gui]
 max-threads = 1
 
 [[profile.ci.overrides]]
-filter = "binary(no_flag_macos)"
+filter = "binary(no_flag_macos) | binary(macos_original_custody) | binary(macos_dialog_parent)"
 test-group = "macos-no-flag-gui"
 
 # Real Windows no-flag rows each own a native WebView2 session. Running those

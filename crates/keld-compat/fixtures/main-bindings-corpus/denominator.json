@@ -2,7 +2,7 @@
   "schema": "keld.compat.denominator/v1",
   "panel": "showcase",
   "corpus_id": "electron-main-bindings-v1",
-  "corpus_sha256": "sha256:4f429955bfedf79ae084ac10aaac3cf0717a5871913978a9956c3e5dfb6b36e4",
+  "corpus_sha256": "sha256:178fceb7dbace39e05ceb9d2717637a7293edcb1c63ea94b774210141d4e7bc4",
   "kind": "activation",
   "cells": [
     {
