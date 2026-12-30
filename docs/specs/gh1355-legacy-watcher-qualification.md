@@ -13,7 +13,9 @@ A passing watcher experiment must demonstrate real file events and clean closure
 A product claim additionally requires the original Zettlr consumers to react correctly.
 A library import, emitted log or copied suppression model cannot qualify that product claim.
 
-The initial question retains Bun 1.4.2. Any current shipping Bun revision is a separate arm.
+The initial question retains Bun 1.4.2 as the historical arm. Any current shipping Bun revision is a separate arm.
+[Current workspace documentation](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/docs/onboarding/05-development-guide.md#L34) pins Bun 1.5.0 for the full workspace gate.
+[Merged #1697](https://github.com/gyldlab/keld/pull/1697) records separate draw.io file-watch work, not Zettlr/chokidar product qualification.
 Freeze the exact executable digest, revision, dependency lock and fixture source for every arm.
 No result transfers across those identities or from bare Bun to a Host-supervised Legacy run.
 
