@@ -2,7 +2,7 @@
 
 Evidence log of non-obvious facts. Before implementation/review, query only
 the relevant area(s); do not load this file in full. Append a deduped entry in the same
-PR when the root self-improvement threshold applies.
+PR when it saves the next person more than 10 minutes (root `AGENTS.md`).
 
 Format — one line each, newest last:
 
@@ -196,3 +196,5 @@ agents MUST use bounded area queries rather than a full read.
 - 2026-10-28 [compat] Host Created precedes wrapper ownership. Captured registries and confirmed cleanup protect unpublished new Creates; adopted/published owners stay. Native post-effect injection starts after actual Created, not before correlation allocation. (evidence: PR1181 r4396003287; browser-window-ownership.test.ts; facade_window native test)
 - 2026-10-28 [ci] `CLAUDECODE=1` hides Bun `(pass)` lines, so keld-compat corpus admission fails locally; run gates with `env -u CLAUDECODE`. (evidence: #1073)
 - 2026-10-31 [ci] ci-inputs digests stayed fresh on main (`--check` gated CI) and never widened a later diff; v2 routes from diff + base tree. (evidence: GH-1275)
+- 2026-12-29 [docs] In the 25 Keld PRs with the most review rounds, 21 of 334 rounds (6%) were an original defect reported at the first review; 36% were original defects reported late and 34% were defects made by the previous fix. `.agents/review.md` now asks for all blockers at once and every place with one cause; the effect is not yet measured (compare the share of second "request changes" on one commit, 14% before). (evidence: GH-1217 review study 2026-12-28 over 1,095 PRs, one labeller; PR #1705)
+- 2026-12-29 [docs] In a 100-item sample of Keld PR and issue text, a reader needed about 29% of the words, and findings under 60 words were resolved as often as long ones. Lead with the result, do not repeat the checks tab or old status, and keep the `AGENTS.md` word limits. (evidence: GH-1217 text study 2026-12-28, one reader; PR #1705)

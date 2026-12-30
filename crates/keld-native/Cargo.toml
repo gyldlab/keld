@@ -50,5 +50,10 @@ serde_json.workspace = true
 # Actual Foundation metadata fixtures reuse the existing workspace pin; test-only constructor feature.
 objc2-foundation = { workspace = true, features = ["NSDictionary"] }
 
+# AppKit needs the process main thread, so this one runs its cases itself.
+[[test]]
+name = "macos_dialog_parent"
+harness = false
+
 [lints]
 workspace = true
