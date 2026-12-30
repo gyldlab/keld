@@ -166,11 +166,59 @@ mod native {
             && owner.0 as usize == parent
             && pid_tid(owner) == (pid, thread)
     }
+    /// Screens one bound notice. `Ok(true)` keeps a dialog-thread notice for the
+    /// sequence checks, `Ok(false)` ignores it, and `Err` rejects a decoy window.
+    fn screen_notice(
+        e: &Notice,
+        dialog: usize,
+        parent: usize,
+        thread: u32,
+    ) -> Result<bool, &'static str> {
+        // Any fixture thread can show a decoy, so check SHOW before the thread filter.
+        if e.kind == EVENT_OBJECT_SHOW && e.hwnd != dialog && e.hwnd != parent {
+            return Err("unexpected SHOW; possible decoy");
+        }
+        Ok(e.thread == thread)
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn notice(kind: u32, hwnd: usize, thread: u32) -> Notice {
+            Notice {
+                kind,
+                hwnd,
+                thread,
+                observed: Instant::now(),
+            }
+        }
+
+        #[test]
+        fn decoy_show_on_other_thread_is_rejected() {
+            let decoy = notice(EVENT_OBJECT_SHOW, 0x30, 9);
+            assert!(screen_notice(&decoy, 0x10, 0x20, 7).is_err());
+        }
+
+        #[test]
+        fn other_thread_non_show_is_ignored_and_dialog_show_kept() {
+            assert_eq!(
+                screen_notice(&notice(EVENT_OBJECT_CREATE, 0x30, 9), 0x10, 0x20, 7),
+                Ok(false)
+            );
+            assert_eq!(
+                screen_notice(&notice(EVENT_OBJECT_SHOW, 0x10, 7), 0x10, 0x20, 7),
+                Ok(true)
+            );
+        }
+    }
     struct Census {
         pid: u32,
         thread: u32,
         parent: usize,
         matches: u32,
+        /// Visible top-level windows of the PID, on any thread, other than the
+        /// parent and the matched dialog.
+        extra_visible: u32,
     }
     #[allow(
         unsafe_code,
@@ -182,6 +230,12 @@ mod native {
             let c = unsafe { &mut *(data.0 as *mut Census) };
             if matches_dialog(hwnd, c.pid, c.thread, c.parent) {
                 c.matches = c.matches.saturating_add(1);
+            } else if hwnd.0 as usize != c.parent
+                && pid_tid(hwnd).0 == c.pid
+                // SAFETY: read-only visibility query on a window EnumWindows supplied.
+                && unsafe { IsWindowVisible(hwnd).as_bool() }
+            {
+                c.extra_visible = c.extra_visible.saturating_add(1);
             }
         });
         if result.is_err() {
@@ -193,17 +247,18 @@ mod native {
         unsafe_code,
         reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
     )]
-    fn census(pid: u32, thread: u32, parent: usize) -> Result<u32, &'static str> {
+    fn census(pid: u32, thread: u32, parent: usize) -> Result<(u32, u32), &'static str> {
         let mut c = Census {
             pid,
             thread,
             parent,
             matches: 0,
+            extra_visible: 0,
         };
         // SAFETY: callback and context remain valid for this synchronous call.
         unsafe { EnumWindows(Some(enum_window), LPARAM((&raw mut c) as isize)) }
             .map_err(|_| "EnumWindows failed")?;
-        Ok(c.matches)
+        Ok((c.matches, c.extra_visible))
     }
     // A bounded batch prevents an always-ready queue from hiding the deadline.
     #[allow(
@@ -368,7 +423,7 @@ mod native {
             if let Some((dialog, parent, thread)) = binding {
                 for e in pending.drain(..) {
                     if Instant::now() >= deadline { return Err("observation deadline"); }
-                    if e.thread != thread { continue; }
+                    if !screen_notice(&e, dialog, parent, thread)? { continue; }
                     if e.hwnd == parent && e.kind == EVENT_OBJECT_DESTROY {
                         if parent_fence || destroys != 1 || cancel_at.is_none() {
                             return Err("invalid parent destruction fence");
@@ -378,9 +433,6 @@ mod native {
                     }
                     if parent_fence && (e.hwnd == dialog || e.hwnd == parent) {
                         return Err("late event after parent fence");
-                    }
-                    if e.kind == EVENT_OBJECT_SHOW && e.hwnd != dialog && e.hwnd != parent {
-                        return Err("unexpected UI-thread SHOW; possible decoy");
                     }
                     if e.hwnd != dialog { continue; }
                     if e.kind == EVENT_OBJECT_CREATE {
@@ -394,7 +446,7 @@ mod native {
                         if !matches_dialog(hwnd, pid, thread, parent) || !unsafe { IsWindowVisible(hwnd).as_bool() } {
                             return Err("dialog ownership or visibility missing");
                         }
-                        if census(pid, thread, parent)? != 1 { return Err("ambiguous owned-window census"); }
+                        if census(pid, thread, parent)? != (1, 0) { return Err("ambiguous owned-window census or decoy"); }
                         if Instant::now() >= deadline { return Err("observation deadline"); }
                         let sent = Instant::now();
                         input.write_all(b"C").map_err(|_| "cancel write failed")?;
@@ -430,7 +482,7 @@ mod native {
                 && creates == 1 && shows == 1 && destroys == 1 {
                 let Some((_, parent, thread)) = binding else { return Err("identity missing"); };
                 if start_time(process)? != started { return Err("process identity changed"); }
-                if census(pid, thread, parent)? != 0 { return Err("owned window remains"); }
+                if census(pid, thread, parent)? != (0, 0) { return Err("owned or visible window remains"); }
                 if Instant::now() >= deadline { return Err("observation deadline"); }
                 let sent = cancel_at.ok_or("cancel timing missing")?;
                 let destroyed = destroy_at.ok_or("destroy timing missing")?;

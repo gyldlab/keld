@@ -14,7 +14,7 @@ $target = 'x86_64-pc-windows-msvc'
 # Freeze each independently reviewed input. Reject substitutions before and after a build.
 $inputs = @(
     @{ Path = (Join-Path $here 'gh1189_taskdialog_fixture.rs'); Hash = 'CD4257CF7C1D2FF9462C8506E320B325B2E116941ED0E577A4E542D8D766BF0E' }
-    @{ Path = (Join-Path $here 'gh1189_winevent_observer.rs'); Hash = '6E628085EFD9179CDE38E3E8B4C3FC2356177898897E817F22B422CDA7824E5A' }
+    @{ Path = (Join-Path $here 'gh1189_winevent_observer.rs'); Hash = '3B7F94806639E9876B932C4B04E0081BECEEA7AFDBD2C1F32DDC087A2EDA5CD3' }
     @{ Path = $manifest; Hash = '3CBF2DF66E7AACB0A4992FF2F50C2F2A6010C20BF133CD6E6E29C1822B56D84E' }
     @{ Path = (Join-Path $here 'AGENTS.md'); Hash = '28BB7214FBD2409411BC0883887285A7AE2CE0E7CC01C750A1DF795B18D8F6A0' }
 )
@@ -77,15 +77,18 @@ Assert-ReviewedInputs
 
 Push-Location $repo
 try {
+    $metadata = & cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'Cargo target lookup failed' }
+    $binDir = Join-Path $metadata.target_directory "$target\debug\examples"
+    $fixture = Join-Path $binDir 'gh1189_taskdialog_fixture.exe'
+    # Cargo does not track /MANIFESTINPUT bytes. Remove the old output so Cargo relinks it.
+    if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Force }
+    if (Test-Path -LiteralPath $fixture) { throw 'Stale fixture executable could not be removed' }
     & cargo rustc -p keld-wv --locked --target $target --example gh1189_taskdialog_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
     if ($LASTEXITCODE -ne 0) { throw 'TaskDialog fixture build failed' }
     & cargo build -p keld-wv --locked --target $target --example gh1189_winevent_observer
     if ($LASTEXITCODE -ne 0) { throw 'WinEvent observer build failed' }
     Assert-ReviewedInputs
-    $metadata = & cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw 'Cargo target lookup failed' }
-    $binDir = Join-Path $metadata.target_directory "$target\debug\examples"
-    $fixture = Join-Path $binDir 'gh1189_taskdialog_fixture.exe'
     $observer = Join-Path $binDir 'gh1189_winevent_observer.exe'
     if (-not (Test-Path -LiteralPath $fixture -PathType Leaf) -or
         -not (Test-Path -LiteralPath $observer -PathType Leaf)) { throw 'Expected executables missing' }
