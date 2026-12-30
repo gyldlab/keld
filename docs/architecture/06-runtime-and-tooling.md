@@ -257,11 +257,10 @@ adds no sanction and owns only rationale, resource and native-proof details.
 
 **Windows Job Win32 FFI and KEL-270 scope.** The exact file list and KEL-270 Win32 API whitelist live only in the crate AGENTS.md; change them there with independent `unsafe` gate evidence.
 
-**Windows generation stream custody.** The existing `windows_lpac.rs` native-process
-owner constructs non-inheritable anonymous stdout/stderr pipes through
-`CreatePipe`, then duplicates only the admitted standard handles into
-`STARTUPINFOEX`'s explicit handle list. The safe `windows_generation.rs`
-owner holds the native suspended child and the independently bounded generation
+**Windows generation stream custody.** The safe `windows_generation.rs` owner
+creates non-inheritable stdout/stderr pipes with `std::io::pipe`; the existing
+`windows_lpac.rs` native-process owner duplicates only the admitted standard
+handles into `STARTUPINFOEX`'s explicit handle list. `windows_generation.rs` holds the native suspended child and the independently bounded generation
 Job; it contains no second process-creation FFI, elevated authority or LPAC
 token assertion. Failed admission drops the suspended child and kill-on-close
 Job without executing Bun.

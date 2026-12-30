@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, PipeReader, Read};
 use std::os::windows::io::{AsHandle as _, AsRawHandle, RawHandle};
 use std::os::windows::process::ExitStatusExt as _;
 use std::path::PathBuf;
@@ -13,7 +13,7 @@ use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus};
 use std::time::Duration;
 
 use crate::windows_job::{WindowsJobProcess, WindowsLaunchedProcess, WindowsProcessJob};
-use crate::windows_lpac::{WindowsLpacStdio, WindowsSuspendedChild, create_private_pipe};
+use crate::windows_lpac::{WindowsLpacStdio, WindowsSuspendedChild};
 
 const FAMILY_RETIRE_DEADLINE: Duration = Duration::from_secs(10);
 
@@ -151,7 +151,7 @@ impl WindowsRoleChild {
 pub(crate) enum WindowsCapturedReader {
     ChildOut(ChildStdout),
     ChildErr(ChildStderr),
-    Native(File),
+    Native(PipeReader),
 }
 
 impl Read for WindowsCapturedReader {
@@ -212,8 +212,8 @@ impl WindowsSupervisedChild {
         // Create the kill-on-close owner before constructing a process. The child
         // is suspended and cannot execute until exact Job membership is read back.
         let mut family = WindowsProcessJob::create().map_err(io::Error::other)?;
-        let (stdout_read, stdout_write) = create_private_pipe()?;
-        let (stderr_read, stderr_write) = create_private_pipe()?;
+        let (stdout_read, stdout_write) = io::pipe()?;
+        let (stderr_read, stderr_write) = io::pipe()?;
         let stdin_null = File::open("NUL")?;
         let child = WindowsSuspendedChild::spawn_same_token_with_stdio(
             &command.program,
@@ -576,7 +576,7 @@ mod tests {
         // Negative control: a surviving writer must prevent EOF. Otherwise the
         // inherited-grandchild test could pass without checking the real race.
         use std::io::Read as _;
-        let (mut read, write) = create_private_pipe().expect("private pipe");
+        let (mut read, write) = io::pipe().expect("private pipe");
         let (tx, rx) = std::sync::mpsc::channel();
         let reader = std::thread::spawn(move || {
             let mut bytes = Vec::new();
