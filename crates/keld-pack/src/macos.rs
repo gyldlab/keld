@@ -58,8 +58,7 @@ pub struct MacosGeneratedFile {
 
 /// The main process that a build asks for (GH-1704 D-1).
 ///
-/// `keld build` has no flag for a compiled main yet: it always asks for the
-/// ordinary one, and only tests ask for another.
+/// `keld build` asks for the ordinary one; its `--aot` option asks for a compiled one.
 #[derive(Debug, Clone)]
 pub enum MacosMainRequest {
     /// The pinned Bun runs the packaged JavaScript.
@@ -68,12 +67,9 @@ pub enum MacosMainRequest {
     Compiled(MacosCompileRequest),
 }
 
-/// How to compile a main. Trimming is a modifier, so it cannot be asked for alone.
+/// How to compile a main.
 #[derive(Debug, Clone)]
 pub struct MacosCompileRequest {
-    /// Ask for a trimmed program. No trimmed program is qualified yet, so the
-    /// result is untrimmed and says so.
-    pub trim: bool,
     /// The generated file that validates the launch facts before the application.
     pub launch_preload: String,
     /// Compiler warnings that the developer has checked.
@@ -108,9 +104,6 @@ pub enum MacosMain {
     Compiled {
         /// Every warning that the build accepted.
         accepted_warnings: Vec<MacosAcceptedWarning>,
-        /// Why a requested trimmed program is untrimmed.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        untrimmed_reason: Option<String>,
     },
 }
 

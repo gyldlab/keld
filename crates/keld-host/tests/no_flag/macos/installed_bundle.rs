@@ -5,15 +5,44 @@ use crate::support::recovery_cycle::RecoveryCycle;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// `keld build` works on its current directory, so it needs a process of its own.
 #[test]
 fn keld_build_helper_process() {
-    if std::env::var_os("KELD_BUNDLE_HELPER").is_some() {
-        keld_cli::build::run_build(&[String::from("--target=macos-arm64")])
-            .expect("shipping keld build");
+    if let Ok(options) = std::env::var("KELD_BUNDLE_HELPER") {
+        let mut args = vec![String::from("--target=macos-arm64")];
+        args.extend(options.split_whitespace().map(str::to_owned));
+        if let Err(error) = keld_cli::build::run_build(&args) {
+            panic!("{error}");
+        }
     }
+}
+
+/// Runs the shipping `keld build` in `project`.
+pub(crate) fn keld_build(project: &Path, options: &str) -> Output {
+    Command::new(std::env::current_exe().expect("this test executable"))
+        .args([
+            "--exact",
+            "installed_bundle::keld_build_helper_process",
+            "--nocapture",
+        ])
+        .env("KELD_BUNDLE_HELPER", options)
+        .current_dir(project)
+        .output()
+        .expect("run keld build")
+}
+
+/// The one application in the output folder of `project`.
+pub(crate) fn built_app(project: &Path) -> PathBuf {
+    fs::read_dir(project.join("output"))
+        .expect("build output")
+        .map(|entry| entry.expect("build output entry").path())
+        .find(|path| path.extension().is_some_and(|kind| kind == "app"))
+        .expect("one built bundle")
+        // The Host compares its own path with the one macOS reports.
+        .canonicalize()
+        .expect("real bundle path")
 }
 
 pub(crate) fn sha256(file: &Path) -> String {
@@ -69,21 +98,9 @@ fn build_bundle(fixture: &ProductFixture, control: &str) -> PathBuf {
     ] {
         fs::write(project.join(name), text).expect("write a build input");
     }
-    let packed = Command::new(std::env::current_exe().expect("this test executable"))
-        .args(["--exact", "installed_bundle::keld_build_helper_process"])
-        .env("KELD_BUNDLE_HELPER", "1")
-        .current_dir(project)
-        .output()
-        .expect("run keld build");
+    let packed = keld_build(project, "");
     assert!(packed.status.success(), "keld build failed: {packed:?}");
-    fs::read_dir(project.join("output"))
-        .expect("build output")
-        .map(|entry| entry.expect("build output entry").path())
-        .find(|path| path.extension().is_some_and(|kind| kind == "app"))
-        .expect("one built bundle")
-        // The Host compares its own path with the one macOS reports.
-        .canonicalize()
-        .expect("real bundle path")
+    built_app(project)
 }
 
 /// The first generation runs what its own admission has just checked. Every

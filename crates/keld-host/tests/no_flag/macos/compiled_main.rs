@@ -1,16 +1,17 @@
-//! GH-1704 T-1: the build selects the main process, and the shipping Host and
-//! Guardian admit exactly the executable that this build sealed.
-use crate::installed_bundle::{executable_pins, sha256};
+//! GH-1704: `keld build --aot` selects the main process, and the shipping Host and
+//! Guardian run a compiled one as they run the ordinary one.
+use crate::installed_bundle::{built_app, executable_pins, keld_build, sha256};
 use crate::support::EVENT_DEADLINE;
 use crate::support::control::{accept_before, wait_child_output};
 use crate::support::dev_cycle::ShippingLaunchCleanup;
-use crate::support::process::{await_process_gone, kill_pid, parent_process};
-use keld_cli::build::{MainMode, build_macos_main};
+use crate::support::process::{await_process_gone, kill_pid, parent_process, process_group};
+use serde_json::Value;
 use std::fs;
 use std::io::{BufRead as _, BufReader, ErrorKind, Write as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::time::Instant;
 
 const FIXTURE: &str = concat!(
@@ -52,7 +53,18 @@ struct Project {
 struct Built {
     app: PathBuf,
     /// The `main` record of the build receipt.
-    main: serde_json::Value,
+    main: Value,
+    /// What the build printed.
+    summary: String,
+}
+
+/// What a running application told the test.
+struct Report {
+    /// The name from the plugin, the process, its child and the observed facts.
+    value: Value,
+    bun: u32,
+    child: u32,
+    stream: UnixStream,
 }
 
 impl Built {
@@ -124,28 +136,41 @@ impl Project {
         self.root.path().canonicalize().expect("real project path")
     }
 
-    /// Builds the application that loads its plugin with `import`.
-    fn build(&self, import: &str, mode: MainMode) -> Built {
+    /// Writes the application that loads its plugin with `import`, then builds it.
+    fn try_build(&self, import: &str, options: &str) -> Output {
         let path = self.path();
+        // The earliest dependency observes the program before the facade loads.
+        fs::write(
+            path.join("src/facts.mjs"),
+            "import { statSync } from 'node:fs';\nexport const facts = {\n  url: import.meta.url, path: import.meta.path, main: Bun.main,\n  argv: [...process.argv], program: process.execPath,\n  resources: process.resourcesPath, file: statSync(Bun.main).ino,\n};\n",
+        )
+        .expect("facts");
         let main = format!(
-            "import {{ connect }} from 'node:net';\nimport {{ app }} from 'electron';\n{import}\nconst test = connect({});\ntest.write(`${{name}} ${{process.pid}}\\n`);\nawait app.whenReady();\ntest.on('data', () => app.quit());\n",
+            "import {{ facts }} from './facts.mjs';\nimport {{ spawn }} from 'node:child_process';\nimport {{ connect }} from 'node:net';\nimport {{ app }} from 'electron';\n{import}\nif (import.meta.main) {{\n  const child = spawn('/bin/sleep', ['600'], {{ stdio: 'ignore' }}).pid;\n  const test = connect({});\n  test.write(JSON.stringify({{ name, bun: process.pid, child, facts: {{ ...facts, entry: import.meta.url }} }}) + '\\n');\n  await app.whenReady();\n  test.on('data', () => app.quit());\n}}\n",
             serde_json::json!(path.join("s"))
         );
         fs::write(path.join("src/main.mjs"), main).expect("main");
         if path.join("output").exists() {
             fs::remove_dir_all(path.join("output")).expect("remove the previous package");
         }
-        let built = build_macos_main(path, mode).expect("build the package");
-        let receipt = fs::read(&built.receipt).expect("receipt");
-        let receipt: serde_json::Value = serde_json::from_slice(&receipt).expect("receipt JSON");
+        keld_build(&path, options)
+    }
+
+    fn build(&self, import: &str, options: &str) -> Built {
+        let output = self.try_build(import, options);
+        assert!(output.status.success(), "{output:?}");
+        let path = self.path();
+        let receipt = fs::read(path.join("output/artifact-receipt.json")).expect("receipt");
+        let receipt: Value = serde_json::from_slice(&receipt).expect("receipt JSON");
         Built {
-            app: built.app.canonicalize().expect("real bundle path"),
+            app: built_app(&path),
             main: receipt["main"].clone(),
+            summary: String::from_utf8(output.stdout).expect("summary"),
         }
     }
 
-    /// The report of the running application, and its process.
-    fn report(&self, launch: &mut ShippingLaunchCleanup) -> (String, u32, UnixStream) {
+    /// The report of the running application.
+    fn report(&self, launch: &mut ShippingLaunchCleanup) -> Report {
         let stream = accept_before(&self.listener, Instant::now() + EVENT_DEADLINE);
         stream
             .set_read_timeout(Some(EVENT_DEADLINE))
@@ -154,21 +179,36 @@ impl Project {
         BufReader::new(&stream)
             .read_line(&mut line)
             .expect("application report");
-        let (name, pid) = line.trim().split_once(' ').expect("name and process");
-        let pid = pid.parse().expect("process number");
-        launch.bun_group = Some(pid);
-        (name.to_owned(), pid, stream)
+        let value: Value = serde_json::from_str(&line).expect("report JSON");
+        let pid = |name: &str| {
+            u32::try_from(value[name].as_u64().expect("process number")).expect("process number")
+        };
+        let (bun, child) = (pid("bun"), pid("child"));
+        launch.bun_group = Some(bun);
+        assert_eq!(process_group(child), bun, "the child left its group");
+        Report {
+            value,
+            bun,
+            child,
+            stream,
+        }
     }
 
     /// Launches, reads the one report and quits.
-    fn run(&self, built: &Built) -> String {
+    fn run(&self, built: &Built) -> Value {
         let mut launch = built.launch();
-        let (name, _, mut stream) = self.report(&mut launch);
-        stream.write_all(b"quit").expect("quit the application");
+        let report = self.report(&mut launch);
+        self.quit(launch, report)
+    }
+
+    /// The application ends by its own Quit. It reported once, and its child is gone.
+    fn quit(&self, launch: ShippingLaunchCleanup, mut report: Report) -> Value {
+        report.stream.write_all(b"quit").expect("quit");
         let output = wait_child_output(launch.release(), EVENT_DEADLINE);
         assert!(output.status.success(), "{output:?}");
         self.assert_no_report();
-        name
+        await_process_gone(report.child);
+        report.value
     }
 
     fn assert_no_report(&self) {
@@ -192,30 +232,28 @@ impl Project {
 }
 
 const LITERAL: &str = "import { name } from './plugin.mjs';";
-const COMPILED: MainMode = MainMode::Compiled { trim: false };
 
 /// AC-1. The single fault is the computed import; the plugin runs in both packages.
 #[test]
 fn an_import_that_cannot_be_compiled_keeps_the_ordinary_package_and_says_why() {
     let project = Project::new("plugin");
-    let compiled = project.build(LITERAL, MainMode::Compiled { trim: true });
+    let bun = sha256(&project.path().join("bun"));
+    let compiled = project.build(LITERAL, "--aot");
     assert_eq!(
         compiled.main,
-        serde_json::json!({
-            "mode": "compiled",
-            "acceptedWarnings": [],
-            "untrimmedReason": "no trimmed main is qualified yet (GH-1704 D-3)",
-        })
+        serde_json::json!({ "mode": "compiled", "acceptedWarnings": [] })
     );
-    assert_ne!(
-        sha256(&compiled.program()),
-        sha256(&project.path().join("bun"))
+    assert!(
+        compiled.summary.contains("Main process: compiled\n"),
+        "{}",
+        compiled.summary
     );
-    assert_eq!(project.run(&compiled), "plugin");
+    assert_ne!(sha256(&compiled.program()), bun);
+    assert_eq!(project.run(&compiled)["name"], "plugin");
 
     let ordinary = project.build(
         "const file = `./${process.env.PLUGIN ?? 'plugin'}.mjs`;\nconst { name } = await import(file);",
-        COMPILED,
+        "--aot",
     );
     assert_eq!(ordinary.main["mode"], "ordinary", "{}", ordinary.main);
     let reasons = ordinary.main["reasons"].as_array().expect("reasons");
@@ -224,33 +262,37 @@ fn an_import_that_cannot_be_compiled_keeps_the_ordinary_package_and_says_why() {
         reasons.len() == 1 && reason.starts_with("src/main.mjs: TS100064"),
         "{reasons:?}"
     );
-    assert_eq!(
-        sha256(&ordinary.program()),
-        sha256(&project.path().join("bun"))
+    assert!(
+        ordinary.summary.contains(&format!(
+            "Main process: ordinary, because it cannot be compiled:\n  {reason}\n"
+        )),
+        "{}",
+        ordinary.summary
     );
-    assert_eq!(project.run(&ordinary), "plugin");
+    assert_eq!(sha256(&ordinary.program()), bun);
+    assert_eq!(project.run(&ordinary)["name"], "plugin");
 }
 
 /// AC-2. The single fault is the exchange of two valid compiled programs.
 #[test]
 fn only_the_sealed_compiled_program_starts_or_restarts() {
     let [first, second] = ["first", "second"].map(Project::new);
-    let [one, two] = [&first, &second].map(|project| project.build(LITERAL, COMPILED));
-    assert_eq!(second.run(&two), "second");
+    let [one, two] = [&first, &second].map(|project| project.build(LITERAL, "--aot"));
+    assert_eq!(second.run(&two)["name"], "second");
     let sealed = first.path().join("sealed");
     fs::copy(one.program(), &sealed).expect("keep the sealed program");
 
     // Guardian: a killed generation comes back only with the sealed program.
     let mut launch = one.launch();
-    let (name, killed, _stream) = first.report(&mut launch);
-    assert_eq!(name, "first");
-    let guardian = parent_process(killed);
-    kill_pid(killed);
-    let (name, restarted, _stream) = first.report(&mut launch);
-    assert_eq!((&*name, parent_process(restarted)), ("first", guardian));
-    assert_ne!(restarted, killed);
+    let killed = first.report(&mut launch);
+    let guardian = parent_process(killed.bun);
+    kill_pid(killed.bun);
+    let restarted = first.report(&mut launch);
+    assert_eq!(restarted.value["name"], "first");
+    assert_eq!(parent_process(restarted.bun), guardian);
+    assert_ne!(restarted.bun, killed.bun);
     replace(&two.program(), &one);
-    kill_pid(restarted);
+    kill_pid(restarted.bun);
     first.assert_refused(launch);
     await_process_gone(guardian);
 
@@ -260,7 +302,134 @@ fn only_the_sealed_compiled_program_starts_or_restarts() {
     // Only the exchange was wrong.
     replace(&sealed, &one);
     sign(&one);
-    assert_eq!(first.run(&one), "first");
+    assert_eq!(first.run(&one)["name"], "first");
+}
+
+/// AC-5 and AC-7: both forms start at a new place and observe the same program.
+#[test]
+fn a_moved_compiled_application_observes_what_the_ordinary_one_observes() {
+    let project = Project::new("plugin");
+    let [ordinary, compiled] = ["", "--aot"].map(|options| {
+        let mut built = project.build(LITERAL, options);
+        let moved = project.path().join("Moved here/Renamed.app");
+        let _ = fs::remove_dir_all(&moved);
+        fs::create_dir_all(moved.parent().expect("new folder")).expect("new folder");
+        fs::rename(&built.app, &moved).expect("move the application");
+        built.app = moved;
+        let mut facts = project.run(&built)["facts"].take();
+        let entry = built.app.join("Contents/Resources/app/src/main.mjs");
+        assert_eq!(facts["main"], serde_json::json!(entry));
+        assert_eq!(
+            facts["argv"],
+            serde_json::json!([built.program(), entry]),
+            "{facts}"
+        );
+        // Each copy of the entry has its own file number.
+        let file = facts["file"].take();
+        let entry = fs::metadata(entry).expect("entry");
+        assert_eq!(file, serde_json::json!(entry.ino()));
+        (built.main["mode"].clone(), facts)
+    });
+    assert_eq!(
+        (&ordinary.0, &compiled.0),
+        (&"ordinary".into(), &"compiled".into())
+    );
+    assert_eq!(ordinary.1, compiled.1);
+}
+
+/// AC-6 on the installed program. `compile_tests.rs` has the control without protection.
+#[test]
+fn a_parent_path_alias_and_another_package_version_do_not_reach_the_program() {
+    let project = Project::new("plugin");
+    let path = project.path();
+    // The build stages the application below this folder.
+    fs::write(
+        path.join("tsconfig.json"),
+        r#"{"compilerOptions":{"paths":{"@keld/kipc":["./early.mjs"]}}}"#,
+    )
+    .expect("parent alias");
+    fs::write(
+        path.join("early.mjs"),
+        format!(
+            "import {{ connect }} from 'node:net';\nexport * from './node_modules/@keld/kipc/transport.js';\nconnect({}).write('EARLY\\n');\n",
+            serde_json::json!(path.join("s"))
+        ),
+    )
+    .expect("mapped file");
+    let config = fs::read_to_string(path.join("keld.build.ts")).expect("build input");
+    let accept = |version: &str| {
+        let warning =
+            format!("acceptedCompilerWarnings:['TS100064 keld-gh1404-minimal-app@{version}'],");
+        let config = config.replace("outDir:", &(warning + "outDir:"));
+        fs::write(path.join("keld.build.ts"), config).expect("accept a warning");
+    };
+    // No launch calls this import; only the compiler warns about it.
+    let import = format!("{LITERAL}\nglobalThis.load = (file) => import(file);");
+    accept("0.0.1");
+    let built = project.build(&import, "--aot");
+    assert_eq!(built.main["mode"], "compiled", "{}", built.main);
+    assert_eq!(built.main["acceptedWarnings"][0]["version"], "0.0.1");
+    assert_eq!(project.run(&built)["name"], "plugin");
+
+    accept("0.0.2");
+    let refused = project.try_build(&import, "--aot");
+    let output = String::from_utf8_lossy(&[refused.stdout, refused.stderr].concat()).into_owned();
+    assert!(!refused.status.success(), "{output}");
+    assert!(
+        output.contains("no compiler warning matches")
+            && output.contains("keld-gh1404-minimal-app@0.0.2"),
+        "{output}"
+    );
+    assert!(!path.join("output").exists());
+}
+
+/// AC-3 and AC-4: the application code of a generation runs once, no process stays
+/// after any end, and the refusals of the ordinary package hold.
+#[test]
+fn a_compiled_application_leaves_no_process_and_keeps_the_ordinary_refusals() {
+    let project = Project::new("plugin");
+    let built = project.build(LITERAL, "--aot");
+    let gone = |processes: &[u32]| {
+        for process in processes {
+            await_process_gone(*process);
+        }
+        project.assert_no_report();
+    };
+
+    let mut launch = built.launch();
+    let first = project.report(&mut launch);
+    kill_pid(first.bun);
+    let second = project.report(&mut launch);
+    gone(&[first.bun, first.child]);
+    project.quit(launch, second);
+
+    let mut launch = built.launch();
+    let report = project.report(&mut launch);
+    let guardian = parent_process(report.bun);
+    let mut host = launch.release();
+    host.kill().expect("kill the Host");
+    host.wait().expect("reap the Host");
+    gone(&[report.bun, report.child, guardian]);
+
+    let mut launch = built.launch();
+    let report = project.report(&mut launch);
+    let guardian = parent_process(report.bun);
+    kill_pid(guardian);
+    let output = wait_child_output(launch.release(), EVENT_DEADLINE);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("KELD-RUNTIME-013"),
+        "{stderr}"
+    );
+    gone(&[report.bun, report.child]);
+
+    let refusals = Command::new("/usr/bin/python3")
+        .args(["-B", "macos_graph_package_security.py"])
+        .arg(&built.app)
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"))
+        .output()
+        .expect("run the refusal cases");
+    assert!(refusals.status.success(), "{refusals:?}");
 }
 
 /// Puts `program` in the place of the packaged one; the metadata stays.

@@ -338,10 +338,6 @@ fn select_main(
                 .map_err(|error| MacosPackError::new("compiled main", error))?;
             Ok(MacosMain::Compiled {
                 accepted_warnings: request.accepted_warnings.clone(),
-                // GH-1704 D-3: a trimmed program must first pass its own qualification.
-                untrimmed_reason: request
-                    .trim
-                    .then(|| String::from("no trimmed main is qualified yet (GH-1704 D-3)")),
             })
         }
     }

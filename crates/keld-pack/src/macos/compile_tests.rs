@@ -105,7 +105,6 @@ impl App {
                 generated: GENERATED.to_vec(),
             },
             &MacosCompileRequest {
-                trim: false,
                 launch_preload: PRELOAD.to_owned(),
                 accepted_warnings: accepted
                     .iter()
@@ -233,6 +232,20 @@ console.log(JSON.stringify({
     let ordinary = app.output(bun());
     assert!(ordinary.starts_with("SIDE\nUNUSED\n"), "{ordinary}");
     assert_eq!(app.output(&program), format!("{BARRIER}{ordinary}"));
+
+    // AC-5 control: without the replacements the entry has another identity.
+    let replaced = "define: {\n      \"import.meta\": UNSUPPORTED,";
+    assert_eq!(COMPILER.matches(replaced).count(), 1);
+    let unreplaced = COMPILER.replace(replaced, "define: {}, unused: {");
+    let control = app.output(&self::program(app.compile_with(
+        &BUN_CONTROLS,
+        &unreplaced,
+        &[],
+    )));
+    assert!(
+        control.contains(r#""meta":[false,"file:///$bunfs/"#),
+        "{control}"
+    );
 
     // The values follow the application, which has moved.
     let moved = App {
