@@ -304,6 +304,23 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::Instant;
 
+    /// Polls `ready` until it yields a value or `timeout` expires. File markers
+    /// and `try_wait` retirement have no event to block on here.
+    fn poll_until<T>(timeout: Duration, failure: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(value) = ready() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "{failure}");
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "bounded poll: every pass checks an explicit deadline"
+            )]
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     const FIXTURE: &str = "KELD_TEST_GENERATION_CHILD";
     const MARKER: &str = "KELD_TEST_GENERATION_PID_MARKER";
     const EXIT_MODE: &str = "KELD_TEST_GENERATION_EXIT_MODE";
@@ -340,14 +357,11 @@ mod tests {
         std::fs::write(&marker, descendant.id().to_string())
             .expect("report exact direct descendant PID");
         if capture_mode {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !ready_marker.is_file() {
-                assert!(
-                    Instant::now() < deadline,
-                    "grandchild did not report its pipe writes"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            poll_until(
+                Duration::from_secs(5),
+                "grandchild did not report its pipe writes",
+                || ready_marker.is_file().then_some(()),
+            );
         }
         if std::env::var(EXIT_MODE).as_deref() == Ok("natural") {
             // Abnormal child-lifecycle cell: the parent exits and its live
@@ -396,17 +410,13 @@ mod tests {
     }
 
     fn descendant_pid(marker: &Path) -> u32 {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(contents) = std::fs::read_to_string(marker) {
-                return contents.parse().expect("numeric descendant PID");
-            }
-            assert!(
-                Instant::now() < deadline,
-                "role did not report its spawned descendant"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(
+            Duration::from_secs(5),
+            "role did not report its spawned descendant",
+            || std::fs::read_to_string(marker).ok(),
+        )
+        .parse()
+        .expect("numeric descendant PID")
     }
 
     #[test]
@@ -465,14 +475,9 @@ mod tests {
             .family
             .pin_test_live_member(pid)
             .expect("live grandson of exiting Bun generation");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("poll and fully retire generation") {
-                break status;
-            }
-            assert!(Instant::now() < deadline, "Bun fixture did not exit");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let status = poll_until(Duration::from_secs(10), "Bun fixture did not exit", || {
+            child.try_wait().expect("poll and fully retire generation")
+        });
         assert_eq!(status.code(), Some(0), "parent's natural exit is preserved");
         let retired_at = Instant::now();
         assert!(
@@ -526,14 +531,11 @@ mod tests {
             .family
             .pin_test_live_member(pid)
             .expect("live descendant retained native standard handles");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("retire generation before result") {
-                break status;
-            }
-            assert!(Instant::now() < deadline, "capture fixture did not exit");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let status = poll_until(
+            Duration::from_secs(10),
+            "capture fixture did not exit",
+            || child.try_wait().expect("retire generation before result"),
+        );
         if status.code() != Some(0) {
             let stderr = bounded_capture_read(child.stderr.take().expect("fixture stderr"));
             panic!(
@@ -653,11 +655,17 @@ mod tests {
             .pin_test_live_member(pid)
             .expect("live exact nested descendant");
         generation.test_fault = TestGenerationFault::Retirement;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !generation.launch.has_exited().expect("direct child exit") {
-            assert!(Instant::now() < deadline, "direct fixture did not exit");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(
+            Duration::from_secs(5),
+            "direct fixture did not exit",
+            || {
+                generation
+                    .launch
+                    .has_exited()
+                    .expect("direct child exit")
+                    .then_some(())
+            },
+        );
         assert!(
             child.try_wait().is_err(),
             "failed Job-zero proof must not become a successful exit status"
@@ -755,14 +763,11 @@ mod tests {
             .family
             .pin_test_live_member(pid)
             .expect("actual nested Job must retain exact grandchild");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("nested Job retirement") {
-                break status;
-            }
-            assert!(Instant::now() < deadline, "nested fixture did not retire");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let status = poll_until(
+            Duration::from_secs(10),
+            "nested fixture did not retire",
+            || child.try_wait().expect("nested Job retirement"),
+        );
         assert_eq!(status.code(), Some(0));
         assert!(
             witness
@@ -802,17 +807,11 @@ mod tests {
             &WindowsRoleCommand::from_command(&command).expect("absolute native launcher input"),
         )
         .expect("outer launcher Job must admit suspended Host");
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let status = loop {
-            if let Some(status) = child.try_wait().expect("outer launcher Job retirement") {
-                break status;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "three-level nested Job fixture did not exit"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let status = poll_until(
+            Duration::from_secs(15),
+            "three-level nested Job fixture did not exit",
+            || child.try_wait().expect("outer launcher Job retirement"),
+        );
         let stdout = bounded_capture_read(child.stdout.take().expect("launcher stdout"));
         let stderr = bounded_capture_read(child.stderr.take().expect("launcher stderr"));
         assert!(
