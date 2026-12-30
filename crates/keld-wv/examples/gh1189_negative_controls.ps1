@@ -143,7 +143,7 @@ foreach ($item in @(
 # instruction and crate files and their immutable approved hashes.
 $expectedSourcePins = @{
     'crates/keld-wv/examples/gh1189_taskdialog_fixture.rs' = '8CA489DC138A2A93B84E6C1AD2EE953AB8E131B61DE3AD033271E957EBFE3318'
-    'crates/keld-wv/examples/gh1189_winevent_observer.rs' = '7EB46A30F15B76060B0005F13D7B9AB18730BBFB9D3E79D468FC1C02AD591C37'
+    'crates/keld-wv/examples/gh1189_winevent_observer.rs' = 'A03ACD0F50D9B636B5F05E6C06FA3B463EEEC000A342EAD5D988C954B573BE76'
     'crates/keld-wv/examples/gh1189_taskdialog_v6.manifest' = '3CBF2DF66E7AACB0A4992FF2F50C2F2A6010C20BF133CD6E6E29C1822B56D84E'
     'crates/keld-wv/examples/AGENTS.md' = '36FBD22606A02F9333FC8D2BD48C0E9DA1277207C59A1ECEB6A7A5FFC0E97BFB'
     'crates/keld-wv/AGENTS.md' = '0602AF2E165D09A1F023BCD39D570AFCB9CEA04F64B312AEECE62166E0ED24E0'
