@@ -8,7 +8,10 @@ use keld_runtime::RestartPolicy;
 
 const ENTRY_MARKER: &str = "KEL78_DIAGNOSTIC_ENTRY_EXECUTED";
 
-#[allow(clippy::expect_used)] // This integration-test helper owns assertion-only fixture creation.
+#[allow(
+    clippy::expect_used,
+    reason = "This integration-test helper owns assertion-only fixture creation"
+)]
 fn write_entry(root: &Path) -> std::path::PathBuf {
     let entry = root.join("main.ts");
     let marker = serde_json::to_string(&root.join("executed.txt")).expect("owned marker path");
@@ -24,7 +27,11 @@ fn write_entry(root: &Path) -> std::path::PathBuf {
     entry
 }
 
-#[allow(clippy::expect_used, clippy::panic)] // Test-only negative oracle; cleanup precedes failure.
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "Test-only negative oracle; cleanup precedes failure"
+)]
 fn assert_profile_refused(profile: &str) {
     let temp = tempfile::tempdir().expect("owned diagnostic project");
     let root = temp.path();

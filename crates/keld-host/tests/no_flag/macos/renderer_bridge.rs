@@ -688,9 +688,18 @@ fn staged_source_packages_resolve_one_canonical_kipc_and_refuse_a_missing_edge()
     let root = tempfile::tempdir().expect("isolated staged package graph");
     copy_public_package_sources(repo, root.path());
     let api = root.path().join("@keld/api");
-    let probe = || {
+    let probe = |source: &str| {
         let child = Command::new("bun")
-            .args(["--no-install", "--eval", r#"
+            .args(["--no-install", "--eval", source])
+            .current_dir(&api)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("execute actual staged package imports");
+        crate::support::control::wait_child_output(child, EVENT_DEADLINE)
+    };
+    let intact = probe(
+        r#"
 import { strict as assert } from "node:assert";
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -703,15 +712,12 @@ assert.equal(declared.WorkerLink, sibling.WorkerLink);
 for (const name of ["FrameReader", "DrainSignal", "RECEIVE_POLICIES", "isCallError"])
   assert.equal(apiLink[name], declared[name], "staged API must consume canonical KIPC");
 console.log("CANONICAL_STAGED_KIPC");
-"#])
-            .current_dir(&api)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("execute actual staged package imports");
-        crate::support::control::wait_child_output(child, EVENT_DEADLINE)
-    };
-    let intact = probe();
+"#,
+    );
+    let api_only = r#"
+import "./src/link.ts";
+console.log("STAGED_API_LOADED");
+"#;
     assert!(intact.status.success(), "staged import failed: {intact:?}");
     assert_eq!(intact.stdout, b"CANONICAL_STAGED_KIPC\n");
     for package in ["api", "electron", "kipc"] {
@@ -728,7 +734,7 @@ console.log("CANONICAL_STAGED_KIPC");
     let edge = api.join("node_modules/@keld/kipc");
     let removed = api.join("node_modules/@keld/kipc-removed");
     fs::rename(&edge, &removed).expect("remove only the declared package link");
-    let missing = probe();
+    let missing = probe(api_only);
     assert!(
         !missing.status.success(),
         "missing package edge was accepted"
@@ -738,10 +744,10 @@ console.log("CANONICAL_STAGED_KIPC");
         "missing edge failed for an unrelated reason: {missing:?}"
     );
     fs::rename(&removed, &edge).expect("restore original package link");
-    let restored = probe();
+    let restored = probe(api_only);
     assert!(
         restored.status.success(),
         "restored graph failed: {restored:?}"
     );
-    assert_eq!(restored.stdout, b"CANONICAL_STAGED_KIPC\n");
+    assert_eq!(restored.stdout, b"STAGED_API_LOADED\n");
 }

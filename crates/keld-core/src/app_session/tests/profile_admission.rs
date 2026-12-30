@@ -125,8 +125,6 @@ fn verified_profile_preflight_checks_both_version_and_entry_before_admission() {
                     super::profile_preflight::validate_profile(schema, &verified, diagnostic);
                 let valid_pair = matches!((schema, explicit), (1 | 2, false) | (3 | 4, true));
                 let facade = matches!(schema, 2 | 4);
-                // No-profile facade preflight is not itself platform admission.
-                // Explicit profiles remain refused outside macOS.
                 if !valid_pair || (diagnostic && (explicit || facade)) {
                     assert_eq!(
                         result.expect_err("preflight mismatch").code(),
@@ -134,6 +132,11 @@ fn verified_profile_preflight_checks_both_version_and_entry_before_admission() {
                         "{name}/{schema}/{diagnostic}"
                     );
                 } else if !cfg!(target_os = "macos") && explicit {
+                    // Facade boots without a declared profile stay admitted on
+                    // Windows/Linux: `profile_preflight::validate_profile`
+                    // deliberately does not veto the existing Windows facade
+                    // debug qualification route, and only a declared profile is
+                    // refused KELD-CORE-034 there.
                     assert_eq!(
                         result
                             .expect_err("unsupported target/mode stays refused")

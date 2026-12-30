@@ -13,8 +13,6 @@
  */
 import { AppUpdater, NoOpLogger } from "./app-updater.ts";
 import { electronFacadeApp } from "./electron-app.ts";
-
-export { AppUpdater, NoOpLogger };
 export type {
   AppAdapter,
   AppUpdaterEventMap,
@@ -32,7 +30,9 @@ export type {
   UpdateFileInfo,
   UpdateInfo,
   UpdaterEvent,
-} from "./types.ts";
+} from "./types/updater.ts";
+
+export { AppUpdater, NoOpLogger };
 
 /** The process-wide updater, as `electron-updater` exposes one `autoUpdater`. */
 export const autoUpdater: AppUpdater = new AppUpdater(null, electronFacadeApp);

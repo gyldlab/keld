@@ -1,6 +1,7 @@
-# Spec: GH-564 ownership and design
+# Spec: macOS synchronous message box: Native dialog design
+
 Part of: [index](index.md)
-Owns: section 4 and six original design subsections
+Owns: Transport, broker, lifecycle, failure and backpressure
 
 ## 4. Design
 

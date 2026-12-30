@@ -1,6 +1,9 @@
 //! CLI wiring for `keld create` / `keld dev` / `keld doctor` (KEL-29).
 
-#![allow(clippy::expect_used)] // extra test crate: expect is the assertion oracle
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is the assertion oracle"
+)]
 
 use std::fs;
 #[cfg(unix)]
@@ -724,9 +727,7 @@ fn keld_build_requires_the_explicit_supported_target_before_io() {
     let dir = tempfile::tempdir().expect("tempdir");
     for args in [
         vec!["build", "hello"],
-        // Windows x64 has its own admitted developer-build route now.
-        // Keep this pre-I/O negative on a genuinely unsupported target.
-        vec!["build", "--target", "linux-x64"],
+        vec!["build", "--target", "windows-x64"],
         vec!["build", "--target", "macos-arm64", "--sign"],
     ] {
         let output = keld()
@@ -739,21 +740,6 @@ fn keld_build_requires_the_explicit_supported_target_before_io() {
         assert!(stderr.contains("KELD-CLI-052"), "{stderr}");
         assert!(!dir.path().join("output").exists());
     }
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_build_developer_target_reaches_input_admission_before_output() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let output = keld()
-        .args(["build", "--target", "windows-x64"])
-        .current_dir(dir.path())
-        .output()
-        .expect("windows developer preflight");
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("KELD-CLI-052"), "{stderr}");
-    assert!(!dir.path().join("output").exists());
 }
 
 #[test]

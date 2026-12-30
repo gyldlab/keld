@@ -56,13 +56,13 @@ mod bootstrap;
 pub use self::bootstrap::GuardianBootstrap;
 
 mod supervision_runner;
-pub use self::supervision_runner::run_guarded_primary;
 #[cfg(test)]
 use self::supervision_runner::run_with_registration;
 use self::supervision_runner::{
     connect_guardian_registration, fail_before_child, run_supervised_with_registration,
     write_group_registration,
 };
+pub use self::supervision_runner::{run_guarded_primary, run_guarded_primary_awaiting_launch};
 
 mod generation_host;
 use self::generation_host::run_generation_host;

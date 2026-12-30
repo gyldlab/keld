@@ -2,33 +2,22 @@
 import { invokeMenuInstall } from "@keld/api/internal/app";
 import { stateWeakMap } from "@keld/kipc";
 import {
-  MENU_ROLES,
-  MENU_FAULTS,
   encodeMenuRequest,
-  type MenuRoleName,
+  MENU_FAULTS,
+  MENU_ROLES,
   type MenuNodeV1,
   type MenuRequestV1,
+  type MenuRoleName,
 } from "@keld/api/internal/menu-codec";
 import { readSessionFact } from "./app-session-facts.ts";
-import { refuse } from "./unsupported.ts";
+import { optionName, refuse } from "./unsupported.ts";
 import type { BrowserWindow } from "./browser-window.ts";
+import type {
+  MenuItemClick,
+  MenuItemConstructorOptions,
+  MenuItemType,
+} from "./types/menu.ts";
 
-export type MenuItemType = "normal" | "separator" | "submenu" | "checkbox";
-export type MenuItemClick = (
-  item: MenuItem,
-  window: BrowserWindow | undefined,
-  event: unknown,
-) => void;
-/** The deliberately bounded macOS first-proof construction grammar. */
-export interface MenuItemConstructorOptions {
-  readonly type?: MenuItemType;
-  readonly label?: string;
-  readonly role?: string;
-  readonly enabled?: boolean;
-  readonly checked?: boolean;
-  readonly click?: MenuItemClick;
-  readonly submenu?: readonly (MenuItemConstructorOptions | MenuItem)[] | Menu;
-}
 interface ItemState {
   type: MenuItemType;
   label: string;
@@ -104,8 +93,14 @@ function existing(item: MenuItem, build: BuildState, depth: number): MenuItem {
   }
   return item;
 }
+function inspectMenuArray<T>(read: () => T): T {
+  try {
+    return read();
+  } catch {
+    return invalid("menu array cannot be inspected");
+  }
+}
 function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
-  if (depth > 8) return invalid("menu exceeds depth bound");
   const output = Object.create(Menu.prototype) as Menu;
   if (
     input !== null &&
@@ -118,24 +113,25 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     for (const item of children(input as Menu)) existing(item, build, depth);
     return input as Menu;
   }
-  let descriptors: PropertyDescriptorMap;
-  try {
-    if (
-      !Array.isArray(input) ||
-      Object.getPrototypeOf(input) !== Array.prototype
+  if (
+    !inspectMenuArray(
+      () =>
+        Array.isArray(input) &&
+        Object.getPrototypeOf(input) === Array.prototype,
     )
-      return invalid("menu template must be a plain array");
-    if (build.seen.has(input))
-      return invalid("menu array sharing or cycles are unsupported");
-    build.seen.add(input);
-    descriptors = Object.getOwnPropertyDescriptors(
-      input,
-    ) as unknown as PropertyDescriptorMap;
-  } catch (error) {
-    if (error instanceof MenuTemplateError) throw error;
-    return invalid("menu array cannot be inspected");
-  }
-  const length: unknown = descriptors.length?.value;
+  )
+    return invalid("menu template must be a plain array");
+  const array = input as unknown[];
+  if (build.seen.has(array))
+    return invalid("menu array sharing or cycles are unsupported");
+  build.seen.add(array);
+  const lengthDescriptor = inspectMenuArray(() =>
+    Object.getOwnPropertyDescriptor(array, "length"),
+  );
+  const length: unknown =
+    lengthDescriptor && "value" in lengthDescriptor
+      ? lengthDescriptor.value
+      : undefined;
   if (
     typeof length !== "number" ||
     !Number.isSafeInteger(length) ||
@@ -143,7 +139,13 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     length > 256
   )
     return invalid("menu exceeds node bound");
-  for (const key of Reflect.ownKeys(descriptors)) {
+  if (length > 0 && depth > 8) return invalid("menu exceeds depth bound");
+  // The own-key census is still needed to reject extras. Do it only after
+  // checking length, then inspect descriptors for bounded indices only.
+  const keys = inspectMenuArray(() => Reflect.ownKeys(array));
+  if (keys.length !== length + 1)
+    return invalid("menu array does not have exactly its indexed entries");
+  for (const key of keys) {
     if (
       key !== "length" &&
       (typeof key !== "string" ||
@@ -154,7 +156,9 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
   }
   const result: MenuItem[] = [];
   for (let index = 0; index < length; index++) {
-    const descriptor = descriptors[String(index)];
+    const descriptor = inspectMenuArray(() =>
+      Object.getOwnPropertyDescriptor(array, String(index)),
+    );
     if (!descriptor || !("value" in descriptor) || !descriptor.enumerable)
       return invalid("menu array has a hole or accessor");
     const value: unknown = descriptor.value;
@@ -187,7 +191,7 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     }
     for (const key of Reflect.ownKeys(fields)) {
       if (typeof key !== "string" || !FIELDS.has(key))
-        return invalid("menu item has an unsupported own key");
+        return invalid(`menu item has an unsupported field ${optionName(key)}`);
       if (!("value" in fields[key]!))
         return invalid("menu item accessors are unsupported");
     }
@@ -233,11 +237,10 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     let label = field("label");
     if (label === undefined) {
       label = metadata?.label ?? "";
-      if ((label as string).includes("{app}"))
-        label = (label as string).replace(
-          "{app}",
-          readSessionFact("name", "MenuItem role default label"),
-        );
+      if ((label as string).includes("{app}")) {
+        const name = readSessionFact("name", "MenuItem role default label");
+        label = (label as string).replace("{app}", () => name);
+      }
     }
     const item = Object.create(MenuItem.prototype) as MenuItem;
     itemState.set(item, {
@@ -373,12 +376,16 @@ function observeFailure(error: unknown): void {
     (error as { origin?: unknown }).origin === "peer"
   )
     return;
+  // Only the missing authenticated link proves that no CALL was sent.
+  // An ambiguous local failure must not assert pre-send or no native effect.
+  const definitelyNotSent = code === "KELD-IPC-007";
   try {
     process.stderr.write(
       JSON.stringify({
         code,
-        phase: "menu-install",
-        result: code === "KELD-IPC-007" ? "not-sent" : "effect-unknown",
+        phase: definitelyNotSent ? "pre-send" : "menu-install",
+        result: definitelyNotSent ? "not-sent" : "effect-unknown",
+        ...(definitelyNotSent ? { correlation: null } : {}),
         fix: "Inspect Host menu admission and link diagnostics; make a fresh deliberate install only after correcting the cause.",
       }) + "\n",
     );
@@ -406,10 +413,27 @@ export class Menu {
   static getApplicationMenu(): never {
     return refuse("method", "Menu.getApplicationMenu", "GH-556");
   }
-  static sendActionToFirstResponder(..._action: unknown[]): never {
-    return refuse("method", "Menu.sendActionToFirstResponder", "GH-476");
-  }
+  declare static sendActionToFirstResponder:
+    ((...action: unknown[]) => never) | undefined;
   get items(): readonly MenuItem[] {
     return children(this);
   }
 }
+
+// Keep the upstream own static key, including its undefined value on non-macOS.
+Object.defineProperty(Menu, "sendActionToFirstResponder", {
+  value:
+    process.platform === "darwin"
+      ? {
+          sendActionToFirstResponder(..._action: unknown[]): never {
+            return refuse(
+              "method",
+              "Menu.sendActionToFirstResponder",
+              "GH-476",
+            );
+          },
+        }.sendActionToFirstResponder
+      : undefined,
+  writable: true,
+  configurable: true,
+});

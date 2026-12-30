@@ -18,7 +18,9 @@ const remaining = unsupportedSurface("nativeTheme", {
   shouldUseInvertedColorScheme: property("GH-558"),
   inForcedColorsMode: property("GH-558"),
   prefersReducedTransparency: property("GH-558"),
-  shouldDifferentiateWithoutColor: property("GH-558"),
+  ...(process.platform === "darwin"
+    ? { shouldDifferentiateWithoutColor: property("GH-558") }
+    : {}),
   on: method("GH-558"),
   once: method("GH-558"),
   off: method("GH-558"),

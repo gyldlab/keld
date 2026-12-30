@@ -9,25 +9,27 @@
  * (a listener count, a settled call, a control word); none is a sleep.
  */
 import {
-  Worker,
   isMainThread,
   parentPort,
+  Worker,
   workerData,
 } from "node:worker_threads";
 
 import {
+  COMPAT_CONTROL_CHANNEL,
   ECHO_CHANNEL,
   FrameKind,
+  isCallError,
+  kipcError,
   LIFECYCLE_CHANNEL,
+  MAX_FRAME_LEN,
+  parseAppLink,
+  quitAndCloseLink,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_LINK_CONTROL,
   WORKER_LINK_TEST_WORDS,
   WORKER_LIVENESS_WINDOW_MS,
   WorkerLink,
-  isCallError,
-  kipcError,
-  parseAppLink,
-  quitAndCloseLink,
   type WorkerLinkOptions,
   type WorkerReceiveTable,
 } from "../src/transport.ts";
@@ -35,8 +37,9 @@ import {
   openWorkerLinkForTest,
   type WorkerLinkTestHooks,
 } from "../src/test-hooks.ts";
-import { attachMirror, type MirrorSource } from "../../api/src/mirror.ts";
+import { attachMirror } from "../../api/src/mirror.ts";
 import { MIRROR_FACT_MARKER, mirrorRetention } from "./mirror-retention.ts";
+import type { MirrorSource } from "../../api/src/types/link.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -230,14 +233,8 @@ async function afterRingRelease(): Promise<void> {
       ),
     );
     return () => {
-      report(
-        "ring-after-receipt",
-        word(control, WORKER_LINK_CONTROL.R_RECS) >= 1,
-      );
-      report(
-        "ring-bytes-released",
-        word(control, WORKER_LINK_CONTROL.R_BYTES) >= 24,
-      );
+      report("ring-after-receipt", word(control, WORKER_LINK_CONTROL.R_RECS));
+      report("ring-bytes-released", word(control, WORKER_LINK_CONTROL.R_BYTES));
       resolve();
     };
   });
@@ -702,6 +699,89 @@ function overflow(bound: "bytes" | "records"): () => Promise<void> {
   };
 }
 
+// GH-545: a document-sized compat EVENT travels beside the default 1 MiB ring.
+function detachedEvent(parked: boolean): () => Promise<void> {
+  return async () => {
+    const { link, control } = await open({
+      receive: {
+        eventChannels: [LIFECYCLE_CHANNEL, COMPAT_CONTROL_CHANNEL],
+        callReceivers: [],
+      },
+    });
+    const events = collector(parked ? 1 : 5);
+    let exact = true;
+    const check = (payload: Uint8Array): number => {
+      const seq = seqOf(payload);
+      for (let i = 4; i < payload.length; i += 1)
+        if (payload[i] !== ((seq + i) & 0xff)) exact = false;
+      return seq;
+    };
+    // The app reads this channel twice: state first, delivery later.
+    const applied: number[] = [];
+    link.setStateApplier(COMPAT_CONTROL_CHANNEL, (payload) => {
+      applied.push(check(payload));
+    });
+    const accept = (payload: Uint8Array): void => {
+      const seq = check(payload);
+      report(`detached-${seq}-bytes`, payload.length);
+      events.accept(seq);
+    };
+    link.onEvent(LIFECYCLE_CHANNEL, accept);
+    link.onEvent(COMPAT_CONTROL_CHANNEL, accept);
+    if (parked) {
+      expectThrow("call", () =>
+        link.callBlocking(ECHO_CHANNEL, text("detached"), 30_000),
+      );
+      await events.all;
+      await nextTask();
+    } else {
+      await link.call(ECHO_CHANNEL, text("detached"), 30_000);
+      while (events.seqs.length < 4) await nextTask();
+      report("detached-ring", word(control, WORKER_LINK_CONTROL.W_BYTES));
+      // Released: the next document is admitted on the same link. It is applied
+      // inside this blocking call and delivered only after it.
+      link.callBlocking(ECHO_CHANNEL, text("again"), 30_000);
+      report("detached-applied", applied.join());
+      report("detached-early", events.seqs.length);
+      await events.all;
+      report("detached-exact", exact);
+      link.close();
+    }
+    reportOrder("detached", events.seqs);
+  };
+}
+
+// GH-545: the ring counters pass 2^31 between two documents. An ordinary record
+// follows the first one, then every counter moves as that much traffic would.
+async function detachedWrap(): Promise<void> {
+  const { link, control } = await open({
+    receive: {
+      eventChannels: [LIFECYCLE_CHANNEL, COMPAT_CONTROL_CHANNEL],
+      callReceivers: [],
+    },
+  });
+  const events = collector(3);
+  const accept = (payload: Uint8Array): void => events.accept(seqOf(payload));
+  link.onEvent(LIFECYCLE_CHANNEL, accept);
+  link.onEvent(COMPAT_CONTROL_CHANNEL, accept);
+  await link.call(ECHO_CHANNEL, text("first"), 30_000);
+  while (events.seqs.length < 1) await nextTask();
+  await nextTask();
+  await link.call(ECHO_CHANNEL, text("between"), 30_000);
+  while (events.seqs.length < 2) await nextTask();
+  await nextTask();
+  for (const at of [
+    WORKER_LINK_CONTROL.W_BYTES,
+    WORKER_LINK_CONTROL.A_BYTES,
+    WORKER_LINK_CONTROL.R_BYTES,
+  ])
+    Atomics.add(control, at, (2 ** 31) | 0);
+  await link.call(ECHO_CHANNEL, text("second"), 30_000);
+  await events.all;
+  link.close();
+  reportOrder("detached", events.seqs);
+}
+
 // Criterion 11: a second open in the realm, and a second connect to the locator.
 // `connectAgain` false is the Windows "second-open" case (#528 T5): the host
 // itself proves the OS refuses a second client of the busy pipe, because
@@ -870,6 +950,31 @@ async function replySlot(): Promise<void> {
   );
   await events.all;
   reportOrder("slot", events.seqs);
+}
+
+// GH-1710: an idle link has no timer; a parked call has the heartbeat.
+async function heartbeatOnlyWhileParked(): Promise<void> {
+  const { link, control } = await open();
+  const beats = () => word(control, WORKER_LINK_CONTROL.HEARTBEAT);
+  const idleBeats = async (): Promise<number> => {
+    const before = beats();
+    await Bun.sleep(5 * WORKER_HEARTBEAT_INTERVAL_MS);
+    return beats() - before;
+  };
+  report("before-call", await idleBeats());
+  const start = beats();
+  expectThrow("call", () =>
+    link.callBlocking(
+      ECHO_CHANNEL,
+      text("held"),
+      20 * WORKER_HEARTBEAT_INTERVAL_MS,
+    ),
+  );
+  report("beats-while-parked", beats() - start > 1);
+  // The Worker handles the abandon message in one of its next turns.
+  await Bun.sleep(WORKER_HEARTBEAT_INTERVAL_MS);
+  report("after-call", await idleBeats());
+  link.close();
 }
 
 async function replySlotOversize(): Promise<void> {
@@ -1126,6 +1231,31 @@ function stranded(throwing: boolean): () => Promise<void> {
 // Criterion 20: outbound frames reach the host in send order.
 async function outboundOrder(): Promise<void> {
   const { link, control } = await open({}, { holdMessagesUntilBlocking: true });
+  const oversized = new Uint8Array(MAX_FRAME_LEN + 1);
+  const diagnostic =
+    `KELD-IPC-004: frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
+    "Shrink the payload to fit one frame. App-link has no bulk transport.";
+  const sends = [
+    ["sendEvent", () => link.sendEvent(LIFECYCLE_CHANNEL, oversized)],
+    ["call", () => link.call(LIFECYCLE_CHANNEL, oversized, 1_000)],
+    [
+      "callBlocking",
+      () => link.callBlocking(LIFECYCLE_CHANNEL, oversized, 1_000),
+    ],
+  ] as const;
+  // The host still expects e1 as its first frame after HELLO.
+  for (const [name, send] of sends) {
+    let correctRefusal = false;
+    try {
+      await send();
+    } catch (error) {
+      correctRefusal =
+        isCallError(error) &&
+        error.code === "KELD-IPC-004" &&
+        error.message === diagnostic;
+    }
+    report(`oversized-${name}`, correctRefusal);
+  }
   const wBytes = word(control, WORKER_LINK_CONTROL.W_BYTES);
   const wRecs = word(control, WORKER_LINK_CONTROL.W_RECS);
   link.sendEvent(LIFECYCLE_CHANNEL, text("e1"));
@@ -1616,6 +1746,9 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
   "worker-throw": workerFault("throw"),
   "worker-exit": workerFault("exit"),
   "worker-wedge": workerFault("wedge"),
+  "detached-event": detachedEvent(false),
+  "detached-second": detachedEvent(true),
+  "detached-wrap": detachedWrap,
   "overflow-bytes": overflow("bytes"),
   "overflow-records": overflow("records"),
   "second-link": () => secondLink(true),
@@ -1625,6 +1758,7 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
   deadlines,
   "inbound-violation": inboundViolation,
   "liveness-close-race": livenessCloseRace,
+  "heartbeat-only-while-parked": heartbeatOnlyWhileParked,
   "reply-slot": replySlot,
   "reply-slot-oversize": replySlotOversize,
   "claim-stall": claimStall,

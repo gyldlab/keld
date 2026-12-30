@@ -1,26 +1,11 @@
 /** GH481 S1: synchronous read of the admitted, already applied desktop mirror. */
 import {
+  type DesktopSnapshot,
   getDesktopSnapshot,
   isDesktopS1Selected,
-  type DesktopSnapshot,
 } from "@keld/api/internal/app";
 import { method, refuse, unsupportedSurface } from "./unsupported.ts";
-
-/** Electron's documented logical rectangle; isolated from Host mirror storage. */
-export interface DisplayRectangle {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-/** The three properties required by original draw.io first-window placement. */
-export interface Display {
-  id: number;
-  bounds: DisplayRectangle;
-  workArea: DisplayRectangle;
-  scaleFactor: number;
-}
+import type { Display } from "./types/screen.ts";
 
 function copyDisplay(display: DesktopSnapshot["displays"][number]): Display {
   return {
@@ -35,10 +20,12 @@ const remaining = unsupportedSurface("screen", {
   getCursorScreenPoint: method("GH-558"),
   getDisplayNearestPoint: method("GH-558"),
   getDisplayMatching: method("GH-558"),
-  screenToDipPoint: method("GH-558"),
-  dipToScreenPoint: method("GH-558"),
-  screenToDipRect: method("GH-558"),
-  dipToScreenRect: method("GH-558"),
+  ...(process.platform !== "darwin"
+    ? { screenToDipPoint: method("GH-558"), dipToScreenPoint: method("GH-558") }
+    : {}),
+  ...(process.platform === "win32"
+    ? { screenToDipRect: method("GH-558"), dipToScreenRect: method("GH-558") }
+    : {}),
   on: method("GH-558"),
   once: method("GH-558"),
   off: method("GH-558"),

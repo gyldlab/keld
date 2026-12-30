@@ -1,17 +1,16 @@
 # Spec: macOS synchronous Electron message box over the existing WorkerLink (GH-564)
 
-- Status: draft
+- Status: implementing
 - Tracker: GH-564
 - Owner: gyldlab/keld
-- Updated: 2026-11-07
-- Pin: 151776c72f3615f6c87d8a03ccbab00a0c08e955
-
-Bounded parented consumer decision: pending exact-content independent review
-and owner receipt; no production approval is asserted by this amendment.
-
-Original tracker context: GH-564 under #517; reference KEL-80.
+- Updated: 2026-11-15
+- Pin: 3a514aa3cdbeb0b2fd22bd6311dbf89372a60fe5
 
 ## 1. Goal & non-goals
+
+The bounded parented consumer was approved for implementation, not for merge or native
+acceptance, in the [GH-564 receipt of 2026-11-06](https://github.com/gyldlab/keld/issues/564#issuecomment-6694538063). The
+full GH-564 target is not approved.
 
 Make the pinned draw.io application's **unmodified**
 `dialog.showMessageBoxSync([window, ]options)` usable under KELD's explicit
@@ -72,8 +71,7 @@ do not follow from this bounded decision.
 Implementation of this slice requires an exact-content independent review
 and an owner-delegated receipt on GH564 and the integrating task. That
 receipt must identify this canonical revision and the three production
-files in §5. Until it exists, only the assigned spec and failure-first
-tests may be written. After it exists, its authority covers this bounded
+files in §5. The receipt linked in §1 is that record. Its authority covers this bounded
 slice only; all broader draft criteria and unqualified native acceptance
 remain open. It does not dismiss a formal review.
 
@@ -81,17 +79,14 @@ remain open. It does not dismiss a formal review.
 
 | Part | Owns | Load when |
 |---|---|---|
-| [refs.md](refs.md) | Section 2: source authority and prerequisites | Verify pinned dependencies |
-| [acceptance.md](acceptance.md) | Section 3: S1–S13 and AC-1–AC-13 | Review real negative-control tests |
-| [design.md](design.md) | Section 4: singleton, native custody and deadlines | Change consumer or IPC design |
-| [delivery.md](delivery.md) | Sections 5–7 and 9–10: task and native evidence | Implement or validate delivery |
+| [requirements.md](requirements.md) | Existing WorkerLink contract and synchronous acceptance | Reviewing protocol and consumer semantics |
+| [design.md](design.md) | Transport, broker, lifecycle, failure and backpressure | Implementing the native call and its source boundaries |
+| [implementation.md](implementation.md) | Code placement, ordered tasks and original caller controls | Editing source and replaying failure-first tests |
+| [acceptance.md](acceptance.md) | Performance constraints and remaining native blockers | Deciding final acceptance and release readiness |
 
 ## Current blockers
 
-B-1
-B-2
-B-3
-B-4
+- B-1
 
 ## 8. Review gates triggered
 

@@ -9,7 +9,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { assertInstalledTypeFilesWithinRoots } from "../fixtures/installed-alias-types.ts";
+import {
+  assertInstalledTypeFilesWithinRoots,
+  hasInstalledNodeTypeFile,
+} from "../fixtures/installed-alias-types.ts";
 
 test("installed type graph admits aliased roots but rejects sibling and junction escapes", () => {
   const scratch = mkdtempSync(join(tmpdir(), "keld-installed-type-path-"));
@@ -21,6 +24,15 @@ test("installed type graph admits aliased roots but rejects sibling and junction
     const sibling = join(scratch, "consumer-sibling");
     const nodeType = join(
       consumer,
+      "node_modules",
+      "@types",
+      "node",
+      "index.d.ts",
+    );
+    const nestedNodeType = join(
+      consumer,
+      "node_modules",
+      "dependency",
       "node_modules",
       "@types",
       "node",
@@ -66,6 +78,7 @@ test("installed type graph admits aliased roots but rejects sibling and junction
     const physicalAlias = join(aliasRoot, "neutral-types");
     for (const file of [
       nodeType,
+      nestedNodeType,
       compilerType,
       escapedType,
       siblingType,
@@ -107,6 +120,14 @@ test("installed type graph admits aliased roots but rejects sibling and junction
         compilerLib,
       ),
     ).not.toThrow();
+
+    expect(
+      hasInstalledNodeTypeFile(
+        [join(alias, "node_modules", "@types", "node", "index.d.ts")],
+        consumer,
+      ),
+    ).toBe(true);
+    expect(hasInstalledNodeTypeFile([nestedNodeType], consumer)).toBe(false);
 
     // Each path below exists; denial proves physical confinement rather
     // than a missing-file error or a string-prefix comparison.

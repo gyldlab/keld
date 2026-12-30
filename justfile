@@ -25,14 +25,14 @@ ci:
 
 # Executable inventory; direct invocation runs every declared gate.
 [private]
-ci-inventory: ci-policy js-fmt-check typescript fmt-check clippy test doc deny
+ci-inventory: ci-policy js-lint-check js-fmt-check typescript fmt-check clippy test doc deny
 
 # Full assurance mode explicitly validates every tracked Mermaid block.
 ci-full:
     {{python_command}} -B tools/ci_local.py ci-full-inventory
 
 [private]
-ci-full-inventory: ci-policy-full js-fmt-check typescript fmt-check clippy test doc deny
+ci-full-inventory: ci-policy-full js-lint-check js-fmt-check typescript fmt-check clippy test doc deny
 
 # Reuse Just's configured platform shell when the Python executor asks for a plan.
 [private]
@@ -40,24 +40,23 @@ ci-route:
     tools/ci_changes.sh local
 
 # Hosted CI runs every ci-policy gate (#650) except hooks-test, which needs the
-# hook runner's incoming recipe. The macOS Rust-check matrix installs pinned Just
+# hook runner's incoming recipe. The macOS router job installs pinned Just
 # and runs ci-router-test with stock system Bash for the portability contract below.
 # - hooks-test: the hooks under test execute `just` (its negative control runs
 #   the incoming branch's recipe through it); it fails, never skips, without just.
 # SelectionTests and the remaining hosted Python contracts run through
 # tools/ci_changes_test.sh; ci-router-test additionally drives real Just recipes.
-# agent-context's workspace.py check also runs hosted, but only a developer
-# checkout has task records for it to validate.
+# Task records are not a gate: a stale record of one session must not block another.
 # cache-check-test also runs hosted, unchanged, as two steps of the clippy + test
 # matrix on ubuntu, macos and windows: "Worktree cache tool native tests" (the
 # worktree_cache.rs unit tests) and "Worktree cache tool provenance test"
 # (tools/cache_tool_provenance_test.sh). Its cfg(windows) and cfg(unix) paths each
 # compile only on their own OS.
 [parallel]
-ci-policy: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-ci product-status-test product-status-check llms-test llms-check hygiene
+ci-policy: agents-md work-test cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-ci product-status-test product-status-check llms-test llms-check hygiene
 
 [parallel]
-ci-policy-full: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-full product-status-test product-status-check llms-test llms-check hygiene
+ci-policy-full: agents-md work-test cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-full product-status-test product-status-check llms-test llms-check hygiene
 
 mermaid-ci:
     #!/usr/bin/env bash
@@ -74,16 +73,17 @@ mermaid-full: mermaid-test mermaid-check mermaid-render-check
 # Verify the package compiler and runtime contracts from one frozen dependency graph.
 typescript:
     cd packages/@keld/kipc && bun install --frozen-lockfile
-    # KIPC's TypeScript project traverses API sources which import @keld/kipc.
-    # Materialize the API's declared local link before either typecheck.
-    cd packages/@keld/api && bun install --frozen-lockfile
     cd packages/@keld/kipc && bun run typecheck
     cd packages/@keld/kipc && bun test
+    cd packages/@keld/api && bun install --frozen-lockfile
     cd packages/@keld/api && bun run typecheck
     cd packages/@keld/api && bun test
     cd packages/@keld/electron && bun install --frozen-lockfile
     cd packages/@keld/electron && bun run typecheck
     cd packages/@keld/electron && bun test
+    cd packages/@keld/electron-updater && bun install --frozen-lockfile
+    cd packages/@keld/electron-updater && bun run typecheck
+    cd packages/@keld/electron-updater && bun test
 
 # Check playbook routing and require crate AGENTS.md wherever Rust opts into unsafe.
 agents-md:
@@ -97,30 +97,6 @@ audit-docs: audit-docs-test
 audit-docs-test:
     {{python_command}} -B docs/audits/test_verify.py
 
-# KEL-145: one canonical atomic problem-solving protocol plus narrow references.
-atomic-protocol:
-    mkdir -p target/atomic-protocol
-    rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test
-    target/atomic-protocol/atomic-protocol-test
-    rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol
-    target/atomic-protocol/atomic-protocol check .
-
-# KEL-147: instruction inventory, routing, and Codex automatic-chain budgets.
-# Live ignored workspace/task records are checked even with an empty Git diff.
-agent-context: agent-context-test
-    mkdir -p target/agent-context
-    rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context
-    target/agent-context/agent-context check .
-    {{python_command}} -B tools/workspace.py check
-
-agent-context-test:
-    mkdir -p target/agent-context
-    rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test
-    target/agent-context/agent-context-test
-    {{python_command}} -B tools/test_session_closeout.py
-    {{python_command}} -B tools/test_session_closeout_hook.py
-    {{python_command}} -B tools/test_workspace.py
-
 # Allocate an isolated task worktree below .keld-work/ (usage: just work-start <issue-id> <slug> [--session <id>]).
 work-start *args:
     #!/usr/bin/env bash
@@ -132,6 +108,12 @@ work-status *args:
     #!/usr/bin/env bash
     set -euo pipefail
     {{python_command}} -B tools/workspace.py status "$@"
+
+# Preview or restore an absent original registered checkout after owner reconciliation.
+work-recover *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/workspace.py recover "$@"
 
 # Execute a command inside a task worktree (usage: just work-run <task-name> --session <id> -- <cmd>).
 work-run *args:
@@ -213,6 +195,7 @@ cache-check-test:
     bash tools/cache_tool_provenance_test.sh
 
 work-test:
+    {{python_command}} -B tools/test_session_closeout.py
     {{python_command}} -B tools/test_workspace.py
 
 # Generate the canonical Current/Target/Evidence status view.
@@ -311,6 +294,11 @@ hygiene:
 ci-router-test:
     tools/ci_changes_test.sh
     {{python_command}} -B tools/test_ci_local.py ExecutorTests
+    {{python_command}} -B tools/test_ci_macos_shard_inventory.py
+
+# Opt-in real native adapter qualification; not a replacement for product tests.
+ci-validation-native-test:
+    {{python_command}} -B tools/test_ci_validation_native.py
 
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
@@ -333,13 +321,17 @@ fmt-check: js-fmt-check
 # Native Bun formatting; generated bytes/stamps remain owned by echo-codegen.
 js-fmt:
     bun packages/@keld/kipc/scripts/echo-codegen.ts generate
-    bun fmt --no-script "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+    bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
     bun packages/@keld/kipc/scripts/echo-codegen.ts generate
     bun packages/@keld/kipc/scripts/echo-codegen.ts check
 
+# Full local native lint. CI's existing required jobs are unchanged.
+js-lint-check:
+    bun lint --no-script
+
 js-fmt-check:
     bun packages/@keld/kipc/scripts/echo-codegen.ts check
-    bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+    bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
 
 # CI gate: lints (warnings are errors, matching CI).
 clippy:

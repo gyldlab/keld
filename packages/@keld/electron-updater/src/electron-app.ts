@@ -10,8 +10,7 @@
  * installed facade as the application; the package must not bundle a copy.
  */
 import { app } from "electron";
-
-import type { AppAdapter } from "./types.ts";
+import type { AppAdapter } from "./types/updater.ts";
 
 export const electronFacadeApp: AppAdapter = {
   get isPackaged(): boolean {

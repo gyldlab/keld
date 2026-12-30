@@ -34,19 +34,18 @@ pub fn restamp_transport(source: &str) -> String {
         Some(rest) => rest.split_once('\n').map_or("", |(_, body)| body),
         None => source,
     };
-    let digest = Sha256::digest(unstamped.as_bytes());
-    format!("{TRANSPORT_STAMP_PREFIX}{digest:x}\n{unstamped}")
+    let digest = hex(&Sha256::digest(unstamped.as_bytes()));
+    format!("{TRANSPORT_STAMP_PREFIX}{digest}\n{unstamped}")
 }
 
-/// Render an actual retained canonical transport through the same create owner.
-/// This transforms bytes only; it grants no release or filesystem authority.
-#[must_use]
-pub fn render_transport(source: &str, name: &str) -> String {
-    restamp_transport(&source.replace("{{name}}", name).replacen(
-        KIPC_RELEASE_DECLARATION,
-        KIPC_RELEASE_DEFINITION,
-        1,
-    ))
+/// Lowercase hexadecimal digits of `bytes`.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 impl TemplateFile {
@@ -57,7 +56,11 @@ impl TemplateFile {
     pub fn render(&self, name: &str) -> String {
         let rendered = self.contents.replace("{{name}}", name);
         if self.path == "src/kipc-transport.ts" {
-            render_transport(self.contents, name)
+            restamp_transport(&rendered.replacen(
+                KIPC_RELEASE_DECLARATION,
+                KIPC_RELEASE_DEFINITION,
+                1,
+            ))
         } else {
             rendered
         }
@@ -235,8 +238,8 @@ mod tests {
         assert_eq!(
             line,
             format!(
-                "{TRANSPORT_STAMP_PREFIX}{:x}",
-                Sha256::digest(body.as_bytes())
+                "{TRANSPORT_STAMP_PREFIX}{}",
+                super::hex(&Sha256::digest(body.as_bytes()))
             ),
             "created transport must be stamped over its own bytes"
         );
@@ -300,44 +303,5 @@ mod tests {
             !generated.contents.contains("EchoClient"),
             "generated artifact must not invent a second client interface"
         );
-    }
-}
-
-#[cfg(test)]
-mod retained_transport_render_tests {
-    use super::*;
-    #[test]
-    fn factoring_preserves_every_existing_template_output() {
-        for name in ["hello", "windows-runnable-hello", "unicode-λ", "{{name}}"] {
-            for file in HELLO_TEMPLATE {
-                let rendered = file.contents.replace("{{name}}", name);
-                let old = if file.path == "src/kipc-transport.ts" {
-                    restamp_transport(&rendered.replacen(
-                        KIPC_RELEASE_DECLARATION,
-                        KIPC_RELEASE_DEFINITION,
-                        1,
-                    ))
-                } else {
-                    rendered
-                };
-                assert_eq!(file.render(name), old);
-            }
-        }
-    }
-    #[test]
-    fn retained_dynamic_source_uses_exact_old_substitution_and_stamp() {
-        for source in [
-            "",
-            "// @keld/kipc-transport sha256:old\n{{name}}",
-            KIPC_RELEASE_DECLARATION,
-        ] {
-            let owned = source.to_owned();
-            let old = restamp_transport(&owned.replace("{{name}}", "hello").replacen(
-                KIPC_RELEASE_DECLARATION,
-                KIPC_RELEASE_DEFINITION,
-                1,
-            ));
-            assert_eq!(render_transport(&owned, "hello"), old);
-        }
     }
 }

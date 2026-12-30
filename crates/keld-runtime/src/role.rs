@@ -564,6 +564,8 @@ pub struct RoleConfig {
     env_remove: Vec<OsString>,
     current_dir: Option<PathBuf>,
     staged_bun_launch: Option<(PathBuf, bool)>,
+    #[cfg(windows)]
+    windows_primary_families: Option<crate::windows_job::WindowsPrimaryFamilies>,
     restart_policy: RestartPolicy,
     admission_timeout: Duration,
     require_runtime_process_facts: bool,
@@ -610,6 +612,8 @@ impl RoleConfig {
             env_remove: Vec::new(),
             current_dir: None,
             staged_bun_launch: None,
+            #[cfg(windows)]
+            windows_primary_families: None,
             restart_policy: RestartPolicy::default(),
             admission_timeout: DEFAULT_ADMISSION_TIMEOUT,
             require_runtime_process_facts: false,
@@ -621,6 +625,20 @@ impl RoleConfig {
             #[cfg(unix)]
             probe_tx: None,
         }
+    }
+
+    /// Attaches the session's retained Windows primary-generation family owner.
+    ///
+    /// Every spawn reserves membership before launch and binds its retained child
+    /// before authenticated admission. The host must retain a clone through release.
+    #[cfg(windows)]
+    #[must_use]
+    pub fn windows_primary_families(
+        mut self,
+        families: crate::windows_job::WindowsPrimaryFamilies,
+    ) -> Self {
+        self.windows_primary_families = Some(families);
+        self
     }
 
     /// Lifecycle owner this command will run as.
@@ -968,7 +986,24 @@ impl ChildPreparer for RolePreparer {
             .as_ref()
             .map(|(root, native_facade)| staged_bun_launch_args(root, *native_facade))
             .transpose()?;
+        #[cfg(windows)]
+        let enrollment = self
+            .config
+            .windows_primary_families
+            .as_ref()
+            .map(crate::windows_job::WindowsPrimaryFamilies::begin_generation)
+            .transpose()
+            .map_err(|source| RuntimeError::Lifecycle {
+                phase: "Windows primary family reservation",
+                source: std::io::Error::other(source),
+            })?;
         let provisioned = self.generation_owner.provision(attempt)?;
+        #[cfg(windows)]
+        let provisioned = {
+            let mut provisioned = provisioned;
+            provisioned.lease.windows_enrollment = enrollment;
+            provisioned
+        };
         #[cfg(target_os = "linux")]
         if let Some(profile) = &self.config.linux_strict {
             return prepare_linux_strict(&self.config, profile, provisioned);
@@ -1014,7 +1049,14 @@ fn prepare_linux_strict(
     profile: &LinuxStrictProfile,
     provisioned: ProvisionedRoleGeneration,
 ) -> Result<PreparedChild<RoleGenerationLease>, RuntimeError> {
-    let ProvisionedRoleGeneration { app_link, lease } = provisioned;
+    let ProvisionedRoleGeneration {
+        app_link,
+        mut lease,
+    } = provisioned;
+    // Bubblewrap remains the supervisor's retained direct Child while the Bun
+    // target runs below it in the new PID namespace. Admission must therefore
+    // accept that exact process family rather than the outer Bubblewrap PID.
+    lease.allow_descendant_peer = true;
     let prepared = (|| {
         if config.current_dir.is_some() {
             return Err(RuntimeError::Lifecycle {
@@ -1174,7 +1216,11 @@ impl RoleGenerationOwner {
                 admission_rx,
                 admission_thread: None,
                 admission_done: false,
+                #[cfg(windows)]
+                windows_enrollment: None,
                 link: Arc::new(Mutex::new(None)),
+                #[cfg(unix)]
+                allow_descendant_peer: false,
                 events_tx: self.events_tx.clone(),
                 bound_tx: self.bound_tx.clone(),
                 #[cfg(test)]
@@ -1224,6 +1270,156 @@ pub(crate) struct ProvisionedRoleGeneration {
     pub(crate) lease: RoleGenerationLease,
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct UnixRolePeer {
+    root_pid: u32,
+    allow_descendant: bool,
+}
+
+#[cfg(unix)]
+fn verify_unix_role_peer(
+    stream: &BootstrapStream,
+    expected: UnixRolePeer,
+) -> std::io::Result<bool> {
+    let peer_pid = unix_peer_process_id(stream)?;
+    #[cfg(target_os = "linux")]
+    {
+        unix_peer_is_in_role(peer_pid, expected)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Ok(unix_peer_is_in_role(peer_pid, expected))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn unix_peer_process_id(stream: &BootstrapStream) -> std::io::Result<u32> {
+    let credentials =
+        nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)
+            .map_err(std::io::Error::from)?;
+    u32::try_from(credentials.pid()).map_err(|source| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Unix peer PID is not a positive u32: {source}"),
+        )
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn unix_peer_process_id(stream: &BootstrapStream) -> std::io::Result<u32> {
+    let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)
+        .map_err(std::io::Error::from)?;
+    u32::try_from(pid).map_err(|source| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Unix peer PID is not a positive u32: {source}"),
+        )
+    })
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+fn unix_peer_process_id(_stream: &BootstrapStream) -> std::io::Result<u32> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "Unix app-link peer process authentication is unsupported on this platform",
+    ))
+}
+
+#[cfg(target_os = "linux")]
+fn unix_peer_is_in_role(peer_pid: u32, expected: UnixRolePeer) -> std::io::Result<bool> {
+    if peer_pid == expected.root_pid {
+        return Ok(true);
+    }
+    if !expected.allow_descendant {
+        return Ok(false);
+    }
+
+    let mut cursor = peer_pid;
+    while cursor > 1 {
+        let Some(parent) = linux_parent_pid(cursor)? else {
+            return Ok(false);
+        };
+        if parent == expected.root_pid {
+            return Ok(true);
+        }
+        if parent == 0 || parent == cursor {
+            return Ok(false);
+        }
+        cursor = parent;
+    }
+    Ok(false)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unix_peer_is_in_role(peer_pid: u32, expected: UnixRolePeer) -> bool {
+    !expected.allow_descendant && peer_pid == expected.root_pid
+}
+
+#[cfg(target_os = "linux")]
+fn linux_parent_pid(pid: u32) -> std::io::Result<Option<u32>> {
+    let status = match std::fs::read(format!("/proc/{pid}/status")) {
+        Ok(status) => status,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(source),
+    };
+    parse_linux_parent_pid(&status).map(Some)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_parent_pid(status: &[u8]) -> std::io::Result<u32> {
+    let invalid_parent = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Linux peer status has no valid PPid",
+        )
+    };
+    // Only the PPid field is interpreted; other fields, such as Name, can
+    // contain non-UTF-8 bytes.
+    let mut parents = status
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| line.strip_prefix(b"PPid:"));
+    let parent = parents.next().ok_or_else(invalid_parent)?.trim_ascii();
+    if parents.next().is_some() || parent.is_empty() || !parent.iter().all(u8::is_ascii_digit) {
+        return Err(invalid_parent());
+    }
+
+    std::str::from_utf8(parent)
+        .ok()
+        .and_then(|text| text.parse::<u32>().ok())
+        .ok_or_else(invalid_parent)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_parent_pid_requires_one_ascii_decimal_field() {
+    for (status, expected) in [
+        (b"Name:\tworker\xff\nPPid:\t42\n".as_slice(), 42),
+        (b"PPid: 0\n".as_slice(), 0),
+        (b"PPid:\t4294967295".as_slice(), u32::MAX),
+    ] {
+        assert_eq!(parse_linux_parent_pid(status).unwrap(), expected);
+    }
+    for status in [
+        b"Name:\tworker\xff\n".as_slice(),
+        b"Name:\tPPid:42\n".as_slice(),
+        b"XPPid:42\n".as_slice(),
+        b" PPid:42\n".as_slice(),
+        b"PPid:\n".as_slice(),
+        b"PPid:+42\n".as_slice(),
+        b"PPid:-1\n".as_slice(),
+        b"PPid:4 2\n".as_slice(),
+        b"PPid:42\xff\n".as_slice(),
+        b"PPid:4294967296\n".as_slice(),
+        b"PPid:42\nPPid:42\n".as_slice(),
+    ] {
+        assert_eq!(
+            parse_linux_parent_pid(status).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData,
+        );
+    }
+}
+
 pub(crate) struct RoleGenerationLease {
     owner: RoleOwner,
     generation: RoleGeneration,
@@ -1236,7 +1432,11 @@ pub(crate) struct RoleGenerationLease {
     admission_rx: Receiver<AdmissionResult>,
     admission_thread: Option<JoinHandle<()>>,
     admission_done: bool,
+    #[cfg(windows)]
+    windows_enrollment: Option<crate::windows_job::WindowsGenerationEnrollment>,
     link: Arc<Mutex<Option<BootstrapStream>>>,
+    #[cfg(unix)]
+    allow_descendant_peer: bool,
     events_tx: Sender<RoleEvent>,
     bound_tx: Option<Sender<BoundRoleGeneration>>,
     #[cfg(test)]
@@ -1245,6 +1445,19 @@ pub(crate) struct RoleGenerationLease {
 }
 
 impl GenerationLease for RoleGenerationLease {
+    #[cfg(windows)]
+    fn bind_child(&mut self, child: &std::process::Child) -> Result<(), RuntimeError> {
+        if let Some(enrollment) = self.windows_enrollment.as_mut() {
+            enrollment
+                .bind_child(child)
+                .map_err(|source| RuntimeError::Lifecycle {
+                    phase: "Windows primary family binding",
+                    source: std::io::Error::other(source),
+                })?;
+        }
+        Ok(())
+    }
+
     fn child_spawned(&mut self, pid: u32, attempt: u32) -> Result<(), RuntimeError> {
         let listener = self
             .listener
@@ -1273,11 +1486,24 @@ impl GenerationLease for RoleGenerationLease {
             events_tx: self.events_tx.clone(),
             seen_rejections: AtomicU8::new(0),
         };
+        #[cfg(unix)]
+        let expected_peer = UnixRolePeer {
+            root_pid: pid,
+            allow_descendant: self.allow_descendant_peer,
+        };
         self.admission_thread = Some(
             thread::Builder::new()
                 .name(owner.admission_thread_name().to_owned())
                 .spawn(move || {
-                    let result = match listener.accept_authenticated_until(deadline, &observer) {
+                    #[cfg(unix)]
+                    let admission = listener.accept_authenticated_with_unix_peer_until(
+                        deadline,
+                        &observer,
+                        |stream| verify_unix_role_peer(stream, expected_peer),
+                    );
+                    #[cfg(windows)]
+                    let admission = listener.accept_authenticated_until(deadline, &observer);
+                    let result = match admission {
                         Ok(BootstrapAdmission::Authenticated(stream)) => {
                             AdmissionResult::from_authenticated(
                                 stream,
@@ -1317,6 +1543,11 @@ impl GenerationLease for RoleGenerationLease {
 
     fn poll(&mut self) -> Result<(), RuntimeError> {
         self.poll_admission()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn needs_poll(&self) -> bool {
+        !self.admission_done
     }
 
     fn revoke(mut self, cause: RevocationCause) -> Result<(), RuntimeError> {
@@ -1472,34 +1703,52 @@ impl AdmissionResult {
         if !require_runtime_process_facts {
             return Self::Bound(stream, None);
         }
-        let admitted = (|| {
-            // Revoke and this handoff share both the existing cancellation
-            // latch and retained-link lock; cancellation cannot miss the gap.
+        // Revoke and this handoff share both the cancellation latch and
+        // retained-link lock, so revoke cannot miss the stream during handoff.
+        {
             let mut retained = retained_link.lock().unwrap_or_else(PoisonError::into_inner);
             if cancellation.is_cancelled() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "runtime-facts admission was cancelled",
-                ));
+                return Self::Cancelled;
             }
-            *retained = Some(stream.try_clone()?);
-            drop(retained);
-            keld_ipc::lifecycle::accept_runtime_process_facts_until(&mut stream, deadline).map_err(
-                |source| {
-                    let kind = if matches!(source, keld_ipc::IpcError::Timeout) {
+            match stream.try_clone() {
+                Ok(clone) => *retained = Some(clone),
+                Err(source) => {
+                    return Self::Failed(RuntimeError::Lifecycle {
+                        phase: owner.bootstrap_admission_phase(),
+                        source,
+                    });
+                }
+            }
+        }
+        match keld_ipc::lifecycle::accept_runtime_process_facts_until(&mut stream, deadline) {
+            Ok(versions) if !cancellation.is_cancelled() => Self::Bound(stream, Some(versions)),
+            Ok(_) => Self::Cancelled,
+            Err(keld_ipc::IpcError::Io(ref source))
+                if cancellation.is_cancelled()
+                    && matches!(
+                        source.kind(),
+                        std::io::ErrorKind::UnexpectedEof
+                            | std::io::ErrorKind::BrokenPipe
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::NotConnected
+                            | std::io::ErrorKind::Interrupted
+                    ) =>
+            {
+                // Revocation shut the retained app link down. It is normal
+                // for this read or its reply write to have been interrupted.
+                Self::Cancelled
+            }
+            Err(source) => Self::Failed(RuntimeError::Lifecycle {
+                phase: owner.bootstrap_admission_phase(),
+                source: std::io::Error::new(
+                    if matches!(source, keld_ipc::IpcError::Timeout) {
                         std::io::ErrorKind::TimedOut
                     } else {
                         std::io::ErrorKind::InvalidData
-                    };
-                    std::io::Error::new(kind, source)
-                },
-            )
-        })();
-        match admitted {
-            Ok(versions) => Self::Bound(stream, Some(versions)),
-            Err(source) => Self::Failed(RuntimeError::Lifecycle {
-                phase: owner.bootstrap_admission_phase(),
-                source,
+                    },
+                    source,
+                ),
             }),
         }
     }
@@ -1657,7 +1906,11 @@ mod debug_attempt_witness_tests {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic)] // unit-test fixture failures are assertion oracles
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "unit-test fixture failures are assertion oracles"
+)]
 mod staged_launch_tests {
     use super::{admit_staged_transport_sidecar, staged_bun_launch_args, strip_verbatim_prefix};
     use std::ffi::OsString;
@@ -2060,11 +2313,74 @@ mod lifecycle_tests {
             &cancellation,
             RoleOwner::Primary,
         );
-        assert!(
-            matches!(result, AdmissionResult::Failed(RuntimeError::Lifecycle { source, .. })
-            if source.kind() == std::io::ErrorKind::Interrupted)
-        );
+        assert!(matches!(result, AdmissionResult::Cancelled));
         assert!(retained.lock().expect("retained owner").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn revocation_interrupts_admission_after_the_stream_is_retained() {
+        let listener = BootstrapListener::bind().expect("bootstrap owner");
+        let cancellation = listener.cancellation();
+        let retained = Mutex::new(None);
+        let (stream, _silent_peer) = connected_stream_pair();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                AdmissionResult::from_authenticated(
+                    stream,
+                    true,
+                    deadline,
+                    &retained,
+                    &cancellation,
+                    RoleOwner::Primary,
+                )
+            });
+            loop {
+                {
+                    let link = retained.lock().expect("retained owner");
+                    if let Some(stream) = link.as_ref() {
+                        cancellation.cancel().expect("request revocation");
+                        stream.shutdown_app_link().expect("interrupt Init");
+                        break;
+                    }
+                }
+                assert!(Instant::now() < deadline, "Init stream was not retained");
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(matches!(
+                reader.join().expect("admission worker"),
+                AdmissionResult::Cancelled
+            ));
+        });
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn peer_eof_without_revocation_still_fails_runtime_facts_admission() {
+        let listener = BootstrapListener::bind().expect("bootstrap owner");
+        let cancellation = listener.cancellation();
+        let retained = Mutex::new(None);
+        let (stream, peer) = connected_stream_pair();
+        drop(peer);
+        let result = AdmissionResult::from_authenticated(
+            stream,
+            true,
+            Instant::now() + Duration::from_secs(10),
+            &retained,
+            &cancellation,
+            RoleOwner::Primary,
+        );
+        assert!(matches!(
+            result,
+            AdmissionResult::Failed(RuntimeError::Lifecycle { source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidData
+        ));
+        assert!(!cancellation.is_cancelled());
     }
 
     #[test]
@@ -2125,7 +2441,11 @@ mod lifecycle_tests {
             admission_rx,
             admission_thread: None,
             admission_done: false,
+            #[cfg(windows)]
+            windows_enrollment: None,
             link: Arc::new(Mutex::new(None)),
+            #[cfg(unix)]
+            allow_descendant_peer: false,
             events_tx,
             bound_tx: Some(bound_tx),
             #[cfg(test)]
@@ -2202,6 +2522,53 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn unix_peer_credentials_identify_the_connecting_process() {
+        let (host, _peer) = std::os::unix::net::UnixStream::pair().expect("Unix stream pair");
+        assert_eq!(
+            unix_peer_process_id(&host).expect("connected peer PID"),
+            std::process::id(),
+            "the kernel credential must identify the process that owns the peer endpoint"
+        );
+    }
+
+    #[test]
+    fn token_bearing_foreign_process_never_mints_a_role_principal() {
+        let fixture = PrimaryFixture::new();
+        let (probe_tx, probe_rx) = mpsc::channel();
+        let supervisor = RoleSupervisor::start_with_bound_generations(
+            RoleConfig::primary("bun")
+                .arg(PrimaryFixture::script_path())
+                .arg(fixture.control_path())
+                .current_dir(fixture.dir())
+                .restart_policy(RestartPolicy {
+                    max_crashes: 1,
+                    window_secs: 30,
+                })
+                .admission_timeout(Duration::from_secs(5))
+                .with_probe(probe_tx),
+        )
+        .expect("spawn the legitimate role");
+        let provisioned = probe_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("provisioned app link");
+        let mut control = fixture.accept_control();
+        assert_ready_line(&mut control, &provisioned.app_link);
+
+        let (endpoint, token) = parse_app_link(&provisioned.app_link).expect("app link");
+        let mut relay = std::os::unix::net::UnixStream::connect(endpoint)
+            .expect("same-UID relay reaches the real listener");
+        keld_ipc::link::handshake_client(&mut relay, &token)
+            .expect("the relay possesses the client-first token");
+
+        let bound = supervisor.recv_bound_generation(Duration::from_secs(2));
+        supervisor.shutdown();
+        assert!(
+            bound.is_none(),
+            "token possession by a foreign Unix process must not emit BoundRoleGeneration"
+        );
+    }
 
     #[test]
     fn authenticated_bound_roles_preserve_owner_and_rotate_principal() {

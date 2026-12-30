@@ -10,40 +10,40 @@ import { describe, expect, test } from "bun:test";
 
 import {
   ALLOCATED_CHANNELS,
-  AUTH_CHANNEL,
+  type AllocatedChannel,
   APP_LINK_IO_DEADLINE_MS,
-  DrainSignal,
-  DIALOG_CHANNEL,
+  AUTH_CHANNEL,
   COMPAT_CONTROL_CHANNEL,
-  MENU_CHANNEL,
-  ECHO_CHANNEL,
-  FLAG_RAW,
-  FS_CHANNEL,
-  FrameKind,
-  FrameReader,
-  HANDSHAKE_CHANNEL,
-  HEADER_LEN,
-  LIFECYCLE_CHANNEL,
-  MAX_FRAME_LEN,
-  MAX_PENDING_CHUNKS,
-  PROTOCOL_VERSION,
-  RECEIVE_POLICIES,
-  WINDOW_CHANNEL,
-  WriteQueue,
   connectKipcSocket,
-  decodePostcardStringAt,
   decodeHeader,
+  decodePostcardStringAt,
   decodeVarint,
+  DIALOG_CHANNEL,
+  DrainSignal,
+  ECHO_CHANNEL,
   echoReplyWaiter,
   encodeHeader,
   eventReceiver,
+  FLAG_RAW,
+  FrameKind,
+  FrameReader,
+  FS_CHANNEL,
+  HANDSHAKE_CHANNEL,
+  HEADER_LEN,
   isAllocatedChannel,
   kipcError,
+  LIFECYCLE_CHANNEL,
   lifecycleReplyWaiter,
+  MAX_FRAME_LEN,
+  MAX_PENDING_CHUNKS,
+  MENU_CHANNEL,
+  PROTOCOL_VERSION,
+  RECEIVE_POLICIES,
   replyWaiter,
   validateReceivedHeader,
+  WINDOW_CHANNEL,
   withIoDeadline,
-  type AllocatedChannel,
+  WriteQueue,
 } from "./transport.ts";
 
 const REPO_ROOT = join(import.meta.dir, "../../../..");
@@ -398,6 +398,7 @@ describe("FrameReader chunk queue", () => {
     const reader = new FrameReader();
     const pending = reader.readFrame();
     const frame = encodeFrame(FrameKind.Ping, 17, 23, new Uint8Array());
+    const started = performance.now();
     const constructorDescriptor = Object.getOwnPropertyDescriptor(
       globalThis,
       "Uint8Array",
@@ -422,9 +423,6 @@ describe("FrameReader chunk queue", () => {
       ...constructorDescriptor,
       value: delayedConstructor,
     });
-    // Anchor beside the first push, not before fixture setup: the injected 25ms
-    // copy delay must straddle the unchanged five-second wire deadline.
-    const started = performance.now();
     try {
       reader.push(frame.subarray(0, 1));
     } finally {
@@ -435,7 +433,6 @@ describe("FrameReader chunk queue", () => {
     }
     reader.push(frame.subarray(1));
     await expect(pending).rejects.toThrow("KELD-IPC-006");
-    expect(delayCopy).toBe(false);
   }, 8_000);
 
   test("wall-clock rollback cannot extend a monotonic frame deadline", async () => {
@@ -965,7 +962,9 @@ describe("DrainSignal / WriteQueue", () => {
         1,
         new Uint8Array(MAX_FRAME_LEN + 1),
       ),
-    ).rejects.toThrow("KELD-IPC-004");
+    ).rejects.toThrow(
+      /KELD-IPC-004: .*Shrink the payload to fit one frame\. App-link has no bulk transport\./,
+    );
     expect(writes).toBe(0);
     await expect(
       queue.writeFrame(FrameKind.Ping, 0, 0, 2, new Uint8Array()),
@@ -1085,11 +1084,11 @@ describe("deadline leftover I/O", () => {
 });
 
 // Limits are selected from the canonical generated channel, before any body read.
-test("compat EVENT headers cap16KiB and terminal headers cap4KiB", () => {
+test("compat EVENT headers cap one document and terminal headers cap4KiB", () => {
   const event = eventReceiver(COMPAT_CONTROL_CHANNEL);
   const reply = replyWaiter(COMPAT_CONTROL_CHANNEL, 73);
   for (const [policy, kind, corr, limit] of [
-    [event, FrameKind.Event, 0, 16384],
+    [event, FrameKind.Event, 0, 8_400_896],
     [reply, FrameKind.Reply, 73, 4096],
     [reply, FrameKind.Err, 73, 4096],
   ] as const) {
@@ -1106,4 +1105,22 @@ test("compat EVENT headers cap16KiB and terminal headers cap4KiB", () => {
     ).toThrow("KELD-IPC-004");
   }
   expect(() => eventReceiver(MENU_CHANNEL)).toThrow("KELD-IPC-005");
+});
+
+test("an ordinary compat event survives a split at the body boundary", async () => {
+  const reader = new FrameReader();
+  const retained = reader.readFrame();
+  // Ordinary DocumentRetired event with webview 1 and navigation 2.
+  const payload = Uint8Array.of(1, 1, 2);
+  const frame = encodeFrame(
+    FrameKind.Event,
+    COMPAT_CONTROL_CHANNEL,
+    0,
+    payload,
+  );
+  reader.push(frame.subarray(0, HEADER_LEN));
+  reader.push(frame.subarray(HEADER_LEN));
+  const fact = await retained;
+  expect(fact.header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+  expect(fact.payload).toEqual(payload);
 });

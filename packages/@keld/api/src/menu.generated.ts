@@ -2,8 +2,8 @@
 // Source: crates/keld-native/src/menu.rs. Do not edit by hand.
 import {
   decodeU64Varint,
-  encodeVarint,
   encodePostcardString,
+  encodeVarint,
   linkError,
 } from "@keld/kipc";
 export const MENU_ROLES = Object.freeze({

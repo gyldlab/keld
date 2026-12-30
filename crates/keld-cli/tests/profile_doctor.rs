@@ -2,7 +2,10 @@
 
 use keld_cli::doctor::{DoctorFinding, findings_json, run_findings};
 
-#[allow(clippy::expect_used)] // Test-only assertion that the public finding actually exists.
+#[allow(
+    clippy::expect_used,
+    reason = "Test-only assertion that the public finding actually exists"
+)]
 fn profile(root: &std::path::Path) -> DoctorFinding {
     run_findings(Some(root))
         .into_iter()

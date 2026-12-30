@@ -1,58 +1,35 @@
 /** Internal host-fact mirror (GH-531 §4.d); attached to the native facade link. */
 import {
-  WINDOW_CHANNEL,
-  stateFreeze,
+  type KeldCallError,
+  linkError,
+  stateArraySort,
   stateDefineProperty,
+  stateFreeze,
   stateMap,
+  stateMapClear,
   stateMapGet,
   stateMapHas,
   stateMapSet,
   stateMapSize,
   stateMapValues,
-  stateMapClear,
-  linkError,
-  type KeldCallError,
+  stateOwnData,
+  WINDOW_CHANNEL,
 } from "@keld/kipc";
-import type { MirrorSource } from "./mirror.ts";
 import {
   decodeWindowEvent,
   validateDesktopEpoch,
   validateDesktopFacts,
-  type DesktopFacts,
-  type DesktopFact,
-  type Rect,
-  type WindowEvent,
-  type WindowRef,
-  type WindowState,
 } from "./window-codec.ts";
-
-/** Source-owned immutable host facts; Electron-facing tombstones are separate. */
-export interface WindowSnapshot {
-  readonly document?: Readonly<{
-    generation: number;
-    native_url: string;
-    finished: boolean;
-    current: boolean;
-  }>;
-  readonly window: Readonly<WindowRef>;
-  readonly state: Readonly<Omit<WindowState, "bounds">> & {
-    readonly bounds: Readonly<Rect>;
-  };
-  readonly pending_close: bigint | null;
-  readonly host_destroyed: boolean;
-}
-
-/** Owned immutable desktop observation; an absent value means unavailable. */
-export interface DesktopSnapshot {
-  readonly primary_id: number;
-  readonly displays: readonly (Readonly<
-    Omit<DesktopFact, "bounds" | "work_area">
-  > & {
-    readonly bounds: Readonly<Rect>;
-    readonly work_area: Readonly<Rect>;
-  })[];
-  readonly should_use_dark_colors: boolean;
-}
+import type { MirrorSource } from "./types/link.ts";
+import type { DesktopSnapshot, WindowSnapshot } from "./types/window.ts";
+import type {
+  DesktopFact,
+  DesktopFacts,
+  Rect,
+  WindowEvent,
+  WindowRef,
+  WindowState,
+} from "./types/wire.ts";
 
 function desktopSnapshot(facts: DesktopFacts): DesktopSnapshot {
   // Never keep aliases from the decoded frame or a caller-owned direct fact.
@@ -291,12 +268,14 @@ export class WindowSource implements MirrorSource<WindowEvent> {
       let state: WindowState = previous.state;
       let pending_close = previous.pending_close;
       let host_destroyed = false;
-      let document = previous.document;
+      let document = stateOwnData(previous, "document");
       switch (fact.variant) {
         case "DocumentRecovered":
         case "NavigationCommitted":
           if (
-            !Number.isInteger(fact.document_generation) ||
+            // Primitive-only validation cannot invoke application-replaced globals.
+            typeof fact.document_generation !== "number" ||
+            fact.document_generation % 1 !== 0 ||
             fact.document_generation <= 0 ||
             fact.document_generation > 0xffffffff
           )
@@ -369,18 +348,19 @@ export class WindowSource implements MirrorSource<WindowEvent> {
   /** A native retirement may invalidate only its exact already-observed document. */
   retireNativeDocument(window: WindowRef, generation: number): void {
     const previous = this.get(window);
+    const document = stateOwnData(previous, "document");
     if (
       !previous ||
       previous.host_destroyed ||
-      previous.document?.generation !== generation ||
-      !previous.document.current
+      document?.generation !== generation ||
+      !document.current
     )
       return;
     stateMapSet(
       this.#windows,
       window.id,
       snapshot(window, previous.state, previous.pending_close, false, {
-        ...previous.document,
+        ...document,
         current: false,
       }),
     );
@@ -426,7 +406,13 @@ export class WindowSource implements MirrorSource<WindowEvent> {
       stateMapSet(
         this.#windows,
         window.id,
-        snapshot(window, previous.state, null, false, previous.document),
+        snapshot(
+          window,
+          previous.state,
+          null,
+          false,
+          stateOwnData(previous, "document"),
+        ),
       );
     // An older ack still advances the dispatched receipt watermark; only the
     // exact pending sequence above may clear current Source state.
@@ -443,11 +429,18 @@ export class WindowSource implements MirrorSource<WindowEvent> {
   /** Immutable snapshots in host-id order; terminal ones remain until dispatch. */
   all(): readonly WindowSnapshot[] {
     this.#requireLive();
-    return stateFreeze(
-      stateMapValues(this.#windows)
-        .filter((value): value is WindowSnapshot => value !== null)
-        .sort((a, b) => a.window.id - b.window.id),
-    );
+    const values = stateMapValues(this.#windows);
+    // stateMapValues creates dense own indices. Compact in place so no poisoned
+    // Array.prototype.filter or inherited numeric setter can hide a Host fact.
+    let liveCount = 0;
+    for (let i = 0; i < values.length; i += 1) {
+      const value = values[i];
+      if (value !== null) values[liveCount++] = value;
+    }
+    values.length = liveCount;
+    const live = values as WindowSnapshot[];
+    stateArraySort(live, (a, b) => a.window.id - b.window.id);
+    return stateFreeze(live);
   }
 
   /** Called by the future link owner only after its retained-record drain. */

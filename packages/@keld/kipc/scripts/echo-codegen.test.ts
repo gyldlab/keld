@@ -4,8 +4,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -18,6 +18,7 @@ import {
   renderAuthBinding,
   renderEchoDeclarations,
   renderFsBinding,
+  renderLifecycleUnitEvents,
   renderRuntimeProcessBinding,
 } from "./echo-codegen.ts";
 import {
@@ -39,6 +40,7 @@ const generationOutputs = [
   "packages/@keld/api/src/dialog.generated.ts",
   "packages/@keld/kipc/src/compat-control.generated.ts",
   "packages/@keld/api/src/window-codec.ts",
+  "packages/@keld/api/src/types/wire.ts",
   "packages/@keld/api/src/menu.generated.ts",
   "packages/@keld/kipc/src/runtime-process.generated.ts",
 ];
@@ -116,7 +118,7 @@ test("generator checkout preserves caller Git configuration and excludes templat
     const template = resolve(caller, "template");
     mkdirSync(template);
     writeFileSync(resolve(template, "caller-template-marker"), "caller-owned");
-    const config = `[init]\n\ttemplateDir = ${JSON.stringify(template)}\n`;
+    const config = "[init]\n\ttemplateDir = " + JSON.stringify(template) + "\n";
     const sentinel = resolve(caller, "caller.config");
     const homeConfig = resolve(caller, ".gitconfig");
     const xdgConfig = resolve(caller, "git/config");
@@ -232,7 +234,16 @@ options = { semi = false, printWidth = 120 }
     );
     for (const path of generationOutputs.slice(0, 4)) {
       const check = Bun.spawnSync(
-        [process.execPath, "fmt", "--no-script", "--check", path],
+        [
+          process.execPath,
+          "fmt",
+          "--no-script",
+          "--no-config",
+          "--no-editorconfig",
+          "--ignore-path=.gitignore",
+          "--check",
+          path,
+        ],
         { cwd: root },
       );
       expect(
@@ -1031,4 +1042,34 @@ test("GH563 lifecycle generation retains old unit tags and appends only QuitRequ
       ),
     ),
   ).toThrow();
+});
+
+test("lifecycle units retain their Rust tags across an appended structured event", () => {
+  const events = [
+    { name: "Ready", fields: [] },
+    { name: "LastWindowClosed", fields: [] },
+    { name: "QuitRequested", fields: [] },
+    { name: "ReopenRequested", fields: [] },
+    {
+      name: "OpenFileRequested",
+      fields: [{ name: "path", rustType: "String" as const }],
+    },
+    { name: "FutureUnit", fields: [] },
+  ];
+  const names = {
+    Ready: "ready",
+    LastWindowClosed: "last-window-closed",
+    QuitRequested: "quit-requested",
+    ReopenRequested: "reopen-requested",
+    FutureUnit: "future-unit",
+  };
+  const output = renderLifecycleUnitEvents(events, names);
+  expect(output.cases).toContain('case 3: return "reopen-requested";');
+  expect(output.cases).not.toContain("case 4:");
+  expect(output.cases).toContain('case 5: return "future-unit";');
+  expect(output.names).toContain('"future-unit"');
+  const { FutureUnit: _future, ...unapproved } = names;
+  expect(() => renderLifecycleUnitEvents(events, unapproved)).toThrow(
+    "unsupported lifecycle unit event FutureUnit",
+  );
 });

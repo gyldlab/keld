@@ -4,47 +4,18 @@ import { invokeAuth } from "./app.ts";
 import {
   AUTH_BEGIN_CALL_DEADLINE_MS,
   AUTH_TOKEN_CALL_DEADLINE_MS,
-  decodeAuthResponse,
-  encodeAuthRequest,
   type AuthRequest,
   type AuthResponse,
+  decodeAuthResponse,
+  encodeAuthRequest,
 } from "./auth.generated.ts";
-
-type NativeBegin = Extract<AuthRequest, { variant: "Begin" }>;
-type NativeToken = Extract<AuthRequest, { variant: "Token" }>;
-type NativeBeginResult = Extract<AuthResponse, { variant: "Begin" }>;
-type NativeTokenResult = Extract<AuthResponse, { variant: "Token" }>;
-
-/** JS request shape; the generated codec alone owns Rust snake_case wire fields. */
-export interface AuthBeginRequest {
-  provider: NativeBegin["provider"];
-  scopes?: NativeBegin["scopes"];
-  loginHint?: NativeBegin["login_hint"];
-}
-
-/** An opaque host-session account selector and optional requested OAuth scopes. */
-export interface AuthTokenRequest {
-  accountId: NativeToken["account_id"];
-  scopes?: NativeToken["scopes"];
-}
-
-/** Result of a successful interactive flow. */
-export interface AuthBeginResult {
-  accountId: NativeBeginResult["account_id"];
-  grantedScopes: NativeBeginResult["granted_scopes"];
-}
-
-/** Access token result; expiresAt is exact whole UTC UNIX seconds as bigint. */
-export interface AuthTokenResult {
-  accessToken: NativeTokenResult["access_token"];
-  expiresAt: NativeTokenResult["expires_at"];
-  tokenType: NativeTokenResult["token_type"];
-}
-
-/** Override the finite reply wait through the existing WorkerLink call API. */
-export interface AuthCallOptions {
-  deadlineMs?: number;
-}
+import type {
+  AuthBeginRequest,
+  AuthBeginResult,
+  AuthCallOptions,
+  AuthTokenRequest,
+  AuthTokenResult,
+} from "./types/auth.ts";
 
 function requireRequest(value: unknown): void {
   if (!value || typeof value !== "object") {

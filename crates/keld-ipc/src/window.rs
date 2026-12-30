@@ -246,12 +246,14 @@ pub enum WindowRequest {
         /// Exact original file URI; it supplies no source or policy authority.
         uri: String,
     },
-    /// Destroy only if the retained original native document still owns this window.
+    /// Destroy only for the retained original document and its settled close Veto.
     DestroyOriginalDocument {
         /// Existing Host-minted pair, authenticated against the current caller.
         window: WindowRef,
         /// Existing native-observed generation, a selector rather than authority.
         document_generation: u32,
+        /// Sequence of the settled Veto for the same document.
+        close_seq: u64,
     },
 }
 

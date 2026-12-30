@@ -1,12 +1,11 @@
 /**
  * Refusing I/O probe, loaded with `bun --preload` before a fixture (GH-491 spec
- * §3 criterion 2). Every network, Worker, child-process and file-write entry
- * point a Bun role could use is replaced by a recorder that throws, so no I/O
- * can happen even under a mutated adapter. At exit it prints one line,
- * `GH491_PROBE <json>`, with the call counts and the list of entry points it
- * covers. `probe_self_check.ts` proves the probe sees real calls, so an inert
- * probe cannot pass the suite; a Bun release that drops one of these entry
- * points shrinks `covers`, which the suite also asserts.
+ * §3 criterion 2). The probe replaces the enumerated, patchable network,
+ * Worker, child-process and file-write entry points with throwing recorders.
+ * At exit, `GH491_PROBE <json>` reports counts, covered entries and enumerated
+ * entries that could not be replaced. `probe_self_check.ts` verifies selected
+ * call forms, and coverage assertions detect loss of required hooks. This is
+ * evidence for the enumerated hooks, not a general I/O restriction.
  */
 const counts = new Map<string, number>();
 const covers: string[] = [];
