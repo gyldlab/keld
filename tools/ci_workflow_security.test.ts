@@ -353,6 +353,66 @@ test("actual workflow passes parsed security admission", () => {
   expect(() => checkWorkflowSecurity(source)).not.toThrow();
 });
 
+test("packageManager admission reads the five root fields, not a matching decoy", () => {
+  const root = mkdtempSync(join(tmpdir(), "keld-bun-manifests-"));
+  const manifests = [
+    ...new Bun.Glob("packages/@keld/*/package.json").scanSync({
+      cwd: join(import.meta.dir, ".."),
+    }),
+    "crates/keld-cli/templates/hello/package.json",
+  ];
+  try {
+    for (const path of manifests) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      cpSync(join(import.meta.dir, "..", path), join(root, path));
+    }
+    expect(() => checkWorkflowSecurity(source, root)).not.toThrow();
+    for (const path of manifests) {
+      const file = join(root, path);
+      const original = readFileSync(file, "utf8");
+      const exact = JSON.parse(original).packageManager as string;
+      for (const value of [
+        "bun@1.4.4",
+        "bun@canary",
+        "bun@latest",
+        exact + "0",
+        null,
+        undefined,
+      ]) {
+        writeFileSync(
+          file,
+          JSON.stringify({
+            packageManager: value,
+            other: { packageManager: exact },
+          }),
+        );
+        expect(() => checkWorkflowSecurity(source, root)).toThrow(path);
+      }
+      // JSON.parse and Bun's package manager can select different duplicate
+      // members. Exercise both orders and the escaped spelling of the key.
+      for (const duplicate of [
+        `{"packageManager":"bun@latest","packageManager":"${exact}"}`,
+        `{"packageManager":"${exact}","packageManager":"bun@latest"}`,
+        `{"package\\u004danager":"bun@latest","packageManager":"${exact}"}`,
+      ]) {
+        writeFileSync(file, duplicate);
+        expect(() => checkWorkflowSecurity(source, root)).toThrow(path);
+      }
+      writeFileSync(
+        file,
+        JSON.stringify({
+          packageManager: exact,
+          other: { packageManager: "bun@latest" },
+        }),
+      );
+      expect(() => checkWorkflowSecurity(source, root)).not.toThrow();
+      writeFileSync(file, original);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("Linux and Windows native acceptance tests print cargo failure output", () => {
   const f = fixture();
   const bash =
@@ -457,6 +517,66 @@ test("KEL-167 Linux proof cannot be skipped or replaced while CI remains green",
     const f = fixture();
     mutate(step(f, "check", stepName));
     expect(() => check(f), label).toThrow("KEL-167");
+  }
+});
+
+test("gitleaks shares the router runner without sharing its required outcome", () => {
+  const workflow = fixture();
+  const router = workflow.jobs["router-contracts"]!;
+  expect(workflow.jobs.secrets).toBeUndefined();
+  expect(
+    (router as unknown as { outputs: Record<string, unknown> }).outputs,
+  ).toEqual({
+    gitleaks: "${{ steps.gitleaks_scan.outcome }}",
+  });
+  expect(router.steps[1]!.name).toBe("Install gitleaks 8.30.1");
+  expect(router.steps[2]!.name).toBe("Scan");
+  expect(router.steps[2]!.id).toBe("gitleaks_scan");
+  expect(router.steps.at(-1)!.name).toBe("Router contract tests");
+  const required = step(workflow, "required", "Verify required CI results");
+  expect((required.env as Record<string, unknown>).KELD_RESULT_SECRETS).toBe(
+    "${{ needs['router-contracts'].outputs.gitleaks }}",
+  );
+});
+
+test("shared gitleaks cannot be skipped, forged, weakened or moved after PR code", () => {
+  for (const mutation of [
+    "skip",
+    "forged-output",
+    "wrong-range",
+    "bad-checksum",
+    "late-scan",
+    "checkout-skip",
+    "checkout-env",
+  ] as const) {
+    const workflow = fixture();
+    const router = workflow.jobs["router-contracts"]!;
+    const scan = step(workflow, "router-contracts", "Scan");
+    if (mutation === "skip") scan.if = false;
+    if (mutation === "forged-output") {
+      (
+        router as unknown as { outputs: Record<string, unknown> }
+      ).outputs.gitleaks = "success";
+    }
+    if (mutation === "wrong-range")
+      scan.run = String(scan.run).replace(
+        '--log-opts="$KELD_GITLEAKS_RANGE"',
+        "",
+      );
+    if (mutation === "bad-checksum") {
+      const install = step(
+        workflow,
+        "router-contracts",
+        "Install gitleaks 8.30.1",
+      );
+      install.run = String(install.run).replace("551f6fc8", "001f6fc8");
+    }
+    if (mutation === "late-scan")
+      router.steps.push(router.steps.splice(2, 1)[0]!);
+    if (mutation === "checkout-skip") router.steps[0]!.if = false;
+    if (mutation === "checkout-env")
+      router.steps[0]!.env = { BASH_ENV: "/tmp/untrusted" };
+    expect(() => check(workflow), mutation).toThrow();
   }
 });
 
@@ -1268,7 +1388,7 @@ test("required job keeps its hosted runner, full dependency set and exact two-st
       "missing gitleaks",
       (f) => {
         f.jobs.required!.needs = (f.jobs.required!.needs as string[]).filter(
-          (name) => name !== "secrets",
+          (name) => name !== "router-contracts",
         );
       },
     ],
@@ -1311,6 +1431,29 @@ test("required job keeps its hosted runner, full dependency set and exact two-st
     const workflow = fixture();
     mutate(workflow);
     expect(() => check(workflow), label).toThrow("CI required");
+  }
+});
+
+test("the gitleaks prelude cannot shadow the pinned router compiler", () => {
+  expect(() =>
+    checkRustToolchainPins(source, selectedRustToolchain),
+  ).not.toThrow();
+  for (const mutation of ["path", "skip", "order"] as const) {
+    const workflow = Bun.YAML.parse(source) as Fixture;
+    const steps = workflow.jobs["router-contracts"]!.steps;
+    if (mutation === "path")
+      steps[1]!.run =
+        String(steps[1]!.run) + '\necho /tmp/hostile >> "$GITHUB_PATH"\n';
+    if (mutation === "skip") steps[2]!.if = false;
+    if (mutation === "order") [steps[1], steps[2]] = [steps[2]!, steps[1]!];
+    expect(
+      () =>
+        checkRustToolchainPins(
+          Bun.YAML.stringify(workflow),
+          selectedRustToolchain,
+        ),
+      mutation,
+    ).toThrow();
   }
 });
 
@@ -1391,7 +1534,11 @@ test("a pinned Rust installer cannot be conditional or failure-tolerant", () => 
       },
     ]) {
       const workflow = fixture();
-      mutation(workflow.jobs[name]!.steps[1]!);
+      const installer = workflow.jobs[name]!.steps.find((candidate) =>
+        String(candidate.uses ?? "").startsWith("dtolnay/rust-toolchain@"),
+      );
+      expect(installer).toBeDefined();
+      mutation(installer!);
       expect(() =>
         checkRustToolchainPins(
           Bun.YAML.stringify(workflow),
@@ -1402,14 +1549,17 @@ test("a pinned Rust installer cannot be conditional or failure-tolerant", () => 
   }
 });
 
-test("Rust setup must run immediately after checkout, before other steps", () => {
+test("Rust setup follows checkout or the exact reviewed gitleaks prelude", () => {
   for (const name of requiredRustInstallerJobs) {
     for (const mutation of [
       (steps: Step[]) => {
         steps.splice(1, 0, { run: "cargo --version" });
       },
       (steps: Step[]) => {
-        steps.unshift(steps.splice(1, 1)[0]!);
+        const index = steps.findIndex((candidate) =>
+          String(candidate.uses ?? "").startsWith("dtolnay/rust-toolchain@"),
+        );
+        steps.unshift(steps.splice(index, 1)[0]!);
       },
     ]) {
       const workflow = fixture();
@@ -1419,7 +1569,9 @@ test("Rust setup must run immediately after checkout, before other steps", () =>
           Bun.YAML.stringify(workflow),
           selectedRustToolchain,
         ),
-      ).toThrow("must install Rust immediately after checkout");
+      ).toThrow(
+        "must install Rust after checkout and only the reviewed gitleaks prelude",
+      );
     }
   }
 });

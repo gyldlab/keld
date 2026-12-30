@@ -82,7 +82,7 @@ const PR_NEEDLES: &[&str] = &[
 ];
 
 const WORKFLOW_TEXT_NEEDLES: &[&str] = &[
-    "gitleaks detect",
+    "gitleaks\" detect",
     "sha256sum -c",
     "--test tools/ci_hygiene.rs",
     "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
@@ -166,7 +166,7 @@ const GITLEAKS_SCAN_COMMANDS: &[&str] = &[
     ";;",
     "esac",
     "echo \"gitleaks log range: $KELD_GITLEAKS_RANGE\"",
-    "gitleaks detect --source . --verbose --redact --exit-code 1 --log-opts=\"$KELD_GITLEAKS_RANGE\"",
+    "\"$RUNNER_TEMP/keld-gitleaks/gitleaks\" detect --source . --verbose --redact --exit-code 1 --log-opts=\"$KELD_GITLEAKS_RANGE\"",
 ];
 
 const PRODUCT_STATUS_COMMANDS: &[&str] = &[
@@ -1727,7 +1727,6 @@ fn check_required_job(text: &str) -> Result<(), String> {
         "bun-test",
         "linux-gui-smoke",
         "deny",
-        "secrets",
         "hygiene",
         "mermaid",
         "codeql-rust",
@@ -1762,7 +1761,10 @@ fn check_required_job(text: &str) -> Result<(), String> {
         ("KELD_RESULT_GUI", "${{ needs['linux-gui-smoke'].result }}"),
         ("KELD_RESULT_MSRV", "${{ needs.check.result }}"),
         ("KELD_RESULT_DENY", "${{ needs.deny.result }}"),
-        ("KELD_RESULT_SECRETS", "${{ needs.secrets.result }}"),
+        (
+            "KELD_RESULT_SECRETS",
+            "${{ needs['router-contracts'].outputs.gitleaks }}",
+        ),
         ("KELD_RESULT_HYGIENE", "${{ needs.hygiene.result }}"),
         ("KELD_RESULT_MERMAID", "${{ needs.mermaid.result }}"),
         ("KELD_ROUTE_RUST", "${{ needs.changes.outputs.rust }}"),
@@ -2078,34 +2080,36 @@ fn check_public_audit_step(text: &str) -> Result<(), String> {
 }
 
 fn check_gitleaks_scan_step(text: &str) -> Result<(), String> {
-    let Some(secrets) = workflow_job_block(text, "secrets") else {
+    let Some(router) = workflow_job_block(text, "router-contracts") else {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` has no unconditional `secrets` (gitleaks) job."
+            "CI-HYGIENE: `{WORKFLOW}` has no unconditional router job for gitleaks."
         ));
     };
     let step = "Scan";
-    let count = workflow_direct_named_step_count(&secrets, step);
+    let count = workflow_direct_named_step_count(&router, step);
     if count != 1 {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `secrets` must contain exactly one `{step}` step; found {count}."
+            "CI-HYGIENE: `{WORKFLOW}` `router-contracts` must contain exactly one `{step}` step; found {count}."
         ));
     }
-    let block = workflow_direct_named_step_block(&secrets, step).ok_or_else(|| {
-        format!("CI-HYGIENE: `{WORKFLOW}` `{step}` must be a direct child of `secrets.steps`.")
+    let block = workflow_direct_named_step_block(&router, step).ok_or_else(|| {
+        format!(
+            "CI-HYGIENE: `{WORKFLOW}` `{step}` must be a direct child of `router-contracts.steps`."
+        )
     })?;
     if workflow_named_step_direct_keys(&block, step).as_deref()
-        != Some(["env".to_owned(), "run".to_owned()].as_slice())
+        != Some(["id".to_owned(), "env".to_owned(), "run".to_owned()].as_slice())
+        || workflow_named_step_direct_value(&block, step, "id").as_deref() != Some("gitleaks_scan")
     {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` gitleaks `{step}` may contain only its env and run keys; conditions and wrappers can skip or soften the secrets gate."
+            "CI-HYGIENE: `{WORKFLOW}` gitleaks `{step}` must retain its id, env and run keys without conditions or wrappers."
         ));
     }
     let expected_env: Vec<(String, String)> = GITLEAKS_SCAN_ENV
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect();
-    if workflow_named_step_mapping(&secrets, step, "env").as_deref()
-        != Some(expected_env.as_slice())
+    if workflow_named_step_mapping(&router, step, "env").as_deref() != Some(expected_env.as_slice())
     {
         return Err(format!(
             "CI-HYGIENE: `{WORKFLOW}` gitleaks `{step}` must bind exactly the event name and the pull request's base and head SHAs in `env`, never interpolate them into `run`."
