@@ -31,8 +31,9 @@ Owns: section 4
 - **Focused close:** current GH-531 WindowRef/focus state is the one
   identity source. The `role:'close'` UI activation goes through the
   existing GH-450 Host RequestClose boundary; no raw AppKit close or
-  native object-ID authority path. Actual `before-quit` remains GH-563.
-- **Reported unsupported:** native role Quit and non-role click have one
+  native object-ID authority path. Selected-original native Quit uses the
+  existing GH-563/GH-451 lifecycle owner.
+- **Reported unsupported:** generic role Quit and non-role click have one
   Host-side `KELD-COMPAT` diagnostic owner each, with a stable stderr
   observation contract in §4.5. A diagnostic is a receipt of
   *missing behavior*, not a success event or a user-click reply.
@@ -264,19 +265,16 @@ same close sequence and same focused window; a raw `performClose`,
 `orderOut` or `NSWindow.close` from the key equivalent is forbidden.
 The Host must show the exact same document and window after Cancel.
 
-`role:'quit'` is deliberately **held**: it must suppress native OS
-terminate/Cmd+Q before the operating system can end the Host, and
-record a typed diagnostic pointing to GH563. The GH563 owner later
-routes app-quit through the GH451 veto/will-quit state machine. A
-first-proof nonterminating diagnostic is a known recorded divergence;
-it is **not** a general macOS Quit implementation. Specifically,
-the native `Quit` item and its **Cmd+Q key equivalent** resolve to one
-`UnsupportedQuit` Host handler, which consumes the activation without
-calling `NSApplication.terminate`, emitting `before-quit` or closing
-any dirty/clean window. Native OS termination from a separate Dock/system
-quit is the separate GH563 admission/lifecycle gate, not falsely
-qualified by the menu intercept; the native implementation must
-prove it cannot be reached by this shortcut path.
+`role:'quit'` and Cmd+Q share the native menu route. In the selected
+original app the Host forwards a Quit intent to the existing GH563/GH451
+facade owner, which drives the cancelable lifecycle and per-window close
+veto; a received intent is not terminal completion. An unqualified generic
+live-window facade retains the nonterminating GH563 diagnostic. The
+historical held-Quit description applies only to that remaining divergence.
+The menu must not force terminal Quit or discard dirty work. M7 requires
+physical menu and keyboard Cancel/Discard evidence for the selected original
+app. Earlier Dock/system Quit and source-level delivery evidence do not
+establish that native menu acceptance.
 
 For source custom-click items, Host action is
 `UnsupportedClick`: output the GH556 diagnostic on a native
@@ -346,7 +344,7 @@ those functions work.
   `phase=pre-send` JSONL record with `correlation=null` and zero Host frames.
   Once a CALL may have reached Host, only Host owns the terminal record:
   `phase=install` covers the guarded install outcome and late native failure;
-  `phase=activation` covers a Host-native unsupported click or held Quit.
+  `phase=activation` covers a Host-native unsupported click or generic held Quit.
   Host emits exactly one terminal record for denial, native failure,
   effect-unknown or unsupported behavior. Bun must not emit a duplicate
   record or claim not-sent after admission may have occurred. A disappeared
@@ -378,9 +376,10 @@ those functions work.
   A malformed/duplicate/wildcard array, foreign role or wrong
   policy digest is independently denied before any NSMenu allocation;
   a verifier that accepts a nonliteral menu string fails the gate.
-- Unsupported click/Quit: a typed registry-owned `KELD-COMPAT`
+- Unsupported click or generic held Quit: a typed registry-owned `KELD-COMPAT`
   diagnostic naming GH556/GH563 respectively, with no callback or
-  native terminate. Native install failure belongs to the typed
+  native terminate. The selected-original Quit follows M7 instead.
+  Native install failure belongs to the typed
   `KELD-NATIVE` namespace (if the registry admits that exact code),
   not a fabricated `KELD-GUARD` denial. Typed `CallError.code`
   and `message` remain the existing GH527 transport fields; menu
@@ -402,7 +401,7 @@ those functions work.
 | Put ObjC NSMenu handles inside Bun | Reject: native UI ownership and callback lifetime are Host/main-thread, not a semi-trusted process |
 | Add menu activation EVENTs to guarded menu channel now | Reject: GH508 currently refuses guarded subscriptions and GH556 owns click delivery; reception would widen authority |
 | Implement role close via NSWindow direct destroy | Reject: a dirty draw.io CloseRequested veto must retain physical window |
-| Implement role Quit by native terminate | Reject: GH451/563 cancelable Quit is not ready; dirty data lost |
+| Implement role Quit by native terminate | Reject: bypasses the existing GH451/563 cancelable lifecycle and can lose dirty work |
 | Pretend async native install is synchronously completed because the API returns void | Reject: actual OS receipt vs local Bun tree must be independently observed |
 | Add a new application-facing event/Promise for async install diagnostics | Reject: `setApplicationMenu` has a void return and GH508 admits no menu activation EVENT; keep Host stderr records and internal correlated CALL receipts, with exact observer tests |
 | Accept a checkbox but omit checked or secretly flip it without calling Bun | Reject: source-visible `dontCheckUpdates` state diverges; an unsupported click must preserve the frozen initial mark and emit GH556 diagnostic |

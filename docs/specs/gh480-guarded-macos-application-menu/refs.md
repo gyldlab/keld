@@ -72,9 +72,19 @@ Owns: section 2
   `Menu.setApplicationMenu` throw `KELD-COMPAT-013`. The role-overrides-click
   and role-close tests still check that `MenuItem` is absent
   (`packages/@keld/electron/src/native-surface.test.ts:71-95@e50b379f12400cfcb92041ec81527d836fadaf68`).
-  The role-quit cell belongs to [GH-563](https://github.com/gyldlab/keld/issues/563)
-  and **must remain expected-fail** until actual GH-563 implementation.
-  Passing baseline tests do not prove native menu behavior.
+  The role-quit cell belongs to [GH-563](https://github.com/gyldlab/keld/issues/563).
+  This is historical baseline evidence; it does not describe every current
+  native Quit route. Passing baseline tests do not prove native menu behavior.
+- FACT (current source, main `7fd8c65e`):
+  [Core menu intent](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-core/src/app_session/menu_router.rs#L791-L799);
+  [intent receipt is not terminal completion](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-core/src/app_session/menu_router.rs#L912-L923);
+  [facade lifecycle owner](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/app.ts#L462-L476).
+  [The GH563 source closeout](https://github.com/gyldlab/keld/issues/563#issuecomment-8164760303)
+  records merged #1507/#1510/#1576 and leaves exact native menu/Cmd+Q acceptance,
+  the conformance cell and #1432 review open.
+  [The current corpus](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-compat/fixtures/native-corpus/corpus.json#L161-L177)
+  retains expected-fail. [The #1510 signed app receipt](https://github.com/gyldlab/keld/pull/1510#issuecomment-7719322940)
+  observes dirty Quit Cancel/Discard, but not all M7 menu/keyboard pathways.
 
 This document does **not** amend an existing approved API, channel or
 window contract by itself. Final cross-owner permission and GH-450

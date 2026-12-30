@@ -95,15 +95,16 @@ next healthy close still works. A key-equivalent handler which calls
 `performClose`/destroys the NSWindow without the GH450 gate, a synthetic
 `closed`, skipped CloseRequested or guessed Save is a failure.
 
-**M7 — role quit is explicitly held.** While GH-563's OS-initiated
-cancelable Quit is unimplemented, macOS `role:'quit'` selected
-by mouse or the real Cmd+Q key equivalent **does not** call
-`NSApplication.terminate`, close any window, emit a fake `before-quit`
-or exit Host. They record one canonical typed **KELD-COMPAT** diagnostic
-naming **GH-563** as the missing next-milestone owner. This is a
-scored pending/divergent behavior, **not** Electron Quit parity.
-GH-563 later flips its own role-quit expected-fail cell after real
-dirty-window Quit/Cancel acceptance.
+**M7 — role Quit follows the existing lifecycle owner.** The selected original
+app routes native Quit selection and Cmd+Q to GH-563/GH-451's cancelable Quit.
+In the exact native menu test, each action must emit the real `before-quit`
+and enter the per-window veto: Cancel retains the same dirty window/document
+and running Host; Discard without another veto completes the established
+terminal Quit path. Other unqualified live-window facade sessions retain one
+canonical typed diagnostic naming GH-563, without fabricated `before-quit`,
+closing windows or terminating Host. The historical diagnostic-only baseline is not
+the selected-original contract today. An intent receipt or a source test is
+not physical menu acceptance; GH-563 owns the pending conformance verdict.
 
 **M8 — no silent non-role callbacks.** A normal or checkbox menu item
 with a custom Bun `click` callback and no supported role is **accepted
@@ -149,10 +150,11 @@ unsupported, not a fabricated native menu pass.
 **M12 — GH477 conformance and actual product evidence.** The GH480
 four red cells are inverted to `expected_verdict:pass` only in the
 **implementing PR** after actual Mac menu installation, role click and
-close veto tests. The GH563 role-quit cell remains **fail**; because
-GH480 will export `MenuItem`, its mapped baseline must be **re-recorded
-as the actual typed GH563 diagnostic**, no longer as a missing
-constructor, while retaining `implementing_ticket:GH-563`. GH-477
+close veto tests. The GH563 role-quit cell remains **fail** pending its
+owner's exact menu/Cmd+Q dirty-window native acceptance and conformance
+mapping. The current mapping covers source role projection and generic
+facade refusal, not native menu activation; retain
+`implementing_ticket:GH-563`. GH-477
 and the frozen 44.3.0 lifecycle manifest, GH566 parser and all other
 owners' cells stay unchanged. A green Bun module-import-only test
 is not native parity.

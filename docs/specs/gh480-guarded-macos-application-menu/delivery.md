@@ -35,8 +35,8 @@ After explicit spec approval and winning source claims:
   or a duplicate logger.
 - GH477 existing pinned v44.4.5 corpus registration, with GH480's
   red cells flipped **only** alongside real native accepted implementation;
-  GH563 red cell re-recorded as a pending diagnostic, never flipped
-  to pass by GH480.
+  GH563 red cell remains under its existing owner until native menu/Cmd+Q
+  acceptance and conformance mapping; GH480 does not flip it.
 
 MUST NOT edit under *this spec-only* branch: any production Rust/TS,
 permissions, channel table, generated CI, default profile, GH449/#450
@@ -60,7 +60,8 @@ changing production.
 
 Blocked by: T-1
 
-retain GH563 role-quit pending/fail and other ticket cells. Add
+retain GH563 role-quit pending/fail (not a claim that the selected-original
+Quit route is absent) and other ticket cells. Add
 **additional** source-exact checkbox, lower-case `hideothers`,
 custom-click-divergence and real-keyboard negative controls owned
 by GH480; do not invent GH477 pass cells before native proof.
@@ -96,8 +97,9 @@ Blocked by: B-5
 
 close path using both mouse and **real Cmd+W** on a dirty
 window; ensure dirty Save/Cancel/Discard stay separate GH478/
-GH564 implementation responsibilities. Native Quit mouse/Cmd+Q
-remains bounded and nonterminating with captured GH563 diagnostic.
+GH564 implementation responsibilities. Qualify native Quit mouse/Cmd+Q
+against the existing selected-original lifecycle (M7); retain the
+diagnostic-only generic facade baseline.
 ### T-7 - Mac source/native tests, role-loss and old callback cleanup,
 
 Blocked by: T-2, T-3, T-4, T-5, T-6
@@ -106,11 +108,12 @@ native keyboard shortcut **action/effect counts** (not merely
 `performKeyEquivalent:YES`), post-update disabled-callback
 and error-effect-negative controls,
 invert GH480's four red tests only on actual proof, re-record
-GH563 pending cell, run all independent security/wire/public API/
+GH563 pending cell only under its owner, run all independent security/wire/public API/
 unsafe gates and final full hosted CI before merge consideration.
 
 T3 can proceed after spec approval without GH450 source edits; T4/T6
-wait for authenticated native owners. GH563 is **not** implemented in T6.
+wait for authenticated native owners. T6 consumes the landed GH563
+selected-original route; it does not implement a second Quit path.
 
 ## 7. Test plan & evidence: failure-first, native OS distinguished
 
@@ -169,13 +172,19 @@ key matches
 Independent falsifier: Direct native destroy bypasses sequence or treating `performKeyEquivalent:YES` as proof of an absent
 GH450 command: dirty-window/close-seq control fails
 
-### M7 - role quit is held
+### M7 - native Quit lifecycle
 
-Positive observable: Real native Quit item **and keyboard Cmd+Q** each record GH563 diagnostic in captured stderr, no
-`before-quit`, no terminate, dirty window and Host remain alive
+Positive observable: In the selected original app, real native Quit selection
+and keyboard Cmd+Q each emit the real `before-quit` and enter the GH563/GH451
+lifecycle. For each action, Cancel retains the same dirty window/document
+and Host; Discard without another veto completes terminal Quit. The generic
+live-window facade retains one GH563 diagnostic and no fabricated
+`before-quit` or native termination.
 
-Independent falsifier: Restore direct NSApplication terminate or only guard mouse selection: PID and dirty
-sentinel/keyboard test fails
+Independent falsifier: Force termination instead of the lifecycle or omit the
+keyboard route: the dirty-document/Host-retention or action/terminal witness fails.
+Source-level intent delivery and prior OS Quit receipts are not a substitute
+for the exact menu and Cmd+Q test.
 
 ### M8 - non-role callbacks remain unsupported
 
@@ -210,9 +219,12 @@ Independent falsifier: Treat menu grant as all system calls; unauthorized effect
 
 ### M12 - GH477 conformance and product evidence
 
-Positive observable: GH480 red cells flipped only with real native proof; GH563 red diagnostic retained
+Positive observable: GH480 red cells flipped only with real native proof;
+GH563 role-quit verdict remains pending with its existing owner.
 
-Independent falsifier: Flip role quit to pass / leave absent-constructor test after adding MenuItem; corpus fails
+Independent falsifier: Claim role-quit pass from source projection, generic
+facade refusal or unrelated Quit evidence alone; the owner must require the
+exact menu/Cmd+Q and dirty-window witnesses.
 
 
 Native acceptance uses the exact pinned draw.io menu fixture
@@ -308,11 +320,10 @@ is not independent owner approval or a complete GH480 native acceptance.
  verify the winning GH450
    `RequestClose/CloseRequested/Veto` physical-wake seam for **both**
    mouse Close and real keyboard Cmd+W, including Cancel retention of
-   the same dirty native window. Prove native Quit item **and** Cmd+Q
-   cannot reach `NSApplication.terminate` or trigger `before-quit`,
-   and that each reports the GH563 diagnostic. GH563/GH451 remain
-   responsible for later real cancelable Quit and separate Dock/system
-   Quit paths.
+   the same dirty native window. Qualify the existing selected-original
+   native Quit item and Cmd+Q through GH563/GH451 per M7.
+   GH563/GH451 retain lifecycle and conformance ownership; prior Dock/system
+   Quit evidence alone does not qualify physical menu/keyboard behavior.
 
 ### B-1 - Shared system-literal Guard approval
 Status: open
@@ -341,11 +352,13 @@ Check: Approve node/depth/byte limits, recursive auto-enable controls and genera
 ### B-5 - Close and Quit lifecycle
 Status: open
 Owner: GH450 close owner and GH563/GH451 quit owners
-Impact: Role Close and Cmd+W cannot ship without the dirty-window veto; Quit remains held.
-Check: Approve real Mac CloseRequested/Veto and nonterminating Cmd+Q evidence.
+Impact: Role Close and Cmd+W need dirty-window veto qualification. The
+selected-original Quit route landed, but exact native menu/Cmd+Q qualification
+and the remaining GH563/GH451 obligations are open.
+Check: Approve real Mac CloseRequested/Veto and M7 Quit Cancel/Discard evidence.
 
-This is **Status: draft**. It does not approve an unimplemented native
-menu, channel or permission evaluator, make menu/Cmd+Q work in KELD,
-flip a conformance cell, change the source-owner merge state or close
-GH480. Actual implementation begins only after exact approved designs
-and winning native OS/source ownership claims.
+This is **Status: draft**. Reconciliation records landed source without
+approving wider native behavior, flipping a conformance cell, changing the
+source-owner merge state or closing GH480. Remaining implementation and
+qualification require exact approved designs and winning native OS/source
+ownership claims.

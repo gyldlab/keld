@@ -3,7 +3,7 @@
 Status: draft
 Tracker: GH-480
 Owner: GYLDLAB
-Updated: 2026-11-17
+Updated: 2026-12-30
 Pin: ec29b7ce2b155a8c98f96036cbb9c54488b5c302
 ## 1. Goal & non-goals
 
@@ -16,10 +16,11 @@ Edit/App roles and their **built-in default keyboard equivalents** execute
 on the current macOS first responder without a Host-to-Bun action frame.
 A `role: 'close'`, whether activated by mouse or Cmd+W, enters the existing GH-450
 **vetoable Host CloseRequested → facade close/preventDefault path**, never a
-raw native destroy. A `role: 'quit'` remains a **nonterminating** diagnosed
-compatibility gap until GH-563/GH-451 owns real cancelable Quit; native Cmd+Q
-must not bypass dirty-document protection. Every native effect, callback and
-command identity stays with the current authenticated app generation and
+raw native destroy. For the selected original app, `role: 'quit'` and Cmd+Q
+now route to the existing GH-563/GH-451 cancelable Quit owner.
+Other live-window facade sessions retain the nonterminating diagnostic.
+Exact menu/Cmd+Q native acceptance remains pending; see [M7](contract.md).
+Every native effect, callback and command identity stays with the current authenticated app generation and
 AppKit/UI owner. Missing exact `app.system` literal `menu` creates **zero**
 native menu installation effects. The checkbox and non-role click actions
 remain explicitly classified as unsupported **interaction** until GH-556 owns
@@ -33,9 +34,9 @@ Non-goals:
   first proof, unsupported clicks issue a Host-owned typed diagnostic;
   checkbox selection leaves its projected checked state unchanged, and
   must not masquerade as a successful preference toggle.
-- Actually terminating on `role:'quit'` or Cmd+Q. GH-563 owns the separate
-  F01-T3 GH-451 cancelable Host Quit path; until then it must be safely inert
-  and report that remaining owner.
+- Reimplementing the GH-563/GH-451 Quit path or claiming general Quit parity.
+  The selected-original route is landed; its native menu/Cmd+Q qualification
+  and the broader GH-563/GH-451 obligations remain separate.
 - Implementing Menu.popup, menu-will-show/menu-will-close, Tray, menu
   accelerators beyond documented built-in roles, getApplicationMenu, dynamic
   item mutation, default menus, MenuItem sharing or Windows/Linux native
@@ -80,5 +81,5 @@ Non-goals:
 - **Dependency:** none planned; pinned objc2 crate features may need
   explicit reviewed additions at implementation, not silently inferred.
 - **Platform:** real macOS menu/checkbox, focused mouse + native keyboard
-  responder, Cmd+W close-veto, Cmd+Q suppression, stderr diagnostics
+  responder, Cmd+W close-veto, Cmd+Q cancelable Quit, stderr diagnostics
   and physical cleanup; no Windows/Linux claims.
