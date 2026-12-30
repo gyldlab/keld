@@ -1,5 +1,7 @@
 //! Pure sequences through the production observation gate; no native calls.
-use super::ActivationObserver;
+use super::{ActivationObserver, CommandGate};
+use crate::WebviewId;
+use crate::engine::AppWindowCommand;
 use windows::Win32::Foundation::HWND;
 
 fn hwnd(value: usize) -> HWND {
@@ -88,4 +90,37 @@ fn current_map_error_propagates_to_the_observer() {
         observer.observe_sample(hwnd(1), |_| Err("current owner unavailable")),
         Err("current owner unavailable"),
     );
+}
+
+#[test]
+fn app_commands_wait_for_the_native_modal_and_replay_in_core_order() {
+    let parent = WebviewId(7);
+    let destroy = AppWindowCommand::DestroyWindow { view: parent };
+    let create = AppWindowCommand::CreateWindow {
+        build: 3,
+        width: 640,
+        height: 480,
+        x: None,
+        y: None,
+    };
+    let wake = AppWindowCommand::MacDialogWake;
+    let mut gate = CommandGate::default();
+    assert_eq!(gate.route(destroy), (Some(destroy), false));
+
+    // Show holds the UI stack: nothing but the wake may reach the handler.
+    gate.presenting = true;
+    assert_eq!(gate.route(destroy), (None, false));
+    assert_eq!(gate.route(AppWindowCommand::Quit), (None, false));
+    assert_eq!(gate.route(wake), (None, false));
+    assert!(gate.holds_destroy(parent) && gate.holds_terminal());
+    assert!(!gate.holds_destroy(WebviewId(8)));
+
+    // After Show returns, held commands run first and in arrival order; a
+    // later command waits behind them, and each partial drain owes a wake.
+    gate.presenting = false;
+    assert_eq!(gate.route(wake), (Some(destroy), true));
+    assert_eq!(gate.route(create), (Some(AppWindowCommand::Quit), true));
+    assert_eq!(gate.route(wake), (Some(create), false));
+    assert_eq!(gate.route(wake), (Some(wake), false));
+    assert!(!gate.holds_terminal());
 }

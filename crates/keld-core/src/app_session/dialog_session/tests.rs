@@ -6,6 +6,8 @@ use keld_ipc::window::{WindowGeneration, WindowId, WindowRef};
 use sha2::{Digest as _, Sha256};
 use std::sync::mpsc;
 
+// The primary-reader fixtures below use Unix socket pairs and macOS sessions.
+#[cfg(target_os = "macos")]
 #[path = "publication_tests.rs"]
 mod publication;
 
@@ -80,6 +82,7 @@ fn dialog_guard_denial_never_allocates_or_wakes_native_owner() {
 // Removing either the channel registration or its reader dispatch arm must fail
 // the correlated Guard ERR; direct handler tests cannot prove that connection.
 // The paired-stream fixture proves routing, not Runtime admission or native UI.
+#[cfg(target_os = "macos")]
 fn native_guard_denial_through_primary_reader(channel: keld_ipc::ChannelId) {
     use crate::app_session as app;
     use keld_ipc::codec::{decode, encode};
@@ -172,11 +175,13 @@ fn native_guard_denial_through_primary_reader(channel: keld_ipc::ChannelId) {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn primary_reader_routes_dialog_guard_denial_and_keeps_link_healthy() {
     native_guard_denial_through_primary_reader(keld_ipc::channel_table::DIALOG.id());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn primary_reader_routes_menu_guard_denial_and_keeps_link_healthy() {
     native_guard_denial_through_primary_reader(keld_ipc::channel_table::MENU.id());
@@ -529,4 +534,17 @@ fn generation_retirement_claims_cancel_and_original_before_the_begin_receipt() {
             .is_none()
     );
     assert!(session.fully_drained());
+}
+
+#[test]
+fn native_callback_time_arbitrates_at_the_original_deadline() {
+    use std::time::{Duration, Instant};
+    let before = Instant::now();
+    let deadline = before + Duration::from_millis(1);
+    let after = deadline + Duration::from_millis(1);
+    assert!(!super::deadline_elapsed(before, deadline, None));
+    assert!(super::deadline_elapsed(deadline, deadline, None));
+    assert!(!super::deadline_elapsed(after, deadline, Some(before)));
+    assert!(super::deadline_elapsed(after, deadline, Some(deadline)));
+    assert!(super::deadline_elapsed(after, deadline, Some(after)));
 }

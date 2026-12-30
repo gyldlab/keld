@@ -30,12 +30,12 @@ pub(super) enum CancelResult {
 pub(super) enum TerminalKind {
     Cancelled,
     NativeResult,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     NativeFailure,
     Expired,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Presentation {
     Queued,
@@ -48,7 +48,7 @@ struct Active {
     owner: DialogOwner,
     outcome: Option<TerminalKind>,
     terminal_taken: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     presentation: Presentation,
     quiesced: bool,
     retired: bool,
@@ -72,12 +72,12 @@ pub(super) struct DialogCustody {
 impl DialogCustody {
     /// The one currently reserved effect. A native callback may only report
     /// this owner; neither a callback nor an untrusted Cancel mints it.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn active_owner(&self) -> Option<DialogOwner> {
         self.active.map(|active| active.owner)
     }
     /// The original CALL this generation still awaits, until its one terminal.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn original_pending_for(
         &self,
         identity: PrimaryLinkIdentity,
@@ -92,7 +92,7 @@ impl DialogCustody {
             })
             .map(|active| active.owner.correlation)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn claim_retirement_original_for(
         &mut self,
         identity: PrimaryLinkIdentity,
@@ -118,7 +118,7 @@ impl DialogCustody {
             owner,
             outcome: None,
             terminal_taken: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             presentation: Presentation::Queued,
             quiesced: false,
             retired: false,
@@ -147,7 +147,7 @@ impl DialogCustody {
                 Some(TerminalKind::NativeResult | TerminalKind::Expired) => {
                     CancelResult::AlreadyCompleted
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 Some(TerminalKind::NativeFailure) => CancelResult::AlreadyCompleted,
             };
         }
@@ -166,7 +166,7 @@ impl DialogCustody {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn claim_presentation(&mut self, owner: DialogOwner) -> bool {
         if !self.may_present(owner) {
             return false;
@@ -182,21 +182,21 @@ impl DialogCustody {
         true
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn presentation_beginning(&self, owner: DialogOwner) -> bool {
         self.active.is_some_and(|active| {
             active.owner == owner && active.presentation == Presentation::Beginning
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn presentation_returned(&self, owner: DialogOwner) -> bool {
         self.active.is_some_and(|active| {
             active.owner == owner && active.presentation == Presentation::Returned
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn finish_presentation(&mut self, owner: DialogOwner) -> bool {
         let Some(active) = self.active.as_mut().filter(|active| {
             active.owner == owner && active.presentation == Presentation::Beginning
@@ -219,7 +219,7 @@ impl DialogCustody {
     }
 
     /// A real native failure (not user dismissal) is its own terminal cause.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn commit_native_failure(&mut self, owner: DialogOwner) -> bool {
         let Some(active) = self.active.as_mut().filter(|active| active.owner == owner) else {
             return false;

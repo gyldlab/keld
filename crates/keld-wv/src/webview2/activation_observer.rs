@@ -1,12 +1,18 @@
-//! Public foreground observation on the UI thread at Tao's outer message boundary.
+//! UI-thread work at Tao's outer message boundary: public foreground
+//! observation, and entry to Core's test-gated native dialog modal.
 //!
 //! Core retains public focus state and filtering. This observer remembers only
 //! the last foreground HWND sampled, then asks the current live resource owner for facts.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
-use tao::event_loop::{EventLoop, EventLoopBuilder, EventLoopProxy};
+use tao::event::Event;
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::EventLoopBuilderExtWindows as _;
 use windows::Win32::Foundation::HWND;
 
@@ -15,18 +21,22 @@ use super::{
     ProfileErrorKind, ProfileReleaseFault, ProfileReleaseWait, WindowsLoopEvent,
     profile_failure_with, view_host,
 };
-use crate::WvError;
+use crate::engine::AppWindowCommand;
+use crate::{WebviewId, WvError};
 
-/// The engine constructors require this pair, including native fixture engines.
+/// The engine constructors require this set, including native fixture engines.
 pub(super) struct EngineEventLoop {
     pub(super) native: EventLoop<WindowsLoopEvent>,
     pub(super) observer: Rc<ActivationObserver>,
+    pub(super) modal: Rc<ModalEntry>,
 }
 
 impl EngineEventLoop {
     pub(super) fn build(builder: &mut EventLoopBuilder<WindowsLoopEvent>) -> Self {
         let observer = Rc::new(ActivationObserver::default());
         let hook = Rc::clone(&observer);
+        let modal = Rc::new(ModalEntry::default());
+        let modal_hook = Rc::clone(&modal);
         // Tao 0.35.3 calls this after outer GetMessageW and before dispatch.
         // Its window callback requests an internal paint even when it suppresses
         // Focused after focus moved to a WebView child. No MSG is dereferenced.
@@ -35,11 +45,247 @@ impl EngineEventLoop {
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             super::t2_test_observation::outer_dispatch_boundary();
             hook.observe();
+            modal_hook.enter();
             false
         });
         Self {
             native: builder.build(),
             observer,
+            modal,
+        }
+    }
+}
+
+/// Resolves a live registry view to its native window, on the UI thread, at
+/// the moment of the call. The HWND must not be retained across queued work.
+pub type ModalParent<'a> = dyn FnMut(WebviewId) -> Option<HWND> + 'a;
+
+/// Core's Windows native dialog owner (GH-1189 T-1). Both methods run only on
+/// the STA UI thread; neither may hold a lock across a native call.
+pub trait NativeModalOwner {
+    /// Enter at most one queued native modal. Called only from Tao's outer
+    /// message hook: after `GetMessageW`, outside Tao's event handler and
+    /// outside every `WebView2` callback. It may block inside the modal's own
+    /// message loop; Tao then re-enters the handler, which calls
+    /// [`Self::service`] and holds back every other App command. `arm` posts
+    /// one wake so that `service` runs once inside the modal loop.
+    ///
+    /// # Errors
+    ///
+    /// A custody or event-channel failure; the loop then ends as Fatal.
+    fn present(
+        &self,
+        parent: &mut ModalParent<'_>,
+        stopping: bool,
+        arm: &dyn Fn(),
+    ) -> Result<(), WvError>;
+
+    /// Dismiss an active modal whose cancellation, parent, deadline or session
+    /// ended. Returns when it must run again, if no event arrives first.
+    ///
+    /// # Errors
+    ///
+    /// A custody failure or a refused native dismissal.
+    fn service(
+        &self,
+        live: &mut dyn FnMut(WebviewId) -> bool,
+        stopping: bool,
+    ) -> Result<Option<Instant>, WvError>;
+}
+
+/// FIFO rule for App commands around a native modal. While `presenting`, every
+/// App command except the wake is held, so Quit, Fatal or a parent Destroy can
+/// never run under `Show`. Afterwards, while anything is held, each App
+/// delivery (a bare wake included) appends its command and dispatches the
+/// oldest held one, so commands keep their Core order.
+#[derive(Default)]
+struct CommandGate {
+    presenting: bool,
+    held: VecDeque<AppWindowCommand>,
+}
+
+impl CommandGate {
+    /// The command to dispatch now, and whether another wake is owed.
+    fn route(&mut self, command: AppWindowCommand) -> (Option<AppWindowCommand>, bool) {
+        if self.presenting {
+            if command != AppWindowCommand::MacDialogWake {
+                self.held.push_back(command);
+            }
+            return (None, false);
+        }
+        if self.held.is_empty() {
+            return (Some(command), false);
+        }
+        if command != AppWindowCommand::MacDialogWake {
+            self.held.push_back(command);
+        }
+        let next = self.held.pop_front();
+        (next, !self.held.is_empty())
+    }
+
+    fn holds_destroy(&self, view: WebviewId) -> bool {
+        self.held
+            .iter()
+            .any(|command| *command == AppWindowCommand::DestroyWindow { view })
+    }
+
+    fn holds_terminal(&self) -> bool {
+        self.held
+            .iter()
+            .any(|command| matches!(command, AppWindowCommand::Quit | AppWindowCommand::Fatal))
+    }
+}
+
+struct ModalBinding {
+    owner: Rc<dyn NativeModalOwner>,
+    windows: Weak<RefCell<ManagedWindows>>,
+    wake: EventLoopProxy<WindowsLoopEvent>,
+    terminal_intent: Arc<AtomicBool>,
+}
+
+/// The one modal-entry slot. Empty unless Core installed an owner, so the
+/// product hook costs one `Option` check per outer message.
+#[derive(Default)]
+pub(super) struct ModalEntry {
+    owner: RefCell<Option<Rc<dyn NativeModalOwner>>>,
+    binding: OnceCell<ModalBinding>,
+    // Borrowed only inside single statements below; no native call or owner
+    // callback runs while it is borrowed mutably.
+    gate: RefCell<CommandGate>,
+    next_service: Cell<Option<Instant>>,
+}
+
+impl ModalEntry {
+    pub(super) fn install(&self, owner: Rc<dyn NativeModalOwner>) {
+        *self.owner.borrow_mut() = Some(owner);
+    }
+
+    /// Bind the installed owner to this loop's live windows and wake proxy.
+    pub(super) fn attach(
+        &self,
+        windows: &Rc<RefCell<ManagedWindows>>,
+        wake: EventLoopProxy<WindowsLoopEvent>,
+        terminal_intent: Arc<AtomicBool>,
+    ) -> Result<(), WvError> {
+        let Some(owner) = self.owner.borrow_mut().take() else {
+            return Ok(());
+        };
+        let binding = ModalBinding {
+            owner,
+            windows: Rc::downgrade(windows),
+            wake,
+            terminal_intent,
+        };
+        if self.binding.set(binding).is_err() {
+            return Err(WvError::EventLoop(String::from(
+                "native dialog owner is already bound",
+            )));
+        }
+        Ok(())
+    }
+
+    fn wake(binding: &ModalBinding) {
+        // Delivery is a prompt only; Core's custody state is authoritative.
+        let _ = binding
+            .wake
+            .send_event(WindowsLoopEvent::App(AppWindowCommand::MacDialogWake));
+    }
+
+    /// Outer-hook entry. Tao calls the hook only from its own `run_return`
+    /// loop, never while its handler or a `WebView2` callback is on the stack,
+    /// and not again until this returns.
+    fn enter(&self) {
+        let Some(binding) = self.binding.get() else {
+            return;
+        };
+        let Some(windows) = binding.windows.upgrade() else {
+            return;
+        };
+        self.gate.borrow_mut().presenting = true;
+        let result = binding.owner.present(
+            &mut |view| {
+                windows
+                    .try_borrow()
+                    .ok()
+                    .and_then(|windows| windows.hwnd(view))
+            },
+            binding.terminal_intent.load(Ordering::Acquire),
+            &|| Self::wake(binding),
+        );
+        self.next_service.set(None);
+        let mut gate = self.gate.borrow_mut();
+        gate.presenting = false;
+        if let Err(error) = result {
+            eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
+            gate.held.push_back(AppWindowCommand::Fatal);
+        }
+        let replay = !gate.held.is_empty();
+        drop(gate);
+        if replay {
+            Self::wake(binding);
+        }
+    }
+
+    /// Route one handler event. `None` means a modal is presenting and this
+    /// App command was held (or was the wake); the caller returns at once.
+    pub(super) fn admit<'a>(
+        &self,
+        event: Event<'a, WindowsLoopEvent>,
+        windows: &ManagedWindows,
+        stopping: bool,
+    ) -> Option<Event<'a, WindowsLoopEvent>> {
+        let Some(binding) = self.binding.get() else {
+            return Some(event);
+        };
+        let routed = match &event {
+            Event::UserEvent(WindowsLoopEvent::App(command)) => {
+                Some(self.gate.borrow_mut().route(*command))
+            }
+            _ => None,
+        };
+        if self.gate.borrow().presenting {
+            self.service(binding, windows, stopping);
+        }
+        match routed {
+            None => Some(event),
+            Some((Some(command), more)) => {
+                if more {
+                    Self::wake(binding);
+                }
+                Some(Event::UserEvent(WindowsLoopEvent::App(command)))
+            }
+            Some((None, _)) => None,
+        }
+    }
+
+    fn service(&self, binding: &ModalBinding, windows: &ManagedWindows, stopping: bool) {
+        let stopping = stopping || self.gate.borrow().holds_terminal();
+        let result = binding.owner.service(
+            &mut |view| windows.has_view(view) && !self.gate.borrow().holds_destroy(view),
+            stopping,
+        );
+        match result {
+            Ok(next) => self.next_service.set(next),
+            Err(error) => {
+                // Close may have failed with Show still on the stack. Fatal runs
+                // after Show returns, through the ordinary terminal owner.
+                eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
+                self.next_service.set(None);
+                self.gate
+                    .borrow_mut()
+                    .held
+                    .push_back(AppWindowCommand::Fatal);
+            }
+        }
+    }
+
+    /// Keep the owner's next service deadline in the loop's wait.
+    pub(super) fn schedule(&self, control_flow: &mut ControlFlow) {
+        if let Some(deadline) = self.next_service.get()
+            && !matches!(*control_flow, ControlFlow::WaitUntil(current) if current <= deadline)
+            && !matches!(*control_flow, ControlFlow::ExitWithCode(_))
+        {
+            *control_flow = ControlFlow::WaitUntil(deadline);
         }
     }
 }

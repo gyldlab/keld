@@ -4,11 +4,11 @@
 mod boot_contract;
 #[cfg(target_os = "macos")]
 mod compat_router;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", windows))]
 mod dialog_custody;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
 mod dialog_custody_contract;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod dialog_session;
 mod error;
 #[cfg(target_os = "macos")]
@@ -222,6 +222,25 @@ const NATIVE_WINDOW_FACADE_ENV: &str = "KELD_NATIVE_WINDOW_FACADE";
 /// Approved D16 host-only descendant: it is deliberately outside every Bun family.
 #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
 const TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV: &str = "KELD_TEST_WINDOWS_ENVIRONMENT_DESCENDANT";
+/// `KELD_TEST_WINDOWS_NATIVE_DIALOG=1` admits the GH-1189 T-1 Windows dialog
+/// route in a debug `profile-test-hooks` Host. Product dispatch stays off.
+#[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+const TEST_WINDOWS_NATIVE_DIALOG_ENV: &str = "KELD_TEST_WINDOWS_NATIVE_DIALOG";
+
+/// The only Windows dialog admission. It is `false` in every release or
+/// non-test-hook build, so no product session constructs a dialog owner.
+#[cfg(windows)]
+fn windows_native_dialog_enabled() -> bool {
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    {
+        std::env::var_os(TEST_WINDOWS_NATIVE_DIALOG_ENV).as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    }
+    #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
+    {
+        false
+    }
+}
 #[cfg(windows)]
 const WINDOWS_DEV_STAGE_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
@@ -3970,6 +3989,7 @@ fn windows_primary_config(
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     let config = config
         .env_remove(TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV)
+        .env_remove(TEST_WINDOWS_NATIVE_DIALOG_ENV)
         .env_remove(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV)
         .env_remove(keld_wv::TEST_STALL_BEFORE_INIT_ENV)
         .env_remove(keld_wv::TEST_WINDOWS_FAIL_BUILD_ENV)
@@ -4399,6 +4419,19 @@ fn run_direct_app_session(
         #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
         let observe_t2_release = std::env::var_os(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV).as_deref()
             == Some(std::ffi::OsStr::new("1"));
+        // GH-1189 T-1: only a test-gated session has a dialog owner. The engine
+        // drops it, and its event sender, before the coordinator is joined.
+        #[cfg(windows)]
+        let mut engine = engine;
+        #[cfg(windows)]
+        if let Some(session) = &router.handle.dialog {
+            engine.install_native_modal_owner(std::rc::Rc::new(
+                dialog_session::DialogModalOwner::new(
+                    Arc::clone(session),
+                    window_events_tx.clone(),
+                ),
+            ));
+        }
         #[cfg(windows)]
         let window_result = engine.run_app_until_quit(
             window_commands_rx,
@@ -5668,11 +5701,11 @@ fn coordinate_window_events(
                 &desktop_seen,
                 facts,
             ),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             AppWindowEvent::MacDialogPresentationReturned { attempt, nonce } => {
                 router.dialog_presentation_returned(attempt, nonce)
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             AppWindowEvent::MacDialogFinished {
                 attempt,
                 nonce,
@@ -7092,7 +7125,8 @@ struct PrimaryRouterHandle {
     #[cfg(target_os = "macos")]
     auth_commands: Option<SyncSender<AuthWork>>,
     /// One verified, immutable dialog policy and native effect custody owner.
-    #[cfg(target_os = "macos")]
+    /// Windows constructs it only behind the GH-1189 T-1 test gate.
+    #[cfg(any(target_os = "macos", windows))]
     dialog: Option<Arc<dialog_session::DialogSession>>,
     #[cfg(target_os = "macos")]
     menu: Option<Arc<menu_router::MenuSession>>,
@@ -7179,7 +7213,7 @@ struct ActivePrimaryGeneration {
     /// is protected by the same current-generation/transition lock as the
     /// caller fence, and is reset only by installing a new Runtime generation.
     /// The dialog effect owner must not copy or independently advance it.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     dialog_nonce_high_water: u64,
     /// Correlation id of this generation's accepted-but-unanswered `Quit`
     /// while it waits for its FS drain (GH-527 §4.9). Set and cleared under
@@ -7188,7 +7222,7 @@ struct ActivePrimaryGeneration {
     pending_quit: Option<CorrelationId>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl ActivePrimaryGeneration {
     /// Admit each positive Message nonce at most once for this authenticated
     /// primary generation. The caller fence MUST run before invoking this.
@@ -7576,13 +7610,15 @@ impl PrimaryRouterHandle {
             channels.push(&keld_ipc::channel_table::FS);
         }
         #[cfg(target_os = "macos")]
+        if self.auth.is_some() {
+            channels.push(&keld_ipc::channel_table::AUTH);
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        if self.dialog.is_some() {
+            channels.push(&keld_ipc::channel_table::DIALOG);
+        }
+        #[cfg(target_os = "macos")]
         {
-            if self.auth.is_some() {
-                channels.push(&keld_ipc::channel_table::AUTH);
-            }
-            if self.dialog.is_some() {
-                channels.push(&keld_ipc::channel_table::DIALOG);
-            }
             if self.menu.is_some() {
                 channels.push(&keld_ipc::channel_table::MENU);
             }
@@ -7641,7 +7677,7 @@ impl PrimaryRouterHandle {
         #[cfg(not(target_os = "macos"))]
         let compat_retirement = Ok(());
         active.reader_stop.store(true, Ordering::Release);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(dialog) = &self.dialog {
             dialog.retire(active.identity, active.attempt);
         }
@@ -7708,7 +7744,7 @@ impl PrimaryRouterHandle {
                 .take()
                 .map(|corr| (LIFECYCLE_CHANNEL, corr)),
         ];
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let dialog_pending = self
             .dialog
             .as_ref()
@@ -7771,7 +7807,14 @@ impl PrimaryRouterHandle {
                         .map(|corr| (keld_ipc::channel_table::DIALOG.id(), corr))
                         .chain(menu_pending)
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(windows)]
+                {
+                    dialog_pending
+                        .into_iter()
+                        .flatten()
+                        .map(|corr| (keld_ipc::channel_table::DIALOG.id(), corr))
+                }
+                #[cfg(not(any(target_os = "macos", windows)))]
                 {
                     None.into_iter()
                 }
@@ -8739,7 +8782,7 @@ impl PrimaryRouterHandle {
                 identity,
                 writer: writer_stream,
                 reader_stop: Arc::clone(&reader_stop),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 dialog_nonce_high_water: 0,
                 pending_quit: None,
             });
@@ -9075,6 +9118,13 @@ impl PrimaryRouter {
                     window_commands.clone(),
                 ))
             }),
+            #[cfg(windows)]
+            dialog: fs.filter(|_| windows_native_dialog_enabled()).map(|guard| {
+                Arc::new(dialog_session::DialogSession::new(
+                    guard.verified.clone(),
+                    window_commands.clone(),
+                ))
+            }),
             #[cfg(target_os = "macos")]
             menu: fs.map(|guard| {
                 Arc::new(menu_router::MenuSession::new(
@@ -9211,6 +9261,13 @@ impl PrimaryRouter {
             auth_commands: None,
             #[cfg(target_os = "macos")]
             dialog: fs.map(|guard| {
+                Arc::new(dialog_session::DialogSession::new(
+                    guard.verified.clone(),
+                    window_commands.clone(),
+                ))
+            }),
+            #[cfg(windows)]
+            dialog: fs.filter(|_| windows_native_dialog_enabled()).map(|guard| {
                 Arc::new(dialog_session::DialogSession::new(
                     guard.verified.clone(),
                     window_commands.clone(),
@@ -9874,7 +9931,7 @@ fn dispatch_primary_frames(
             {
                 handle.enqueue_auth(attempt, header.corr(), &payload, reader_stop)?;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             (FrameKind::Call, channel)
                 if channel == keld_ipc::channel_table::DIALOG.id()
                     && handle.shutdown.is_running() =>
