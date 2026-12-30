@@ -366,7 +366,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_refuses_message_unrooted_hints_and_wide_patterns_with_010_before_reservation() {
-        let (router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
+        let (mut router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
+        // An empty window session: options that pass the adapter check reach
+        // the parent lookup and get 011, so a 010 below comes from the check.
+        router.windows = Some(Arc::new(Mutex::new(
+            crate::app_session::window_router::WindowSession::new(true),
+        )));
         let (dialog, wake, _manifest) =
             super::super::tests::with_manifest(r#"{"app":{"system":["dialog"]}}"#);
         peer.set_app_link_deadlines(Some(Duration::from_secs(5)))
@@ -380,19 +385,26 @@ mod tests {
             filters: Vec::new(),
             security_scoped_bookmarks: false,
         };
-        for (corr, options) in [
+        for (corr, code, options) in [
             (
                 711,
+                "KELD-NATIVE-010",
                 DialogWorkOptions::Message(super::super::tests::options()),
             ),
-            (712, DialogWorkOptions::Save(unc)),
-            (713, DialogWorkOptions::Open(relative)),
+            (712, "KELD-NATIVE-010", DialogWorkOptions::Save(unc)),
+            (713, "KELD-NATIVE-010", DialogWorkOptions::Open(relative)),
+            (
+                715,
+                "KELD-NATIVE-011",
+                DialogWorkOptions::Open(default_open()),
+            ),
             (
                 714,
+                "KELD-NATIVE-010",
                 DialogWorkOptions::Open(keld_native::dialog::OpenDialogOptions {
                     filters: vec![keld_native::dialog::FileDialogFilter {
                         name: "Widened".to_owned(),
-                        extensions: vec!["xml;*".to_owned()],
+                        extensions: vec!["xml;txt".to_owned()],
                     }],
                     ..default_open()
                 }),
@@ -423,7 +435,7 @@ mod tests {
             );
             assert_eq!(
                 decode::<CallError>(&body).expect("typed refusal").code,
-                "KELD-NATIVE-010"
+                code
             );
         }
         assert!(dialog.fully_drained());
