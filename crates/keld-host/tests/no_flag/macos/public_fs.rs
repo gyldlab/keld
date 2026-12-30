@@ -276,7 +276,7 @@ fn run_launch_with_controls(
     mut body_receipt: Option<&mut QuitBodyReceipt>,
 ) -> LaunchEvidence {
     assert_recovery_test_scope(exercise, recovery_policy_edit, window_evidence);
-    let observer = if matches!(
+    let mut observer = if matches!(
         exercise,
         Exercise::RendererRecovery | Exercise::RendererPendingRecovery
     ) {
@@ -357,6 +357,8 @@ fn run_launch_with_controls(
     // Require the independent Bun-authored *native* receipt, not the
     // observer's response-written phase or an untrusted Host log string.
     if body_receipt.is_some() {
+        // The observer stores the phase after writing the response.
+        observer.stop_and_join();
         quit_body_receipt::assert_http_and_body_receipts(
             observer
                 .quit_progress
