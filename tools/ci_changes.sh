@@ -1098,7 +1098,7 @@ classify_stream() {
         rustfmt="$FALSE"
         for changed_file in "${changed_files[@]}"; do
             case "$changed_file" in
-                docs/*.md | docs/engineering/product-status.tsv | README.md | llms.txt | llms-full.txt) ;;
+                docs/*.md | docs/engineering/product-status.tsv | docs/specs/.spec-baseline.tsv | README.md | llms.txt | llms-full.txt) ;;
                 *) rustfmt="$TRUE"; break ;;
             esac
         done

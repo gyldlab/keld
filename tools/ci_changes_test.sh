@@ -333,6 +333,18 @@ expect_exact_output "documentation readers need no Rust formatting" rustfmt fals
 corpus_edit="$(result_for_paths docs/architecture/01-overview.md docs/engineering/product-status.tsv llms-full.txt)"
 expect_exact_output "corpus and status ledger retain the Windows reader" check_os '["windows-latest"]' "$corpus_edit"
 expect_exact_output "corpus and status ledger skip Rust formatting" rustfmt false "$corpus_edit"
+# PR #1753 changed only documentation and the spec-structure ledger; neither
+# can affect rustfmt. Keep its reader and spec checks while skipping that job.
+spec_status_edit="$(result_for_paths docs/engineering/product-status.md docs/engineering/product-status.tsv \
+    docs/specs/.spec-baseline.tsv docs/specs/gh1188-windows-window-adapter.md llms-full.txt)"
+expect_exact_output "spec and status documentation skips Rust formatting" rustfmt false "$spec_status_edit"
+expect_exact_output "spec and status documentation retains its reader" rust true "$spec_status_edit"
+expect_exact_output "spec and status documentation retains hosted documentation checks" docs true "$spec_status_edit"
+expect_exact_output "spec and status documentation retains spec checks" local_spec-structure true "$spec_status_edit"
+for input in crates/keld-cli/src/lib.rs Cargo.toml rustfmt.toml; do
+    expect_exact_output "spec and status plus $input retains Rust formatting" rustfmt true \
+        "$(result_for_paths docs/specs/.spec-baseline.tsv llms-full.txt "$input")"
+done
 # Reader ownership alone cannot rule out other files in the same change.
 for input in docs/example.rs docs/rustfmt.toml crates/keld-cli/src/lib.rs Cargo.toml rustfmt.toml tools/fmt_included.sh future/file; do
     expect_exact_output "reader plus $input keeps Rust formatting" rustfmt true "$(result_for_paths llms-full.txt "$input")"
