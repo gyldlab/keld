@@ -82,6 +82,16 @@ Reuse the build-selection fixture for the three D-1 modes. A trim-only invocatio
   - **At-risk precondition:** The mapped user file writes the sentinel when it is evaluated.
   - **Expected RED:** The sentinel appears before the barrier, and the fixture fails.
 
+### AC-7: Keep the transport its own stamped module
+
+- **Given:** A compiled app imports the facade, and its entry writes the AC-3 sentinel.
+- **When:** The app opens its link from the compiled program, after a move and with the staged sources removed.
+- **Then:** The transport passes its own name and stamp checks. All importers share one transport module. The transport Worker does not evaluate the app entry, so the sentinel appears once.
+- **Negative control:**
+  - **Single fault:** Change one byte of the staged transport after it was stamped, then compile.
+  - **At-risk precondition:** The unchanged twin opens its link and completes HELLO.
+  - **Expected RED:** An opened link fails the test. The app must refuse with `KELD-IPC-005` before it connects.
+
 ## 4. Design
 
 ### D-1: Build once; do not retry admission
@@ -135,11 +145,17 @@ The generated entry reads only the Guardian's closed launch-facts argument and v
 
 The generated entry completes authenticated Init and the required subscriptions. It then loads the original with one literal dynamic import. Its static imports are sealed Keld modules only. The original need not be Bun's internal main, but it MUST observe the AC-5 values.
 
+Keep the canonical transport a separate module with its own name, and compile it as its own entry point. Its bytes stay the stamped release build. Its existing checks run unchanged at launch. The stamp covers the embedded source; the sealed executable identity covers the compiled code.
+
+This replaces, for the compiled variant only, the rule that the transport is a separate file on disk and is never compiled. The owners of that rule are [GH-1404 §4.5](gh1404-macos-local-app-packaging/design.md), [GH-527 §4.13](gh527-worker-owned-blocking-call-transport.md) and [architecture 06](../architecture/06-runtime-and-tooling.md).
+
+T-2 amends them in the change that exposes `--aot`. The ordinary package keeps the separate file.
+
 If the entry contract cannot hold, select the ordinary package at build time. Never select a loader from mutable arguments or environment.
 
 ### D-3: Leave trimming off until it earns its place
 
-Proposal: qualify trimmed artifacts against the untrimmed compiled variant before exposing `--trim`. Use the compiler's trim report to interpret size changes, not to infer API compatibility. Require AC-1 through AC-5 and a repeatable installed benefit over the untrimmed variant.
+Proposal: qualify trimmed artifacts against the untrimmed compiled variant before exposing `--trim`. Use the compiler's trim report to interpret size changes, not to infer API compatibility. Require AC-1 through AC-7 and a repeatable installed benefit over the untrimmed variant.
 
 Qualify trim per admitted application graph. If the compiler reports opaque executable code and required feature retention cannot be proved, use untrimmed AOT. Use the ordinary builder if AOT is also ineligible. Report the actual mode and reason. Unexpected build failures still fail under D-1.
 
@@ -161,7 +177,11 @@ Implement AC-1, AC-2 and AC-6 with existing fixtures. Keep the user-facing build
 
 - **Blocked by:** T-1
 
-Prove AC-3 through AC-5 on the named Mac target. Qualify untrimmed compilation first. Record trim separately. Expose `--aot` only after the untrimmed candidate meets the acceptance criteria. Expose `--trim` only after D-3 passes.
+Prove AC-3 through AC-7 on the named Mac target.
+
+For AC-6, reuse its T-1 fixture: the installed program must be the admitted output, keep the normal barrier despite the mapped `tsconfig.json`, and pass the exact-version warning control.
+
+Qualify untrimmed compilation first. Record trim separately. Expose `--aot` only after the untrimmed candidate meets the acceptance criteria. Expose `--trim` only after D-3 passes.
 
 Require untrimmed AOT to improve a named installed size, startup, or memory metric beyond observed run variation. Otherwise retain the ordinary build and keep AOT unexposed. If only trim fails qualification, keep qualified untrimmed AOT.
 
@@ -212,13 +232,13 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Environment:** Same Bun revision and Linux architecture as E-5.
 - **Limits:** FACT: both variants built and their early branch passed. The untrimmed late branch returned the expected color; the trimmed branch exited with ERR_FEATURE_REMOVED. Sizes were 76,586,064/34,875,472 bytes. A compiler report named opaque code; this is not installed macOS or product-size evidence.
 
-### E-7: Generated entry on the real macOS Host
+### E-7: Startup of a generated entry on the real macOS Host
 
-- **Run:** Compile the installed small application and draw.io 31.7.0 and 33.0.9 with the D-1 replacements. Put the result in place of the bundled Bun file, reseal and start each one. Host and Guardian are unchanged at `093c80e21423c6d410303c5c59aff888b8f1651b`.
+- **Run:** Compile the installed small application and draw.io 31.7.0 and 33.0.9 with a test generator. It implements a part of D-1 and D-2: the name replacements and the generated entry. Put the result in place of the bundled Bun file, reseal and start each one. Host and Guardian are unchanged at `093c80e21423c6d410303c5c59aff888b8f1651b`.
 - **n:** One functional run per case, on the ordinary and the compiled form.
 - **Environment:** Apple M4, macOS 26.7.3, Bun 1.5.0+9749a871a.
 - **Limits:** FACT: all three applications drew their page. In the small application, the main flag, an existing entry path, a nonzero inode, two arguments and the file name of `execPath` equalled the ordinary form. After `SIGKILL` of the main process, each form came back once with a new process, and its dependency ran before its entry. The compiled program of another
-  application was refused: "the opened Bun bytes differ from the sealed bunTreeSha256". Not run: the held-acknowledgement control of AC-3, native addons, dialogs, export and the document cycle of AC-4.
+  application was refused: "the opened Bun bytes differ from the sealed bunTreeSha256". Not run: a moved application, a comparison of `Bun.main`, the held-acknowledgement control of AC-3, native addons, dialogs, export and the document cycle of AC-4.
 
 ### E-8: What a compiled program cannot load
 
@@ -230,7 +250,7 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 
 ### E-9: Benefit of the trial on the installed applications
 
-- **Run:** Compare the E-7 applications in ordinary and compiled form: installed bytes, ULMO disk image, total physical footprint 90 s after start with the window visible, and time to the first content.
+- **Run:** Compare the E-7 applications in ordinary and compiled form: installed bytes, ULMO disk image, total physical footprint 90 s after an ordinary launch, and time to the first content.
 - **n:** Three memory runs and eight alternating starts per form, fresh profile for each memory run.
 - **Environment:** Same as E-7. Other programs were running.
 - **Limits:** FACT for this hand-built trial, not for output of `keld build`. The start ranges overlap. Draw.io still uses more memory than its Electron original. By source search, neither draw.io version starts a child from `process.execPath`.
@@ -239,8 +259,15 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 |---|---|---|---|
 | Installed MB | 143 to 68 | 248 to 184 | 238 to 171 |
 | Disk image MB | 51 to 22 | 90 to 64 | 80 to 54 |
-| Footprint MB | 81 to 71 | 323 to 291 | 346 to 330 |
+| Footprint MiB | 81 to 71 | 323 to 291 | 346 to 330 |
 | First content ms, cached | 451 to 398 | 785 to 627 | 1362 to 1336 |
+
+### E-10: Transport checks inside a compiled program
+
+- **Run:** One entry imports the stamped release transport directly, through a second module and with a dynamic import, then opens a link to a test listener. Run it ordinary and compiled. For the compiled form, move the program and take the sources away. Repeat both forms with one line added after the stamp.
+- **n:** One run per case: two forms, unchanged and edited, and one compiled form without the separate entry point.
+- **Environment:** Same as E-7, without the Host.
+- **Limits:** FACT: both unchanged forms shared one transport module, completed HELLO and evaluated the entry once. Both edited forms refused with `KELD-IPC-005` and made no connection. The form without the separate entry point also opened its link, so this run does not show that the entry point is necessary. It is not installed acceptance.
 
 ## 8. Review gates triggered
 
@@ -263,8 +290,8 @@ E-9 measures the trial. UNKNOWN: installed benefits of the shipping design. Alte
 
 - **Status:** closed
 - **Owner:** GYLDLAB runtime and packaging owners
-- **Impact:** A relocatable compiled main is feasible with a generated entry. AC-3, AC-5 and AC-6 still gate exposure.
-- **Check:** E-7 and E-8 on the pinned macOS arm64 compiler.
+- **Impact:** A compiled main starts with a generated entry. Relocation and full entry identity remain with AC-5. AC-3, AC-6 and AC-7 also gate exposure.
+- **Check:** E-7, E-8 and E-10 on the pinned macOS arm64 compiler.
 
 ### B-3: Approval of the generated entry
 
