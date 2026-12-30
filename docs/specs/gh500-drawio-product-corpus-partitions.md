@@ -283,8 +283,10 @@ carries exact full `CellKey` set and SHA-256 of *those actual committed manifest
 whitespace counts as an altered corpus digest. Do not store the app source revision as the
 corpus digest.
 
-The only existing `REGISTRY` in `tests/support/corpus_manifest.rs` initially lists
-`LIFECYCLE_V0` and `WINDOW_V1` (**both showcase**) and keeps those identities unchanged.
+At main `7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060`, the single existing [`REGISTRY`](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-compat/tests/support/corpus_manifest.rs#L392-L402) lists
+`LIFECYCLE_V0`, `WINDOW_V1`, `APP_V1`, `NATIVE_V1`, `SESSION_V1`, `MAIN_BINDINGS_V1`,
+`IPC_V1` and `RENDERER_PRELOAD_V1`. None registers the three proposed product corpus IDs.
+Preserve every current registration unchanged.
 GH-500's later PR may add exactly three registrations **only after** mapped target source/tests,
 physical manifests/denominators and independent acceptance controls exist. Registry rows bind
 each exact `corpus_id`, `fixture_dir`, `Shape::V1`, `platforms:[Macos]`, and the actual paths
