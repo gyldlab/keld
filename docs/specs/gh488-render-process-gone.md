@@ -148,7 +148,7 @@ for B. Suppressing the remaining delivery after reentry must fail this case. Thi
 does not establish Electron's delivery order; qualify that only from a [#573][source-1]
 reference trace, or leave it unknown.
 
-For the macOS fixture terminate the actual WebContent process, record one event on each surface and call isDestroyed(). For Windows verify one attached ProcessFailed handler alongside the existing environment release barrier. For Linux record each available native cause and the missing exit code.
+For the macOS fixture terminate the actual WebContent process, record one event on each surface and call isDestroyed(). For Windows require one ProcessFailed handler per view and exactly one BrowserProcessExited observer on the existing Host environment; preserve its release barrier and fail the count on a duplicate. For Linux record each available native cause and the missing exit code.
 Use a disposable process and event barriers. Use a bounded observation deadline only as a test kill switch. A mock can prove mapping, never OS event availability.
 
 ### E-1: Pinned contract review
