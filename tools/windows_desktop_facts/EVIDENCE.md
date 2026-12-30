@@ -1,6 +1,6 @@
 # W4 measured desktop-facts feasibility
 
-Status: tested native feasibility and draft contract; production Windows activation remains blocked on shared-owner decisions.
+Status: tested native feasibility and draft contract. The Windows scope (GH481 envelope) and the 30-second caller deadline (GH446) are approved; production activation belongs to #1531.
 
 Owning issue: [GH1186](https://github.com/gyldlab/keld/issues/1186). The task branch is `agent/gh-1186-windows-desktop-feasibility-20261105`, based on main `df99602ef10abd2cd6f3b5c633ba6d1cffee97bc`. All production files remain unchanged. The [draft specification](../../docs/specs/gh1186-windows-desktop-facts.md) and [unapplied integration notes](integration-notes.md) define the proposal and exact dependencies.
 

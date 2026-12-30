@@ -313,6 +313,18 @@ successor link. The fixture does not claim that Core fence.
 
 The first selected replay is one existing-writer batch: desktop snapshot, all surviving windows, then the correlated Subscribed acknowledgement. Facade Ready remains the already-approved conjunction of raw Ready, replay application and accepted Subscribe.
 
+### Replacement primary acquisition
+
+The [approved GH481 proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913) (§5) chooses replacement resampling, separate from the ongoing scale and theme refresh:
+
+- Retiring the current primary removes its pending and subscribed eligibility and clears the eligible cached desktop facts. The Host-session epoch and display-ID history stay.
+- A replacement primary needs a fresh native acquisition after Init. Its first Subscribe cannot complete from the retired role's cached snapshot.
+- A qualified replacement sample enables the same ordered desktop, windows, Subscribed replay.
+- A failed or unsupported replacement acquisition gives the existing unavailable result: its Subscribe receives correlated `KELD-CORE-049` with no replay and no survivor adoption.
+- The first accepted replacement observation advances the retained epoch, even when its facts equal the retired snapshot. The epoch never resets or wraps.
+
+#1531 implements this under the same 30-second caller deadline.
+
 ### Runtime seam and post-Init gap
 
 The earlier W4 patch proposed only a Host-supplied `Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>` at
@@ -327,8 +339,9 @@ That patch and its helper proof no longer apply to main and were removed; they s
 
 The exact S1 router accepts updates, but its coordinator rejects DesktopObserved after
 Init or a previous desktop observation. Its native producer emits only at Init.
-The approved envelope settles this: later updates come only from the two reviewed scale
-and theme events, with current-reader fencing. #1531 must separate them from the unique
+The approved envelope settles this: later updates for the current reader come only from
+the two reviewed scale and theme events, with current-reader fencing. Replacement
+acquisition is the separate rule above. #1531 must separate them from the unique
 pre-Init sample. Later updates must not rearm the watchdog, reset epochs or republish
 Ready. This fixture does not install a notification observer or claim delivery of
 global changes.
@@ -402,7 +415,7 @@ Record exact source HEAD, tool versions, command, exit status, test count, logs,
 - **Environment:** W2 source comparison on 2026-11-05 11:36:57Z. W2 head `f7b5848556154aa1c356a214270e342369267c0e` matched the tested input
   `fe9a4ab8d69823c8ead58281ab1715a811a75835` at blob `ec493b0bc16250a19dd4cc0d8615d7870a364748`.
 - **Limits:** The draft v3 helper results (removed proof, in history at `09d49aa76`) carry only for that unchanged source. No complete integration or compilation is established.
-  Portable composition and production gate approval remain pending.
+  The scope and the 30-second deadline are now approved; portable composition and production gates belong to #1531.
 
 ## 8. Review gates triggered
 

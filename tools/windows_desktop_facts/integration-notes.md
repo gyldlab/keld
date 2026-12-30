@@ -10,6 +10,10 @@ Owning issue: [GH1186](https://github.com/gyldlab/keld/issues/1186). Shared cont
 
 [#1531](https://github.com/gyldlab/keld/issues/1531) owns the production first-Init integration. Required order: native capture completes, then the timestamp is recorded, then the desktop event is enqueued before the Init event, which carries that timestamp. The earlier conditional patches and their helper proof no longer apply to main; they stay in history at commit `09d49aa76`.
 
+## Replacement primary acquisition handed to #1531
+
+The [approved GH481 proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913) (§5) requires replacement resampling, separate from the ongoing scale and theme refresh. Retiring the current primary clears its eligibility and the eligible cached desktop facts; epoch and display-ID history stay. A replacement primary needs a fresh native acquisition after Init and cannot complete Subscribe from the retired cache. A failed or unsupported acquisition gives correlated `KELD-CORE-049` with no replay and no survivor adoption. The first accepted replacement observation advances the epoch even when its facts are unchanged. All of this runs under the 30-second caller deadline.
+
 ## Historical source bases
 
 | Source | Inspected revision | Meaning |
