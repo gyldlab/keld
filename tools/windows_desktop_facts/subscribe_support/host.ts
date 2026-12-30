@@ -53,6 +53,17 @@ class Inbox {
   }
 }
 
+/** Ask only a live role to finish, then require exit 0 from the exact child. */
+export async function retireRole(
+  child: Pick<Bun.Subprocess, "exitCode" | "exited">,
+  finish: () => void,
+  deadline: (exited: Promise<number>) => Promise<number>,
+): Promise<void> {
+  if (child.exitCode === null) finish();
+  const exit = await deadline(child.exited);
+  assert.equal(exit, 0, "owned role did not exit cleanly");
+}
+
 export async function fixture(
   root: string,
   nativeFacade = true,
@@ -231,11 +242,11 @@ export async function fixture(
   async function dispose(): Promise<void> {
     let cleanupError: unknown;
     try {
-      if (child.exitCode === null) {
-        child.send({ command: "finish", id: ++commandId });
-      }
-      const exit = await t.withIoDeadline(child.exited, 5000);
-      assert.equal(exit, 0, "owned role did not exit cleanly");
+      await retireRole(
+        child,
+        () => child.send({ command: "finish", id: ++commandId }),
+        (exited) => t.withIoDeadline(exited, 5000),
+      );
       await t.withIoDeadline(peerClosed.promise);
     } catch (error) {
       cleanupError = error;

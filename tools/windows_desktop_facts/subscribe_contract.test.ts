@@ -8,13 +8,33 @@
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
 import {
-  withFixture,
   type Fixture,
   type Notice,
+  retireRole,
+  withFixture,
 } from "./subscribe_support/host.ts";
 
 const root = process.env.W4_SHARED_ROOT ?? "";
 const enabled = process.platform === "win32" && root.length > 0;
+
+describe("owned role retirement", () => {
+  async function retire(exitCode: number | null, exit: number) {
+    let finishes = 0;
+    await retireRole(
+      { exitCode, exited: Promise.resolve(exit) },
+      () => finishes++,
+      (exited) => exited,
+    ).finally(() => assert.equal(finishes, exitCode === null ? 1 : 0));
+  }
+  test("an already-exited role is not sent finish and its status is checked", async () => {
+    await retire(0, 0);
+    await assert.rejects(retire(1, 1), /owned role did not exit cleanly/);
+  });
+  test("a live role is sent finish once and must exit 0", async () => {
+    await retire(null, 0);
+    await assert.rejects(retire(null, 3), /owned role did not exit cleanly/);
+  });
+});
 
 function modelFacts(dark = false) {
   return {
