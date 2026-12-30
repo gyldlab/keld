@@ -48,7 +48,7 @@ Production implementation of that envelope belongs to
 work-area notification coverage remain separate follow-up scope. The F1–F8 cells and
 AC-1 through AC-8 below are historical pinned evidence from the original, broader
 experiment. They used the original 5-second fixture deadline. Their receipts are kept
-unchanged and do not define the current contract.
+in history at commit `99642ad3f` and do not define the current contract.
 
 Explicit non-goals:
 
@@ -351,7 +351,7 @@ Implement the authorized executable proposal only in:
 - `docs/specs/gh1186-windows-desktop-facts.md`.
 - `docs/engineering/keld-error-codes.md`, only the exact already approved S1 `KELD-CORE-049` entry, under the [narrow catalog-key claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855). Its original macOS S1 classification and error meaning are unchanged; registration is not Windows activation.
 - `llms-full.txt`, regenerated from that catalog entry with the current repository generator under the [generated-corpus claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646939854). The only generated delta is the same seven-line entry; `llms.txt` is unchanged.
-- `tools/windows_desktop_facts/`: standalone native probe, native-to-existing-schema adapter, real-client test Host/roles, immutable shared-input manifest/export helper, receipts/report, and the unapplied integration patch.
+- `tools/windows_desktop_facts/`: standalone native probe, native-to-existing-schema adapter, real-client test Host/roles, immutable shared-input manifest/export helper, the measured-results report (`EVIDENCE.md`), and the unapplied integration patch. Raw run receipts are not committed; they stay in history at commit `99642ad3f`.
 - Owned session evidence under the common Git closeout directory.
 
 Do not edit the lead's worktree or product `crates/keld-wv/src/webview2/mod.rs`, `crates/keld-core/src/app_session.rs`, Host lifecycle/main/release paths, root Cargo manifests/lockfile, shared mirror/transport, generated public contracts or BrowserWindow implementation. No product file imports the fixture. Read-only exact-source inspection and patch applicability checks are allowed.
