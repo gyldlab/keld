@@ -500,19 +500,20 @@ try {
     } else if (verb === "OPEN") {
       // GH-1189 T-1: the real async Open facade on a tracked parent. The
       // result or typed failure is reported whenever it settles. T-2: a
-      // fourth field is a default path, with the XML and Text groups.
+      // fourth field is a default path, with the XML and Text groups;
+      // `folder` picks a directory with the same groups.
       const value = item(first);
       const token = second;
+      const filters = [
+        { name: "XML", extensions: ["xml"] },
+        { name: "Text", extensions: ["txt"] },
+      ];
       const options =
         mode === undefined
           ? {}
-          : {
-              defaultPath: mode,
-              filters: [
-                { name: "XML", extensions: ["xml"] },
-                { name: "Text", extensions: ["txt"] },
-              ],
-            };
+          : mode === "folder"
+            ? { properties: ["openDirectory" as const], filters }
+            : { defaultPath: mode, filters };
       const pending = dialog.showOpenDialog(value.win, options);
       report("OPEN_SENT", { id: value.ref.id, token });
       void pending.then(

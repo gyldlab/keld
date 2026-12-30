@@ -29,6 +29,8 @@ const PARENT_CLASS: &str = "Window Class";
 const DIALOG_CLASS: &str = "#32770";
 /// The file name combo box (`cmb13`) of the Common Item Open dialog.
 const FILE_NAME_COMBO: i32 = 0x47C;
+/// The folder picker's "Folder:" edit, a direct child of the dialog.
+const FOLDER_NAME_EDIT: i32 = 0x480;
 /// Spec D-5: Host-observed role/link and parent-only retirement cleanup.
 const CLEANUP_BOUND: Duration = Duration::from_secs(5);
 /// A missed message to the live dialog is a failure, never a retry.
@@ -827,6 +829,59 @@ fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
         kind, "OPEN_ERROR",
         "a path outside the group was replied: {value}"
     );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_open_directory_with_filters_picks_a_folder_then_cancel() {
+    let dialogs = Dialogs::new();
+    let folder = dialogs.files.path().to_str().expect("UTF-8 folder");
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+
+    run.send(&format!("OPEN {id} folder folder"));
+    assert_eq!(run.read("OPEN_SENT")["token"], "folder");
+    let dialog = wait_dialog(&mut run, parent);
+    // SAFETY: read-only lookup of a child of the live dialog just observed.
+    let accept = window_text(unsafe { GetDlgItem(dialog as HWND, IDOK) });
+    println!("KELD_GH1189_T2_FOLDER_PICKER accept={accept:?}");
+    // The folder picker has no file name combo: its "Folder:" box is a plain
+    // Edit child of the dialog.
+    // SAFETY: read-only lookup of a child of the live dialog just observed.
+    let edit = unsafe { GetDlgItem(dialog as HWND, FOLDER_NAME_EDIT) };
+    assert!(!edit.is_null(), "folder name edit missing");
+    let path = folder.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    send(edit, WM_SETTEXT, path.as_ptr() as isize);
+    press(dialog, IDOK);
+    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
+    assert!(parent_live);
+    let (kind, value) = settled(&mut run, "folder");
+    println!(
+        "KELD_GH1189_T2_FOLDER gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
+    assert_eq!(value["canceled"], false);
+    assert_eq!(value["filePaths"], serde_json::json!([folder]));
+
+    run.send(&format!("OPEN {id} folder-cancel folder"));
+    assert_eq!(run.read("OPEN_SENT")["token"], "folder-cancel");
+    let dialog = wait_dialog(&mut run, parent);
+    press(dialog, IDCANCEL);
+    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
+    assert!(parent_live);
+    let (kind, value) = settled(&mut run, "folder-cancel");
+    println!(
+        "KELD_GH1189_T2_FOLDER_CANCEL gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
+    assert_eq!(value["canceled"], true);
+    assert_eq!(value["filePaths"], serde_json::json!([]));
     super::destroy(&mut run, id);
     quit(run);
     dialogs.close();
