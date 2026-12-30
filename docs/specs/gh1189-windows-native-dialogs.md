@@ -443,7 +443,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 
 - **Status:** open
 - **Owner:** #1189 operator (B-5) with #478 compatibility owner.
-- **Impact:** full option mapping and Save extension behavior remain unqualified. T-2 stays blocked. D-3 and D-6 decide the first-lane parent and path scope.
+- **Impact:** full option mapping and Save extension behavior remain unqualified. T-2 stays blocked. D-3 and D-6 decide the first-lane parent and path scope. Known gap (#1763): a path outside the selected filter group returns a typed failure, not an Electron-style reply.
 - **Check:** commit pinned Windows Electron observations for every AC-4 branch and Save extension behavior. The #478 compatibility owner reviews the first-lane refusals.
 
 ### B-4: W2 and role/profile integration
