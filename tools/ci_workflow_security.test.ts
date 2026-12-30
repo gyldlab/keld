@@ -460,6 +460,66 @@ test("KEL-167 Linux proof cannot be skipped or replaced while CI remains green",
   }
 });
 
+test("gitleaks shares the router runner without sharing its required outcome", () => {
+  const workflow = fixture();
+  const router = workflow.jobs["router-contracts"]!;
+  expect(workflow.jobs.secrets).toBeUndefined();
+  expect(
+    (router as unknown as { outputs: Record<string, unknown> }).outputs,
+  ).toEqual({
+    gitleaks: "${{ steps.gitleaks_scan.outcome }}",
+  });
+  expect(router.steps[1]!.name).toBe("Install gitleaks 8.30.1");
+  expect(router.steps[2]!.name).toBe("Scan");
+  expect(router.steps[2]!.id).toBe("gitleaks_scan");
+  expect(router.steps.at(-1)!.name).toBe("Router contract tests");
+  const required = step(workflow, "required", "Verify required CI results");
+  expect((required.env as Record<string, unknown>).KELD_RESULT_SECRETS).toBe(
+    "${{ needs['router-contracts'].outputs.gitleaks }}",
+  );
+});
+
+test("shared gitleaks cannot be skipped, forged, weakened or moved after PR code", () => {
+  for (const mutation of [
+    "skip",
+    "forged-output",
+    "wrong-range",
+    "bad-checksum",
+    "late-scan",
+    "checkout-skip",
+    "checkout-env",
+  ] as const) {
+    const workflow = fixture();
+    const router = workflow.jobs["router-contracts"]!;
+    const scan = step(workflow, "router-contracts", "Scan");
+    if (mutation === "skip") scan.if = false;
+    if (mutation === "forged-output") {
+      (
+        router as unknown as { outputs: Record<string, unknown> }
+      ).outputs.gitleaks = "success";
+    }
+    if (mutation === "wrong-range")
+      scan.run = String(scan.run).replace(
+        '--log-opts="$KELD_GITLEAKS_RANGE"',
+        "",
+      );
+    if (mutation === "bad-checksum") {
+      const install = step(
+        workflow,
+        "router-contracts",
+        "Install gitleaks 8.30.1",
+      );
+      install.run = String(install.run).replace("551f6fc8", "001f6fc8");
+    }
+    if (mutation === "late-scan")
+      router.steps.push(router.steps.splice(2, 1)[0]!);
+    if (mutation === "checkout-skip") router.steps[0]!.if = false;
+    if (mutation === "checkout-env")
+      router.steps[0]!.env = { BASH_ENV: "/tmp/untrusted" };
+    expect(() => check(workflow), mutation).toThrow();
+  }
+});
+
 test("router contract regression runs independently without releasing its required gate", () => {
   const workflow = fixture();
   const job = workflow.jobs["router-contracts"];
@@ -1268,7 +1328,7 @@ test("required job keeps its hosted runner, full dependency set and exact two-st
       "missing gitleaks",
       (f) => {
         f.jobs.required!.needs = (f.jobs.required!.needs as string[]).filter(
-          (name) => name !== "secrets",
+          (name) => name !== "router-contracts",
         );
       },
     ],
@@ -1311,6 +1371,29 @@ test("required job keeps its hosted runner, full dependency set and exact two-st
     const workflow = fixture();
     mutate(workflow);
     expect(() => check(workflow), label).toThrow("CI required");
+  }
+});
+
+test("the gitleaks prelude cannot shadow the pinned router compiler", () => {
+  expect(() =>
+    checkRustToolchainPins(source, selectedRustToolchain),
+  ).not.toThrow();
+  for (const mutation of ["path", "skip", "order"] as const) {
+    const workflow = Bun.YAML.parse(source) as Fixture;
+    const steps = workflow.jobs["router-contracts"]!.steps;
+    if (mutation === "path")
+      steps[1]!.run =
+        String(steps[1]!.run) + '\necho /tmp/hostile >> "$GITHUB_PATH"\n';
+    if (mutation === "skip") steps[2]!.if = false;
+    if (mutation === "order") [steps[1], steps[2]] = [steps[2]!, steps[1]!];
+    expect(
+      () =>
+        checkRustToolchainPins(
+          Bun.YAML.stringify(workflow),
+          selectedRustToolchain,
+        ),
+      mutation,
+    ).toThrow();
   }
 });
 
@@ -1391,7 +1474,11 @@ test("a pinned Rust installer cannot be conditional or failure-tolerant", () => 
       },
     ]) {
       const workflow = fixture();
-      mutation(workflow.jobs[name]!.steps[1]!);
+      const installer = workflow.jobs[name]!.steps.find((candidate) =>
+        String(candidate.uses ?? "").startsWith("dtolnay/rust-toolchain@"),
+      );
+      expect(installer).toBeDefined();
+      mutation(installer!);
       expect(() =>
         checkRustToolchainPins(
           Bun.YAML.stringify(workflow),
@@ -1402,14 +1489,17 @@ test("a pinned Rust installer cannot be conditional or failure-tolerant", () => 
   }
 });
 
-test("Rust setup must run immediately after checkout, before other steps", () => {
+test("Rust setup follows checkout or the exact reviewed gitleaks prelude", () => {
   for (const name of requiredRustInstallerJobs) {
     for (const mutation of [
       (steps: Step[]) => {
         steps.splice(1, 0, { run: "cargo --version" });
       },
       (steps: Step[]) => {
-        steps.unshift(steps.splice(1, 1)[0]!);
+        const index = steps.findIndex((candidate) =>
+          String(candidate.uses ?? "").startsWith("dtolnay/rust-toolchain@"),
+        );
+        steps.unshift(steps.splice(index, 1)[0]!);
       },
     ]) {
       const workflow = fixture();
@@ -1419,7 +1509,9 @@ test("Rust setup must run immediately after checkout, before other steps", () =>
           Bun.YAML.stringify(workflow),
           selectedRustToolchain,
         ),
-      ).toThrow("must install Rust immediately after checkout");
+      ).toThrow(
+        "must install Rust after checkout and only the reviewed gitleaks prelude",
+      );
     }
   }
 });

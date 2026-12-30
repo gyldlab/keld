@@ -74,6 +74,7 @@ check_results() {
     fi
 
     require_success "change router" "$1" || return 1
+    require_success "gitleaks" "$8" || return 1
     # This independent job is unconditionally required even if no Rust/TS/docs
     # sources changed. Its tests must not delay the router's output emission.
     require_success "independent router contract tests" "${35}" || return 1
@@ -97,7 +98,6 @@ check_results() {
         return 1
     fi
     require_routed_result "cargo-deny" "$7" "${15}" || return 1
-    require_success "gitleaks" "$8" || return 1
     case "${16}:${17}" in
         true:true | true:false | false:true)
             require_routed_result "documentation and repository hygiene" "$9" true || return 1
@@ -623,6 +623,14 @@ router_contract_self_test() {
         expect_fail "independent router contracts '$outcome' are not admissible" \
             "${row[@]}" "$outcome"
     done
+    local -a normalized_args=()
+    local diagnostic
+    row[7]=failure
+    normalize_self_test_args "${row[@]}" failure
+    if diagnostic="$(check_results "${normalized_args[@]}" 2>&1)" || [[ "$diagnostic" != *gitleaks* ]]; then
+        fail "a failed scan must be identified even when its shared router job also fails"
+    fi
+    row[7]=success
     if check_results "${row[@]}" >/dev/null 2>&1; then
         fail "the 34-argument hosted handoff omitting independent router contracts was accepted"
         return 1
