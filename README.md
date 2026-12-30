@@ -312,8 +312,9 @@ Close is not qualified by those captures.
 
 The destination is familiar JavaScript and TypeScript, with fewer changes to your
 application. **Today, begin with the demo rather than migrating a production app.**
-The current `@keld/electron` module implements part of the Electron API. Most of that part
-works only on macOS. draw.io runs on it there, after changes to its package files.
+The current `@keld/electron` module implements part of the Electron API. Native
+windows work on macOS and Windows; most of the rest works only on macOS.
+draw.io runs on macOS after changes to its package files.
 
 | Surface | What to expect today |
 |---|---|
@@ -321,7 +322,7 @@ works only on macOS. draw.io runs on it there, after changes to its package file
 | `window-all-closed` | With no listener, the default is to quit. With a listener, the application decides. |
 | `app.quit()` | Returns `Promise<void>` so callers can await the host's reply. Electron returns `void`. |
 | Event-listener errors | Listeners are isolated: one throwing listener does not abort the KIPC reader. This differs from Electron's EventEmitter behavior. |
-| `BrowserWindow` | Partial, on macOS: create, size, state, close and recovery. Unsafe `webPreferences` are refused. On Linux and Windows, window calls fail with an error. |
+| `BrowserWindow` | Partial, on macOS and Windows: create, size, state, close and recovery. Unsafe `webPreferences` are refused. The Windows part is new and its acceptance checks are still open. On Linux, window calls fail with an error. |
 | Preload scripts, `ipcMain` and `webContents` messages | Partial, on macOS, for a packaged app. |
 | File and message dialogs, application menu | Partial, on macOS, for a packaged app. Some options have no effect yet. |
 | Other Electron modules | Mostly not implemented. An unsupported member fails with an error that names it. |
