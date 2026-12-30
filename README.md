@@ -29,7 +29,10 @@ We packaged [draw.io](https://github.com/jgraph/drawio-desktop), an existing Ele
 app, with KELD on an Apple silicon Mac. It opens, edits, saves and reopens documents
 in its own native window. This is a test build on one Mac, not a released product.
 
-| draw.io 33.0.9, Apple silicon | Electron, official | KELD | KELD, compiled (`--aot`) |
+**Our trial packer made these draw.io packages, not the `keld build` command.** The compiled
+column uses the same compiler step as `keld build --aot`.
+
+| draw.io 33.0.9, Apple silicon | Electron, official | KELD | KELD, compiled trial |
 |---|---:|---:|---:|
 | **Download** (disk image) | 155.1 MB | 80.3 MB | **54.0 MB**, 65% smaller than Electron |
 | **Installed size** | 365 MB | 238 MB | **171 MB**, 53% smaller than Electron |
@@ -45,9 +48,13 @@ For draw.io 31.7.0 the compiled download is 59% smaller than Electron's (64.4 MB
 - **Electron uses less total memory** once draw.io has settled. KELD does not win here.
 - About a third of the download gain over Electron's own file comes from stronger disk
   image compression. With the same compression, the compiled app is 56% smaller.
-- `--aot` starts draw.io 31.7.0 about 100 ms sooner than KELD without it. For 33.0.9 we could
+- The compiled trial starts draw.io 31.7.0 about 100 ms sooner than KELD without it. For 33.0.9 we could
   not prove a gain. We do not claim that KELD starts draw.io faster than Electron.
 - One Mac (M4, macOS 26.7.3), few runs and test signatures. macOS on Apple silicon only.
+
+**With the `keld build` command itself,** KELD's small test app gives a 50.5 MB disk image, and
+22.2 MB with `--aot` (56% smaller). You can [repeat that build](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553). The draw.io
+packages cannot be rebuilt from public steps yet.
 
 [All macOS numbers](docs/engineering/budget-scoreboard.md#macos-applications-2026-12-30-diagnostic) ·
 [Raw data and how to repeat it](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553)
