@@ -1,5 +1,5 @@
 """PR range, evidence and exact native selection contracts."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -100,6 +100,7 @@ class IncrementalTests(unittest.TestCase):
         prior, scope = self.plan()
         self.assertEqual(scope, "a b")
         self.assertEqual(prior["tree"], self.preview["tree"]["sha"])
+        self.assertEqual(prior["created_at"], self.run["created_at"])
         self.assertEqual(prior["jobs"]["macos-latest"], ["a"*64])
         for outcome in ("failure","skipped","cancelled",None):
             with self.subTest(outcome=outcome), patch.dict(self.job, conclusion=outcome):
@@ -722,6 +723,60 @@ esac
         with patch.dict(self.run, created_at="2020-01-01T00:00:00Z"):
             self.assertIsNone(self.prior())
         self.native_jobs.clear()
+        self.assertIsNone(self.prior())
+
+    def test_original_run_freshness_requires_valid_recent_aware_time(self):
+        now = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        with patch.object(impact, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            self.assertTrue(impact.recent(now.isoformat()))
+            self.assertTrue(impact.recent((now - timedelta(days=1)).isoformat()))
+            for value in (None, 1, "", "bad", "2026-01-02T00:00:00",
+                          (now + timedelta(seconds=1)).isoformat(),
+                          (now - timedelta(days=1, microseconds=1)).isoformat()):
+                with self.subTest(value=value):
+                    self.assertFalse(impact.recent(value))
+
+    def test_prior_keeps_fresh_proofs_per_platform(self):
+        test = {"status": "completed", "conclusion": "success", "name": "test"}
+        skipped = {"status": "completed", "conclusion": "skipped", "name": "Keld fresh "}
+        self.native_jobs[0]["steps"] = [test, skipped]
+        self.native_jobs[2]["steps"] = [test, skipped]
+        prior, scope = self.plan()
+        self.assertEqual(scope, "a b")
+        self.assertTrue(prior)
+        self.assertEqual(prior["jobs"], {"ubuntu-latest": [], "macos-latest": ["a" * 64],
+                                         "windows-latest": []})
+        # A skipped stamp is not forwarded from an earlier reuse.
+        self.native_jobs[0]["steps"] = [test, {"status": "completed", "conclusion": "success",
+                                               "name": "Keld fresh " + "b" * 64}]
+        self.native_jobs[1]["steps"] = [test, skipped]
+        self.assertEqual(self.prior()["jobs"]["macos-latest"], [])
+        self.native_jobs[0]["steps"] = [test, skipped]
+        self.assertIsNone(self.prior())
+
+    def test_prior_rejects_ambiguous_or_missing_stamp_metadata(self):
+        test = {"status": "completed", "conclusion": "success", "name": "test"}
+        skipped = {"status": "completed", "conclusion": "skipped", "name": "Keld fresh "}
+        good = {"status": "completed", "conclusion": "success", "name": "Keld fresh " + "a" * 64}
+        cases = [[], [test], [skipped], [test, skipped, good],
+                 [test, test | {"conclusion": "skipped"}, good],
+                 [test, {"status": "completed", "conclusion": "skipped", "name": None}],
+                 [test, {"status": "completed", "conclusion": "skipped"}],
+                 [test, skipped | {"status": "in_progress"}],
+                 [test, skipped | {"conclusion": "failure"}],
+                 [test, skipped | {"conclusion": "success"}],
+                 [test, skipped | {"name": "Keld fresh"}],
+                 [test, good | {"name": "Keld fresh " + "a" * 63}],
+                 [test, good | {"status": "in_progress"}],
+                 [test, good | {"conclusion": "skipped"}],
+                 [test | {"conclusion": "skipped"}, skipped]]
+        for steps in cases:
+            with self.subTest(steps=steps), patch.dict(self.native_jobs[0], {"steps": steps}):
+                self.assertIsNone(self.prior())
+        with patch.dict(self.native_jobs[0], {"steps": None}):
+            self.assertIsNone(self.prior())
+        self.native_jobs.append(dict(self.native_jobs[0]))
         self.assertIsNone(self.prior())
 
     def test_two_successive_edits(self):

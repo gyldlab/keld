@@ -6,6 +6,7 @@ acceptance, an execution omission rule, or a reusable result receipt.
 
 import contextlib
 import copy
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -437,7 +438,9 @@ class NativeValidationFixture(unittest.TestCase):
         else:
             proof = lines["fresh"]
             self.assertRegex(proof, "^[0-9a-f]{64}$")
-        env["KELD_CI_PROOFS"] = json.dumps({"run":37,"tree":base,"jobs":{platform:[proof]}})
+        prior = {"run":37, "tree":base, "created_at":datetime.now(timezone.utc).isoformat(),
+                 "jobs":{platform:[proof]}}
+        env["KELD_CI_PROOFS"] = json.dumps(prior)
         out.unlink()
         second = self.command(*command, extra=env)
         if sys.platform == "win32":
@@ -449,6 +452,15 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertIn("CI impact: tia-native-fixture tia_native_fixture", second.stdout)
         self.assertEqual(out.read_text().splitlines(), ["receipt_ok=true"])
         out.unlink()
+        if sys.platform != "win32":
+            for bad in (None, "invalid", "2000-01-01T00:00:00Z", "2999-01-01T00:00:00Z", "missing"):
+                candidate = dict(prior, created_at=bad)
+                if bad == "missing":
+                    del candidate["created_at"]
+                stale = self.command(*command, extra=env | {"KELD_CI_PROOFS": json.dumps(candidate)})
+                self.assertIn("CI impact: tia-native-fixture basic", stale.stdout)
+                self.assertNotIn("reusing tia-native-fixture-basic", stale.stdout)
+                out.unlink()
         loader_dir = directory / "loader-path"
         loader_dir.mkdir()
         loader_name = {"linux": "LD_LIBRARY_PATH", "darwin": "DYLD_LIBRARY_PATH",

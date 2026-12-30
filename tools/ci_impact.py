@@ -24,6 +24,17 @@ def github(url, token=""):
         input=f"Authorization: Bearer {token}\n".encode() if token else b""))
 
 
+def recent(created_at):
+    """A proof is usable only during the 24 hours after its original run."""
+    if not isinstance(created_at, str):
+        return False
+    try:
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(created_at)).total_seconds()
+    except (ValueError, TypeError, OverflowError):
+        return False
+    return 0 <= age <= 86400
+
+
 def previous(root, event, repo, base, source, get=github):
     """Accept only the immediately preceding successful run on this PR and base."""
     before = event.get("before", "")
@@ -62,8 +73,7 @@ def previous(root, event, repo, base, source, get=github):
         return None
     # Only a successful native step can record a fresh target. A green
     # aggregate or a previous reuse decision cannot issue another proof.
-    age = (datetime.now(timezone.utc) - datetime.fromisoformat(run["created_at"])).total_seconds()
-    if not 0 <= age <= 86400:
+    if not recent(run.get("created_at")):
         return None
     proofs = {}
     for platform in ci_inputs.NATIVE_PLATFORMS.values():
@@ -74,13 +84,27 @@ def previous(root, event, repo, base, source, get=github):
         if (job["run_attempt"] != 1 or job["head_sha"] != before or job["run_id"] != run["id"]
                 or job["status"] != "completed" or job["conclusion"] != "success"):
             return None
-        passed = [step["name"] for step in job["steps"]
-                  if step["status"] == "completed" and step["conclusion"] == "success"]
-        stamps = [name.split()[2:] for name in passed
-                  if re.fullmatch(r"Keld fresh [0-9a-f]{64}(?: [0-9a-f]{64})?", name)]
-        if len(stamps) != 1 or passed.count("test") != 1:
+        steps = job.get("steps")
+        if (not isinstance(steps, list) or any(not isinstance(step, dict)
+                or not isinstance(step.get("name"), str) for step in steps)):
             return None
-        proofs[platform] = stamps[0]
+        tests = [step for step in steps if step["name"] == "test"]
+        stamps = [step for step in steps if step["name"].startswith("Keld fresh")]
+        if (len(tests) != 1 or tests[0].get("status") != "completed"
+                or tests[0].get("conclusion") != "success" or len(stamps) != 1):
+            return None
+        stamp = stamps[0]
+        if stamp.get("status") != "completed":
+            return None
+        if stamp["name"] == "Keld fresh " and stamp.get("conclusion") == "skipped":
+            proofs[platform] = []
+        elif (stamp.get("conclusion") == "success" and re.fullmatch(
+                r"Keld fresh [0-9a-f]{64}(?: [0-9a-f]{64})?", stamp["name"])):
+            proofs[platform] = stamp["name"].split()[2:]
+        else:
+            return None
+    if not any(proofs.values()):
+        return None
     # Previous merge refs are replaced on synchronize. Reproduce the tree
     # locally and compare it to the actual GitHub commit before using it.
     old = get(f"{api}/git/commits/{match[1]}")
@@ -89,7 +113,7 @@ def previous(root, event, repo, base, source, get=github):
     tree = git(root, "merge-tree", "--write-tree", base, before)
     if tree != old["tree"]["sha"]:
         return None
-    return {"tree": tree, "run": run["id"], "jobs": proofs}
+    return {"tree": tree, "run": run["id"], "jobs": proofs, "created_at": run["created_at"]}
 
 
 def changed(root, base, tip):
@@ -322,7 +346,8 @@ def run(root, env, output=None):
                 key = native_key(root, env, spec, platform, digest, version, before)
             except (OSError, subprocess.CalledProcessError, UnicodeError) as exc:
                 print(f"CI impact: context unavailable ({type(exc).__name__}), running fresh", file=sys.stderr)
-        if key and key in prior.get("jobs", {}).get(platform, []):
+        if (key and isinstance(prior, dict) and recent(prior.get("created_at"))
+                and key in prior.get("jobs", {}).get(platform, [])):
             print(f"CI impact: reusing {names[index]} from run {prior['run']}", flush=True)
             reused.append({"target": names[index], "run": prior["run"], "tree": prior["tree"], "key": key})
             continue
