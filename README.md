@@ -243,11 +243,21 @@ On an Apple silicon Mac, `keld build --target macos-arm64` makes an `.app` and a
 image. Add `--aot` to compile the app's main process into the package. If a module cannot
 be compiled, KELD makes the ordinary package and prints the reason.
 
-The app needs a `keld.build.ts` file, which `keld create` does not write yet. `--aot` also needs
-the `graphSource` entry in that file. The signature is for local testing only: the result is
-not notarized, so do not distribute it. This
-[tested example script](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553) builds KELD's small test app in both
-forms and prints the sizes.
+`keld create` does not yet write everything this needs. Add these to the app first:
+
+- `keld.build.ts`, which describes the package.
+- `keld.permissions.jsonc` with `"profile": "legacy"`, the only profile this build accepts today. It
+  leaves the main process with your normal system access, so KELD asks you to choose it yourself.
+- `id` and `version` in `keld.config.ts`.
+
+`--aot` compiles only an app that opens its windows through KELD's Electron module. That app sets
+`initialWindow: "none"` and `rendererSource` in `keld.config.ts` in place of `renderer`, and
+`graphSource` in `keld.build.ts`. KELD's
+[small test app](crates/keld-cli/tests/fixtures/gh1404-minimal-app) shows all three files, and this
+[tested example script](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553) fills in
+its placeholder values, builds it in both forms and prints the sizes.
+
+The signature is for local testing only: the result is not notarized, so do not distribute it.
 
 ## How it works
 
