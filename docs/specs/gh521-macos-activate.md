@@ -21,6 +21,10 @@ Exclude window creation by the framework, focus events, did-become-active, Windo
 - FACT: At the spec pin, the workspace selects tao 0.35.3 in `Cargo.lock:2798`. Its [AppKit reopen callback][taodel] invokes AppState::reopen and returns the native flag. [AppState][taostate] sends Event::Reopen. Retrieved 2026-11-06.
 - FACT: KELD's macOS UI loop receives tao events in `crates/keld-wv/src/wkwebview/mod.rs:422`. The Core registry controls readiness in `crates/keld-core/src/app_session/window_registry.rs:275–282` and records native window retirement in `crates/keld-core/src/app_session/window_registry.rs:702–726`.
 - FACT: The [pinned draw.io handler][draw] creates a window when its application array is empty. Its handler does not compute KELD's event argument.
+- FACT (2026-12-30): Current source exposes `activate(false)` on the warm zero-visible-window reopen path
+  ([public facade](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/packages/@keld/electron/src/app.ts#L481-L484)).
+  [Merged #1510](https://github.com/gyldlab/keld/pull/1510) recorded signed, relocated draw.io reopen after its last window closed.
+  This bounded observation does not establish AC1's precise witness, general visibility-state accuracy or cold-launch order (B-1/B-2).
 
 [docs]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md#L144-L154
 [delegate]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/mac/electron_application_delegate.mm#L102-L132
