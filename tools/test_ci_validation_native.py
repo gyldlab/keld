@@ -398,7 +398,7 @@ class NativeValidationFixture(unittest.TestCase):
             self.assertEqual(failed.returncode, status, failed.stderr)
             self.assertFalse(Path(env["GITHUB_OUTPUT"]).exists())
 
-    def test_direct_fresh_proof_is_not_forwarded_and_image_changes_rerun(self):
+    def test_direct_fresh_proof_is_not_forwarded_and_context_changes_rerun(self):
         import ci_validation_hosted_receipt as hosted
 
         self.copy_receipt_tools()
@@ -436,6 +436,25 @@ class NativeValidationFixture(unittest.TestCase):
         self.assertNotIn("CI impact: tia-native-fixture basic", second.stdout)
         self.assertIn("CI impact: tia-native-fixture tia_native_fixture", second.stdout)
         self.assertEqual(out.read_text().splitlines(), ["receipt_ok=true"])
+        out.unlink()
+        loader_dir = directory / "loader-path"
+        loader_dir.mkdir()
+        loader_name = {"linux": "LD_LIBRARY_PATH", "darwin": "DYLD_LIBRARY_PATH",
+                       "win32": "PATH"}[sys.platform]
+        loader_value = os.pathsep.join(filter(None, (self.env.get(loader_name, ""), str(loader_dir))))
+        if sys.platform == "win32":
+            changed_loader = self.command(*command, extra=env | {loader_name: loader_value})
+        else:
+            # macOS system Bash removes DYLD_* at startup; export it after Bash starts.
+            loader_script = f'export {loader_name}="$KELD_TIA_LOADER_VALUE"\n' + script
+            loader_command = [shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", loader_script]
+            changed_loader = self.command(*loader_command, extra=env | {"KELD_TIA_LOADER_VALUE": loader_value})
+        self.assertIn("CI impact: tia-native-fixture basic", changed_loader.stdout)
+        self.assertNotIn("reusing tia-native-fixture-basic", changed_loader.stdout)
+        loader_lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
+        self.assertEqual(loader_lines["receipt_ok"], "true")
+        self.assertRegex(loader_lines["fresh"], r"^[0-9a-f]{64}$")
+        self.assertNotEqual(loader_lines["fresh"], lines["fresh"])
         out.unlink()
         changed = self.command(*command, extra=env | {"ImageVersion":"2"})
         self.assertIn("CI impact: tia-native-fixture basic", changed.stdout)
