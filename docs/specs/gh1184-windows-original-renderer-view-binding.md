@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-1184
 - Owner: @0monish, GH531 Window Registry contract authority
-- Updated: 2026-12-30
+- Updated: 2026-12-31
 - Pin: 16a9545ccc417b72b2f0508520c360f9fd5e2ced
 
 ## 1. Goal & non-goals
@@ -11,7 +11,7 @@
 The proposed outcome is to bind each selected Windows original WebView to its logical Window. On a qualified implementation, the unchanged XML app receives the genuine `WebContents` sender and can reply to the exact source.
 
 Reuse the existing document, permission, writer, ledger and ownership boundaries. Keep other Window dialects and the public Electron facade intact. Recovery of a registered route on a surviving document remains outside this proposal.
-**UNKNOWN:** The specific GH1404 ownership attribution is unverified. See the [approved runtime scope](https://github.com/gyldlab/keld/blob/76f891c806d419f6772a1ad44beca54b48b45660/docs/specs/gh1404-macos-local-app-packaging/04-runtime.md#L8-L12).
+**UNKNOWN:** No recorded owner decision assigns that recovery. A GH1184 owner decision settles it. **FACT:** The [GH1404 runtime scope](https://github.com/gyldlab/keld/blob/76f891c806d419f6772a1ad44beca54b48b45660/docs/specs/gh1404-macos-local-app-packaging/04-runtime.md#L8-L12) keeps existing recovery ordering and names no such owner.
 
 ## 2. Spec refs
 
@@ -19,9 +19,8 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
 - **FACT:** [GH540 exact approval](https://github.com/gyldlab/keld/issues/540#issuecomment-6371793024) owns DATA and CONTROL. Sections 4.8 and 4.9 separate applied state and deferred dispatch.
 - **FACT:** [GH1184 approved Windows XML scope](https://github.com/gyldlab/keld/issues/1184#issuecomment-6801094337), [GH1185](https://github.com/gyldlab/keld/issues/1185) and [GH1188](https://github.com/gyldlab/keld/issues/1188) own selected preload, native navigation and the Windows window adapter. Architecture 02 section 2 owns framing. Architecture 03 owns default-deny.
 - **FACT:** The pinned main defines the logical pair at `crates/keld-ipc/src/window.rs:27`. The published Windows candidate allocates the physical view independently at #1531 `crates/keld-wv/src/webview2/view_build.rs:277@1a8325d4262ea5cab5799aa2ecdb1987b2512e71`.
-- **FACT:** The published candidate has Window event ordinals 0 through 10 at #1531 `crates/keld-ipc/src/window.rs:95@1a8325d4262ea5cab5799aa2ecdb1987b2512e71`.
-- **FACT:** Main still defines only Window event tags 0 through 10 at `crates/keld-ipc/src/window.rs:93@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
-- **UNKNOWN:** The final shared base has not yet reconciled the qualified GH1185 finish at 11 or confirmed ordinal 12 is free. See B-3.
+- **FACT:** Window event ordinals are 0 through 10 in both the published candidate at #1531 `crates/keld-ipc/src/window.rs:95@1a8325d4262ea5cab5799aa2ecdb1987b2512e71` and main at `crates/keld-ipc/src/window.rs:93@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+- **UNKNOWN:** The final shared base has not reconciled the qualified GH1185 finish at 11 or confirmed ordinal 12 is free (B-3).
 
 ## 3. Acceptance criteria
 
@@ -243,7 +242,7 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
   - **At-risk precondition:** Both pairs are live. Both records pass codec checks and reach the same mirror.
   - **Expected RED:** The mirror applies the second association without terminating the link.
 
-**UNKNOWN:** AC-21 checks two distinct WindowRefs, not a document A-to-B rebind on one WindowRef and physical view. D-1's binding carries no document identity, so an identical repeat and a later-document offer are indistinguishable by that fact alone. The GH531/GH1184 owners must settle the additional observable before a same-pair negative control can be claimed (B-5).
+**UNKNOWN:** AC-21 checks two distinct WindowRefs, not a document A-to-B rebind on one WindowRef and physical view. D-1's binding carries no document identity, so it cannot distinguish an identical repeat from a later-document offer. See B-5.
 
 ### AC-22: The normal XML app launch uses the selected binding
 
@@ -260,7 +259,7 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
 [lines 1814-1815](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L1814-L1815), and
 [lines 2172-2173](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L2172-L2173)). The source warns about cross-window event capture (retrieved 2026-12-08).
 
-**UNKNOWN:** AC-22's one-window sequence does not establish the two-window ordering case. The GH1183 W0, GH1185 W3 and GH540 T7 owners must approve the observation procedure. Qualify it on the exact matched tuple (B-6).
+**UNKNOWN:** AC-22's one-window sequence does not establish the two-window ordering case. See B-6.
 
 ## 4. Design
 
@@ -287,7 +286,7 @@ Use the actual WindowBuilt result and existing publication turn. Send Created an
 
 Send the whole Created census first in recovery under the existing Subscribe turn. Send each permitted document observation after its own qualified binding. Complete replay before the acknowledgment. Duplicate Subscribe remains idempotent. Only qualified Open or ClosePending entries can participate. Adopt preserves exact association.
 
-The Registry can replay a surviving association independently of the retired caller. The current successor remains unregistered until fresh qualified commit and registration. Require a separate owner decision for surviving-document route recovery. See the scope note in section 1.
+The Registry can replay a surviving association independently of the retired caller. The current successor remains unregistered until fresh qualified commit and registration. Surviving-document route recovery waits for the owner decision in section 1.
 
 Preserve the original writer outcome if publication fails or its receipt is unproved. Withhold later correlated success. If the reply write was attempted and its outcome is unknown, keep the exact writer's failure custody. An unknown receipt provides no proof of delivery. Never reissue the original success from replay.
 
@@ -329,7 +328,7 @@ Use the existing admitted graph, distribution tuple and per-generation Runtime s
 
 A physical graph receipt alone does not prove either later import. Unproved custody takes the existing refusal path before selected output.
 
-Require an earlier installed decoder to refuse the new tag. **UNKNOWN:** E-2 reports the earlier BOOT8 decoder's refusal. Its original receipt remains unverified. This does not establish a result for every earlier decoder. Keep other dialects unchanged. Reuse the sealed GH540 delivery layout.
+Require an earlier installed decoder to refuse the new tag. **UNKNOWN:** Whether every earlier decoder refuses it. E-2 covers only the BOOT8 decoder. Keep other dialects unchanged. Reuse the sealed GH540 delivery layout.
 
 **INFERRED:** Repeating the Window pair in every DATA frame or adding a second document acknowledgment would duplicate the ownership in this design. URL, focus and numeric coincidence do not provide the exact association; AC-1 tests identical URLs and equal document generations.
 
@@ -360,7 +359,7 @@ Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Up
 
 - **Blocked by:** T-2, T-3, B-2, B-5, B-6
 - Join approved GH540 DATA and CONTROL using the existing Guard, writer and ledger. Run AC-1 through AC-22 on one exact Windows Host, CLI and SDK tuple.
-- **UNKNOWN:** GH540 T6 owns the listener/send facade. T7 owns the subsequent original draw.io two-request witness. Qualify both on the selected route. Do not treat T7 as a prerequisite to implementing T-2 or T-3.
+- **FACT:** GH540 T6 owns the listener/send facade. T7 owns the actual draw.io two-request witness at #1122 `docs/specs/gh540-compat-ipc.md:698-699@3d72e492916259d89b1bf4723329e602ea6e1691`. Qualify both on the selected route. Do not treat T7 as a prerequisite to implementing T-2 or T-3.
 
 ## 7. Test plan & evidence
 
@@ -381,7 +380,7 @@ Run stage checks after their existing prerequisites pass. Preserve every AC's di
 - **Run:** Independently inspect sealed specs and pinned sources. Calculate the literal vectors and enumerate replay and deferred-dispatch schedules.
 - **n:** Historical report: two independent review lenses and a separate refutation of their proposed findings.
 - **Environment:** Historical report: Windows x64, local source inspection and data-only controls on 2026-11-19.
-- **Limits:** These checks do not execute the proposed product behavior or prove Windows acceptance. **UNKNOWN:** Original run receipts were not independently located in this review.
+- **Limits:** These checks do not execute the proposed product behavior or prove Windows acceptance. **UNKNOWN:** Original run receipts were not independently located.
 
 Historical sources: [original E-1](https://github.com/gyldlab/keld/blob/db2c3a1ce7dc0ce02a3d2f8bfac98ddefec78e12/docs/specs/gh1184-windows-original-renderer-view-binding.md#L254-L259) and [publication handoff](https://github.com/gyldlab/keld/issues/1184#issuecomment-7022947822).
 
@@ -404,7 +403,7 @@ Historical sources: [original E-1](https://github.com/gyldlab/keld/blob/db2c3a1c
 
 Keep byte, writer-frame, state-applier, listener and native-effect witnesses independent. Test the correct order and the specified single-fault schedule separately. Identify a source-owner probe separately from a live link test.
 
-Link the AC-22 receipt from the GH1185 workflow report for the same tuple. Do not substitute the single-window case, source inspection or an older tuple's result for B-6.
+Link the AC-22 receipt from the [GH1183 W0](https://github.com/gyldlab/keld/issues/1183) native receipts for the same tuple. Do not substitute the single-window case, source inspection or an older tuple's result for B-6.
 
 ## 8. Review gates triggered
 
@@ -416,7 +415,7 @@ Public API and wire protocol. The implementation requires independent architectu
 
 **FACT:** The affected [architecture 01 section 5](../architecture/01-overview.md#5-target-performance-budgets-future-ci-gates) target rows are cold start to first paint (300 ms), one-window idle RSS (90 MiB), and cold dev to window (2 s). Score them only on the shipped hello app when applicable.
 
-Use existing benchmark fixtures and [budget evidence](../engineering/budget-scoreboard.md) for a comparable baseline and candidate.
+**FACT:** `bench/` has not landed. Plan keld-benches `PAINT-OPPORTUNITY` and `MEM-IDLE` at [`01df1d8`](https://github.com/gyldlab/keld-benches/blob/01df1d86952c67f0b6f2cbb47ba1332f564b2c10/schema/metrics.v1.json) under [budget evidence](../engineering/budget-scoreboard.md) rules. **UNKNOWN:** No registry metric scores `keld dev` cold to window.
 On the same Windows device and workload, separately record Create and Subscribe latency and retained/peak memory as diagnostic observations. Record tuple, sample count and limits. Apply the existing regression rule to valid scored measurements. No measurement or waiver is claimed.
 
 ## 10. Open questions, blockers & unknowns
