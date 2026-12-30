@@ -14,9 +14,9 @@ Scope covers the command-line writer. Analysis, installation, package resolution
 
 ## 2. Spec refs
 
-- FACT: Main lists migrate as reserved at `crates/keld-cli/src/main.rs:110` and `docs/architecture/06-runtime-and-tooling.md:352`. The developer flow in `docs/architecture/04-electron-compat.md:9` is a target.
-- FACT: #1172 `docs/specs/gh497-first-proof-migration-output.md:25@b7816c4c2ba2a53c4800904601b7e2b5a703a34c` specifies independent write consent, Legacy consent, key owners, reader gates, omission reasons and qualification limits. Use its M01–M18 dispositions. Reconcile changes before implementation.
-- FACT: #1410 `docs/specs/gh590-migration-analyzer-scan-rules.md:1@65a406c0345c61351db7afc4fcf2132feb44d59d` concerns static input discovery. #498 owns the read-only command. The writer consumes findings and their evidence.
+- FACT: Main `bb54f367001bf5d21de6a58f360cfa0b4afc6dd1` lists migrate as reserved (`crates/keld-cli/src/main.rs:119`, `docs/architecture/06-runtime-and-tooling.md:400`). The developer flow in `docs/architecture/04-electron-compat.md:13` is a target, not a live analyzer or writer.
+- DRAFT: #1172 [GH-497 split spec](https://github.com/gyldlab/keld/tree/f8586bac56bcbefae32b6bd6f042ac7261f5739a/docs/specs/gh497-first-proof-migration-output) defines independent write and Legacy consent, key owners, reader gates, omission reasons and qualification limits. M01–M18 remain unapproved at this head; reconcile the approved revision before implementation.
+- DRAFT: #1410 `docs/specs/gh590-migration-analyzer-scan-rules.md:1@7577c3103ef56de039181901adc7cf7d09758c4f` concerns static input discovery. This head remains unapproved. #498 owns the read-only command; the writer consumes findings and their evidence from the approved revision.
 - FACT: `crates/keld-guard/src/lib.rs:652` owns permission parsing. `docs/architecture/03-security.md:1` assigns authority to the Host. Successful parsing cannot qualify a grant whose reader ignores the requested key.
 - FACT: [Reference artifact](https://github.com/gyldlab/keld/issues/499), [activation cell](https://github.com/gyldlab/keld/issues/500) and [writer brief](https://github.com/gyldlab/keld/issues/591#issuecomment-6026224158) assign distinct owners and oracles.
 
