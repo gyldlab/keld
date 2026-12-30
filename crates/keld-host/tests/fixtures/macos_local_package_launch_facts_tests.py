@@ -6,6 +6,7 @@ observer boundary; the actual driver, bounded logs and clean-exit check run.
 """
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -122,6 +123,31 @@ class ReadySnapshotTests(unittest.TestCase):
             (self.directory / f"extra-{index}").touch()
         with self.assertRaisesRegex(RuntimeError, "test bound"):
             smoke.ready_snapshot(self.directory)
+
+
+    def test_ready_witness_belongs_to_current_bun_birth_through_read(self):
+        role = smoke.ProcessFact(7, 1, "2.000001", "/fixture/bun", False, 1000)
+        leaf = self.directory / "7.json"
+        leaf.write_text(json.dumps({"nonce": "selected", "pid": role.pid, "ready": True,
+                                    "echo": {"message": "keld", "count": 1}}))
+        for stamp, live, valid in (
+            (2_000_000_000, [True, True], False),  # Previous birth in same second.
+            (2_000_001_000, [True, False], False), # Exited during observation.
+            (2_000_001_000, [True, True], True),
+        ):
+            with self.subTest(stamp=stamp, live=live):
+                os.utime(leaf, ns=(stamp, stamp))
+                evidence = MagicMock()
+                with patch.object(smoke, "current_exact_role", side_effect=live), \
+                        patch.object(smoke.time, "monotonic", side_effect=[0, 0, smoke.PROCESS_TIMEOUT + 1]), \
+                        patch.object(smoke.time, "sleep"):
+                    if valid:
+                        smoke.wait_ready_echo(evidence, role, self.directory, "selected", {}, "fixture")
+                        evidence.record.assert_called_once()
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            smoke.wait_ready_echo(evidence, role, self.directory, "selected", {}, "fixture")
+                        evidence.record.assert_not_called()
 
 
 class LaunchFactsExitTests(unittest.TestCase):

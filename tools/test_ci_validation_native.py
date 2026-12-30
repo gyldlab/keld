@@ -162,6 +162,26 @@ class NativeValidationFixture(unittest.TestCase):
                      "ci_validation_build_inputs.py", "ci_inputs.py", "ci_impact.py", "ci-inputs.json"):
             self.write("tools/" + name, (WRAPPER.parent / name).read_text(encoding="utf-8"))
 
+    def test_receipt_gate_requires_selected_ubuntu_formatter(self):
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash)
+        gate = hosted_step_script("Require native receipt after independent checks")
+        cases = [
+            ("ubuntu-latest", "true", "success", True),
+            ("ubuntu-latest", "true", "skipped", False),
+            ("ubuntu-latest", "true", "failure", False),
+            ("ubuntu-latest", "true", "", False),
+            ("ubuntu-latest", "false", "skipped", True),
+            ("windows-latest", "true", "skipped", True),
+            ("macos-latest", "true", "skipped", True),
+        ]
+        for os_name, required, outcome, expected in cases:
+            with self.subTest(os=os_name, required=required, outcome=outcome):
+                env = {"KELD_TIA_RECEIPT_OK": "true", "KELD_MATRIX_OS": os_name,
+                       "KELD_RUSTFMT_REQUIRED": required, "KELD_UBUNTU_RUSTFMT": outcome}
+                result = self.command(bash, "-c", gate, extra=env, check=False)
+                self.assertEqual(result.returncode == 0, expected)
+
     def test_receipt_io_failure_keeps_native_packages_running_and_fails_finish(self):
         import ci_validation_hosted_receipt as hosted
 

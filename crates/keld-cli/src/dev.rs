@@ -348,6 +348,23 @@ pub fn run_dev(project_root: &Path) -> Result<(), DevError> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn dev_host_command(staged_host: &Path, stage_root: &Path) -> Command {
+    let mut command = Command::new(staged_host);
+    command
+        .current_dir(stage_root)
+        .env("KELD_DEV_LEASE", "stdin-v1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(windows)]
+    command.env(WINDOWS_LAUNCH_GATE_ENV, WINDOWS_LAUNCH_GATE_ATTEMPT_JOB_V1);
+    // An installed application gets these from its `Info.plist`.
+    #[cfg(target_os = "macos")]
+    command.envs(keld_pack::MACOS_PAGE_ENVIRONMENT);
+    command
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn run_dev_host(project_root: &Path) -> Result<(), DevError> {
     doctor_or_err(project_root)?;
     let cli_executable = std::env::current_exe()?;
@@ -373,15 +390,7 @@ fn run_dev_host(project_root: &Path) -> Result<(), DevError> {
             "KELD-CLI-049: could not create Windows host-attempt Job: {error}"
         ))
     })?;
-    let mut command = Command::new(&staged_host);
-    command
-        .current_dir(stage.root())
-        .env("KELD_DEV_LEASE", "stdin-v1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    #[cfg(windows)]
-    command.env(WINDOWS_LAUNCH_GATE_ENV, WINDOWS_LAUNCH_GATE_ATTEMPT_JOB_V1);
+    let mut command = dev_host_command(&staged_host, stage.root());
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     command.process_group(0);
     // The terminal interrupts the CLI; its closed lease must let the host
@@ -851,6 +860,19 @@ pub fn start_dev_session_with_stdout_markers(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dev_host_gets_the_page_settings_of_an_installed_application() {
+        let command = super::dev_host_command("/stage/keld-host".as_ref(), "/stage".as_ref());
+        let given: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        for (key, value) in keld_pack::MACOS_PAGE_ENVIRONMENT {
+            assert_eq!(
+                given.get(key.as_ref() as &std::ffi::OsStr),
+                Some(&Some(value.as_ref()))
+            );
+        }
+    }
+
     #[test]
     fn valid_strict_request_reaches_host_admission_despite_static_doctor_unknown() {
         let root = tempfile::tempdir().expect("owned strict project");

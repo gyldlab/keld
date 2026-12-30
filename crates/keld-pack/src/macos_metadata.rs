@@ -25,6 +25,24 @@ pub const MACOS_APP_RELATIVE_PATH: &str = "Contents/Resources/app";
 /// Maximum encoded local Info.plist size accepted before any parsing.
 pub const MAX_MACOS_METADATA_BYTES: usize = 64 * 1024;
 
+/// `JavaScriptCore` settings for the page process, by environment name.
+///
+/// On a Mac with 16 GB of memory or more, `JavaScriptCore` lets its heap grow up
+/// to four times between two collections. Startup garbage then spreads the live
+/// objects over blocks that stay partly used, which no later collection returns.
+/// The first value selects the growth rule of smaller Macs; the second makes it
+/// collect after 50% growth instead of 100%.
+///
+/// macOS hands a variable with this prefix to the `WebKit` processes, which read
+/// it once at their start. Apple does not document the names; `WebKit` logs and
+/// skips a name that it does not know. Applications cannot supply entries.
+/// `docs/engineering/macos-page-memory.md` has the measurements and the caveats.
+/// <https://github.com/WebKit/WebKit/blob/main/Source/JavaScriptCore/runtime/OptionsList.h>
+pub const MACOS_PAGE_ENVIRONMENT: [(&str, &str); 2] = [
+    ("__XPC_JSC_aggressiveHeapThresholdInMB", "1000000"),
+    ("__XPC_JSC_smallHeapGrowthFactor", "1.5"),
+];
+
 /// Piece size of [`macos_bun_tree_sha256`]; part of the sealed format.
 const BUN_TREE_PIECE_BYTES: u64 = 4 * 1024 * 1024;
 const BUN_TREE_WORKERS: usize = 4;
@@ -210,6 +228,11 @@ impl MacosBundleMetadata {
         if self.icon_sha256.is_some() {
             emit_string(&mut xml, "CFBundleIconFile", "app.icns");
         }
+        xml.push_str("<key>LSEnvironment</key><dict>\n");
+        for (key, value) in MACOS_PAGE_ENVIRONMENT {
+            emit_string(&mut xml, key, value);
+        }
+        xml.push_str("</dict>\n");
         xml.push_str("<key>KELDLocalBundle</key><dict>\n<key>schema</key><integer>2</integer>\n");
         emit_string(&mut xml, "target", MACOS_LOCAL_TARGET);
         for (key, sha256) in [
@@ -262,6 +285,17 @@ impl MacosBundleMetadata {
             return Err(invalid(
                 "bundle kind or executable is not the fixed application shape",
             ));
+        }
+        let Some(Value::Dictionary(mut environment)) = fields.remove("LSEnvironment") else {
+            return Err(invalid("page process environment is missing"));
+        };
+        for (key, value) in MACOS_PAGE_ENVIRONMENT {
+            if take_text(&mut environment, key)? != value {
+                return Err(invalid("page process environment has another value"));
+            }
+        }
+        if !environment.is_empty() {
+            return Err(invalid("unknown page process environment entry"));
         }
         let Some(Value::Dictionary(mut local)) = fields.remove("KELDLocalBundle") else {
             return Err(invalid(
@@ -589,6 +623,10 @@ mod tests {
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>0</string>
 <key>LSMinimumSystemVersion</key><string>13</string>
+<key>LSEnvironment</key><dict>
+<key>__XPC_JSC_smallHeapGrowthFactor</key><string>1.5</string>
+<key>__XPC_JSC_aggressiveHeapThresholdInMB</key><string>1000000</string>
+</dict>
 <key>KELDLocalBundle</key><dict>
 <key>bunTreeSha256</key><string>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</string>
 <key>bootSha256</key><string>fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210</string>
@@ -639,6 +677,17 @@ mod tests {
                 "<key>CFBundleName</key><string>duplicate</string><key>CFBundleName</key>",
             ),
             ("<key>KELDLocalBundle</key>", "<key>OtherRecord</key>"),
+            // The page process environment is fixed: no other name or value.
+            ("<key>LSEnvironment</key>", "<key>OtherRecord</key>"),
+            ("<string>1000000</string>", "<string>1</string>"),
+            (
+                "<key>LSEnvironment</key><dict>",
+                "<key>LSEnvironment</key><dict><key>DYLD_INSERT_LIBRARIES</key><string>/x</string>",
+            ),
+            (
+                "<key>__XPC_JSC_smallHeapGrowthFactor</key><string>1.5</string>",
+                "",
+            ),
             ("<string>1.2.3</string>", "<string>1.2.3-beta</string>"),
             ("<string>4</string>", "<string>4.0.0.1</string>"),
             ("&amp;", "&unknown;"),

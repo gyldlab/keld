@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:c9f69fa967e91a037b6ce23149844a4265d7cd106dfbf003ce6ff4711f13964e
+// @keld/kipc-transport sha256:53b7024a278702e758f78829975303fd5771e1c079a36b8dfd782bd07eced388
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -2184,7 +2184,10 @@ export const DEFAULT_REPLY_BYTES = 1 << 16;
 export const MAX_RING_BYTES = 1 << 30;
 /** Largest deadline `callBlocking` and `call` accept (§4.5). */
 export const MAX_BLOCKING_CALL_DEADLINE_MS = 24 * 60 * 60 * 1000;
-/** Transport Worker heartbeat period; a parked main re-checks at least this often. */
+/**
+ * Transport Worker heartbeat period while a call is parked; a parked main
+ * re-checks at least this often.
+ */
 export const WORKER_HEARTBEAT_INTERVAL_MS = 100;
 /** A heartbeat unchanged this long while parked is `KELD-IPC-025` (§4.5). */
 export const WORKER_LIVENESS_WINDOW_MS = 1_000;
@@ -4062,7 +4065,8 @@ class TransportWorker {
   #detachedEnd: number | undefined;
   readonly #words: Int32Array | undefined;
   readonly #hooks: WorkerHookData | undefined;
-  readonly #heartbeat: ReturnType<typeof setInterval>;
+  /** Runs only from a blocking CALL to its settlement: only a parked main reads it. */
+  #heartbeat: ReturnType<typeof setInterval> | undefined;
   #socket: KipcSocket | undefined;
   #writes: WriteQueue | undefined;
   #lastWrite: Promise<void> = Promise.resolve();
@@ -4091,6 +4095,10 @@ class TransportWorker {
       typeof KELD_KIPC_RELEASE === "undefined" && boot.hooks !== undefined
         ? new Int32Array(boot.hooks.words)
         : undefined;
+  }
+
+  #startHeartbeat(): void {
+    clearInterval(this.#heartbeat);
     this.#heartbeat = setInterval(() => {
       Atomics.add(this.#ctrl, HEARTBEAT, 1);
     }, WORKER_HEARTBEAT_INTERVAL_MS);
@@ -4217,7 +4225,10 @@ class TransportWorker {
     const corr = frame.header.corr | 0;
     // A failed claim means main abandoned the call at its deadline: a late
     // reply, discarded whatever its size.
-    if (Atomics.compareExchange(ctrl, BLOCKING, corr, 0) !== corr) return;
+    if (Atomics.compareExchange(ctrl, BLOCKING, corr, 0) !== corr) {
+      clearInterval(this.#heartbeat);
+      return;
+    }
     if (typeof KELD_KIPC_RELEASE === "undefined" && this.#words !== undefined) {
       Atomics.store(this.#words, WORKER_LINK_TEST_WORDS.CLAIMED, 1);
       Atomics.notify(this.#words, WORKER_LINK_TEST_WORDS.CLAIMED);
@@ -4260,6 +4271,7 @@ class TransportWorker {
       Atomics.store(ctrl, REPLY_READY, 1);
       Atomics.add(ctrl, SEQ, 1);
       Atomics.notify(ctrl, SEQ);
+      clearInterval(this.#heartbeat);
     } catch (err) {
       this.#end(
         STATE_WORKER_LOST,
@@ -4318,8 +4330,10 @@ class TransportWorker {
     this.#ringWrite(w, this.#header);
     if (detached) {
       // Posted before W_BYTES publishes the record, as a cause is before STATE.
-      const owned = frame.payload.slice();
-      this.#causePort.postMessage(owned, [owned.buffer]);
+      // FrameReader allocated this payload at its exact size and nothing in the
+      // Worker reads it again, so its buffer moves to main without a copy.
+      const { payload } = frame;
+      this.#causePort.postMessage(payload, [payload.buffer as ArrayBuffer]);
       this.#detachedEnd = (w + envelope) >>> 0;
     } else {
       this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
@@ -4393,6 +4407,7 @@ class TransportWorker {
           );
           return;
         }
+        if (message.blocking) this.#startHeartbeat();
         this.#pending.set(message.corr, {
           channel: message.channel,
           blocking: message.blocking,
@@ -4422,6 +4437,7 @@ class TransportWorker {
       case "abandon": {
         const entry = this.#pending.get(message.corr);
         if (entry === undefined || entry.abandoned) return; // already answered or discarded
+        if (entry.blocking) clearInterval(this.#heartbeat);
         entry.abandoned = true;
         this.#abandoned += 1;
         if (this.#abandoned > MAX_ABANDONED_CALLS) {

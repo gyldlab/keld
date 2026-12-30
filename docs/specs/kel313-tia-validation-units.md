@@ -3,7 +3,7 @@
 - Status: implementing
 - Tracker: KEL-313
 - Owner: Monish Khandelwal
-- Updated: 2026-12-19
+- Updated: 2026-12-29
 - Pin: ef0e0ea288004ce0708810b99ae7e2e64d54dd7d
 
 ## 1. Goal & non-goals
@@ -29,6 +29,16 @@ The [CI playbook](../../.agents/ci.md) owns required checks.
   - **Single fault:** Compare the base to the source branch.
   - **At-risk precondition:** Only the base adds a workflow. The feature changes prose.
   - **Expected RED:** The docs-only assertion detects a Rust job.
+
+### AC-12: Preserve changes to main after the event
+
+- **Given:** The tested merge uses a newer main commit than the event records.
+- **When:** The router verifies the advance under D-1.
+- **Then:** Classify the event base through the tested merge. Keep intervening main edits and merge resolutions. Disable test focus and reuse.
+- **Negative control:**
+  - **Single fault:** Compare only the newer main commit with the tested merge.
+  - **At-risk precondition:** Main changes Rust. The PR changes prose.
+  - **Expected RED:** The Rust package assertion fails.
 
 ### AC-3: Preserve conservative fallback
 
@@ -111,6 +121,19 @@ This includes changes that the source lacks and misses changes made during merge
 The router must compare the base with the checked-out event commit after verifying both parents.
 A missing parent or unexpected checkout selects all lanes. Push events keep the before-to-after comparison.
 
+For AC-12, require the PR merge ref and the exact event checkout.
+Require two parents in order, the fetched `origin/main` tip and the event source.
+Require the event base on that tip's first-parent chain.
+Compare the event base, the tip and the tested merge.
+Accept only regular files with unchanged paths and modes in all three trees.
+Reject any file changed on both legs.
+
+Allow only ASCII letters, digits and `._@-` in path components.
+Reject `.`, `..` and any spelling of `.git` regardless of case.
+Reject file or directory paths that collide after ASCII case folding.
+Reject paths that Python's `ntpath.isreserved` flags.
+If that function is unavailable or any check fails, select all lanes.
+
 ### D-2: Separate dependency kinds
 
 FACT: The source scan belongs to CLI tests. See `crates/keld-cli/tests/channel_table_scan.rs:9`.
@@ -166,7 +189,9 @@ Keep direct workspace commands available. Unknown inputs must retain broad cover
 
 - **Blocked by:** none
 
-Verify AC-1, AC-3, AC-4, AC-5 and AC-9. Retire the experimental planner, comparison jobs and reuse commands.
+Verify AC-1, AC-3, AC-4, AC-5, AC-9 and AC-12, including their negative controls.
+Retire the experimental planner, comparison jobs and reuse commands.
+
 ### T-6: Verify incremental execution
 
 - **Blocked by:** T-5
@@ -193,3 +218,8 @@ No product runtime changes. Compare selected jobs and commands separately from e
 
 UNKNOWN: Hosted results for the revised workflow on all three operating systems.
 Require a reviewed base containing the workflow before relying on prior successes. Confirm a cache restore and the selected targets on hosted runners.
+
+### U-2: Filesystem limits
+
+UNKNOWN: Whether Windows 8.3 aliases or filesystem path limits affect an admitted checkout.
+Verify the checkout on each affected filesystem before claiming that its paths are distinct and usable.

@@ -20,32 +20,13 @@ import json
 import os
 from pathlib import Path
 import signal
-import stat
 import sys
 import time
 
 import macos_local_package_acceptance as smoke
 
 
-def inventory(root: Path) -> list[dict[str, object]]:
-    result = []
-    for path in [root, *sorted(root.rglob("*"))]:
-        metadata = path.lstat()
-        row: dict[str, object] = {
-            "path": path.relative_to(root).as_posix(),
-            "mode": stat.S_IMODE(metadata.st_mode),
-        }
-        if stat.S_ISREG(metadata.st_mode):
-            row.update(kind="file", size=metadata.st_size, sha256=smoke.file_hash(path))
-        elif stat.S_ISDIR(metadata.st_mode):
-            row.update(kind="directory")
-        elif stat.S_ISLNK(metadata.st_mode):
-            row.update(kind="symlink", target=os.readlink(path))
-        else:
-            raise RuntimeError(f"unexpected bundle member: {path}")
-        result.append(row)
-    return result
-
+inventory = smoke.signed_inventory
 
 def launch(evidence: smoke.Evidence, app: Path, census: Path, phase: str,
            ready_directory: Path, nonce: str

@@ -13,9 +13,11 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
-use super::assemble::{DmgCopyFailure, create_image, inventory, retry_busy_creation};
+use super::assemble::{
+    DmgCopyFailure, create_image, create_image_with, inventory, retry_busy_creation,
+};
 use super::capture::{Capture, ReceiptKind, copy_executable, create_0755_directory, digest_file};
-use super::tool_output::ToolOutput;
+use super::tool_output::{ToolOutput, run};
 use super::{
     MacosExecutableInput, MacosGeneratedFile, MacosPackError, MacosPackageInput,
     ProducedMacosLocal, produce_macos_local, validate_macos_executable_metadata,
@@ -762,10 +764,8 @@ fn a_failed_image_creation_detaches_the_volume_it_leaves() {
     assert!(!listed(), "{failure:?}");
 }
 
-/// Spotlight or a malware scan can hold the working volume just as `hdiutil`
-/// detaches it. `hdiutil` then gives up with "Resource busy". Some versions leave
-/// the volume attached, so the holder lets go once `hdiutil` has given up: the
-/// cleanup must then detach it.
+/// Hold the first working volume until the native command finishes. Release
+/// it before Pack checks for a leftover attachment, even on creation failure.
 #[test]
 fn an_image_whose_working_volume_was_busy_is_created_again() {
     let directory = tempfile::tempdir().expect("owned image fixture");
@@ -774,52 +774,61 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
     fs::create_dir(&source).expect("image folder");
     fs::write(source.join("member"), vec![7_u8; 4 * 1024 * 1024]).expect("image member");
     let image = root.join("fixture.dmg");
-    let volume = format!("Keld Busy Volume {}", std::process::id());
+    let name = root.file_name().expect("unique fixture name");
+    let volume = format!(
+        "Keld Busy Volume {}",
+        name.to_string_lossy().trim_start_matches('.')
+    );
     let working = Path::new("/Volumes").join(&volume);
-    let device = |path: &Path| fs::metadata(path).map(|facts| facts.dev()).ok();
-    let system = device(Path::new("/Volumes"));
-    let done = std::sync::atomic::AtomicBool::new(false);
-
-    std::thread::scope(|scope| {
-        let holder = scope.spawn(|| {
-            let creating = || {
-                Command::new("/usr/bin/pgrep")
-                    .args(["-f", &format!("hdiutil create .*{volume}")])
-                    .output()
-                    .is_ok_and(|found| found.status.success())
-            };
+    assert!(
+        matches!(fs::symlink_metadata(&working), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        "the fixture mount path must be absent"
+    );
+    let system = fs::metadata("/Volumes").expect("mount directory").dev();
+    let mut first_held = None;
+    let created = create_image_with(&source, &volume, &[], &image, |cmd, phase| {
+        if first_held.is_some() {
+            return run(cmd, phase);
+        }
+        std::thread::scope(|scope| {
+            let creating = scope.spawn(|| run(cmd, phase));
             let mut held = None;
-            let mut was_held = false;
-            while !done.load(std::sync::atomic::Ordering::Acquire) {
-                // The first volume only: a second attempt mounts a new one. Its
-                // own device shows that this is the volume, not an empty folder.
-                if !was_held && device(&working).is_some_and(|own| Some(own) != system) {
-                    held = File::open(&working).ok();
-                    was_held = held.is_some();
-                }
-                if held.is_some() && !creating() {
-                    held = None;
+            while !creating.is_finished() {
+                if let Ok(mount) = fs::symlink_metadata(&working)
+                    && mount.is_dir()
+                    && mount.dev() != system
+                    && let Ok(file) = File::open(&working)
+                    && file.metadata().is_ok_and(|opened| {
+                        opened.dev() == mount.dev() && opened.ino() == mount.ino()
+                    })
+                {
+                    held = Some(file);
+                    break;
                 }
                 #[allow(
                     clippy::disallowed_methods,
-                    reason = "bounded poll: it ends when the image build does"
+                    reason = "poll the mount only while the bounded native command runs"
                 )]
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            was_held
-        });
-        let created = create_image(&source, &volume, &[], &image);
-        done.store(true, std::sync::atomic::Ordering::Release);
-        assert!(
-            holder.join().expect("volume holder"),
-            "the working volume must be held open"
-        );
-        let output = created.expect("the image is created once the volume is free");
-        assert!(
-            output.stderr.contains("created on attempt 2"),
-            "the first attempt must have found the volume busy: {output:?}"
-        );
+            let result = creating.join().expect("native image creation");
+            // The handle survives until we collect the first result. The
+            // second attempt proves busy, but cannot identify its cause.
+            first_held = Some(held.is_some());
+            drop(held);
+            result
+        })
     });
+    assert_eq!(
+        first_held,
+        Some(true),
+        "the fixture must hold the first working volume until it collects the result"
+    );
+    let output = created.expect("the image is created once the volume is free");
+    assert!(
+        output.stderr.contains("created on attempt 2"),
+        "the first attempt must have found the volume busy: {output:?}"
+    );
     assert!(image.is_file());
 }
 

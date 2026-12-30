@@ -128,7 +128,6 @@ function fixture(
       ready: routeReady,
     });
     (app.__keldAppNativeRegistered as (document: string) => void)(token);
-    (page.__keldPageReady as (v: boolean) => void)(true);
   }
   const call = (name: string, ...args: unknown[]) => {
     (page.electron as Record<string, (...values: unknown[]) => void>)[name]!(
@@ -169,12 +168,16 @@ function fixture(
 
 describe("original preload runtime only", () => {
   test("unavailable current event is explicitly refused and only current readiness permits listener entry", () => {
-    const f = fixture(undefined, true, false);
+    const f = fixture();
     try {
       let entered = 0;
       f.call("registerMsgListener", "local", () => {
         entered++;
       });
+      (f.app.__keldAppRouteState as (document: string, ready: boolean) => void)(
+        token,
+        false,
+      );
       const unavailable = f.event("local", ["blocked"]);
       expect(unavailable.kind).toBe("consumed");
       expect(unavailable.disposition).toEqual({
@@ -819,6 +822,23 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("page crossing refuses a lone surrogate in a value or a key", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        sendMessage: (...args: unknown[]) => void;
+      };
+      for (const input of ["a\uD800", "\uDC00b", { "\uD800": 1 }])
+        expect(() => page.sendMessage(input)).toThrow(
+          "local crossing contains invalid Unicode scalar data",
+        );
+      expect(f.pageMessages).toHaveLength(0);
+      page.sendMessage("\uFEFF\uD83D\uDE00");
+      expect(f.pageMessages.at(-1)?.args).toEqual(["\uFEFF\uD83D\uDE00"]);
+    } finally {
+      f.restore();
+    }
+  });
   test("page crossing shares one UTF-8 budget across keys and values", () => {
     const f = fixture();
     try {
@@ -1178,6 +1198,19 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("the Host's messages are read also when app code replaced JSON.parse", () => {
+    const f = fixture("");
+    const original = JSON.parse;
+    JSON.parse = () => "changed by the app";
+    try {
+      const parse = f.app.__keldAppParse as (text: string) => unknown;
+      expect(parse('{"topic":"mainResp"}')).toEqual({ topic: "mainResp" });
+    } finally {
+      JSON.parse = original;
+      f.restore();
+    }
+  });
+
   test("a one-way Send refusal does not synthesize a response or stop a later Send", () => {
     const f = fixture();
     const errors: unknown[] = [];
@@ -1865,29 +1898,98 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
-  test("a page call before the bridge is ready ends with an error and keeps nothing", async () => {
+  test("the calls that wait for the Host have a limit", async () => {
     const f = fixture(undefined, false);
     try {
-      (f.page.__keldPageReady as (v: boolean) => void)(false);
-      const api = f.page.electron as Record<
-        string,
-        (...args: unknown[]) => void
-      >;
-      const errors: string[] = [];
-      api.request!(
-        { action: "isFullscreen" },
-        () => errors.push("answered"),
-        (message: string) => errors.push(message),
+      const page = f.page.electron as Record<string, (...a: unknown[]) => void>;
+      for (let i = 0; i < 4096; i++) page.sendMessage!("app-load-finished", i);
+      expect(() => page.sendMessage!("app-load-finished")).toThrow(
+        "KELD-COMPAT-103",
       );
-      expect(errors).toEqual([]);
-      for (const name of ["registerMsgListener", "listenOnce", "sendMessage"])
-        expect(() => api[name]!("export", () => {})).toThrow("KELD-COMPAT-103");
-      const call = f.pageMessages.at(-1);
-      expect(call?.args ?? []).toEqual([]);
-      expect(f.sends()).toHaveLength(0);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      const errors: unknown[] = [];
+      page.request!(
+        { action: "saveFile" },
+        () => {},
+        (error: unknown) => errors.push(error),
+      );
+      await nextTask();
       expect(errors).toHaveLength(1);
-      expect(errors[0]).toContain("is not connected yet");
+      expect(f.pageMessages).toHaveLength(0);
+    } finally {
+      f.restore();
+    }
+  });
+  // Without an end, the application would wait for the answer to a save for good.
+  test("a request ends when the application's preload failed", async () => {
+    const original = console.error;
+    console.error = () => {};
+    const f = fixture(undefined, false, true, () => {
+      throw new Error("the application's preload failed");
+    });
+    try {
+      const errors: unknown[] = [];
+      const page = f.page.electron as Record<string, (...a: unknown[]) => void>;
+      page.request!(
+        { action: "saveFile" },
+        () => {},
+        (error: unknown) => errors.push(error),
+      );
+      expect(errors).toHaveLength(0);
+      await nextTask();
+      expect(errors).toHaveLength(1);
+    } finally {
+      console.error = original;
+      f.restore();
+    }
+  });
+  // Electron publishes a working bridge before the first page script runs. The
+  // native registration here is a round trip that such a script can win.
+  test("calls the page makes before the Host connects it run once and in order", () => {
+    const f = fixture(undefined, false);
+    try {
+      const heard: unknown[] = [];
+      const page = f.page.electron as Record<string, (...a: unknown[]) => void>;
+      const data = { action: "isFullscreen" };
+      page.registerMsgListener!("args-obj", (value: unknown) =>
+        heard.push(value),
+      );
+      page.sendMessage!("app-load-finished", { ready: true });
+      page.request!(
+        data,
+        (value: unknown) => heard.push(value),
+        (error: unknown) => heard.push(error),
+      );
+      data.action = "changed after the call";
+      expect(f.pageMessages).toHaveLength(0);
+
+      (f.app.__keldAppNativeBind as (v: unknown) => void)({
+        document: token,
+        ready: false,
+      });
+      (f.app.__keldAppNativeRegistered as (d: string) => void)(token);
+      // The Host cancels a send that no app process can receive yet.
+      expect(f.pageMessages).toHaveLength(0);
+      const route = f.app.__keldAppRouteState as (
+        d: string,
+        r: boolean,
+      ) => void;
+      route(token, true);
+      route(token, true);
+      expect(f.pageMessages.map((value) => value.method)).toEqual([
+        "registerMsgListener",
+        "sendMessage",
+        "request",
+      ]);
+      expect(JSON.stringify(f.pageMessages[2]!.args)).toContain("isFullscreen");
+      for (const value of [...f.pageMessages])
+        (f.app.__keldAppNativeCall as (v: unknown) => void)(value);
+      expect(f.sends().map((value) => value.channel)).toEqual([
+        "app-load-finished",
+        "rendererReq",
+      ]);
+      f.event("args-obj", [1], 1);
+      f.event("mainResp", [{ reqId: 1, data: 2 }], 2);
+      expect(heard).toEqual([1, 2]);
     } finally {
       f.restore();
     }

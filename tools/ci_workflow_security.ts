@@ -1953,7 +1953,8 @@ export function checkWorkflowSecurity(source: string): void {
   if (!fmt) fail("rustfmt job must exist.");
   const fmtJob = mapping(jobs.fmt, "jobs.fmt");
   if (
-    fmtJob.if !== "needs.changes.outputs.rustfmt == 'true'" ||
+    fmtJob.if !==
+      "needs.changes.outputs.rustfmt == 'true' && needs.changes.outputs.rust_documentation_only == 'true'" ||
     Object.hasOwn(fmtJob, "continue-on-error")
   ) {
     fail(
@@ -2242,7 +2243,7 @@ export function checkWorkflowSecurity(source: string): void {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
       "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
-    check: "b5906f81c19d1ee27abfa5a921143388f1f9ec387d4f792034664cf3d8c65629",
+    check: "b76da84cbdacc6975fbcf5e7a524a46fd0d4cbf6fd34dace995d2636a0de0a86",
     "codeql-rust":
       "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":

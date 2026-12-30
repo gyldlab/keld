@@ -952,6 +952,31 @@ async function replySlot(): Promise<void> {
   reportOrder("slot", events.seqs);
 }
 
+// GH-1710: an idle link has no timer; a parked call has the heartbeat.
+async function heartbeatOnlyWhileParked(): Promise<void> {
+  const { link, control } = await open();
+  const beats = () => word(control, WORKER_LINK_CONTROL.HEARTBEAT);
+  const idleBeats = async (): Promise<number> => {
+    const before = beats();
+    await Bun.sleep(5 * WORKER_HEARTBEAT_INTERVAL_MS);
+    return beats() - before;
+  };
+  report("before-call", await idleBeats());
+  const start = beats();
+  expectThrow("call", () =>
+    link.callBlocking(
+      ECHO_CHANNEL,
+      text("held"),
+      20 * WORKER_HEARTBEAT_INTERVAL_MS,
+    ),
+  );
+  report("beats-while-parked", beats() - start > 1);
+  // The Worker handles the abandon message in one of its next turns.
+  await Bun.sleep(WORKER_HEARTBEAT_INTERVAL_MS);
+  report("after-call", await idleBeats());
+  link.close();
+}
+
 async function replySlotOversize(): Promise<void> {
   const { link } = await open({ replyBytes: 4_096 });
   expectThrow("call", () =>
@@ -1733,6 +1758,7 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
   deadlines,
   "inbound-violation": inboundViolation,
   "liveness-close-race": livenessCloseRace,
+  "heartbeat-only-while-parked": heartbeatOnlyWhileParked,
   "reply-slot": replySlot,
   "reply-slot-oversize": replySlotOversize,
   "claim-stall": claimStall,

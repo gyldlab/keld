@@ -81,7 +81,13 @@ check_results() {
         fail "Only a documentation-only Rust selection may omit rustfmt."
         return 1
     fi
-    require_routed_result "rustfmt" "$2" "${36}" || return 1
+    # Full Rust matrices run rustfmt on the Ubuntu check runner. A
+    # documentation-only matrix has no Ubuntu leg and retains the fallback.
+    if [[ "${36}:${29}" == true:false ]]; then
+        require_routed_result "standalone rustfmt" "$2" false || return 1
+    else
+        require_routed_result "rustfmt" "$2" "${36}" || return 1
+    fi
     require_routed_result "cross-platform clippy + test" "$3" "${11}" || return 1
     require_routed_result "Bun TypeScript tests" "$4" "${12}" || return 1
     require_routed_result "Linux GUI smoke" "$5" "${13}" || return 1
@@ -298,6 +304,7 @@ macos_shard_self_test() {
 # routing (20 arguments, one always-selected CodeQL result). Widen them with
 # the meaning they had then; check_results accepts only the current 36.
 normalize_self_test_args() {
+    local original_count="$#"
     local -a args=("$@")
     if [[ "${#args[@]}" -eq 18 ]]; then
         args=("${args[@]:0:9}" skipped "${args[@]:9:7}" false "${args[@]:16:2}")
@@ -331,6 +338,11 @@ normalize_self_test_args() {
     # Historical fixtures tied rustfmt to the Rust job.
     if [[ "${#args[@]}" -eq 35 ]]; then
         args=("${args[@]}" "${args[10]}")
+    fi
+    # Historical rows assumed the full Rust matrix used a separate formatter.
+    if [[ "$original_count" -lt 36 && "${args[10]}" == true &&
+          "${args[28]}" == false && "${args[1]}" == success ]]; then
+        args[1]=skipped
     fi
     normalized_args=("${args[@]}")
 }
@@ -591,6 +603,14 @@ rustfmt_self_test() {
     row[28]=false
     row[29]="$ALL_CHECK_OS"
     expect_fail "Rust source cannot drop formatting" "${row[@]}" false
+    expect_pass "full Rust matrix embeds formatting and skips standalone runner" "${row[@]}" true
+    for result in failure cancelled missing ''; do
+        row[2]="$result"
+        expect_fail "embedded rustfmt rejects native matrix '$result'" "${row[@]}" true
+    done
+    row[2]=success
+    row[1]=success
+    expect_fail "full Rust matrix must not allocate standalone rustfmt" "${row[@]}" true
 }
 
 router_contract_self_test() {

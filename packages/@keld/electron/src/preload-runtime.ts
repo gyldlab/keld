@@ -39,6 +39,7 @@ interface RuntimeWindow extends Window {
   __keldAppTryBind?: () => void;
   __keldAppNativeRegistered?: (document: string) => void;
   __keldAppNativeRefusal?: (document: string, call: number) => void;
+  __keldAppParse?: (text: string) => unknown;
   __keldAppNativeCall?: (call: NativeCall) => void;
   __keldAppNativeEvent?: (value: NativeEvent) => void;
   __keldAppRouteState?: (document: string, ready: boolean) => void;
@@ -48,7 +49,6 @@ interface RuntimeWindow extends Window {
     localBeforeEnqueue?: true;
     disposition: { status: string; code?: string; message?: string };
   }) => number | undefined;
-  __keldPageReady?: (ready: boolean) => void;
 }
 interface NativeCall {
   document: string;
@@ -119,9 +119,8 @@ const isArray = Array.isArray;
 const stringify = JSON.stringify;
 const parse = JSON.parse;
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encodeText = TextEncoder.prototype.encode;
-const decodeText = TextDecoder.prototype.decode;
+const isWellFormed = String.prototype.isWellFormed;
 function refuse(detail: string): never {
   throw new Error("KELD-COMPAT-103: " + detail);
 }
@@ -162,10 +161,9 @@ function decodeBase64(text: string): Uint8Array {
 function boundedText(value: string): number {
   if (value.length > MAX_LOCAL_TEXT)
     refuse("local crossing string exceeds " + MAX_LOCAL_TEXT + " bytes");
-  const encoded = apply(encodeText, encoder, [value]) as Uint8Array;
-  if (apply(decodeText, decoder, [encoded]) !== value)
+  if (!apply(isWellFormed, value, []))
     refuse("local crossing contains invalid Unicode scalar data");
-  const bytes = encoded.byteLength;
+  const bytes = (apply(encodeText, encoder, [value]) as Uint8Array).byteLength;
   if (bytes > MAX_LOCAL_TEXT)
     refuse("local crossing string exceeds " + MAX_LOCAL_TEXT + " bytes");
   return bytes;
@@ -210,11 +208,11 @@ export function installPage(facts: PreloadFacts): void {
     serial = 0,
     callbackSerial = 0,
     ready = false;
-  w.__keldPageReady = (value) => {
-    ready = value === true;
-  };
+  // Electron's bridge works from the first page script on. Here the Host connects a
+  // document in a round trip that a page script can win, so its calls wait, in order.
   dom.addEventListener(READY_EVENT, () => {
     ready = true;
+    sendWaiting();
   });
   const releasePageCall = (call: number) => {
     const released = calls.get(call);
@@ -236,7 +234,7 @@ export function installPage(facts: PreloadFacts): void {
   };
   // Posting can end a call at once, which comes back here: one loop sends them all.
   const sendWaiting = (): void => {
-    if (sendingWaiting) return;
+    if (sendingWaiting || !ready) return;
     sendingWaiting = true;
     try {
       for (const [call, text] of waiting) {
@@ -439,26 +437,14 @@ export function installPage(facts: PreloadFacts): void {
     define(pageApi, name, {
       enumerable: true,
       value: freeze((...args: unknown[]): void => {
-        if (ready && args.length > MAX_LOCAL_ARGUMENTS)
+        if (args.length > MAX_LOCAL_ARGUMENTS)
           refuse("local crossing argument count exceeded");
         if (serial === 0xffffffff) refuse("local call sequence exhausted");
         const call = ++serial;
-        // Early calls create no persistent Function slots or owned argument queue.
         const failed =
           name === "request" && typeof args[2] === "function"
             ? (args[2] as Listener)
             : undefined;
-        if (!ready) {
-          post(stringify({ v: 1, kind: "call", call, method: name, args: [] }));
-          const error = new Error(
-            "KELD-COMPAT-103: the page is not connected yet, so " +
-              name +
-              " did nothing; call it again after the page has loaded",
-          );
-          if (!failed) throw error;
-          fail(failed, error);
-          return;
-        }
         let text: string;
         try {
           text = snapshot(args, call, name);
@@ -977,8 +963,16 @@ export function installApp(
       args: data.args,
     });
   });
+  // The page may call once the Host has this document's registration and an app
+  // process serves it. The Host cancels an earlier send, which has no receiver.
+  let connected = false;
+  const connect = () => {
+    if (connected || !nativeRegistered || !ready) return;
+    connected = true;
+    dom.dispatchEvent(new CustomEvent(READY_EVENT));
+  };
   dom.addEventListener(READY_QUERY, () => {
-    if (nativeRegistered) dom.dispatchEvent(new CustomEvent(READY_EVENT));
+    if (connected) dom.dispatchEvent(new CustomEvent(READY_EVENT));
   });
   w.__keldAppNativeRefusal = (document, call) => {
     if (document !== credential) return;
@@ -991,9 +985,11 @@ export function installApp(
   w.__keldAppNativeRegistered = (document) => {
     if (document === credential && credential && registry && processPublished) {
       nativeRegistered = true;
-      dom.dispatchEvent(new CustomEvent(READY_EVENT));
+      connect();
     }
   };
+  // The Host sends its messages as text, and app code can replace JSON.parse.
+  w.__keldAppParse = parse;
   w.__keldAppTryBind = () => post({ v: 2, kind: "bind" });
   w.__keldAppNativeBind = (value) => {
     if (
@@ -1015,6 +1011,7 @@ export function installApp(
     ready = value === true;
     // Not "!ready": at the first start the Host serves calls before it says so here.
     processEnded = !ready;
+    connect();
     if (!ready) {
       // First, so that no place given up below sends one of them.
       dom.dispatchEvent(new CustomEvent(PAGE_PROCESS_ENDED_EVENT));
@@ -1357,6 +1354,11 @@ export function installApp(
     console.error("Unable to load preload script:", error);
   }
   if (registry && processPublished) w.__keldAppTryBind();
+  else {
+    // A failed preload never connects this page, so its waiting calls end here.
+    connected = true;
+    dom.dispatchEvent(new CustomEvent(READY_EVENT));
+  }
 }
 
 // This factory is embedded in a native-owned closure and removed immediately.

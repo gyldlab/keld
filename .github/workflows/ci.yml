@@ -24,7 +24,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Every main push owns its before..after checks; a later pending push must
+  # not replace it. PRs keep one group so obsolete commits can be cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -182,7 +184,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: changes
-    if: needs.changes.outputs.rustfmt == 'true'
+    # Documentation-only Rust routes have no Ubuntu check runner.
+    if: needs.changes.outputs.rustfmt == 'true' && needs.changes.outputs.rust_documentation_only == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -229,6 +232,16 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15.3"
+      - name: Ubuntu rustfmt
+        id: ubuntu_rustfmt
+        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rustfmt == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check
+          tools/fmt_included.sh test
+          tools/fmt_included.sh --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
@@ -564,8 +577,14 @@ jobs:
         shell: bash
         env:
           KELD_TIA_RECEIPT_OK: ${{ steps.native_tests.outputs.receipt_ok }}
+          KELD_UBUNTU_RUSTFMT: ${{ steps.ubuntu_rustfmt.outcome }}
+          KELD_RUSTFMT_REQUIRED: ${{ needs.changes.outputs.rustfmt }}
+          KELD_MATRIX_OS: ${{ matrix.os }}
         run: |
-          test "$KELD_TIA_RECEIPT_OK" = true
+          test "$KELD_TIA_RECEIPT_OK" = true || exit 1
+          if [ "$KELD_MATRIX_OS" = ubuntu-latest ] && [ "$KELD_RUSTFMT_REQUIRED" = true ]; then
+            test "$KELD_UBUNTU_RUSTFMT" = success
+          fi
 
   # The Windows WebView2 media oracle has a long bounded native lifecycle.
   # Run it on its own hosted Windows runner, concurrently with the cross-OS

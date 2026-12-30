@@ -133,7 +133,10 @@ getrandom = "0.4"
 # Default features are off; `signal` (which implies `process`) supplies group
 # signaling and `fs` supplies safe descriptor-kind/CLOEXEC validation for the
 # private liveness bootstrap. keld-wv adds `mman` for the anonymous mapping of
-# each verified response body (crates/keld-wv/AGENTS.md); it adds no crate. License: MIT (deny.toml allow-list).
+# each verified response body (crates/keld-wv/AGENTS.md), and keld-runtime adds `event`
+# and `time` for one safe kqueue wait on a process exit (GH-1710; the rustix call is
+# `unsafe`). keld-core adds `poll` for the wait on the app link (GH-1710). None adds a
+# crate. License: MIT (deny.toml allow-list).
 nix = { version = "=0.31.3", default-features = false, features = ["fs", "signal"] }
 # --- Dependency review (KEL-78/T3 / AGENTS.md gate) ---
 # Name: windows-sys =0.61.2 (microsoft/windows-rs)

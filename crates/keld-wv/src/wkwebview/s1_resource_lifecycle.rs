@@ -405,7 +405,7 @@ pub(super) fn run(source: Arc<AdmittedWebAppSource>, case: &str) -> Result<Value
     let scenario_deadline = Instant::now() + Duration::from_secs(25);
     let mut retains = false;
     let outcome = engine.run_app_until_quit_with_main_owner(
-        incoming_commands,
+        (commands.clone(), incoming_commands),
         events,
         None,
         (AppReadyTrigger::HostInitialized, false),

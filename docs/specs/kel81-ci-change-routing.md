@@ -1,7 +1,7 @@
 # Spec: CI change-based dependency routing
 
 Status: approved
-Linear: KEL-81 · Owner: GYLDLAB · Updated: 2026-08-19
+Linear: KEL-81 · Owner: GYLDLAB · Updated: 2026-12-29
 
 ## 1. Goal & non-goals
 
@@ -75,6 +75,9 @@ authority, process ownership, permissions, wire bytes, or performance claims.
   The Ubuntu Rust job reuses its dependencies for MSRV. Linux GUI smoke retains its apt step.
 - For a PR, compare the event base with the checked-out merge after verifying its
   identity and ordered base and source parents. An unverified preview selects all lanes.
+  If main advanced after the event, [KEL-313 D-1](kel313-tia-validation-units.md#d-1-reuse-existing-owners)
+  governs verification (#1729 `docs/specs/kel313-tia-validation-units.md:124@6c3b9d4420a9b725c704287c55342756b24a178d`).
+  Keep intervening changes in the comparison. Do not focus or reuse tests for this range.
   A push compares the before and after commits.
   For follow-up builds and tests, [KEL-313](kel313-tia-validation-units.md) permits
   a verified previous merge on the same base. Security checks keep the whole PR comparison.
@@ -92,7 +95,7 @@ authority, process ownership, permissions, wire bytes, or performance claims.
 
 ## 5. Boundaries
 
-- Implement in: `.github/workflows/ci.yml`, `tools/ci_changes.sh`,
+- Implement in: `.github/workflows/ci.yml`, `tools/ci_changes.sh`, `tools/ci_inputs.py`,
   `tools/ci_changes_test.sh`, `AGENTS.md`, `.agents/testing.md`.
 - Must not touch: Keld product crates, Cargo dependency declarations, wire protocol,
   permission model, or webview runtime behavior.

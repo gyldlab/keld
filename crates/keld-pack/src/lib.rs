@@ -38,7 +38,8 @@ pub use macos::{
 #[cfg(target_os = "macos")]
 pub use macos_metadata::{
     MACOS_APP_RELATIVE_PATH, MACOS_BUN_RELATIVE_PATH, MACOS_HOST_EXECUTABLE, MACOS_LOCAL_TARGET,
-    MAX_MACOS_METADATA_BYTES, MacosBundleMetadata, MacosMetadataError, macos_bun_tree_sha256,
+    MACOS_PAGE_ENVIRONMENT, MAX_MACOS_METADATA_BYTES, MacosBundleMetadata, MacosMetadataError,
+    macos_bun_tree_sha256,
 };
 
 /// Exact relative path of the content-authenticated Slice-A update policy.
