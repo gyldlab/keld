@@ -75,6 +75,7 @@ check_results() {
 
     require_success "change router" "$1" || return 1
     require_success "gitleaks" "$8" || return 1
+    require_success "dependency review" "${25}" || return 1
     # This independent job is unconditionally required even if no Rust/TS/docs
     # sources changed. Its tests must not delay the router's output emission.
     require_success "independent router contract tests" "${35}" || return 1
@@ -116,7 +117,6 @@ check_results() {
     require_routed_result "CodeQL rust analysis and upload" "${19}" "${22}" || return 1
     require_routed_result "CodeQL javascript-typescript analysis and upload" "${20}" "${23}" || return 1
     require_routed_result "CodeQL actions analysis and upload" "${21}" "${24}" || return 1
-    require_success "dependency review" "${25}" || return 1
     require_routed_result "Windows workspace path and process contracts" "${26}" "${27}" || return 1
     if [[ "${27}" == true ]]; then
         require_success "Ubuntu workspace contracts in hygiene" "$9" || return 1
@@ -631,6 +631,11 @@ router_contract_self_test() {
         fail "a failed scan must be identified even when its shared router job also fails"
     fi
     row[7]=success
+    normalized_args[7]=success
+    normalized_args[24]=failure
+    if diagnostic="$(check_results "${normalized_args[@]}" 2>&1)" || [[ "$diagnostic" != *"dependency review"* ]]; then
+        fail "a failed dependency review must be identified when its shared router job also fails"
+    fi
     if check_results "${row[@]}" >/dev/null 2>&1; then
         fail "the 34-argument hosted handoff omitting independent router contracts was accepted"
         return 1

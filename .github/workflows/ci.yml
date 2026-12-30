@@ -167,12 +167,18 @@ jobs:
     timeout-minutes: 10
     outputs:
       gitleaks: ${{ steps.gitleaks_scan.outcome }}
+      dependency: ${{ steps.dependency_review.outcome }}
+      contracts: ${{ steps.router_tests.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: router_checkout
         with:
           persist-credentials: false
           fetch-depth: 0
+          # The dependency action writes large summaries in the workspace root.
+          path: source
       - name: Install gitleaks 8.30.1
+        working-directory: source
         run: |
           set -euo pipefail
           version=8.30.1
@@ -190,6 +196,7 @@ jobs:
       # not merge input, so their content must not fail unrelated pull requests.
       - name: Scan
         id: gitleaks_scan
+        working-directory: source
         env:
           KELD_GITLEAKS_EVENT: ${{ github.event_name }}
           KELD_GITLEAKS_PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -221,9 +228,48 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: router_python
         with:
           python-version: "3.15.3"
+      # A failed scan must not suppress dependency review. Check the script
+      # before sharing the runner. Refuse to overwrite an existing review file.
+      - name: Reject incomplete dependency metadata
+        id: dependency_metadata
+        working-directory: source
+        if: ${{ !cancelled() && steps.router_checkout.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KELD_DEPENDENCY_REPOSITORY: ${{ github.repository }}
+          KELD_DEPENDENCY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          KELD_DEPENDENCY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          test ! -e "$GITHUB_WORKSPACE/summary.md"
+          test ! -L "$GITHUB_WORKSPACE/summary.md"
+          echo 'cfbe5c9d1d1f0e5e25072168504b6132abc9ffed7e5416981665cec24323b5b0  tools/dependency_review_metadata.sh' | sha256sum -c -
+          tools/dependency_review_metadata.sh test
+          tools/dependency_review_metadata.sh check "$KELD_DEPENDENCY_REPOSITORY" "$KELD_DEPENDENCY_BASE" "$KELD_DEPENDENCY_HEAD"
+      # GitHub's supported manifest graph is the oracle. bun.lock transitive
+      # coverage is not implied; see docs/engineering/security-ci.md.
+      - name: Review dependency vulnerabilities
+        id: dependency_review
+        if: ${{ !cancelled() && steps.dependency_metadata.outcome == 'success' }}
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          base-ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          head-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fail-on-severity: low
+          fail-on-scopes: runtime, development, unknown
+          vulnerability-check: true
+          license-check: false # Cargo license policy remains owned by deny.toml.
+          comment-summary-in-pr: never
+          retry-on-snapshot-warnings: false
+          warn-only: false
+          show-openssf-scorecard: false
+      # Dependency failures must not suppress tests after successful setup.
       - name: Router contract tests
+        id: router_tests
+        working-directory: source
+        if: ${{ !cancelled() && steps.router_python.outcome == 'success' }}
         run: tools/ci_changes_test.sh
 
   fmt:
@@ -1184,39 +1230,6 @@ jobs:
           skip-queries: false
           wait-for-processing: true
 
-  dependency-review:
-    name: dependency review
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Reject incomplete dependency metadata
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KELD_DEPENDENCY_REPOSITORY: ${{ github.repository }}
-          KELD_DEPENDENCY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          KELD_DEPENDENCY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          tools/dependency_review_metadata.sh test
-          tools/dependency_review_metadata.sh check "$KELD_DEPENDENCY_REPOSITORY" "$KELD_DEPENDENCY_BASE" "$KELD_DEPENDENCY_HEAD"
-      # GitHub's supported manifest graph is the oracle. bun.lock transitive
-      # coverage is not implied; see docs/engineering/security-ci.md.
-      - name: Review dependency vulnerabilities
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
-        with:
-          base-ref: ${{ github.event.pull_request.base.sha || github.event.before }}
-          head-ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fail-on-severity: low
-          fail-on-scopes: runtime, development, unknown
-          vulnerability-check: true
-          license-check: false # Cargo license policy remains owned by deny.toml.
-          comment-summary-in-pr: never
-          retry-on-snapshot-warnings: false
-          warn-only: false
-          show-openssf-scorecard: false
-
   macos-gui:
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest') && contains(format(' {0} ', needs.changes.outputs.packages), ' keld-host ') }}
@@ -1374,7 +1387,6 @@ jobs:
       - codeql-rust
       - codeql-javascript-typescript
       - codeql-actions
-      - dependency-review
       - workspace-contracts
       - windows-media
       - macos-gui
@@ -1412,7 +1424,7 @@ jobs:
           KELD_ROUTE_CODEQL_RUST: ${{ needs.changes.outputs.codeql_rust }}
           KELD_ROUTE_CODEQL_JAVASCRIPT_TYPESCRIPT: ${{ needs.changes.outputs.codeql_javascript_typescript }}
           KELD_ROUTE_CODEQL_ACTIONS: ${{ needs.changes.outputs.codeql_actions }}
-          KELD_RESULT_DEPENDENCY_REVIEW: ${{ needs['dependency-review'].result }}
+          KELD_RESULT_DEPENDENCY_REVIEW: ${{ needs['router-contracts'].outputs.dependency }}
           KELD_RESULT_WORKSPACE: ${{ needs['workspace-contracts'].result }}
           KELD_ROUTE_WORKSPACE: ${{ needs.changes.outputs.workspace }}
           KELD_EVENT_NAME: ${{ github.event_name }}
@@ -1422,7 +1434,7 @@ jobs:
           KELD_ROUTE_DOCTEST: ${{ needs.changes.outputs.doctest }}
           KELD_RESULT_MEDIA: ${{ needs['windows-media'].result }}
           KELD_ROUTE_MEDIA: ${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}
-          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result }}
+          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result == 'success' && needs['router-contracts'].outputs.contracts || 'failure' }}
           KELD_MACOS_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_RESULT_MACOS_GUI: ${{ needs['macos-gui'].result }}
           KELD_RESULT_MACOS_ROUTER: ${{ needs['macos-router'].result }}

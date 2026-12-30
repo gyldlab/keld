@@ -73,6 +73,7 @@ fn gitleaks_scan_step() -> String {
     let mut lines = vec![
         "      - name: Scan".to_owned(),
         "        id: gitleaks_scan".to_owned(),
+        "        working-directory: source".to_owned(),
         "        env:".to_owned(),
     ];
     lines.extend(
@@ -148,9 +149,13 @@ fn valid_workflow() -> String {
             "        with:",
             "          fetch-depth: 0",
             "          persist-credentials: false",
+            "          path: source",
             "      - run: echo 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb | sha256sum -c -",
             &gitleaks_scan_step(),
             "      - name: Router contract tests",
+            "        id: router_tests",
+            "        working-directory: source",
+            "        if: ${{ !cancelled() && steps.router_python.outcome == 'success' }}",
             "        run: tools/ci_changes_test.sh",
             "  check:",
             "    strategy:",
@@ -382,7 +387,6 @@ fn valid_workflow() -> String {
             "      - codeql-rust",
             "      - codeql-javascript-typescript",
             "      - codeql-actions",
-            "      - dependency-review",
             "      - workspace-contracts",
             "      - windows-media",
             "      - macos-gui",
@@ -394,7 +398,7 @@ fn valid_workflow() -> String {
             "      - name: Verify required CI results",
             "        env:",
             "          KELD_RESULT_CHANGES: ${{ needs.changes.result }}",
-            "          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result }}",
+            "          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result == 'success' && needs['router-contracts'].outputs.contracts || 'failure' }}",
             "          KELD_RESULT_FMT: ${{ needs.fmt.result }}",
             "          KELD_ROUTE_RUSTFMT: ${{ needs.changes.outputs.rustfmt }}",
             "          KELD_RESULT_CHECK: ${{ needs.check.result }}",
@@ -419,7 +423,7 @@ fn valid_workflow() -> String {
             "          KELD_ROUTE_CODEQL_RUST: ${{ needs.changes.outputs.codeql_rust }}",
             "          KELD_ROUTE_CODEQL_JAVASCRIPT_TYPESCRIPT: ${{ needs.changes.outputs.codeql_javascript_typescript }}",
             "          KELD_ROUTE_CODEQL_ACTIONS: ${{ needs.changes.outputs.codeql_actions }}",
-            "          KELD_RESULT_DEPENDENCY_REVIEW: ${{ needs['dependency-review'].result }}",
+            "          KELD_RESULT_DEPENDENCY_REVIEW: ${{ needs['router-contracts'].outputs.dependency }}",
             "          KELD_RESULT_WORKSPACE: ${{ needs['workspace-contracts'].result }}",
             "          KELD_ROUTE_WORKSPACE: ${{ needs.changes.outputs.workspace }}",
             "          KELD_EVENT_NAME: ${{ github.event_name }}",
@@ -1165,7 +1169,6 @@ fn required_result_must_observe_security_jobs() {
         "codeql-rust",
         "codeql-javascript-typescript",
         "codeql-actions",
-        "dependency-review",
         "workspace-contracts",
         "check",
         "windows-media",
@@ -1206,8 +1209,12 @@ fn required_result_must_receive_security_results_without_spoofing() {
             "${{ needs.changes.outputs.codeql_actions }}",
         ),
         (
+            "KELD_RESULT_ROUTER_CONTRACTS",
+            "${{ needs['router-contracts'].result == 'success' && needs['router-contracts'].outputs.contracts || 'failure' }}",
+        ),
+        (
             "KELD_RESULT_DEPENDENCY_REVIEW",
-            "${{ needs['dependency-review'].result }}",
+            "${{ needs['router-contracts'].outputs.dependency }}",
         ),
     ] {
         let workflow = valid_workflow().replacen(expression, "success", 1);
@@ -1824,7 +1831,7 @@ fn shell_guarded_router_test_does_not_satisfy_changes_contract() {
         ),
     );
     let error = check(temp.path()).expect_err("disabled shell command must fail");
-    assert!(error.contains("unconditional"), "{error}");
+    assert!(error.contains("after Python setup"), "{error}");
     assert!(error.contains("tools/ci_changes_test.sh"), "{error}");
 }
 

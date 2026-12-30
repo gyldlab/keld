@@ -362,6 +362,9 @@ test("packageManager admission reads the five root fields, not a matching decoy"
     "crates/keld-cli/templates/hello/package.json",
   ];
   try {
+    const metadata = "tools/dependency_review_metadata.sh";
+    mkdirSync(join(root, "tools"));
+    cpSync(join(import.meta.dir, "..", metadata), join(root, metadata));
     for (const path of manifests) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       cpSync(join(import.meta.dir, "..", path), join(root, path));
@@ -524,10 +527,13 @@ test("gitleaks shares the router runner without sharing its required outcome", (
   const workflow = fixture();
   const router = workflow.jobs["router-contracts"]!;
   expect(workflow.jobs.secrets).toBeUndefined();
+  expect(workflow.jobs["dependency-review"]).toBeUndefined();
   expect(
     (router as unknown as { outputs: Record<string, unknown> }).outputs,
   ).toEqual({
     gitleaks: "${{ steps.gitleaks_scan.outcome }}",
+    dependency: "${{ steps.dependency_review.outcome }}",
+    contracts: "${{ steps.router_tests.outcome }}",
   });
   expect(router.steps[1]!.name).toBe("Install gitleaks 8.30.1");
   expect(router.steps[2]!.name).toBe("Scan");
@@ -537,6 +543,67 @@ test("gitleaks shares the router runner without sharing its required outcome", (
   expect((required.env as Record<string, unknown>).KELD_RESULT_SECRETS).toBe(
     "${{ needs['router-contracts'].outputs.gitleaks }}",
   );
+});
+
+test("dependency review writes outside the event checkout", () => {
+  const f = fixture();
+  const steps = f.jobs["router-contracts"]!.steps;
+  const inputs = steps[0]!.with as Step;
+  expect(inputs.path).toBe("source");
+  delete inputs.path;
+  expect(() => check(f)).toThrow();
+  inputs.path = "source";
+  for (const step of steps.filter((s) => s.run)) {
+    expect(step["working-directory"]).toBe("source");
+    step["working-directory"] = ".";
+    expect(() => check(f), String(step.name)).toThrow();
+    step["working-directory"] = "source";
+  }
+});
+
+test("a failed scan or dependency review cannot suppress independent work", () => {
+  for (const [name, prerequisite] of [
+    ["Reject incomplete dependency metadata", "router_checkout"],
+    ["Review dependency vulnerabilities", "dependency_metadata"],
+    ["Router contract tests", "router_python"],
+  ] as const) {
+    const f = fixture();
+    const selected = step(f, "router-contracts", name);
+    expect(selected.if).toBe(
+      "${{ !cancelled() && steps." + prerequisite + ".outcome == 'success' }}",
+    );
+    delete selected.if;
+    expect(() => check(f), name).toThrow();
+  }
+});
+
+test("the router compiler cannot set environment or extra inputs before dependency review", () => {
+  const f = fixture();
+  const compiler = f.jobs["router-contracts"]!.steps[3]!;
+  compiler.env = { BASH_ENV: "/tmp/other" };
+  expect(() => check(f)).toThrow();
+  delete compiler.env;
+  (compiler.with as Step).target = "other";
+  expect(() => check(f)).toThrow();
+});
+
+test("shared dependency review cannot forge outcomes or omit input guards", () => {
+  for (const key of ["contracts", "dependency"]) {
+    const f = fixture();
+    const outputs = (f.jobs["router-contracts"] as Step).outputs as Step;
+    outputs[key] = "success";
+    expect(() => check(f)).toThrow();
+  }
+  for (const guard of ["test ! -e", "test ! -L", "sha256sum", /[a-f0-9]{64}/]) {
+    const f = fixture();
+    const metadata = step(
+      f,
+      "router-contracts",
+      "Reject incomplete dependency metadata",
+    );
+    metadata.run = String(metadata.run).replace(guard, "true");
+    expect(() => check(f)).toThrow();
+  }
 });
 
 test("shared gitleaks cannot be skipped, forged, weakened or moved after PR code", () => {
@@ -3404,8 +3471,8 @@ for (const [job, name] of [
         [job, "Analyze and upload CodeQL results"],
       ] as const,
   ),
-  ["dependency-review", "Review dependency vulnerabilities"],
-  ["dependency-review", "Reject incomplete dependency metadata"],
+  ["router-contracts", "Review dependency vulnerabilities"],
+  ["router-contracts", "Reject incomplete dependency metadata"],
 ] as const) {
   test(`${job} ${name} cannot be skipped, removed or duplicated`, () => {
     for (const mutation of ["condition", "remove", "duplicate"] as const) {
@@ -3435,26 +3502,26 @@ for (const [job, name, key, value] of [
       ] as const,
   ),
   [
-    "dependency-review",
+    "router-contracts",
     "Review dependency vulnerabilities",
     "vulnerability-check",
     false,
   ],
-  ["dependency-review", "Review dependency vulnerabilities", "warn-only", true],
+  ["router-contracts", "Review dependency vulnerabilities", "warn-only", true],
   [
-    "dependency-review",
+    "router-contracts",
     "Review dependency vulnerabilities",
     "fail-on-severity",
     "critical",
   ],
   [
-    "dependency-review",
+    "router-contracts",
     "Review dependency vulnerabilities",
     "fail-on-scopes",
     "runtime",
   ],
   [
-    "dependency-review",
+    "router-contracts",
     "Review dependency vulnerabilities",
     "allow-ghsas",
     "GHSA-xxxx-yyyy-zzzz",
@@ -3489,7 +3556,7 @@ test("metadata admission cannot echo/swallow checks or change event refs", () =>
     const f = fixture();
     const selected = step(
       f,
-      "dependency-review",
+      "router-contracts",
       "Reject incomplete dependency metadata",
     );
     if (mutation === "ref")
@@ -3508,7 +3575,8 @@ test("scanner prerequisites cannot be reordered", () => {
   f.jobs["codeql-rust"]!.steps.reverse();
   expect(() => check(f)).toThrow("initialization must precede");
   const d = fixture();
-  d.jobs["dependency-review"]!.steps.reverse();
+  const steps = d.jobs["router-contracts"]!.steps;
+  [steps[5], steps[6]] = [steps[6]!, steps[5]!];
   expect(() => check(d)).toThrow("metadata admission must precede");
 });
 
