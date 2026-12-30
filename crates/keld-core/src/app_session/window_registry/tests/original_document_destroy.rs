@@ -395,6 +395,7 @@ fn original_document_destroy_reserves_only_the_settled_current_close() -> TestRe
     assert_eq!(reserve(&mut registry, 1, generation), refused);
     assert_eq!(reserve(&mut registry, 2, generation + 1), refused);
     assert_eq!(reserve(&mut registry, 2, generation), Ok(view));
+    assert_eq!(registry.pending_destroy_calls(), 1);
     assert_eq!(registry.native_close(view), CloseOutcome::AlreadyClosing);
     assert_eq!(
         registry.request_close(owner(1), window)?,
@@ -409,6 +410,7 @@ fn original_document_destroy_reserves_only_the_settled_current_close() -> TestRe
             .correlation,
         CorrelationId(20)
     );
+    assert_eq!(registry.pending_destroy_calls(), 0);
     assert!(matches!(
         registry.native_close(view),
         CloseOutcome::Requested { close_seq: 3, .. }

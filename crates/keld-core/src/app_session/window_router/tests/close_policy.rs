@@ -309,12 +309,10 @@ fn admit_aggregate_destroy_calls(fixture: &mut Fixture, windows: &[WindowRef]) -
             let correlation = 10_000 + window_index * 64 + offset;
             fixture.call(&WindowRequest::Destroy { window }, correlation)?;
             if offset == 0 {
-                assert_eq!(
+                assert!(matches!(
                     fixture.commands.recv_timeout(Duration::from_secs(3))?,
-                    AppWindowCommand::DestroyWindow {
-                        view: WebviewId(window_index + 100),
-                    }
-                );
+                    AppWindowCommand::DestroyWindow { view } if view == WebviewId(window_index + 100)
+                ));
             } else {
                 assert!(
                     fixture.commands.try_recv().is_err(),
@@ -371,12 +369,12 @@ fn release_first_window_and_reply_accepted_calls(
 
 fn destroy_target_after_release_slot(fixture: &mut Fixture, target: WindowRef) -> TestResult {
     fixture.call(&WindowRequest::Destroy { window: target }, 50_004)?;
-    assert_eq!(
+    assert!(matches!(
         fixture.commands.recv_timeout(Duration::from_secs(3))?,
         AppWindowCommand::DestroyWindow {
-            view: WebviewId(116),
+            view: WebviewId(116)
         }
-    );
+    ));
     fixture
         .handle
         .window_native_event(AppWindowEvent::WindowReleased {
