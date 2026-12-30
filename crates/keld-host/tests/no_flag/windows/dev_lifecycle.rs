@@ -9,8 +9,8 @@ use crate::support::handles::assert_dev_lease_handle_isolation;
 use crate::support::process::{PIPE_DRAIN_KILL_SWITCH, pipe_text_by};
 use crate::support::process::{
     assert_process_signaled, open_process_for_wait, process_exists, read_pipe_on_thread,
-    terminate_test_process, wait_child, wait_for_child_process, wait_for_cleanup_sentinel,
-    wait_process_gone,
+    terminate_test_process, wait_child, wait_for_child_process, wait_for_child_process_reporting,
+    wait_for_cleanup_sentinel, wait_for_cleanup_sentinel_reporting, wait_process_gone,
 };
 use crate::support::product::ProductFixture;
 use crate::support::product_cycle::run_product_cycle;
@@ -291,10 +291,12 @@ fn shipping_windows_cli_death_reaps_the_delegated_host_and_bun() {
         .expect("retain the controller File handle for the lease census");
     let stdout = read_pipe_on_thread(cli.stdout.take().expect("captured CLI stdout"));
     let stderr = read_pipe_on_thread(cli.stderr.take().expect("captured CLI stderr"));
-    let host_pid =
-        wait_for_child_process(&mut cli, "keld-host.exe", Instant::now() + PRODUCT_DEADLINE);
+    let captured = Some((&stdout, &stderr));
+    let deadline = Instant::now() + PRODUCT_DEADLINE;
+    let host_pid = wait_for_child_process_reporting(&mut cli, captured, "keld-host.exe", deadline);
     let host = open_process_for_wait(host_pid, false);
-    let cleanup_pid = wait_for_cleanup_sentinel(&mut cli, Instant::now() + PRODUCT_DEADLINE);
+    let deadline = Instant::now() + PRODUCT_DEADLINE;
+    let cleanup_pid = wait_for_cleanup_sentinel_reporting(&mut cli, captured, deadline);
     let runtime = keld_wv::webview2::runtime_version()
         .ok()
         .filter(|version| {

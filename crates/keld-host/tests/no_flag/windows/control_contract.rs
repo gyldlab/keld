@@ -13,8 +13,9 @@ use crate::support::control::{
     read_control_line_or_host_failure, try_read_control_line,
 };
 use crate::support::process::{
-    PIPE_DRAIN_KILL_SWITCH, open_process_for_wait, pipe_text_by, read_pipe_on_thread,
-    wait_for_child_process, wait_for_cleanup_sentinel, wait_for_process_signal,
+    PIPE_DRAIN_KILL_SWITCH, PipeText, open_process_for_wait, pipe_text_by, read_pipe_on_thread,
+    wait_for_child_process, wait_for_child_process_reporting, wait_for_cleanup_sentinel,
+    wait_for_cleanup_sentinel_reporting, wait_for_process_signal,
 };
 use crate::{CONTROL_LINE_LIMIT, PRODUCT_DEADLINE, startup_kill_switch, wait_child};
 use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -330,6 +331,77 @@ fn leased_ready_eof_reports_the_actual_exited_host_and_drained_output() {
     );
 }
 
+/// Output written just before a protocol failure may not be copied yet by
+/// the reader thread. The report must give the readers a bounded drain
+/// instead of a zero-time snapshot.
+#[test]
+fn leased_ready_failure_drains_output_not_yet_copied() {
+    /// Hands its bytes to the reader thread only after a delay, like a pipe
+    /// whose final write lands after the failure is observed.
+    struct LateRead(&'static [u8]);
+    impl std::io::Read for LateRead {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Ok(0);
+            }
+            // Only elapsed time models a reader thread that has not copied
+            // the bytes yet when the failure is reported.
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "only a delayed copy reproduces the zero-time snapshot gap"
+            )]
+            thread::sleep(Duration::from_millis(200));
+            let count = self.0.len().min(buf.len());
+            buf[..count].copy_from_slice(&self.0[..count]);
+            self.0 = &self.0[count..];
+            Ok(count)
+        }
+    }
+    let mut host = Command::new("cmd.exe")
+        .args(["/d", "/c", "more"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("live Host stand-in");
+    let host_handle = open_process_for_wait(host.id(), false);
+    let mut cli = Command::new("cmd.exe")
+        .args(["/d", "/c", "more"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("live CLI stand-in");
+    let stdout = read_pipe_on_thread(LateRead(b"GH814_LATE_STDOUT\n"));
+    let stderr = read_pipe_on_thread(LateRead(b"KELD-CORE-037: late Host failure\n"));
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("lease control listener");
+    let mut peer = TcpStream::connect(listener.local_addr().expect("control address"))
+        .expect("lease control peer");
+    peer.write_all(
+        b"HELLO 31337 fixture-private-app-link-token\nDESCENDANT 0\nLEASE_HANDLE 1\nLINK_EOF\n",
+    )
+    .expect("terminal lease records");
+    let witness = LeasedReadyHost {
+        pid: host.id(),
+        process: &host_handle,
+        stdout: &stdout,
+        stderr: &stderr,
+        runtime: "synthetic-runtime",
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        accept_ready_generation_with_lease(&listener, &mut cli, &witness)
+    }));
+    let _ = cli.kill();
+    let _ = cli.wait();
+    let _ = host.kill();
+    let _ = host.wait();
+    let failure = outcome.expect_err("LINK_EOF must not be accepted as leased READY");
+    let message = failure
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| failure.downcast_ref::<&str>().copied())
+        .expect("panic detail");
+    for required in ["GH814_LATE_STDOUT", "KELD-CORE-037: late Host failure"] {
+        assert!(message.contains(required), "missing {required}: {message}");
+    }
+}
+
 /// A complete lease generation retains the original positive protocol and
 /// receives READY/ECHO records without depending on any diagnostic output.
 #[test]
@@ -521,6 +593,55 @@ fn delegation_waits_report_an_exited_parent_with_its_output() {
             started.elapsed() < PRODUCT_DEADLINE,
             "the wait ran out its deadline instead of failing on the parent's exit"
         );
+    }
+}
+
+/// A caller that drains the parent's pipes from spawn (the leased shipping
+/// test) no longer has them on the `Child`. An early parent exit must still
+/// report the drained output instead of failing on the missing pipe.
+#[test]
+fn delegation_waits_report_an_exited_parent_from_drained_pipes() {
+    type DelegationWait = fn(&mut std::process::Child, (&PipeText, &PipeText), Instant) -> u32;
+    let host: DelegationWait = |parent, captured, deadline| {
+        wait_for_child_process_reporting(parent, Some(captured), "keld-host.exe", deadline)
+    };
+    let sentinel: DelegationWait = |parent, captured, deadline| {
+        wait_for_cleanup_sentinel_reporting(parent, Some(captured), deadline)
+    };
+    for (wait, delegate) in [(host, "keld-host.exe"), (sentinel, "cleanup sentinel")] {
+        let mut parent = Command::new("cmd.exe")
+            .args([
+                "/d",
+                "/c",
+                "echo GH814_DRAINED_STDOUT & echo GH814_DRAINED_STDERR 1>&2 & exit /b 27",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("exiting delegation parent");
+        let stdout = read_pipe_on_thread(parent.stdout.take().expect("parent stdout"));
+        let stderr = read_pipe_on_thread(parent.stderr.take().expect("parent stderr"));
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            wait(
+                &mut parent,
+                (&stdout, &stderr),
+                Instant::now() + PRODUCT_DEADLINE,
+            )
+        }))
+        .expect_err("an exited parent cannot delegate");
+        let message = failure
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| failure.downcast_ref::<&str>().copied())
+            .expect("panic message");
+        for expected in [
+            format!("exited before `{delegate}` was observed under it"),
+            "exit code: 27".to_owned(),
+            "stdout:\nGH814_DRAINED_STDOUT".to_owned(),
+            "stderr:\nGH814_DRAINED_STDERR".to_owned(),
+        ] {
+            assert!(message.contains(&expected), "missing {expected}: {message}");
+        }
     }
 }
 

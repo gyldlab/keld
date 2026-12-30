@@ -350,9 +350,20 @@ pub(crate) fn wait_process_gone(pid: u32, deadline: Instant) {
 /// first it can no longer delegate, so this fails at once with its status and
 /// output instead of waiting out `deadline` blind.
 pub(crate) fn wait_for_child_process(parent: &mut Child, name: &str, deadline: Instant) -> u32 {
+    wait_for_child_process_reporting(parent, None, name, deadline)
+}
+
+/// [`wait_for_child_process`] for a caller that already drains `parent`'s
+/// pipes from spawn: an early exit reports `captured` instead.
+pub(crate) fn wait_for_child_process_reporting(
+    parent: &mut Child,
+    captured: Option<(&PipeText, &PipeText)>,
+    name: &str,
+    deadline: Instant,
+) -> u32 {
     let parent_pid = parent.id();
     loop {
-        assert_delegating_parent_live(parent, name);
+        assert_delegating_parent_live(parent, captured, name);
         let script = format!(
             "$p=Get-CimInstance Win32_Process -Filter \"ParentProcessId={parent_pid}\" | Where-Object {{$_.Name -eq '{name}' -and $_.CommandLine -notmatch 'keld-windows-dev-stage-cleanup'}} | Select-Object -First 1 -ExpandProperty ProcessId; if ($p) {{$p}}"
         );
@@ -392,9 +403,19 @@ pub(crate) fn wait_for_child_process(parent: &mut Child, name: &str, deadline: I
 /// The pid of `parent`'s Windows dev-stage cleanup sentinel, once it appears; fails
 /// at once with `parent`'s status and output if `parent` exits first.
 pub(crate) fn wait_for_cleanup_sentinel(parent: &mut Child, deadline: Instant) -> u32 {
+    wait_for_cleanup_sentinel_reporting(parent, None, deadline)
+}
+
+/// [`wait_for_cleanup_sentinel`] for a caller that already drains `parent`'s
+/// pipes from spawn: an early exit reports `captured` instead.
+pub(crate) fn wait_for_cleanup_sentinel_reporting(
+    parent: &mut Child,
+    captured: Option<(&PipeText, &PipeText)>,
+    deadline: Instant,
+) -> u32 {
     let parent_pid = parent.id();
     loop {
-        assert_delegating_parent_live(parent, "cleanup sentinel");
+        assert_delegating_parent_live(parent, captured, "cleanup sentinel");
         let script = format!(
             "$p=Get-CimInstance Win32_Process -Filter \"ParentProcessId={parent_pid}\" | Where-Object {{$_.CommandLine -match 'keld-windows-dev-stage-cleanup-v1'}} | Select-Object -First 1 -ExpandProperty ProcessId; if ($p) {{$p}}"
         );
@@ -419,12 +440,19 @@ pub(crate) fn wait_for_cleanup_sentinel(parent: &mut Child, deadline: Instant) -
 
 /// Fails with `parent`'s exit status and captured output if it has exited before
 /// `delegate` was observed under it.
-fn assert_delegating_parent_live(parent: &mut Child, delegate: &str) {
+fn assert_delegating_parent_live(
+    parent: &mut Child,
+    captured: Option<(&PipeText, &PipeText)>,
+    delegate: &str,
+) {
     if let Some(status) = parent.try_wait().expect("observe delegating parent") {
+        let output = match captured {
+            Some((stdout, stderr)) => drained_output(stdout, stderr),
+            None => exited_child_output(parent),
+        };
         panic!(
-            "parent {} exited before `{delegate}` was observed under it: {status}\n{}",
+            "parent {} exited before `{delegate}` was observed under it: {status}\n{output}",
             parent.id(),
-            exited_child_output(parent)
         );
     }
 }
@@ -436,10 +464,15 @@ fn assert_delegating_parent_live(parent: &mut Child, delegate: &str) {
 pub(crate) fn exited_child_output(child: &mut Child) -> String {
     let stdout = read_pipe_on_thread(child.stdout.take().expect("captured exited child stdout"));
     let stderr = read_pipe_on_thread(child.stderr.take().expect("captured exited child stderr"));
+    drained_output(&stdout, &stderr)
+}
+
+/// Both captures, each drained under one shared [`PIPE_DRAIN_KILL_SWITCH`].
+pub(crate) fn drained_output(stdout: &PipeText, stderr: &PipeText) -> String {
     let drained = Instant::now() + PIPE_DRAIN_KILL_SWITCH;
     format!(
         "stdout:\n{}\nstderr:\n{}",
-        pipe_text_by(&stdout, drained),
-        pipe_text_by(&stderr, drained)
+        pipe_text_by(stdout, drained),
+        pipe_text_by(stderr, drained)
     )
 }

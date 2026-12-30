@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::GetExitCodeProcess;
 
 use crate::support::process::{
-    PipeText, exited_child_output, pipe_text_by, wait_for_process_signal,
+    PipeText, drained_output, exited_child_output, wait_for_process_signal,
 };
 use crate::{CONTROL_LINE_LIMIT, PRODUCT_DEADLINE, startup_kill_switch};
 
@@ -277,10 +277,11 @@ fn fail_with_actual_host_evidence(
         Ok(None) => String::from("running"),
         Err(error) => format!("unproven ({error})"),
     };
-    let stdout = pipe_text_by(host.stdout, Instant::now());
-    let stderr = pipe_text_by(host.stderr, Instant::now());
+    // A bounded drain, not a zero-time snapshot: the Host's last write may
+    // not be copied by its reader thread yet.
+    let output = drained_output(host.stdout, host.stderr);
     panic!(
-        "{original}; actual_host_pid={} actual_host_state={host_state};          cli_pid={} cli_state={helper_state}; webview2_runtime={};          observed helper/Host stdout:\n{stdout}\nobserved helper/Host stderr:\n{stderr}",
+        "{original}; actual_host_pid={} actual_host_state={host_state};          cli_pid={} cli_state={helper_state}; webview2_runtime={};          observed helper/Host {output}",
         host.pid,
         cli.id(),
         host.runtime,
