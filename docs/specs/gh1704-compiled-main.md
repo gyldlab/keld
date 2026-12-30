@@ -129,13 +129,14 @@ Select the ordinary build, and name the file, when application code outside the 
 - a CommonJS entry
 - `module.parent`, JSX, a Bun macro or a `@bun-cjs` file
 - an import with a query, a `data:` address, or a `type` that differs from the file
-- a `fork`, or a child process started from `process.execPath`
+- an imported file that is not JavaScript, TypeScript or a data format, such as an image
+- a `fork`, a `cluster` import, or a child process started from `process.execPath`
 - any compiler warning
-- an import that the ordinary runtime resolves to another file
+- an import from outside the application package
 
-A developer may accept one warning in `keld.build.ts`. The entry names the code, the package and its exact version. An entry that matches nothing fails the build. The build receipt lists each accepted warning.
+A developer may accept one warning in `keld.build.ts`. The entry names the code, the package and its exact version. An entry that matches nothing fails the build, unless another input already selected the ordinary build. The build receipt lists each accepted warning.
 
-The build does not see a program path that reaches the start call through a function, an object or another file. Such a child exits with `KELD-IPC-029`, and T-2 tests the child processes of the application. The build does not see `module` under another name either, as in `const { filename } = module`.
+The child-process check reads one file at a time and is best effort. It misses a program path that goes through a function, an object, another name or another file. Such a child exits with `KELD-IPC-029`, and T-2 tests the child processes of the application. The build does not see `module` under another name either, as in `const { filename } = module`.
 
 Do not enable runtime imports from arbitrary disk paths. A clean compiler run does not prove that the graph is complete.
 

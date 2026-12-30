@@ -7,7 +7,7 @@
 // A defect of an input or of the compiler is neither: this process fails, and so does the build.
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 
 const { entry, generated, preload, accepted, out } = JSON.parse(
   process.argv[2],
@@ -63,8 +63,8 @@ function readsModuleIdentity(code) {
   }
 }
 
-// A program path as the runtime names it, after an optional `a || ` or `a ? b : `.
-const OWN_PROGRAM = String.raw`(?:[^(){}\[\]=;,\n]*(?:\|\||\?\?|[?:])\s*)?(?:(?:[\w$]+\??\.)*(?:execPath|argv0)|(?:process|Bun)\.argv\[0\])(?![\w$.])`;
+// A program path as the runtime names it.
+const OWN_PROGRAM = String.raw`(?:(?:[\w$]+\??\.)*(?:execPath|argv0)|(?:process|Bun)\.argv\[0\])(?![\w$.])`;
 const STARTS_CHILDREN =
   /["'`](?:node:)?(?:child_process|bun)["'`]|\bBun\.(?:spawn|\$)|\}\s*=\s*Bun\b/;
 const STARTS_OWN_PROGRAM = new RegExp(
@@ -76,6 +76,8 @@ const STARTS_OWN_PROGRAM = new RegExp(
     String.raw`(?:\[|\bcmd:|\$\{|\+)\s*${OWN_PROGRAM}`,
     // A stored value.
     String.raw`(?<![=!<>])=(?![=>])\s*${OWN_PROGRAM}`,
+    // One of two values.
+    String.raw`(?:\|\||\?|\?[^{},;\n]*:)\s*${OWN_PROGRAM}`,
   ].join("|"),
 );
 
@@ -133,6 +135,8 @@ function withInstalledIdentity(file, source, loader) {
   return code;
 }
 
+const COMPILED_FILE = /^\.(?:[cm]?[jt]s|[jt]sx|json[c5]?|toml|ya?ml|txt)$/;
+
 /** The module that the ordinary runtime loads for this import, or undefined. */
 function resolveAsRuntime({ path, importer, kind, with: attributes }) {
   let found;
@@ -154,8 +158,11 @@ function resolveAsRuntime({ path, importer, kind, with: attributes }) {
   if (found && inRoot(found).startsWith(".."))
     refuse(from, `imports "${path}" from outside the application package`);
   const type = attributes?.type;
+  const extension = extname(found ?? "");
   if (
     /^data:|\?/.test(found ?? "") ||
+    // Bun gives this plugin the loader "js" for an unknown extension.
+    (extension && !COMPILED_FILE.test(extension)) ||
     (type && !found?.endsWith(type === "text" ? ".txt" : `.${type}`))
   ) {
     refuse(
@@ -232,7 +239,7 @@ const plugin = {
         modules.push(file);
         const source = readFileSync(path, "utf8");
         if (
-          /^\/\/ @bun\b.*@bun-cjs|\btype\s*:\s*["']macro["']|["']macro:/m.test(
+          /^\/\/ @bun\b.*@bun-cjs|\btype["']?\s*:\s*["']macro["']|["']macro:/m.test(
             source,
           )
         ) {

@@ -282,6 +282,8 @@ fn an_unsupported_input_is_named_and_not_compiled() {
     let app = App::new(literal);
     app.write("src/plugin.mjs", "export const name = 'PLUGIN';\n");
     app.write("src/macro.ts", "export const name = () => 'PLUGIN';\n");
+    app.write("src/image.png", "PNG");
+    app.write("src/page.html", "<p>PAGE</p>");
     assert_eq!(app.output(&app.program()), format!("{BARRIER}PLUGIN\n"));
 
     for (main, expected) in [
@@ -318,6 +320,26 @@ fn an_unsupported_input_is_named_and_not_compiled() {
         (
             "const program = process.env.PROGRAM ?? process.argv0;\nglobalThis.start = () => Bun.spawn({ cmd: [program] });\nconsole.log('PLUGIN');\n",
             "child process",
+        ),
+        (
+            "import { spawnSync } from 'node:child_process';\nglobalThis.start = (named) => spawnSync(named() ? 'x' : process.execPath);\nconsole.log('PLUGIN');\n",
+            "child process",
+        ),
+        (
+            "const program = [''].at(0) || process.execPath;\nglobalThis.start = () => Bun.spawn({ cmd: [program] });\nconsole.log('PLUGIN');\n",
+            "child process",
+        ),
+        (
+            "import image from './image.png';\nconsole.log(image.endsWith('.png') && 'PLUGIN');\n",
+            "in a form",
+        ),
+        (
+            "import page from './page.html';\nglobalThis.page = page;\nconsole.log('PLUGIN');\n",
+            "in a form",
+        ),
+        (
+            "import { name } from './macro.ts' with { 'type': 'macro' };\nconsole.log(name());\n",
+            "macro",
         ),
         (
             "import { name } from './plugin.mjs?again';\nconsole.log(name);\n",
