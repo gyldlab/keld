@@ -1,6 +1,6 @@
 # Spec: Windows native dialogs and synchronous dirty-close results
 
-- Status: approved
+- Status: draft
 - Tracker: GH-1189
 - Owner: Monish Khandelwal (@0monish)
 - Updated: 2026-12-31
