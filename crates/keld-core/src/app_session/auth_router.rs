@@ -620,6 +620,9 @@ fn finish_worker_tail(
     session: &AuthSession,
     failure: Option<HostAppError>,
 ) -> Result<(), HostAppError> {
+    // `enqueue_auth` holds this guard while it owns a lease. Admission is closed, so no
+    // caller can own one after this point.
+    drop(handle.shutdown.transition_guard());
     // Pending queued work has no native effects, and must not reenter.
     while let Ok(work) = receiver.try_recv() {
         session.take(&work.ticket)?;
@@ -691,14 +694,12 @@ fn dispatch_result(
 ) {
     match state {
         HandleState::Ready(response) => {
-            observe_auth_publication(
-                handle,
-                session,
-                failure,
-                handle.publish_auth(session, &ticket, response),
-            );
+            let publication = handle.publish_auth(session, &ticket, response);
             #[cfg(test)]
             session.hold_after_ready_publication(ticket.key.1);
+            // A failure stops the tail, and the tail expects no lease of an answered call.
+            drop(ticket);
+            observe_auth_publication(handle, session, failure, publication);
         }
         HandleState::Pending {
             operation,
