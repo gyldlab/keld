@@ -143,6 +143,8 @@ struct RecordingOwner {
     serviced: RefCell<Vec<(bool, bool)>>,
     fail_present: Cell<bool>,
     fail_service: Cell<bool>,
+    pending: Cell<bool>,
+    order: RefCell<Vec<&'static str>>,
 }
 
 fn fixture_error() -> WvError {
@@ -156,12 +158,17 @@ impl NativeModalOwner for RecordingOwner {
         _stopping: bool,
         arm: &dyn Fn(),
     ) -> Result<(), WvError> {
+        self.order.borrow_mut().push("present");
         self.presented.borrow_mut().push(parent(PARENT));
         arm();
         if self.fail_present.get() {
             return Err(fixture_error());
         }
         Ok(())
+    }
+
+    fn pending(&self) -> bool {
+        self.pending.get()
     }
 
     fn service(
@@ -319,4 +326,30 @@ fn modal_entry_services_holds_and_defers_stops_while_presenting() {
         ],
         "held commands replay in order after Show returns"
     );
+}
+
+#[test]
+fn the_hook_dispatches_the_message_in_hand_before_entering_a_pending_modal() {
+    let Bound { entry, owner, .. } = bound();
+    let dispatch = || owner.order.borrow_mut().push("dispatch");
+
+    // Nothing queued: Tao dispatches the message itself.
+    assert!(!entry.enter_from_hook(dispatch));
+    assert_eq!(*owner.order.borrow(), [] as [&str; 0]);
+
+    // Held commands replay first, through Tao's own dispatch.
+    owner.pending.set(true);
+    entry
+        .gate
+        .borrow_mut()
+        .held
+        .push_back(AppWindowCommand::DestroyWindow { view: PARENT });
+    assert!(!entry.enter_from_hook(dispatch));
+    entry.gate.borrow_mut().held.clear();
+    assert_eq!(*owner.order.borrow(), [] as [&str; 0]);
+
+    // Work pending: the in-hand message (Tao's wake, say) runs first, then
+    // the modal, and Tao is told the message was handled.
+    assert!(entry.enter_from_hook(dispatch));
+    assert_eq!(*owner.order.borrow(), ["dispatch", "present"]);
 }

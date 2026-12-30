@@ -43,12 +43,14 @@ enum CleanupCause {
 /// Dismisses the shown dialog. Production holds an `AddRef`ed `IFileDialog`.
 type NativeClose = Rc<dyn Fn() -> Result<(), IpcError>>;
 
-/// A Close can fail, or arrive before the dialog window exists and do nothing,
-/// so `service` repeats it on the loop's existing wait until `Show` returns.
+/// A dismissal can fail, arrive before the dialog window exists, or be an
+/// `S_OK` Close that a settled dialog ignores, so `service` repeats it on the
+/// loop's existing wait until `Show` returns.
 const CLOSE_RETRY: Duration = Duration::from_millis(50);
-/// After this many refused Closes the loop ends as Fatal, held until `Show`
-/// returns, and no further Close is sent. 40 x 50 ms is two seconds.
-const CLOSE_FAILURES: u32 = 40;
+/// If `Show` is still on the stack one retry after this many attempts
+/// (40 x 50 ms, two seconds), the loop ends as Fatal, held until `Show`
+/// returns, and no further attempt is sent. Only `Show` returning is proof.
+const CLOSE_ATTEMPTS: u32 = 40;
 
 /// The native Open panel. Production is [`WindowsOpenDialog`]; tests use a
 /// stand-in, because the real one needs a COM apartment and a desktop.
@@ -80,9 +82,11 @@ struct ActiveModal {
     deadline: Instant,
     close: NativeClose,
     cleanup: Option<CleanupCause>,
-    /// Refused Closes since `cleanup` was recorded, and when the next is due.
-    close_failures: u32,
+    /// Dismissal attempts since `cleanup` was recorded, when the next is due,
+    /// and whether the bound already escalated.
+    close_attempts: u32,
     retry_at: Option<Instant>,
+    escalated: bool,
 }
 
 /// The Windows dialog UI owner. Its COM objects and callbacks stay on the
@@ -223,8 +227,9 @@ impl DialogModalOwner {
             deadline: work.deadline,
             close: panel.closer(),
             cleanup: None,
-            close_failures: 0,
+            close_attempts: 0,
             retry_at: None,
+            escalated: false,
         });
         arm();
         let shown = panel.show(owner_window);
@@ -241,10 +246,10 @@ impl DialogModalOwner {
         self.finish(owner, outcome, file_result)
     }
 
-    /// Record why Keld must dismiss the shown dialog, then send `Close` now and
-    /// every [`CLOSE_RETRY`] until `Show` returns. A Close that succeeds may
-    /// still have come too early, so success does not stop the retries;
-    /// [`CLOSE_FAILURES`] refusals end the loop as Fatal.
+    /// Record why Keld must dismiss the shown dialog, then send a dismissal
+    /// now and every [`CLOSE_RETRY`] until `Show` returns. A delivered attempt
+    /// is not proof; [`CLOSE_ATTEMPTS`] attempts with `Show` still running
+    /// end the loop as Fatal.
     fn service_active(
         &self,
         live: &mut dyn FnMut(WebviewId) -> bool,
@@ -275,32 +280,30 @@ impl DialogModalOwner {
                 // Record before Close: whatever Show returns is now a dismissal.
                 active.cleanup = Some(cause);
             }
-            if active.close_failures >= CLOSE_FAILURES {
-                return Ok(None); // Already escalated; Fatal is held.
+            if active.escalated {
+                return Ok(None); // Fatal is held until Show returns.
             }
             if let Some(due) = active.retry_at.filter(|due| now < *due) {
                 return Ok(Some(due));
             }
+            if active.close_attempts >= CLOSE_ATTEMPTS {
+                active.escalated = true;
+                return Err(app_detail(
+                    "native dialog dismissal",
+                    format!("Show is still running after {CLOSE_ATTEMPTS} dismissal attempts"),
+                ));
+            }
+            active.close_attempts += 1;
             active.retry_at = Some(now + CLOSE_RETRY);
             Rc::clone(&active.close)
         };
         // No borrow is held across the native call; it may re-enter `service`.
-        let Err(error) = close() else {
-            return Ok(Some(now + CLOSE_RETRY));
-        };
-        let failures = {
-            let mut slot = self.active.try_borrow_mut().map_err(|_| active_error())?;
-            let Some(active) = slot.as_mut() else {
-                return Ok(None);
-            };
-            active.close_failures += 1;
-            active.close_failures
-        };
-        let error = app_detail("native dialog dismissal", error.to_string());
-        if failures >= CLOSE_FAILURES {
-            return Err(error);
+        if let Err(error) = close() {
+            eprintln!(
+                "{}",
+                app_detail("native dialog dismissal", error.to_string())
+            );
         }
-        eprintln!("{error}");
         Ok(Some(now + CLOSE_RETRY))
     }
 }
@@ -314,6 +317,13 @@ impl NativeModalOwner for DialogModalOwner {
     ) -> Result<(), WvError> {
         self.present_work(WindowsOpenDialog::prepare_open, parent, stopping, arm)
             .map_err(|error| loop_error(&error))
+    }
+
+    fn pending(&self) -> bool {
+        self.active
+            .try_borrow()
+            .is_ok_and(|active| active.is_none())
+            && self.session.has_work()
     }
 
     fn service(

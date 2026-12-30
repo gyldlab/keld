@@ -15,6 +15,7 @@ use tao::event::Event;
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
 use tao::platform::windows::EventLoopBuilderExtWindows as _;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, TranslateMessage};
 
 use super::managed_app::ManagedWindows;
 use super::{
@@ -37,22 +38,38 @@ impl EngineEventLoop {
         let hook = Rc::clone(&observer);
         let modal = Rc::new(ModalEntry::default());
         let modal_hook = Rc::clone(&modal);
-        // Tao 0.35.3 calls this after outer GetMessageW and before dispatch.
+        // Tao 0.37.2 calls this after outer GetMessageW and before dispatch.
         // Its window callback requests an internal paint even when it suppresses
-        // Focused after focus moved to a WebView child. No MSG is dereferenced.
-        // https://docs.rs/tao/0.35.3/tao/platform/windows/trait.EventLoopBuilderExtWindows.html#tymethod.with_msg_hook
-        builder.with_msg_hook(move |_| {
+        // Focused after focus moved to a WebView child. Rust never reads the MSG;
+        // only Translate/DispatchMessageW receive it, before a native modal.
+        // https://docs.rs/tao/0.37.2/tao/platform/windows/trait.EventLoopBuilderExtWindows.html#tymethod.with_msg_hook
+        builder.with_msg_hook(move |msg| {
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             super::t2_test_observation::outer_dispatch_boundary();
             hook.observe();
-            modal_hook.enter();
-            false
+            modal_hook.enter_from_hook(|| dispatch_now(msg.cast::<MSG>()))
         });
         Self {
             native: builder.build(),
             observer,
             modal,
         }
+    }
+}
+
+/// Dispatch the message in hand exactly as Tao would after a `false` hook.
+#[allow(
+    unsafe_code,
+    reason = "GH1189 dispatch Tao's MSG before a native modal"
+)]
+fn dispatch_now(msg: *const MSG) {
+    // SAFETY: Tao passes `&mut msg` that its GetMessageW just filled; it stays
+    // valid and unaliased for this hook call. These are the same two calls,
+    // with the same pointer, that Tao makes when the hook returns `false`.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-dispatchmessagew
+    unsafe {
+        let _ = TranslateMessage(msg);
+        DispatchMessageW(msg);
     }
 }
 
@@ -79,6 +96,9 @@ pub trait NativeModalOwner {
         stopping: bool,
         arm: &dyn Fn(),
     ) -> Result<(), WvError>;
+
+    /// Whether queued work waits for [`Self::present`] and no modal is shown.
+    fn pending(&self) -> bool;
 
     /// Dismiss an active modal whose cancellation, parent, deadline or session
     /// ended. Returns when it must run again, if no event arrives first.
@@ -196,6 +216,22 @@ impl ModalEntry {
             )));
         }
         Ok(())
+    }
+
+    /// Outer-hook entry. With work pending, the message in hand is dispatched
+    /// first (Tao's own wake among them, so its queue never runs one event
+    /// ahead during the modal), then the modal is entered. `true` tells Tao
+    /// the message was handled; otherwise Tao dispatches it as usual.
+    fn enter_from_hook(&self, dispatch: impl FnOnce()) -> bool {
+        let Some(binding) = self.binding.get() else {
+            return false;
+        };
+        if !self.gate.borrow().held.is_empty() || !binding.owner.pending() {
+            return false;
+        }
+        dispatch();
+        self.enter();
+        true
     }
 
     /// Outer-hook entry. Tao calls the hook only from its own `run_return`

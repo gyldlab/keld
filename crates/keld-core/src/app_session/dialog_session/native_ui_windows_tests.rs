@@ -2,7 +2,7 @@
 //! The real COM dialog and its physical dismissal are a native-run gate.
 
 use super::{
-    ActiveModal, CLOSE_FAILURES, CLOSE_RETRY, CleanupCause, DialogModalOwner, NativeClose,
+    ActiveModal, CLOSE_ATTEMPTS, CLOSE_RETRY, CleanupCause, DialogModalOwner, NativeClose,
     OpenPanel, native_outcome,
 };
 use crate::app_session::dialog_session::tests::{next_operation_sequence, with_manifest};
@@ -136,8 +136,9 @@ fn presented(closes: &Rc<Cell<u32>>, deadline: Instant) -> (Session, super::Dial
         deadline,
         close: counting_close(closes),
         cleanup: None,
-        close_failures: 0,
+        close_attempts: 0,
         retry_at: None,
+        escalated: false,
     });
     (fixture, work.owner)
 }
@@ -294,21 +295,33 @@ fn the_cleanup_cause_is_recorded_before_close_runs() {
     assert_eq!(seen.get(), Some(Some(CleanupCause::ParentGone)));
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CloseStandIn {
+    FailsOnceThenSucceeds,
+    AlwaysFails,
+    /// A settled dialog: `S_OK` and nothing happens.
+    NoOp,
+}
+
 #[test]
-fn a_failed_close_is_retried_and_one_that_always_fails_ends_as_fatal() {
+fn close_repeats_until_show_returns_and_escalates_only_at_the_bound() {
     let now = Instant::now();
-    let rounds = CLOSE_FAILURES + 5;
-    for always in [false, true] {
+    let rounds = CLOSE_ATTEMPTS + 5;
+    for stand_in in [
+        CloseStandIn::FailsOnceThenSucceeds,
+        CloseStandIn::AlwaysFails,
+        CloseStandIn::NoOp,
+    ] {
         let closes = Rc::new(Cell::new(0));
         let (fixture, _) = presented(&closes, now + Duration::from_secs(600));
         let counter = Rc::clone(&closes);
         if let Some(active) = fixture.modal.active.borrow_mut().as_mut() {
             active.close = Rc::new(move || {
                 counter.set(counter.get() + 1);
-                if always || counter.get() == 1 {
-                    Err(IpcError::Protocol { detail: "refused" })
-                } else {
-                    Ok(())
+                match stand_in {
+                    CloseStandIn::FailsOnceThenSucceeds if counter.get() > 1 => Ok(()),
+                    CloseStandIn::NoOp => Ok(()),
+                    _ => Err(IpcError::Protocol { detail: "refused" }),
                 }
             });
         }
@@ -324,15 +337,10 @@ fn a_failed_close_is_retried_and_one_that_always_fails_ends_as_fatal() {
             }
             at += CLOSE_RETRY;
         }
-        if always {
-            // Fatal once, at the bound; then no further Close is sent.
-            assert_eq!(failed, [CLOSE_FAILURES - 1]);
-            assert_eq!(closes.get(), CLOSE_FAILURES);
-        } else {
-            // Close repeats on the wait until Show returns; one refusal is not fatal.
-            assert_eq!(failed, Vec::<u32>::new());
-            assert_eq!(closes.get(), rounds);
-        }
+        // Show never returns here: whatever Close reported, the loop goes
+        // Fatal once, one retry after the last attempt, and sends no more.
+        assert_eq!(failed, [CLOSE_ATTEMPTS], "{stand_in:?}");
+        assert_eq!(closes.get(), CLOSE_ATTEMPTS, "{stand_in:?}");
     }
 }
 
@@ -490,4 +498,24 @@ fn each_queued_open_resolves_its_own_parent_window() {
         );
     }
     assert_eq!(resolved, [PARENT, PARENT]);
+}
+
+#[test]
+fn the_hook_sees_pending_work_only_while_no_modal_is_shown() {
+    use keld_wv::webview2::NativeModalOwner as _;
+    let fixture = session();
+    assert!(!fixture.modal.pending(), "nothing queued");
+    let queued = fixture.queue();
+    assert!(fixture.modal.pending(), "queued Open waits for the hook");
+    *fixture.modal.active.borrow_mut() = Some(ActiveModal {
+        owner: queued,
+        parent: PARENT,
+        deadline: Instant::now() + Duration::from_secs(600),
+        close: counting_close(&Rc::new(Cell::new(0))),
+        cleanup: None,
+        close_attempts: 0,
+        retry_at: None,
+        escalated: false,
+    });
+    assert!(!fixture.modal.pending(), "a shown modal is never stacked");
 }

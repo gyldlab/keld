@@ -6,15 +6,16 @@
 use keld_ipc::IpcError;
 /// The owner window type of [`WindowsOpenDialog::show`].
 pub use windows::Win32::Foundation::HWND;
-use windows::Win32::Foundation::{E_ABORT, ERROR_CANCELLED, S_OK};
+use windows::Win32::Foundation::{E_ABORT, ERROR_CANCELLED, LPARAM, S_OK, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Ole::IOleWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::{
     FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
     FileOpenDialog, IFileDialog, IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
-use windows::core::HRESULT;
+use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible, PostMessageW, WM_CLOSE};
+use windows::core::{HRESULT, Interface as _};
 
 use super::{
     DialogReplyV1, MAX_DIALOG_PATHS, OpenDialogOptions, OpenProperty, validate_dialog_reply,
@@ -131,26 +132,84 @@ impl std::fmt::Debug for WindowsDialogCloser {
     }
 }
 
+/// One dismissal attempt: `IFileDialog::Close`, then `WM_CLOSE` to the dialog
+/// window when it exists. A settled dialog ignores an `S_OK` Close, so the
+/// message is always sent too (Qt does the same). `Ok` means one path was
+/// delivered, not that the dialog has gone; only `Show` returning proves that.
+fn dismiss(
+    close: impl FnOnce() -> bool,
+    window: impl FnOnce() -> Option<HWND>,
+    post: impl FnOnce(HWND) -> bool,
+) -> Result<(), IpcError> {
+    let closed = close();
+    let posted = window().is_some_and(post);
+    if closed || posted {
+        Ok(())
+    } else {
+        Err(invalid("native Open dialog refused Close and WM_CLOSE"))
+    }
+}
+
 impl WindowsDialogCloser {
-    /// Ask the open dialog to end with `E_ABORT`, which `Show` then returns.
-    /// A returned `Ok` is not proof that the window disappeared.
+    /// Ask the open dialog to end: `Close(E_ABORT)` and `WM_CLOSE` to its
+    /// window. `Show` then returns `E_ABORT` or a Cancel; the caller has
+    /// already recorded why, so neither is a user Cancel.
     ///
     /// # Errors
     ///
-    /// Returns an IPC error when the dialog refuses the request.
+    /// Returns an IPC error when neither path was delivered.
     #[allow(
         unsafe_code,
         reason = "GH1189 IFileDialog::Close on the owning STA thread"
     )]
     pub fn close(&self) -> Result<(), IpcError> {
-        // SAFETY: `self.dialog` is a live, AddRef'd interface owned by this
-        // value on its creating STA thread (`IFileDialog` is !Send). Microsoft
-        // documents Close as callable while the dialog is open; it takes only
-        // the HRESULT value and retains no Rust memory.
-        // https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-close
-        unsafe { self.dialog.Close(E_ABORT) }
-            .map_err(|_| invalid("native Open dialog refused Close"))
+        dismiss(
+            || {
+                // SAFETY: `self.dialog` is a live, AddRef'd interface owned by
+                // this value on its creating STA thread (`IFileDialog` is
+                // !Send). Close takes only the HRESULT value and retains no
+                // Rust memory.
+                // https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-close
+                unsafe { self.dialog.Close(E_ABORT) }.is_ok()
+            },
+            || self.dialog_window(),
+            post_close,
+        )
     }
+
+    /// The dialog's own window while it is shown, checked live on this thread.
+    #[allow(
+        unsafe_code,
+        reason = "GH1189 IOleWindow::GetWindow and IsWindow on the shown dialog"
+    )]
+    fn dialog_window(&self) -> Option<HWND> {
+        // `cast` is windows-rs's safe QueryInterface; an AddRef'd IOleWindow.
+        let window: IOleWindow = self.dialog.cast().ok()?;
+        // SAFETY: `window` is a live interface on its creating STA thread;
+        // GetWindow writes only its returned HWND and fails before the dialog
+        // window exists.
+        // https://learn.microsoft.com/windows/win32/api/oleidl/nf-oleidl-iolewindow-getwindow
+        let handle = unsafe { window.GetWindow() }.ok()?;
+        // SAFETY: IsWindow takes the handle by value and only reads window
+        // state. The dialog window belongs to this thread, so it cannot be
+        // destroyed before `post_close` runs on the same thread.
+        // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindow
+        unsafe { IsWindow(Some(handle)) }
+            .as_bool()
+            .then_some(handle)
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "GH1189 PostMessageW(WM_CLOSE) to the shown dialog"
+)]
+fn post_close(window: HWND) -> bool {
+    // SAFETY: `window` is the live dialog window that `dialog_window` just
+    // checked on this thread. WM_CLOSE carries no pointers (both parameters
+    // are zero) and the message is posted, so nothing runs re-entrantly here.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-postmessagew
+    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
 impl WindowsOpenDialog {

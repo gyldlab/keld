@@ -425,6 +425,15 @@ impl DialogSession {
             .take())
     }
 
+    /// Queued work waits for the UI owner. A poisoned lock reads as work, so
+    /// the owner's next step surfaces the failure.
+    #[cfg(windows)]
+    fn has_work(&self) -> bool {
+        self.state
+            .lock()
+            .map_or(true, |state| state.pending.is_some())
+    }
+
     fn may_present(&self, owner: DialogOwner) -> Result<bool, HostAppError> {
         Ok(self
             .state
