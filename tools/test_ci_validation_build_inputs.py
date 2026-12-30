@@ -57,6 +57,26 @@ class BuildInputTests(unittest.TestCase):
     def observe(self):
         return inputs.observe(self.root, json.dumps(self.inventory()).encode())
 
+    def test_reuse_refuses_injected_runtime_libraries(self):
+        self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
+        spec = {"package": "fixture", "path": "src/source file.rs"}
+        image = {"ImageOS": "test", "ImageVersion": "1", "RUNNER_ARCH": "fixture"}
+        observed = self.observe()
+        with mock.patch.object(ci_impact, "git", return_value="base source"), \
+                mock.patch.object(subprocess, "check_output", side_effect=["rustc", "graph"] * 4):
+            self.assertRegex(ci_impact.native_key(self.root, image, spec, "macos-latest",
+                                                 "inventory", "version", observed), r"^[0-9a-f]{64}$")
+            for platform, name in (("macos-latest", "DYLD_INSERT_LIBRARIES"),
+                                   ("ubuntu-latest", "LD_PRELOAD"),
+                                   ("ubuntu-latest", "LD_AUDIT")):
+                with self.subTest(platform=platform, setting=name):
+                    self.assertIsNone(ci_impact.native_key(
+                        self.root, image | {name: "/tmp/runtime-library"}, spec, platform,
+                        "inventory", "version", observed))
+                    self.assertRegex(ci_impact.native_key(
+                        self.root, image | {name: ""}, spec, platform,
+                        "inventory", "version", observed), r"^[0-9a-f]{64}$")
+
     def test_reuse_key_requires_the_same_executable_and_compile_settings(self):
         self.dependency.write_text("target/fixture.d: src/source\\ file.rs\n", encoding="utf-8")
         spec = {"package": "fixture", "path": "src/source file.rs"}
@@ -100,10 +120,8 @@ class BuildInputTests(unittest.TestCase):
                     self.assertNotIn(changed, linker_keys)
                     linker_keys.add(changed)
         for platform, name in (("ubuntu-latest", "LD_LIBRARY_PATH"),
-                               ("ubuntu-latest", "LD_PRELOAD"),
                                ("ubuntu-latest", "GLIBC_TUNABLES"),
                                ("macos-latest", "DYLD_LIBRARY_PATH"),
-                               ("macos-latest", "DYLD_INSERT_LIBRARIES"),
                                ("windows-latest", "PATH"),
                                ("windows-latest", "Path"),
                                ("windows-latest", "PATHEXT"),
