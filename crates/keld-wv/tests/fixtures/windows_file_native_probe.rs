@@ -473,16 +473,71 @@ pub(super) fn child_entry() -> Result<(), String> {
     assessment.map(|_| ())
 }
 
+/// Actual native Source plus an immutable owned-document observation qualify
+/// this runtime's serialization only. This does not implement production policy.
+fn assess_file_origin(receipt: &Value) -> Result<(), String> {
+    let uri = receipt["uri"]
+        .as_str()
+        .ok_or("missing native fixture URI")?;
+    let nonce = receipt["nonce"].as_str().ok_or("missing owned nonce")?;
+    let events = receipt["events"]
+        .as_array()
+        .ok_or("missing native events")?;
+    for phase in ["host-header", "plain", "page"] {
+        let page = &receipt["pages"][phase];
+        if page["href"] != uri
+            || page["origin"] != "file://"
+            || page["protocol"] != "file:"
+            || page["host"] != ""
+            || page["port"] != ""
+        {
+            return Err(format!(
+                "actual file origin observation disagrees in {phase}: {page}"
+            ));
+        }
+        let matched = events.iter().any(|event| {
+            if event["phase"] != phase || event["kind"] != "web-message" {
+                return false;
+            }
+            let data = &event["data"];
+            let Some(raw) = data["raw_body"].as_str() else {
+                return false;
+            };
+            let Ok(body) = serde_json::from_str::<Value>(raw) else {
+                return false;
+            };
+            data["canonical_sender"] == true
+                && data["native_source"] == uri
+                && data["view_source"] == uri
+                && body["kind"] == "owned-file-origin-observation"
+                && body["nonce"] == nonce
+                && body["href"] == uri
+                && body["origin"] == "file://"
+                && body["protocol"] == "file:"
+                && body["host"] == ""
+                && body["port"] == ""
+                && body["is_main"] == true
+        });
+        if !matched {
+            return Err(format!(
+                "no actual native Source/origin observation for {phase}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 // These are receipt-oracle mutations, not substituted native callbacks.
 // They ensure a good raw SDK run cannot be reported when identity evidence is lost.
 #[cfg(test)]
 mod ac06_overlap_receipt_tests {
     use super::*;
 
-    #[test]
-    fn reject_missing_collapsed_or_swapped_frame_identity_and_forged_source() {
-        let uri = "file:///D:/fixture/index.html";
-        let nonce = "host-attempt";
+    const URI: &str = "file:///D:/fixture/index.html";
+    const NONCE: &str = "host-attempt";
+
+    fn good_receipt() -> Vec<Value> {
+        let (uri, nonce) = (URI, NONCE);
         let frame = json!({"phase":"race-child","kind":"frame-navigation-starting","seq":15,
             "data":{"uri":uri,"navigation_id":5,"header":{"state":"absent"}}});
         let held = json!({"phase":"race-child","kind":"race-child-held","seq":16,
@@ -504,12 +559,18 @@ mod ac06_overlap_receipt_tests {
             "data":{"navigation_id":6,"is_error_page":false}});
         let top_done = json!({"phase":"race-host","kind":"navigation-completed","seq":24,
             "data":{"navigation_id":6,"success":true}});
-        let good = vec![
+        vec![
             frame, held, child, top, resource, released, frame_done, content, top_done,
-        ];
-        let check = |events: &[Value]| {
-            verify_native_same_uri_overlap(&mut json!({"uri":uri}), events, nonce)
-        };
+        ]
+    }
+
+    fn check(events: &[Value]) -> Result<(), String> {
+        verify_native_same_uri_overlap(&mut json!({"uri":URI}), events, NONCE)
+    }
+
+    #[test]
+    fn reject_foreign_or_misordered_host_navigation() {
+        let good = good_receipt();
         assert!(check(&good).is_ok(), "valid two-navigation receipt refused");
 
         let mut early_top_content = good.clone();
@@ -549,7 +610,11 @@ mod ac06_overlap_receipt_tests {
             check(&absent_host_header).is_err(),
             "Host navigation-starting with absent nonce header accepted"
         );
+    }
 
+    #[test]
+    fn reject_missing_collapsed_or_swapped_frame_identity_and_forged_source() {
+        let good = good_receipt();
         let mut missing = good.clone();
         missing.remove(0);
         assert!(
@@ -609,64 +674,10 @@ mod ac06_overlap_receipt_tests {
         );
 
         let mut wrong_header = good.clone();
-        wrong_header[0]["data"]["header"] = json!({"state":"present","value":nonce});
+        wrong_header[0]["data"]["header"] = json!({"state":"present","value":NONCE});
         assert!(
             check(&wrong_header).is_err(),
             "Host nonce on iframe navigation accepted"
         );
     }
-}
-
-/// Actual native Source plus an immutable owned-document observation qualify
-/// this runtime's serialization only. This does not implement production policy.
-fn assess_file_origin(receipt: &Value) -> Result<(), String> {
-    let uri = receipt["uri"]
-        .as_str()
-        .ok_or("missing native fixture URI")?;
-    let nonce = receipt["nonce"].as_str().ok_or("missing owned nonce")?;
-    let events = receipt["events"]
-        .as_array()
-        .ok_or("missing native events")?;
-    for phase in ["host-header", "plain", "page"] {
-        let page = &receipt["pages"][phase];
-        if page["href"] != uri
-            || page["origin"] != "file://"
-            || page["protocol"] != "file:"
-            || page["host"] != ""
-            || page["port"] != ""
-        {
-            return Err(format!(
-                "actual file origin observation disagrees in {phase}: {page}"
-            ));
-        }
-        let matched = events.iter().any(|event| {
-            if event["phase"] != phase || event["kind"] != "web-message" {
-                return false;
-            }
-            let data = &event["data"];
-            let Some(raw) = data["raw_body"].as_str() else {
-                return false;
-            };
-            let Ok(body) = serde_json::from_str::<Value>(raw) else {
-                return false;
-            };
-            data["canonical_sender"] == true
-                && data["native_source"] == uri
-                && data["view_source"] == uri
-                && body["kind"] == "owned-file-origin-observation"
-                && body["nonce"] == nonce
-                && body["href"] == uri
-                && body["origin"] == "file://"
-                && body["protocol"] == "file:"
-                && body["host"] == ""
-                && body["port"] == ""
-                && body["is_main"] == true
-        });
-        if !matched {
-            return Err(format!(
-                "no actual native Source/origin observation for {phase}"
-            ));
-        }
-    }
-    Ok(())
 }
