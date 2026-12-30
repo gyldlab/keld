@@ -131,50 +131,61 @@ test("Open/Save rejects unsafe filters, bookmark authority and excess vectors be
   expect(() => save(false)).not.toThrow();
 });
 
-test("native Open/Save replies reject empty successes, leaking canceled paths and unsafe POSIX paths", () => {
-  const postcardString = (path: string): Uint8Array => {
-    const data = new TextEncoder().encode(path);
-    expect(data.byteLength).toBeLessThan(128);
-    return Uint8Array.from([data.byteLength, ...data]);
-  };
-  const path = "/tmp/diagram.drawio";
-  // macOS allows a backslash in a file name.
-  for (const chosen of [path, "/tmp/a\\b.drawio"]) {
-    expect(
-      decodeDialogReply(Uint8Array.from([2, 0, 1, ...postcardString(chosen)])),
-    ).toEqual({ variant: "Open", canceled: false, file_paths: [chosen] });
-    expect(
-      decodeDialogReply(Uint8Array.from([3, 0, ...postcardString(chosen)])),
-    ).toEqual({ variant: "Save", canceled: false, file_path: chosen });
-  }
-  for (const invalid of [
-    "",
-    "./relative",
-    "../escape",
-    "C:\\Windows",
-    "/tmp/a\0b",
-    "/a/../b",
-  ]) {
+// The selected-path grammar is per OS, as in Native `selected_path`.
+const posixTest = test.skipIf(process.platform === "win32");
+const windowsTest = test.if(process.platform === "win32");
+
+posixTest(
+  "native Open/Save replies reject empty successes, leaking canceled paths and unsafe POSIX paths",
+  () => {
+    const postcardString = (path: string): Uint8Array => {
+      const data = new TextEncoder().encode(path);
+      expect(data.byteLength).toBeLessThan(128);
+      return Uint8Array.from([data.byteLength, ...data]);
+    };
+    const path = "/tmp/diagram.drawio";
+    // macOS allows a backslash in a file name.
+    for (const chosen of [path, "/tmp/a\\b.drawio"]) {
+      expect(
+        decodeDialogReply(
+          Uint8Array.from([2, 0, 1, ...postcardString(chosen)]),
+        ),
+      ).toEqual({ variant: "Open", canceled: false, file_paths: [chosen] });
+      expect(
+        decodeDialogReply(Uint8Array.from([3, 0, ...postcardString(chosen)])),
+      ).toEqual({ variant: "Save", canceled: false, file_path: chosen });
+    }
+    for (const invalid of [
+      "",
+      "./relative",
+      "../escape",
+      "C:\\Windows",
+      "/tmp/a\0b",
+      "/a/../b",
+    ]) {
+      expect(() =>
+        decodeDialogReply(
+          Uint8Array.from([2, 0, 1, ...postcardString(invalid)]),
+        ),
+      ).toThrow("KELD-IPC-003");
+      expect(() =>
+        decodeDialogReply(Uint8Array.from([3, 0, ...postcardString(invalid)])),
+      ).toThrow("KELD-IPC-003");
+    }
+    expect(() => decodeDialogReply(Uint8Array.of(2, 0, 0))).toThrow(
+      "KELD-IPC-003",
+    );
     expect(() =>
-      decodeDialogReply(Uint8Array.from([2, 0, 1, ...postcardString(invalid)])),
+      decodeDialogReply(Uint8Array.from([2, 1, 1, ...postcardString(path)])),
     ).toThrow("KELD-IPC-003");
     expect(() =>
-      decodeDialogReply(Uint8Array.from([3, 0, ...postcardString(invalid)])),
+      decodeDialogReply(Uint8Array.from([3, 1, ...postcardString(path)])),
     ).toThrow("KELD-IPC-003");
-  }
-  expect(() => decodeDialogReply(Uint8Array.of(2, 0, 0))).toThrow(
-    "KELD-IPC-003",
-  );
-  expect(() =>
-    decodeDialogReply(Uint8Array.from([2, 1, 1, ...postcardString(path)])),
-  ).toThrow("KELD-IPC-003");
-  expect(() =>
-    decodeDialogReply(Uint8Array.from([3, 1, ...postcardString(path)])),
-  ).toThrow("KELD-IPC-003");
-  expect(() => decodeDialogReply(Uint8Array.of(2, 1, 0, 0))).toThrow(
-    "KELD-IPC-003",
-  );
-});
+    expect(() => decodeDialogReply(Uint8Array.of(2, 1, 0, 0))).toThrow(
+      "KELD-IPC-003",
+    );
+  },
+);
 
 test("dialog postcard bytes match the Native literal vectors", () => {
   expect([...encodeDialogRequest({ variant: "Cancel", nonce: 1n })]).toEqual([
@@ -316,4 +327,37 @@ test("dialog parent ref preserves Rust field order", () => {
   ]).toEqual([
     0, 1, 1, 0xac, 0x02, 0x81, 0x04, 1, 120, 3, 0, 0, 0, 0, 0, 0, 1, 0, 0,
   ]);
+});
+
+windowsTest("Windows replies accept only drive-letter absolute paths", () => {
+  const postcardString = (path: string): Uint8Array => {
+    const data = new TextEncoder().encode(path);
+    expect(data.byteLength).toBeLessThan(128);
+    return Uint8Array.from([data.byteLength, ...data]);
+  };
+  for (const chosen of ["C:\\", "C:\\a b\\\u00e9.drawio", "z:\\mapped\\x"]) {
+    expect(
+      decodeDialogReply(Uint8Array.from([2, 0, 1, ...postcardString(chosen)])),
+    ).toEqual({ variant: "Open", canceled: false, file_paths: [chosen] });
+  }
+  for (const invalid of [
+    "",
+    "C:x",
+    "\\x",
+    "/tmp/x",
+    "\\\\srv\\share\\x",
+    "\\\\?\\C:\\x",
+    "\\\\.\\pipe\\x",
+    "C:\\a\\..\\b",
+    "C:\\a\u0000b",
+  ]) {
+    expect(() =>
+      decodeDialogReply(Uint8Array.from([2, 0, 1, ...postcardString(invalid)])),
+    ).toThrow("KELD-IPC-003");
+  }
+  const long = new TextEncoder().encode(`C:\\${"a".repeat(4094)}`);
+  const varint = [(long.byteLength & 0x7f) | 0x80, long.byteLength >> 7];
+  expect(() =>
+    decodeDialogReply(Uint8Array.from([2, 0, 1, ...varint, ...long])),
+  ).toThrow("KELD-IPC-003");
 });

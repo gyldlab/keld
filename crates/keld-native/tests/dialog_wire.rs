@@ -135,6 +135,7 @@ fn file_dialog_options_reject_unsafe_filter_grammar_and_bookmark_authority() {
     );
 }
 
+#[cfg(not(windows))]
 #[test]
 fn file_result_paths_reject_nonabsolute_or_unsafe_native_values_and_cancel_with_files() {
     use keld_native::dialog::validate_dialog_reply;
@@ -189,6 +190,52 @@ fn file_result_paths_reject_nonabsolute_or_unsafe_native_values_and_cancel_with_
         })
         .is_err(),
         "returned paths bounded at 32 before the wire"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_file_results_accept_only_drive_rooted_paths() {
+    use keld_native::dialog::validate_dialog_reply;
+    let open = |path: &str| {
+        validate_dialog_reply(&DialogReplyV1::Open {
+            canceled: false,
+            file_paths: vec![path.into()],
+        })
+    };
+    let save = |path: &str| {
+        validate_dialog_reply(&DialogReplyV1::Save {
+            canceled: false,
+            file_path: path.into(),
+        })
+    };
+    for path in ["C:\\", "C:\\a b\\\u{e9}.drawio", "z:\\mapped\\x"] {
+        open(path).expect("drive-rooted Open path");
+        save(path).expect("drive-rooted Save path");
+    }
+    let over = format!("C:\\{}", "a".repeat(4094));
+    for path in [
+        "",
+        "C:x",
+        "\\x",
+        "/tmp/x",
+        "\\\\srv\\share\\x",
+        "\\\\?\\C:\\x",
+        "\\\\.\\pipe\\x",
+        "C:\\a\\..\\b",
+        "C:\\a\0b",
+        over.as_str(),
+    ] {
+        assert!(open(path).is_err(), "bad Open path {path:?}");
+        assert!(save(path).is_err(), "bad Save path {path:?}");
+    }
+    assert!(
+        validate_dialog_reply(&DialogReplyV1::Open {
+            canceled: true,
+            file_paths: vec!["C:\\last-choice".into()],
+        })
+        .is_err(),
+        "Cancel must never replay the last selected path"
     );
 }
 
