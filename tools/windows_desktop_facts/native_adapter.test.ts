@@ -474,6 +474,11 @@ function syntheticExport(linkToDecoy: boolean): string {
   pkg(join(root, "packages", "@keld", "kipc"));
   pkg(join(root, "decoy", "kipc"));
   mkdirSync(join(root, "packages", "@keld", "api", "src"), { recursive: true });
+  // First pinned source, deliberately not the pinned blob.
+  writeFileSync(
+    join(root, "packages", "@keld", "api", "src", "window-source.ts"),
+    "// not the pinned S1 source\n",
+  );
   mkdirSync(join(root, "node_modules", "@keld"), { recursive: true });
   symlinkSync(
     join(root, linkToDecoy ? "decoy" : "packages/@keld", "kipc"),
@@ -491,8 +496,10 @@ test("shared loader refuses a @keld/kipc resolution other than the pinned transp
       (error: unknown) => String(error),
     );
   try {
-    // The correct link passes resolution; the synthetic files then fail the blob pin.
-    expect(await refusal(roots[0])).not.toContain("does not resolve");
+    // The correct link passes resolution and reaches blob verification.
+    expect(await refusal(roots[0])).toContain(
+      "shared source differs from pinned Git blob: packages/@keld/api/src/window-source.ts",
+    );
     expect(await refusal(roots[1])).toContain(
       "does not resolve to the pinned transport",
     );
