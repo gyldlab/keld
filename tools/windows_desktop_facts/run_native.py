@@ -77,6 +77,9 @@ def main() -> None:
     parser.add_argument("--oracle-exe", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
+    # Children start in REPO, so caller-relative paths must be fixed here.
+    for field in ("probe", "shared", "oracle_exe", "out"):
+        setattr(args, field, getattr(args, field).absolute())
     if os.name != "nt" or os.environ.get("W4_RUN_NATIVE") != "1":
         raise RuntimeError("reserve the native slot, then set W4_RUN_NATIVE=1 on Windows")
     for path in (args.probe, args.oracle_exe, HERE / "oracle.cjs"):

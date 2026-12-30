@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 
@@ -65,9 +66,17 @@ def read_pin(path: Path) -> dict[str, str]:
     return files
 
 
+def is_link(path: Path) -> bool:
+    """Symlink or Windows reparse point (junction); Path.is_junction needs Python 3.12."""
+    try:
+        attributes = getattr(os.lstat(path), "st_file_attributes", 0)
+    except FileNotFoundError:
+        return False
+    return path.is_symlink() or bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def require_fresh_destination(out: Path) -> None:
-    is_junction = getattr(out, "is_junction", lambda: False)
-    if out.is_symlink() or is_junction():
+    if is_link(out):
         raise ExportError("--out must be a real fresh directory, not a link")
     if os.path.lexists(out) and (not out.is_dir() or any(out.iterdir())):
         raise ExportError("--out must be absent or an empty directory")
