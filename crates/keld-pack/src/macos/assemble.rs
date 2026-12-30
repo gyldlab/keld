@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,9 +19,14 @@ use crate::{
 use super::capture::{
     Capture, FileReceipt, Identity, MAX_BUNDLE_COMPONENTS, copy_executable, create_0755_directory,
     digest_file, digest_retained_file, enforce_0755_directory, executable_mode, hex, open_absolute,
+    write_new,
 };
+use super::compile::{Compilation, Staged, compile_main};
 use super::tool_output::{ToolOutput, command, plist_json, run, run_with_timeout};
-use super::{MacosGraphCompiled, MacosPackError, MacosPackageInput, ProducedMacosLocal};
+use super::{
+    MacosGraphCompiled, MacosMain, MacosMainRequest, MacosPackError, MacosPackageInput,
+    ProducedMacosLocal,
+};
 
 type NoGraphCompiler =
     fn(&Path, &File, &[FileReceipt]) -> Result<MacosGraphCompiled, MacosPackError>;
@@ -29,22 +34,11 @@ type NoGraphCompiler =
 struct AppAssembly {
     input_host: FileReceipt,
     input_bun: FileReceipt,
+    main: MacosMain,
+    supervised_sha256: [u8; 32],
     captured: Vec<FileReceipt>,
     signed: Vec<FileReceipt>,
     tools: BTreeMap<&'static str, ToolOutput>,
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), MacosPackError> {
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o644)
-        .open(path)
-        .map_err(|error| MacosPackError::new("generated output", error))?;
-    file.write_all(bytes)
-        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o644)))
-        .and_then(|()| file.sync_all())
-        .map_err(|error| MacosPackError::new("generated output", error))
 }
 
 pub(super) fn produce(input: &MacosPackageInput) -> Result<ProducedMacosLocal, MacosPackError> {
@@ -102,7 +96,7 @@ where
         .and_then(|()| fs::create_dir(&dmg_source))
         .map_err(|error| MacosPackError::new("owned staging", error))?;
     let app = dmg_source.join(&app_name);
-    let mut assembly = assemble_signed_app(input, &capture, &app, finalize)?;
+    let mut assembly = assemble_signed_app(input, &capture, staging.path(), &app, finalize)?;
     symlink("/Applications", dmg_source.join("Applications"))
         .map_err(|error| MacosPackError::new("Applications shortcut", error))?;
     let dmg = publish.join(&dmg_name);
@@ -130,7 +124,7 @@ where
         &dmg,
         &app_name,
         &assembly.signed,
-        input.bun.sha256,
+        assembly.supervised_sha256,
     ) {
         Ok(outputs) => outputs,
         Err(failure) => return Err(failure.finish(staging)),
@@ -165,6 +159,7 @@ where
         dmg: output.join(dmg_name),
         receipt: output.join("artifact-receipt.json"),
         directory: output,
+        main: assembly.main,
     })
 }
 
@@ -173,6 +168,7 @@ where
 fn assemble_signed_app<F>(
     input: &MacosPackageInput,
     capture: &Capture,
+    work: &Path,
     app: &Path,
     finalize: Option<F>,
 ) -> Result<AppAssembly, MacosPackError>
@@ -225,31 +221,18 @@ where
         "bun-build-commands",
         verify_macho(&bun_path, &input.metadata.minimum_system_version)?,
     );
-    // The sealed Info.plist starts the digest chain that installed admission
-    // follows, so it names the files as they are in the bundle.
-    let mut metadata = input.metadata.clone();
-    let bun = open_absolute(&bun_path, false)?;
-    metadata.bun_tree_sha256 = bun
-        .metadata()
-        .and_then(|found| macos_bun_tree_sha256(&bun, found.len()))
-        .map_err(|error| MacosPackError::new("bundled Bun digest", error))?;
-    metadata.boot_sha256 = digest_file(&app_root.join("keld.boot.json"))?;
-    metadata.icon_sha256 = match &input.icon {
-        Some(_) => Some(digest_file(&app.join("Contents/Resources/app.icns"))?),
-        None => None,
+    let main = select_main(input, work, &app_root, &bun_path, graph_snapshot.is_some())?;
+    let compiled_main = matches!(main, MacosMain::Compiled { .. });
+    let supervised_sha256 = if compiled_main {
+        tools.insert(
+            "compiled-main-build-commands",
+            verify_macho(&bun_path, &input.metadata.minimum_system_version)?,
+        );
+        digest_file(&bun_path)?
+    } else {
+        input.bun.sha256
     };
-    let plist = metadata
-        .to_plist()
-        .map_err(|error| MacosPackError::new("metadata", error))?;
-    let plist_path = app.join("Contents/Info.plist");
-    write_new(&plist_path, &plist)?;
-    tools.insert(
-        "plist",
-        run(
-            command("/usr/bin/plutil").arg("-lint").arg(&plist_path),
-            "Info.plist validation",
-        )?,
-    );
+    tools.insert("plist", write_metadata(input, compiled_main, app)?);
     if let Some(snapshot) = &graph_snapshot {
         snapshot.recheck()?;
     }
@@ -272,19 +255,96 @@ where
     tools.insert("outer-verification", verify_app(app)?);
     executable_mode(&host_path)?;
     executable_mode(&bun_path)?;
-    if digest_file(&bun_path)? != input.bun.sha256 {
+    if digest_file(&bun_path)? != supervised_sha256 {
         return Err(MacosPackError::new(
             "post-sign Bun pin",
-            "outer signing changed the independently pinned Bun bytes",
+            "outer signing changed the pinned Bun or the compiled main",
         ));
     }
     Ok(AppAssembly {
         input_host,
         input_bun,
+        main,
+        supervised_sha256,
         captured,
         signed: inventory(app)?,
         tools,
     })
+}
+
+/// Writes the sealed Info.plist. It starts the digest chain that installed
+/// admission follows, so it names the files as they are in the bundle.
+fn write_metadata(
+    input: &MacosPackageInput,
+    compiled_main: bool,
+    app: &Path,
+) -> Result<ToolOutput, MacosPackError> {
+    let mut metadata = input.metadata.clone();
+    metadata.compiled_main = compiled_main;
+    let bun = open_absolute(&app.join(MACOS_BUN_RELATIVE_PATH), false)?;
+    metadata.bun_tree_sha256 = bun
+        .metadata()
+        .and_then(|found| macos_bun_tree_sha256(&bun, found.len()))
+        .map_err(|error| MacosPackError::new("bundled Bun digest", error))?;
+    metadata.boot_sha256 = digest_file(&app.join(MACOS_APP_RELATIVE_PATH).join("keld.boot.json"))?;
+    metadata.icon_sha256 = match &input.icon {
+        Some(_) => Some(digest_file(&app.join("Contents/Resources/app.icns"))?),
+        None => None,
+    };
+    let plist = metadata
+        .to_plist()
+        .map_err(|error| MacosPackError::new("metadata", error))?;
+    let plist_path = app.join("Contents/Info.plist");
+    write_new(&plist_path, &plist)?;
+    run(
+        command("/usr/bin/plutil").arg("-lint").arg(&plist_path),
+        "Info.plist validation",
+    )
+}
+
+/// Builds the main that the request names, once and before signing (GH-1704 D-1).
+///
+/// A compiled program takes the place of the copied Bun, so installed admission
+/// binds it like an ordinary Bun.
+fn select_main(
+    input: &MacosPackageInput,
+    work: &Path,
+    app_root: &Path,
+    bun_path: &Path,
+    graph: bool,
+) -> Result<MacosMain, MacosPackError> {
+    let MacosMainRequest::Compiled(request) = &input.main else {
+        return Ok(MacosMain::Ordinary { reasons: vec![] });
+    };
+    if !graph {
+        return Ok(MacosMain::Ordinary {
+            reasons: vec![String::from(
+                "the application has no approved module graph (graphSource in keld.build.ts)",
+            )],
+        });
+    }
+    let staged = Staged {
+        app_root,
+        bun: bun_path,
+        work,
+        entry: &input.entry,
+        generated: input.generated.iter().map(|file| &*file.path).collect(),
+    };
+    match compile_main(&staged, request)? {
+        Compilation::Ineligible(reasons) => Ok(MacosMain::Ordinary { reasons }),
+        Compilation::Program(program) => {
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+                .and_then(|()| fs::rename(&program, bun_path))
+                .map_err(|error| MacosPackError::new("compiled main", error))?;
+            Ok(MacosMain::Compiled {
+                accepted_warnings: request.accepted_warnings.clone(),
+                // GH-1704 D-3: a trimmed program must first pass its own qualification.
+                untrimmed_reason: request
+                    .trim
+                    .then(|| String::from("no trimmed main is qualified yet (GH-1704 D-3)")),
+            })
+        }
+    }
 }
 
 /// Verify already signed nested Bun before signing the containing application.
@@ -538,6 +598,7 @@ fn write_receipt(
         "imagePayload": { "application": app_name, "applicationsShortcut": "/Applications" },
         "capturedApplicationFiles": assembly.captured,
         "signedApplicationFiles": assembly.signed,
+        "main": assembly.main,
         "finalHostSha256": final_host, "finalBunSha256": final_bun,
         "dmgSha256": dmg_sha256,
         "osVersion": os.stdout.trim(), "developerTools": developer_tools.stdout.trim(),

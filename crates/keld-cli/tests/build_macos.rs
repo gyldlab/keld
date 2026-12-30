@@ -142,6 +142,21 @@ fn missing_policy_and_unsupported_signing_refuse_without_mutation() {
 }
 
 #[test]
+fn an_accepted_compiler_warning_needs_a_compiled_main() {
+    let project = tempfile::tempdir().expect("tempdir");
+    write_inputs(project.path());
+    fs::write(
+        project.path().join("keld.build.ts"),
+        build_source().replace(
+            "outDir:",
+            "acceptedCompilerWarnings:['TS100096 fflate@0.8.2'],outDir:",
+        ),
+    )
+    .expect("write an accepted warning");
+    refused_without_output(project.path(), "applies only to a compiled main");
+}
+
+#[test]
 fn graph_source_must_be_paired_before_pack_writes_an_artifact() {
     let app_only = tempfile::tempdir().expect("isolated source-only project");
     write_inputs(app_only.path());

@@ -16,12 +16,13 @@ use std::fs::File;
 #[cfg(target_os = "macos")]
 use std::io::Read;
 #[cfg(target_os = "macos")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 use keld_pack::{
-    MacosBundleMetadata, MacosExecutableInput, MacosGeneratedFile, MacosGraphCompiled,
-    MacosPackageInput, produce_macos_local_with_graph,
+    MacosAcceptedWarning, MacosBundleMetadata, MacosCompileRequest, MacosExecutableInput,
+    MacosGeneratedFile, MacosGraphCompiled, MacosMain, MacosMainRequest, MacosPackageInput,
+    ProducedMacosLocal, produce_macos_local_with_graph,
 };
 
 #[cfg(target_os = "macos")]
@@ -138,7 +139,16 @@ pub fn run_build(args: &[String]) -> Result<(), BuildError> {
     }
     #[cfg(target_os = "macos")]
     {
-        run_macos_native()
+        let root = env::current_dir()
+            .and_then(|path| path.canonicalize())
+            .map_err(|error| BuildError::input("project directory", error))?;
+        let built = build_macos_main(root, MainMode::Ordinary)?;
+        print!(
+            "{}{}",
+            successful_local_build_report(&built.app, &built.dmg, &built.receipt),
+            main_report(&built.main)
+        );
+        Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -270,6 +280,35 @@ fn successful_local_build_report(
     )
 }
 
+/// What a requested compiled main became. An ordinary request adds nothing.
+#[cfg(target_os = "macos")]
+fn main_report(main: &MacosMain) -> String {
+    match main {
+        MacosMain::Ordinary { reasons } if reasons.is_empty() => String::new(),
+        MacosMain::Ordinary { reasons } => format!(
+            "Main process: ordinary. It cannot be compiled:\n  {}\n",
+            reasons.join("\n  ")
+        ),
+        MacosMain::Compiled {
+            accepted_warnings,
+            untrimmed_reason,
+        } => {
+            let mut report = String::from("Main process: compiled\n");
+            if let Some(reason) = untrimmed_reason {
+                report.push_str("Not trimmed: ");
+                report.push_str(reason);
+                report.push('\n');
+            }
+            for warning in accepted_warnings {
+                report.push_str("Accepted compiler warning: ");
+                report.push_str(&config::warning_text(warning));
+                report.push('\n');
+            }
+            report
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn installed_generated_sources(
     original_relative: &str,
@@ -303,11 +342,31 @@ fn installed_generated_sources(
         .collect()
 }
 
+/// The main process to build (GH-1704 D-1). Trimming is a property of a compiled
+/// main, so it cannot be selected alone.
 #[cfg(target_os = "macos")]
-fn run_macos_native() -> Result<(), BuildError> {
-    let root = env::current_dir()
-        .and_then(|path| path.canonicalize())
-        .map_err(|error| BuildError::input("project directory", error))?;
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainMode {
+    /// The pinned Bun runs the packaged JavaScript.
+    Ordinary,
+    /// One compiled program, or the ordinary main with the reason.
+    Compiled {
+        /// Ask for a trimmed program.
+        trim: bool,
+    },
+}
+
+/// Builds the project at `root`, a canonical path, with the selected main.
+///
+/// GH-1704 T-1: `keld build` always selects [`MainMode::Ordinary`]. Tests call this
+/// function for the other modes until T-2 qualifies them and adds the options.
+///
+/// # Errors
+/// As [`run_build`].
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn build_macos_main(root: PathBuf, mode: MainMode) -> Result<ProducedMacosLocal, BuildError> {
     boot::ensure_current_principal_owns(&root)
         .map_err(|error| BuildError::input("project directory", error))?;
 
@@ -333,7 +392,8 @@ fn run_macos_native() -> Result<(), BuildError> {
         version: app.version,
         bundle_version: build.bundle_version,
         minimum_system_version: build.minimum_system_version,
-        // Pack takes these from the files it seals.
+        // Pack takes these from the main and the files it seals.
+        compiled_main: false,
         bun_tree_sha256: [0; 32],
         boot_sha256: [0; 32],
         icon_sha256: None,
@@ -342,6 +402,7 @@ fn run_macos_native() -> Result<(), BuildError> {
         .validate()
         .map_err(|error| BuildError::input("Apple bundle metadata", error))?;
     let generated = installed_generated_sources(&app.entry, graph_capture.is_some())?;
+    let main = select_main(mode, build.accepted_compiler_warnings)?;
     let package = MacosPackageInput {
         project_root: root,
         metadata,
@@ -355,6 +416,7 @@ fn run_macos_native() -> Result<(), BuildError> {
             sha256: build.bun.sha256,
             version: build.bun.version,
         },
+        main,
         entry: app.entry,
         renderer: app.renderer,
         resources: build.resources,
@@ -364,7 +426,7 @@ fn run_macos_native() -> Result<(), BuildError> {
         generated,
         out_dir: build.out_dir,
     };
-    let result = if let Some((selected, expected)) = graph_capture {
+    if let Some((selected, expected)) = graph_capture {
         // Pack is the sole copier and exposes its already-copied app-root
         // handle plus verified member receipt to exactly one finalizer.
         // There is no second source-tree capture, dev lease or release grant.
@@ -388,16 +450,30 @@ fn run_macos_native() -> Result<(), BuildError> {
             .map_err(|error| BuildError::input("installed boot-6 compiler", error))?;
             Ok::<MacosGraphCompiled, BuildError>(MacosGraphCompiled { graph, boot })
         })
-        .map_err(|error| BuildError::input("macOS graph assembly", error))?
+        .map_err(|error| BuildError::input("macOS graph assembly", error))
     } else {
         keld_pack::produce_macos_local(&package)
-            .map_err(|error| BuildError::input("macOS assembly", error))?
-    };
-    print!(
-        "{}",
-        successful_local_build_report(&result.app, &result.dmg, &result.receipt)
-    );
-    Ok(())
+            .map_err(|error| BuildError::input("macOS assembly", error))
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn select_main(
+    mode: MainMode,
+    accepted_warnings: Vec<MacosAcceptedWarning>,
+) -> Result<MacosMainRequest, BuildError> {
+    match mode {
+        MainMode::Compiled { trim } => Ok(MacosMainRequest::Compiled(MacosCompileRequest {
+            trim,
+            launch_preload: keld_core::app_session::MACOS_LOCAL_LAUNCH_PRELOAD_PATH.to_owned(),
+            accepted_warnings,
+        })),
+        MainMode::Ordinary if accepted_warnings.is_empty() => Ok(MacosMainRequest::Ordinary),
+        MainMode::Ordinary => Err(BuildError::input(
+            "keld.build.ts",
+            "acceptedCompilerWarnings applies only to a compiled main; remove it for this build",
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -496,6 +572,32 @@ mod tests {
         assert!(!report.contains("effective profile"));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_requested_compiled_main_reports_its_mode_and_every_exception() {
+        let ordinary = |reasons: &[&str]| {
+            main_report(&MacosMain::Ordinary {
+                reasons: reasons.iter().map(|reason| (*reason).to_owned()).collect(),
+            })
+        };
+        assert_eq!(ordinary(&[]), "");
+        assert_eq!(
+            ordinary(&["src/a.mjs: TS100064", "src/b.cjs: module"]),
+            "Main process: ordinary. It cannot be compiled:\n  src/a.mjs: TS100064\n  src/b.cjs: module\n"
+        );
+        assert_eq!(
+            main_report(&MacosMain::Compiled {
+                accepted_warnings: vec![MacosAcceptedWarning {
+                    code: "TS100096".into(),
+                    package: "fflate".into(),
+                    version: "0.8.2".into(),
+                }],
+                untrimmed_reason: Some("not qualified".into()),
+            }),
+            "Main process: compiled\nNot trimmed: not qualified\nAccepted compiler warning: TS100096 fflate@0.8.2\n"
+        );
+    }
+
     #[test]
     fn only_one_concrete_mac_target_is_accepted() {
         assert!(parse_args(&["--target".into(), "macos-arm64".into()]).is_ok());
@@ -507,6 +609,9 @@ mod tests {
             vec!["--target".into(), "windows-x64".into()],
             vec!["--target".into(), "macos-arm64".into(), "--sign".into()],
             vec!["--sign".into(), "adhoc-local".into()],
+            // GH-1704: these stay refused until T-2 qualifies a compiled main.
+            vec!["--target=macos-arm64".into(), "--aot".into()],
+            vec!["--target=macos-arm64".into(), "--trim".into()],
         ] {
             let err = parse_args(&args).expect_err("unsupported invocation");
             assert_eq!(err.exit_code(), 2);
