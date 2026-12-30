@@ -228,13 +228,27 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Limits:** FACT: the ordinary form passed all six. Compiled, the eval Worker and `new Function` passed. The other four failed, and the compiler named the file and line of each one. This is not general: `fork` of a run-time path fails without a message. draw.io has two such messages. One is Keld's own transport. The other is `createRequire('/')` in `fflate`, which needs the
   acceptance in D-1.
 
+### E-9: Benefit of the trial on the installed applications
+
+- **Run:** Compare the E-7 applications in ordinary and compiled form: installed bytes, ULMO disk image, total physical footprint 90 s after start with the window visible, and time to the first content.
+- **n:** Three memory runs and eight alternating starts per form, fresh profile for each memory run.
+- **Environment:** Same as E-7. Other programs were running.
+- **Limits:** FACT for this hand-built trial, not for output of `keld build`. The start ranges overlap. Draw.io still uses more memory than its Electron original. By source search, neither draw.io version starts a child from `process.execPath`.
+
+| Median, ordinary to compiled | Small app | draw.io 31.7.0 | draw.io 33.0.9 |
+|---|---|---|---|
+| Installed MB | 143 to 68 | 248 to 184 | 238 to 171 |
+| Disk image MB | 51 to 22 | 90 to 64 | 80 to 54 |
+| Footprint MB | 81 to 71 | 323 to 291 | 346 to 330 |
+| First content ms, cached | 451 to 398 | 785 to 627 | 1362 to 1336 |
+
 ## 8. Review gates triggered
 
 Public API: one proposed AOT build mode, an optional trim modifier and the accepted-warning entry in `keld.build.ts`. Permission model: review admission and pre-entry ordering. Private launch protocol: review any closed variant encoding before implementation. No new dependency or unsafe operation proposed.
 
 ## 9. Perf impact
 
-UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled and trimmed builds using identical input, architecture and signing conditions. Separate first launch from warm starts. Report median and spread, DMG and installed bytes, and total process footprint. No claim from E-2 transfers to the app.
+E-9 measures the trial. UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled and trimmed builds using identical input, architecture and signing conditions. Separate first launch from warm starts. Report median and spread, DMG and installed bytes, and total process footprint. No claim from E-2 transfers to the app.
 
 ## 10. Open questions, blockers & unknowns
 
