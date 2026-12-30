@@ -299,7 +299,7 @@ Public API: one proposed AOT build mode, an optional trim modifier and the accep
 
 ## 9. Perf impact
 
-E-9 measures the trial. UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled and trimmed builds using identical input, architecture and signing conditions. Separate first launch from warm starts. Report median and spread, DMG and installed bytes, and total process footprint. No claim from E-2 transfers to the app.
+E-9 measures the trial and E-12 the installed size of the shipping design. UNKNOWN: its startup and memory. Alternate ordinary, compiled and trimmed builds using identical input, architecture and signing conditions. Separate first launch from warm starts. Report median and spread, DMG and installed bytes, and total process footprint. No claim from E-2 transfers to the app.
 
 ## 10. Open questions, blockers & unknowns
 
@@ -321,5 +321,12 @@ E-9 measures the trial. UNKNOWN: installed benefits of the shipping design. Alte
 
 - **Status:** closed
 - **Owner:** GYLDLAB maintainer
-- **Impact:** It covers the text at `f3a72238`, which changed D-1 and D-2 and added AC-6 and AC-7 after B-1.
+- **Impact:** It covers the text at `f3a72238`, which changed D-1 and D-2 and added AC-6 and AC-7 after B-1. B-4 covers the later changes.
 - **Check:** [Owner approval of f3a72238](https://github.com/gyldlab/keld/pull/1740#issuecomment-8213332382).
+
+### B-4: Approval of the shipping option
+
+- **Status:** closed
+- **Owner:** GYLDLAB maintainer
+- **Impact:** It covers the text at `ab4c2d53`: the ordinary-build list, the unused-warning rule and the child-process limit in D-1, the refused `--trim`, and the transport exception.
+- **Check:** [Owner approval of ab4c2d53](https://github.com/gyldlab/keld/pull/1751#issuecomment-8216720944).
