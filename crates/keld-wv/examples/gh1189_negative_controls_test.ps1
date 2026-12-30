@@ -173,10 +173,10 @@ if ($failure.status -ne 'FAILED' -or $failure.attempt_id -ne $start.attempt_id -
     throw 'Terminal failure identity, provenance, reason, case or completion time is wrong'
 }
 if ($failure.results.Count -ne 1 -or $failure.results[0].Case -ne 'healthy-initial') { throw 'Failure receipt lost accepted progress' }
-if (-not [IO.File]::ReadAllText((Join-Path $first[0].FullName 'healthy-initial.stdout.txt')).Contains('source-only stdout A healthy-initial') -or
-    -not [IO.File]::ReadAllText((Join-Path $first[0].FullName 'healthy-initial.stderr.txt')).Contains('source-only stderr A healthy-initial') -or
-    -not [IO.File]::ReadAllText((Join-Path $second[0].FullName 'healthy-initial.stdout.txt')).Contains('source-only stdout B healthy-initial') -or
-    -not [IO.File]::ReadAllText((Join-Path $second[0].FullName 'healthy-initial.stderr.txt')).Contains('source-only stderr B healthy-initial')) {
+if ([IO.File]::ReadAllText((Join-Path $first[0].FullName 'healthy-initial.stdout.txt')) -cne 'source-only stdout A healthy-initial' -or
+    [IO.File]::ReadAllText((Join-Path $first[0].FullName 'healthy-initial.stderr.txt')) -cne 'source-only stderr A healthy-initial' -or
+    [IO.File]::ReadAllText((Join-Path $second[0].FullName 'healthy-initial.stdout.txt')) -cne 'source-only stdout B healthy-initial' -or
+    [IO.File]::ReadAllText((Join-Path $second[0].FullName 'healthy-initial.stderr.txt')) -cne 'source-only stderr B healthy-initial') {
     throw 'Attempt case logs or streams were mixed'
 }
 $script:marker = 'C'
