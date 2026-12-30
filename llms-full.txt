@@ -6466,8 +6466,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-010
 
 - crate: keld-core
-- message: This form of native dialog presentation is not yet supported by the current macOS adapter
-- fix: Supply a live parented BrowserWindow for the admitted dialog operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
+- message: This form of native dialog presentation is not yet supported by the current platform adapter
+- fix: Supply a live, visible parented BrowserWindow and only the dialog operation and options this platform admits; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
 
 ## KELD-NATIVE-011
 
@@ -6502,8 +6502,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-016
 
 - crate: keld-core
-- message: The macOS native dialog presentation or callback failed without a confirmed native result
-- fix: Inspect Host and AppKit's reported cause and retry only as a fresh user-directed action after physical cleanup.
+- message: The native dialog presentation or callback failed without a confirmed native result
+- fix: Inspect the Host's reported native cause and retry only as a fresh user-directed action after physical cleanup.
 
 ## KELD-NATIVE-017
 
