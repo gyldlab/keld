@@ -1485,8 +1485,8 @@ there is no `PROTOCOL_VERSION` bump. Review gates: wire protocol and public API.
 
 - macOS: tao 0.35.3's `windowShouldClose:` emits `CloseRequested` and returns `NO`
   (`window_delegate.rs:326-331`, FACT). The veto primitive exists; the change is host
-  policy. tao registers no `applicationShouldTerminate:` (FACT, #419 packet), which is
-  F01-T3's concern.
+  policy. Keld overrides `terminate:` (`macos_termination.rs`): Quit is
+  accepted; any window may refuse.
 - Linux: window `CALL`s answer the unsupported-platform `ERR`. The backend never
   receives the new commands. F02-T12 owns this platform.
 - Windows: `docs/specs/gh1188-windows-window-adapter.md` owns this platform. Until its
