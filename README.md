@@ -322,7 +322,7 @@ draw.io runs on macOS after changes to its package files.
 | `window-all-closed` | With no listener, the default is to quit. With a listener, the application decides. |
 | `app.quit()` | Returns `Promise<void>` so callers can await the host's reply. Electron returns `void`. |
 | Event-listener errors | Listeners are isolated: one throwing listener does not abort the KIPC reader. This differs from Electron's EventEmitter behavior. |
-| `BrowserWindow` | Partial, on macOS and Windows: create, size, state, close and recovery. Unsafe `webPreferences` are refused. The Windows part is new and its acceptance checks are still open. On Linux, window calls fail with an error. |
+| `BrowserWindow` | Partial, on macOS and Windows: create, size, state, close and recovery. Unsafe `webPreferences` are refused. The Windows part is new and was tested on one Windows 11 device. On Linux, window calls fail with an error. |
 | Preload scripts, `ipcMain` and `webContents` messages | Partial, on macOS, for a packaged app. |
 | File and message dialogs, application menu | Partial, on macOS, for a packaged app. Some options have no effect yet. |
 | Other Electron modules | Mostly not implemented. An unsupported member fails with an error that names it. |
