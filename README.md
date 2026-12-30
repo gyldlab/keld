@@ -23,13 +23,49 @@ KELD is still **pre-alpha**, so these are **initial benchmarks**, not a claim
 that KELD wins every workload. The useful question is simpler: **what is the
 architecture already buying us today?**
 
-### The clearest signals so far
+### A real Electron app on KELD (macOS)
+
+We packaged [draw.io](https://github.com/jgraph/drawio-desktop), an existing Electron
+app, with KELD on an Apple silicon Mac. It opens, edits, saves and reopens documents
+in its own native window. This is a test build on one Mac, not a released product.
+
+**Our trial packer made these draw.io packages, not the `keld build` command.** The compiled
+column uses the same compiler step as `keld build --aot`.
+
+| draw.io 33.0.9, Apple silicon | Electron, official | KELD | KELD, compiled trial |
+|---|---:|---:|---:|
+| **Download** (disk image) | 155.1 MB | 80.3 MB | **54.0 MB**, 65% smaller than Electron |
+| **Installed size** | 365 MB | 238 MB | **171 MB**, 53% smaller than Electron |
+| **Memory of the Bun process** | not applicable | 36 MiB | **16 MiB** |
+| **Memory of the whole app**, 90 s after start | **287 MiB** | 346 MiB | 330 MiB (earlier trial build) |
+| **Wake-ups per second when idle** | 3.9 | **2.6** | not compared |
+
+For draw.io 31.7.0 the compiled download is 59% smaller than Electron's (64.4 MB against
+158.8 MB).
+
+**Read these limits with the numbers:**
+
+- **Electron uses less total memory** once draw.io has settled. KELD does not win here.
+- About a third of the download gain over Electron's own file comes from stronger disk
+  image compression. With the same compression, the compiled app is 56% smaller.
+- The compiled trial starts draw.io 31.7.0 about 100 ms sooner than KELD without it. For 33.0.9 we could
+  not prove a gain. We do not claim that KELD starts draw.io faster than Electron.
+- One Mac (M4, macOS 26.7.3), few runs and test signatures. macOS on Apple silicon only.
+
+**With the `keld build` command itself,** KELD's small test app gives a 50.5 MB disk image, and
+22.2 MB with `--aot` (56% smaller). You can [repeat that build](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553). The draw.io
+packages cannot be rebuilt from public steps yet.
+
+[All macOS numbers](docs/engineering/budget-scoreboard.md#macos-applications-2026-12-30-diagnostic) ·
+[Raw data and how to repeat it](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553)
+
+### Native host signals
 
 | What we measured | KELD | Comparison | What that means in plain English |
 |---|---:|---:|---|
 | **Windows host working set** · 30 paired rounds | **22,788 KiB** | Tauri **26,856 KiB** | **~15.2% less resident memory in KELD's native host.** A working set is the memory Windows currently keeps resident in RAM for the process. Host scope only: this excludes KELD's supervised Bun child and is **not total application memory**. The paired ratio has a **95% confidence interval (CI95)** of **[0.846864, 0.849548]**; this interval shows the statistical uncertainty around the measured ratio. |
 | **Windows main-process RSS** · same direct-COM benchmark session | **19,552 KB** | Electron **89,140 KB** | **~78% less main-process RSS.** RSS means **Resident Set Size**: memory for that process that is currently resident in RAM. COM means **Component Object Model**, a native Windows interface; “direct-COM” means the KELD host calls those Windows interfaces directly. Electron's main process used about **4.6× as much** as KELD's in this session. This is **not total application memory**. |
-| **Windows host executable** | **484,864 B** | Tauri **8,634,880 B** | **~94.4% smaller by bytes.** Tauri's recorded host executable is about **17.8× as large** as KELD's current Windows host. This is **not installer-to-installer** because KELD packaging is not shipped yet. |
+| **Windows host executable** | **484,864 B** | Tauri **8,634,880 B** | **~94.4% smaller by bytes.** Tauri's recorded host executable is about **17.8× as large** as KELD's current Windows host. This is **not installer-to-installer**: KELD has no Windows installer yet. |
 | **Windows first paint** · host-only `keld-host --hello` diagnostic | **469 ms** | Tauri **479 ms** · Electron **275 ms** | This is a host-only diagnostic, not a full application-startup measurement. KELD and Tauri were close in this session, so the margin is too small to call a speed win. Electron was faster here. |
 
 **Why these matter:** lower host memory leaves more RAM for the application,
@@ -201,6 +237,28 @@ The scaffold also includes its KIPC transport; there are no package dependencies
 to install for this demo. Start it through `keld dev`, not `bun src/main.ts`:
 the host supplies the authenticated application link.
 
+### Package an app on macOS
+
+On an Apple silicon Mac, `keld build --target macos-arm64` makes an `.app` and a disk
+image. Add `--aot` to compile the app's main process into the package. If a module cannot
+be compiled, KELD makes the ordinary package and prints the reason.
+
+`keld create` does not yet write everything this needs. Add these to the app first:
+
+- `keld.build.ts`, which describes the package.
+- `keld.permissions.jsonc` with `"profile": "legacy"`, the only profile this build accepts today. It
+  leaves the main process with your normal system access, so KELD asks you to choose it yourself.
+- `id` and `version` in `keld.config.ts`.
+
+`--aot` compiles only an app that opens its windows through KELD's Electron module. That app sets
+`initialWindow: "none"` and `rendererSource` in `keld.config.ts` in place of `renderer`, and
+`graphSource` in `keld.build.ts`. KELD's
+[small test app](crates/keld-cli/tests/fixtures/gh1404-minimal-app) shows all three files, and this
+[tested example script](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553) fills in
+its placeholder values, builds it in both forms and prints the sizes.
+
+The signature is for local testing only: the result is not notarized, so do not distribute it.
+
 ## How it works
 
 **Your interface and your main process are different things.** Browser-side
@@ -232,7 +290,9 @@ flowchart TB
 ```
 
 This is the current demo's runtime layout, not a diagram of every planned API.
-The general **renderer-to-host bridge is still incomplete**. See the
+On macOS, a packaged Electron app can also exchange messages between its page and its main
+process through its own preload script. The general **renderer-to-host bridge is still
+incomplete**. See the
 [implementation status](docs/engineering/product-status.md) and
 [architecture overview](docs/architecture/01-overview.md) for the detailed boundaries.
 
@@ -269,8 +329,9 @@ Close is not qualified by those captures.
 
 The destination is familiar JavaScript and TypeScript, with fewer changes to your
 application. **Today, begin with the demo rather than migrating a production app.**
-The current `@keld/electron` module implements a small lifecycle surface, not the
-full Electron API.
+The current `@keld/electron` module implements part of the Electron API. Native
+windows work on macOS and Windows; most of the rest works only on macOS.
+draw.io runs on macOS after changes to its package files.
 
 | Surface | What to expect today |
 |---|---|
@@ -278,7 +339,10 @@ full Electron API.
 | `window-all-closed` | With no listener, the default is to quit. With a listener, the application decides. |
 | `app.quit()` | Returns `Promise<void>` so callers can await the host's reply. Electron returns `void`. |
 | Event-listener errors | Listeners are isolated: one throwing listener does not abort the KIPC reader. This differs from Electron's EventEmitter behavior. |
-| `BrowserWindow`, `ipcMain`, broader Electron modules | Not implemented by the current compatibility module. |
+| `BrowserWindow` | Partial, on macOS and Windows: create, size, state, close and recovery. Unsafe `webPreferences` are refused. The Windows part is new and was tested on one Windows 11 device. On Linux, window calls fail with an error. |
+| Preload scripts, `ipcMain` and `webContents` messages | Partial, on macOS, for a packaged app. |
+| File and message dialogs, application menu | Partial, on macOS, for a packaged app. Some options have no effect yet. |
+| Other Electron modules | Mostly not implemented. An unsupported member fails with an error that names it. |
 | Native addons and automatic migration | No general native-addon compatibility guarantee; `keld migrate` is not implemented yet. |
 
 [Compatibility details and tests](docs/engineering/compat-scoreboard.md) ·
@@ -304,14 +368,14 @@ unverified.
 ## What is ready, and what is next?
 
 The source-built window, supervised Bun process, authenticated application link,
-and limited lifecycle compatibility are implemented. KELD is ready for
+local macOS packaging and part of the Electron API are implemented. KELD is ready for
 **evaluation and contributions**, not production adoption yet.
 
 | Area | Current boundary |
 |---|---|
 | Permissions | Manifest parsing and guard-before-handler checks exist. The retained filesystem broker and guarded host route are implemented for `fs.read`/`write` calls on the canonical app link (macOS-verified project-policy capture; absent-policy all-denied fallback). This guard applies only to brokered calls; direct Bun `node:fs` does not pass through the broker and is not denied by it (OS sandbox containment is separate and not yet fully qualified). Non-macOS policy producers, renderer forwarding, and broader native services remain unfinished. |
 | Process isolation | Linux strict launch is implemented for the current primary process. Full strict-profile admission across platforms remains incomplete; authenticated IPC alone is not a complete sandbox. |
-| Building and shipping apps | `keld build` makes a local macOS arm64 app and disk image with an ad-hoc signature, for testing on your own Mac. Its option `--aot` compiles the main process into one program, or keeps the ordinary form and prints why. Publisher signing, notarization, installers, signed updates, and other platforms are not available yet. |
+| Building and shipping apps | `keld build` makes a local macOS arm64 app and disk image with an ad-hoc signature, for testing on your own Mac. Its option `--aot` compiles the main process into one program, or keeps the ordinary form and prints why. Packages use the `legacy` permission profile: Bun code in them can still use the system directly. Publisher signing, notarization, installers, signed updates, and other platforms are not available yet. |
 
 The [product-status ledger](docs/engineering/product-status.md) tracks the
 implementation; the [roadmap](ROADMAP.md) describes the destination.
