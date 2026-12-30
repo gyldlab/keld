@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import {
+  decodeCallError,
   ECHO_CHANNEL,
   FrameKind,
   MAX_FRAME_LEN,
-  decodeCallError,
-} from "../../kipc/src/transport.ts";
-import { resolveEchoCall, type EchoCallHandler } from "./echo-call.ts";
+} from "@keld/kipc";
+import { resolveEchoCall } from "./echo-call.ts";
+import type { EchoCallHandler } from "./types/channels.ts";
 
 const PAYLOAD = new Uint8Array([0x00, 0x00]);
 
