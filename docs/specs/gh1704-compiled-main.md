@@ -192,7 +192,7 @@ UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled
 
 - **Status:** closed
 - **Owner:** GYLDLAB maintainer
-- **Impact:** Scoped implementation may proceed. Native qualification still gates exposure.
+- **Impact:** The design is approved. B-2 still blocks T-1.
 - **Check:** [Six-lane review and owner approval of e936ce5d](https://github.com/gyldlab/keld/pull/1740#issuecomment-8200353179).
 
 ### B-2: Compiler entry eligibility
