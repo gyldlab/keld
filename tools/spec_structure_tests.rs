@@ -4125,6 +4125,7 @@ fn an_encoded_id_is_the_id_it_renders_as() {
     }
     let design = format!("{DIR}/design.md");
     for reference in [
+        "AC-9",
         "AC&#45;9",
         "&#65;C-9",
         "[AC-9](index.md)",
@@ -4145,17 +4146,9 @@ fn an_encoded_id_is_the_id_it_renders_as() {
     assert_only(&fixture, Rule::IdLegacyForm, "the encoded bare form");
     // A link destination is no prose, and neither is an entity a code span keeps.
     let fixture = Fixture::new();
-    fixture.replace(&design, "AC-1 needs", "[AC-1](index.md#ac-9) needs");
-    fixture.replace(
-        &format!("{DIR}/index.md"),
-        "## 1. Goal",
-        "### AC-9 note\n\n## 1. Goal",
-    );
-    let rules = fixture.rules();
-    assert!(
-        !rules.contains("ID-DANGLING") || rules.len() > 1,
-        "{rules:?}"
-    );
+    fixture.write("docs/AC-9.md", "# Guide\n");
+    link_from_design(&fixture, "../../AC-9.md");
+    assert!(fixture.rules().is_empty(), "{:?}", fixture.rules());
     let fixture = Fixture::new();
     fixture.replace(&design, "AC-1 needs", "`AC&#45;9` and AC-1 need");
     assert!(fixture.rules().is_empty(), "{:?}", fixture.rules());
@@ -4168,6 +4161,33 @@ fn an_encoded_id_is_the_id_it_renders_as() {
             "{foreign}: {:?}",
             fixture.rules()
         );
+    }
+}
+
+#[test]
+fn a_wrapped_tracker_qualifies_only_the_next_id_in_its_paragraph() {
+    let design = format!("{DIR}/design.md");
+    for foreign in ["See KEL-53\nB-4", "[#1311](index.md)\nAC-9"] {
+        let fixture = Fixture::new();
+        fixture.replace(&design, "AC-1 needs", foreign);
+        assert!(
+            fixture.rules().is_empty(),
+            "{foreign}: {:?}",
+            fixture.rules()
+        );
+    }
+    for local in [
+        "See KEL-53\n\nB-4",
+        "See KEL-53  \nB-4",
+        "See KEL-53\\\nB-4",
+        "- KEL-53\n- B-4",
+        "### See KEL-53\nB-4",
+        "See KEL-53\nalso B-4",
+        "See KEL-53\nAC-1 and B-4",
+    ] {
+        let fixture = Fixture::new();
+        fixture.replace(&design, "AC-1 needs", local);
+        assert_only(&fixture, Rule::IdDangling, local);
     }
 }
 
@@ -4753,7 +4773,7 @@ fn links_parse_as_commonmark_destinations() {
 #[test]
 fn id_tokens_respect_word_boundaries() {
     let numbers = |line: &str| -> Vec<(&str, String)> {
-        id_tokens(&render_text(line).text)
+        id_tokens(&render_text(line).text, "")
             .into_iter()
             .map(|token| (token.kind, token.number))
             .collect()
@@ -4769,7 +4789,7 @@ fn id_tokens_respect_word_boundaries() {
     assert_eq!(numbers("CODE-T-1 and T-1x and x-U-2 and Q-3-b"), []);
     assert_eq!(numbers("https://example.com/AC-1 and D-Bus"), []);
     let foreign = |line: &str| {
-        id_tokens(&render_text(line).text)
+        id_tokens(&render_text(line).text, "")
             .iter()
             .all(|token| token.foreign)
     };
@@ -5318,6 +5338,9 @@ fn a_title_is_a_first_level_one_heading_with_text() {
     fixture.replace(SINGLE, "# Spec: single\n", "<!-- x -->\n# Spec: single\n");
     assert!(fixture.rules().contains("FIELDS"), "{:?}", fixture.rules());
     let design = format!("{DIR}/design.md");
+    let fixture = Fixture::new();
+    fixture.replace(&design, "# Spec: directory: design\n", "#\n");
+    assert_only(&fixture, Rule::PartHeader, "an empty part title");
     let fixture = Fixture::new();
     fixture.replace(&design, "# Spec: directory: design\n", "### design\n");
     assert!(
@@ -5977,6 +6000,22 @@ fn policy_inputs_reject_native_links_and_linked_ancestors() {
         symlink(outside.root.join(dir), fixture.root.join(dir)).expect("finite ancestor link");
         let error = fixture.try_run().err().expect("linked ancestor refused");
         assert!(error.contains("symlink"), "{dir}: {error}");
+    }
+}
+
+#[test]
+fn a_documentation_query_preserves_the_path_and_fragment() {
+    let fixture = Fixture::new();
+    link_from_design(&fixture, "index.md?plain=1#L2");
+    assert!(fixture.rules().is_empty(), "{:?}", fixture.rules());
+    for (target, rule) in [
+        ("index.md?plain=1#missing", Rule::Anchor),
+        ("index.md#L2?plain=1", Rule::Anchor),
+        ("index.md%3Fplain=1", Rule::Link),
+    ] {
+        let fixture = Fixture::new();
+        link_from_design(&fixture, target);
+        assert_only(&fixture, rule, target);
     }
 }
 

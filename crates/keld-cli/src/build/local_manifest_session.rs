@@ -156,16 +156,18 @@ pub(super) fn wait<'candidate, 'images>(
     // the create-new JSON, then creates a zero-byte ready leaf. Until ready is
     // closed, even an existing JSON name is NOT eligible for observation.
     let ready_pin = loop {
-        if let Some(pin) = open_ready_marker(&ready)? {
-            break pin;
-        }
         if start.elapsed() >= WAIT {
-            return Err(refuse(
-                "signature session timed out; no retry, rebuild or installation performed",
-            ));
+            break None;
+        }
+        if let Some(pin) = open_ready_marker(&ready)? {
+            // A filesystem read can finish after the last eligible poll.
+            break (start.elapsed() < WAIT).then_some(pin);
         }
         std::thread::sleep(Duration::from_millis(50));
-    };
+    }
+    .ok_or_else(|| {
+        refuse("signature session timed out; no retry, rebuild or installation performed")
+    })?;
     let mut complete = local_source::pin_file(&completion, 1024)?;
     let mut complete_bytes = Vec::new();
     complete
