@@ -538,6 +538,10 @@ whose line-1 transport stamp is not the SHA-256 of the bytes after it (#653,
 `transport.js` is never evaluated by a transport Worker. `bun run echo:generate`
 restamps the canonical file and `keld create` restamps the copy it writes; `keld build`
 MUST stamp any transport file it generates.
+A compiled main (`keld build --aot`, [GH-1704 D-2](../specs/gh1704-compiled-main.md))
+is the one exception to the separate file. The stamped release transport is compiled as
+its own entry point, with its name and bytes unchanged, and its checks run at launch on
+the embedded source. The sealed executable identity covers the compiled code.
 The non-release boot compiler copies that sidecar
 into the owner-private stage when present so `keld dev` Bun can resolve it.
 Linux strict remaps the entry to `/code/main.ts` and, when the sidecar exists,
@@ -569,7 +573,11 @@ is being implemented using native Apple `codesign` and `hdiutil` for a local ad-
 `.app`/DMG, with executable-derived installed-bundle admission. The candidate build
 command supports only native arm64 macOS and explicit Legacy; original draw.io
 integration, installed workflow and final-artifact qualification remain separate
-open gates. Local ad-hoc consistency never grants publisher, Strict or updater
+open gates. The option `--aot` compiles the main process of an application with a
+`graphSource`. If a module cannot be compiled, the build makes the ordinary package; its
+summary and receipt name the mode and each reason. `acceptedCompilerWarnings` in
+`keld.build.ts` accepts one compiler warning for one exact package version, such as
+`['TS100096 fflate@0.8.3']`; an ordinary build ignores it. `--trim` is not available. Local ad-hoc consistency never grants publisher, Strict or updater
 authority. The formats and cross-host signing below remain longer-term targets;
 the future Windows/Linux packaging records [GH-1405](https://github.com/gyldlab/keld/issues/1405)
 and [GH-1406](https://github.com/gyldlab/keld/issues/1406) are design-only and defer
