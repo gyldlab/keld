@@ -245,6 +245,9 @@ def native_key(root, env, spec, platform, inventory, version, observation):
     if any(value and (name in ("LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH") or name.startswith("DYLD_"))
            for name, value in env.items()):
         return None
+    # A target runner can change the child environment without changing its path.
+    if any(value and re.fullmatch(r"CARGO_TARGET_.+_RUNNER", name) for name, value in env.items()):
+        return None
     if not no_cargo_config(root, env):
         return None
     image = [env.get(key) or env.get(key.upper()) for key in ("ImageOS", "ImageVersion", "RUNNER_ARCH")]

@@ -170,6 +170,12 @@ class BuildInputTests(unittest.TestCase):
         self.assertEqual(key(self.observe()), original)
         self.assertEqual(key(observed, CARGO_REGISTRY_TOKEN="unrelated",
                              CARGO_REGISTRIES_EXAMPLE_TOKEN="also unrelated"), original)
+        for platform, name in (("ubuntu-latest", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"),
+                               ("macos-latest", "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER")):
+            with self.subTest(setting=name):
+                self.assertIsNone(key(observed, platform, **{name: "runner"}))
+                for settings in ({}, {name: ""}, {name + "_ARGS": "args"}, {"OTHER_" + name: "runner"}):
+                    self.assertRegex(key(observed, platform, **settings), r"^[0-9a-f]{64}$")
         for name, value in (("CARGO_ENCODED_RUSTFLAGS", "--cfg\x1ffeature"),
                             ("CARGO_ENCODED_RUSTDOCFLAGS", "--cfg\x1fdocs"),
                             ("CARGO_BUILD_RUSTFLAGS", "--cfg feature"),
