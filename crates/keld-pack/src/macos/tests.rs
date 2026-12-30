@@ -19,7 +19,7 @@ use super::assemble::{
 use super::capture::{Capture, ReceiptKind, copy_executable, create_0755_directory, digest_file};
 use super::tool_output::{ToolOutput, run};
 use super::{
-    MacosExecutableInput, MacosGeneratedFile, MacosPackError, MacosPackageInput,
+    MacosExecutableInput, MacosGeneratedFile, MacosMainRequest, MacosPackError, MacosPackageInput,
     ProducedMacosLocal, produce_macos_local, validate_macos_executable_metadata,
 };
 use crate::MacosBundleMetadata;
@@ -38,6 +38,7 @@ fn fixture(root: &Path) -> MacosPackageInput {
             version: "1.2.3".to_owned(),
             bundle_version: "4".to_owned(),
             minimum_system_version: "13.0".to_owned(),
+            compiled_main: false,
             bun_tree_sha256: [0; 32],
             boot_sha256: [0; 32],
             icon_sha256: None,
@@ -52,6 +53,7 @@ fn fixture(root: &Path) -> MacosPackageInput {
             sha256: [0; 32],
             version: "test-bun-1".to_owned(),
         },
+        main: MacosMainRequest::Ordinary,
         entry: "assets/main.js".to_owned(),
         renderer: None,
         resources: vec!["assets".to_owned()],
