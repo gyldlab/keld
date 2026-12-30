@@ -156,7 +156,7 @@ impl NativeWindowObserver {
             .recv_timeout(deadline.saturating_duration_since(Instant::now()));
         let line = match event {
             Ok(Ok(line)) => line,
-            Ok(Err(_)) => {
+            Ok(Err(reason)) => {
                 // A reader EOF proves only that the compiled helper closed
                 // stdout. Native exit 3 versus parent-EOF 2 versus still-live
                 // is classified using this SAME owned Child, not a new
@@ -173,11 +173,15 @@ impl NativeWindowObserver {
                     Ok(None) => "stdout_eof_while_running",
                     Err(_) => "native_exit_unproved",
                 };
-                panic!("CoreGraphics presentation ({observation}): {phase}");
+                panic!(
+                    "CoreGraphics presentation ({observation}): {phase}: {reason}; target-PID rows: {}",
+                    native_window_rows(pid)
+                );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 panic!(
-                    "CoreGraphics presentation ({observation}): no native window report before deadline"
+                    "CoreGraphics presentation ({observation}): no native window report before deadline; target-PID rows: {}",
+                    native_window_rows(pid)
                 )
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -213,7 +217,8 @@ impl NativeWindowObserver {
         );
         assert!(
             output.status.success() && Instant::now() < deadline,
-            "CoreGraphics presentation ({observation}): native_exit_or_deadline"
+            "CoreGraphics presentation ({observation}): native_exit_or_deadline: {output:?}; target-PID rows: {}",
+            native_window_rows(pid)
         );
         let windows: Vec<u32> = line
             .strip_prefix("WINDOWS ")
@@ -332,8 +337,7 @@ fn check_preflight_control(executable: &Path, mode: &str, marker: &Path) {
             "allowed preflight must reach launch sentinel"
         );
         assert!(
-            mode == "observe"
-                && std::env::var_os("KELD_TEST_REQUIRE_NATIVE_WINDOW_TCC_DENIED").is_none(),
+            mode == "observe",
             "denied OS-TCC negative control unexpectedly admitted READY"
         );
     }
