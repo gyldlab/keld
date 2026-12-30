@@ -39,7 +39,7 @@ const refuse = (file, why) => reasons.push(`${file}: ${why}`);
 // A name that no program contains. It stands where an identity has no installed value.
 const UNSUPPORTED = `__keld_${crypto.randomUUID().replaceAll("-", "")}`;
 const MODULE_IDENTITY = Object.fromEntries(
-  ["filename", "id", "path", "paths"].map((name) => [
+  ["filename", "id", "parent", "path", "paths"].map((name) => [
     `module.${name}`,
     UNSUPPORTED,
   ]),
@@ -63,13 +63,35 @@ function readsModuleIdentity(code) {
   }
 }
 
+// A program path as the runtime names it, after an optional `a || ` or `a ? b : `.
+const OWN_PROGRAM = String.raw`(?:[^(){}\[\]=;,\n]*(?:\|\||\?\?|[?:])\s*)?(?:(?:[\w$]+\??\.)*(?:execPath|argv0)|(?:process|Bun)\.argv\[0\])(?![\w$.])`;
+const STARTS_CHILDREN =
+  /["'`](?:node:)?(?:child_process|bun)["'`]|\bBun\.(?:spawn|\$)|\}\s*=\s*Bun\b/;
+const STARTS_OWN_PROGRAM = new RegExp(
+  [
+    String.raw`\bfork\b`,
+    // The first argument of a call, except one that only reads the path.
+    String.raw`(?<!\b(?:basename|dirname|join|log|resolve))\(\s*${OWN_PROGRAM}`,
+    // A command in an array, a `cmd` option, a template or a joined string.
+    String.raw`(?:\[|\bcmd:|\$\{|\+)\s*${OWN_PROGRAM}`,
+    // A stored value.
+    String.raw`(?<![=!<>])=(?![=>])\s*${OWN_PROGRAM}`,
+  ].join("|"),
+);
+
+/** True when the file may start this program again. A false match only selects the ordinary main. */
+const mayStartItself = (code) =>
+  /(?:\bfrom|\bimport|\()\s*["'`](?:node:)?cluster["'`]/.test(code) ||
+  (STARTS_CHILDREN.test(code) && STARTS_OWN_PROGRAM.test(code));
+
 /** Bun's own parser puts the installed identity of `file` in the place of each name. */
 function withInstalledIdentity(file, source, loader) {
   const identity = `globalThis.__keldCompiledModules.${identityKey(file)}`;
   const main = file === entry;
-  const code = new Bun.Transpiler({
-    loader,
+  const options = {
     target: "bun",
+    // `bun run` drops a TypeScript import that only types use, and no JavaScript import.
+    trimUnusedImports: loader.startsWith("ts"),
     define: {
       "import.meta": UNSUPPORTED,
       "import.meta.main": String(main),
@@ -89,26 +111,30 @@ function withInstalledIdentity(file, source, loader) {
       "process.env.NODE_ENV": "globalThis.Bun.env.NODE_ENV",
       "process.env.BUN_ENV": "globalThis.Bun.env.BUN_ENV",
     },
-  }).transformSync(source);
+  };
+  const parse = (as) =>
+    new Bun.Transpiler({ ...options, loader: as }).transformSync(source);
+  let code;
+  try {
+    code = parse(loader.replace("x", ""));
+  } catch {
+    // Bun gives the loader "jsx" to every .js file, so only the content decides.
+    code = parse(loader);
+    refuse(file, "contains JSX, which a compiled main cannot contain");
+  }
   if (code.includes(UNSUPPORTED) || readsModuleIdentity(code))
     refuse(
       file,
       "uses a form of import.meta, module, process.mainModule or require.resolve that has no installed value in a compiled program",
     );
-  // The compiler does not report a child that needs a script on disk. A false
-  // match only selects the ordinary main.
-  if (
-    /["'`](?:node:)?(?:child_process|cluster|bun)["'`]|\bBun\.(?:spawn|spawnSync|\$)/.test(
-      code,
-    ) &&
-    /\b(?:fork|execPath)\b/.test(code)
-  )
+  // The compiler does not report a child that needs a script on disk.
+  if (mayStartItself(code))
     refuse(file, "may start a child process from this program");
   return code;
 }
 
-/** The file that the ordinary runtime loads for this import, or undefined. */
-function resolveAsRuntime({ path, importer, kind }) {
+/** The module that the ordinary runtime loads for this import, or undefined. */
+function resolveAsRuntime({ path, importer, kind, with: attributes }) {
   let found;
   try {
     found = kind.startsWith("require")
@@ -127,7 +153,18 @@ function resolveAsRuntime({ path, importer, kind }) {
     );
   if (found && inRoot(found).startsWith(".."))
     refuse(from, `imports "${path}" from outside the application package`);
-  return found;
+  const type = attributes?.type;
+  if (
+    /^data:|\?/.test(found ?? "") ||
+    (type && !found?.endsWith(type === "text" ? ".txt" : `.${type}`))
+  ) {
+    refuse(
+      from,
+      `imports "${path}" in a form that a compiled main cannot contain`,
+    );
+    return { path: found ?? path, external: true };
+  }
+  return found && { path: found };
 }
 
 const generatedSources = {
@@ -144,6 +181,8 @@ await import(${JSON.stringify(`./${entry}`)});
 const found = process.argv.filter((argument) => argument.startsWith(name));
 let value = null;
 try {
+  if (found.length === 0)
+    console.error("A compiled Keld application cannot run a script as Bun does. Build it without a compiled main.");
   if (found.length === 1) value = JSON.parse(found[0].slice(name.length));
 } catch {}
 Object.defineProperty(globalThis, "__KELD_HOST_LAUNCH_FACTS__", { value });
@@ -168,6 +207,8 @@ for (const file of [ENTRY, FACTS, IDENTITY])
       `the application file ${file} has a name that Keld needs; rename it`,
     );
 
+// In the place of a refused file. The build continues, to find defects of other files.
+const NOTHING = { contents: "module.exports = {};", loader: "js" };
 const plugin = {
   name: "keld-compiled-main",
   setup(build) {
@@ -175,33 +216,41 @@ const plugin = {
       if (request.kind.startsWith("entry") || isBuiltin(request.path)) return;
       if (request.importer === join(root, ENTRY))
         return { path: join(root, request.path) };
-      const path = resolveAsRuntime(request);
-      return path && { path };
+      return resolveAsRuntime(request);
     });
     build.onLoad({ filter: /.*/ }, async ({ path, loader, defer }) => {
       const file = inRoot(path);
       if (file === IDENTITY) {
         // Every other module is loaded now, so the list is complete.
         await defer();
-        if (reasons.length > 0) throw new Error("not eligible");
         return { contents: identitySource(), loader: "js" };
       }
       if (file in generatedSources)
         return { contents: generatedSources[file], loader: "js" };
       if (isKeldModule(file)) return;
-      if (["js", "jsx", "ts"].includes(loader)) {
+      if (["js", "jsx", "ts", "tsx"].includes(loader)) {
         modules.push(file);
         const source = readFileSync(path, "utf8");
+        if (
+          /^\/\/ @bun\b.*@bun-cjs|\btype\s*:\s*["']macro["']|["']macro:/m.test(
+            source,
+          )
+        ) {
+          refuse(file, "uses a Bun macro or is a CommonJS output of Bun");
+          return NOTHING;
+        }
         return {
           contents: withInstalledIdentity(file, source, loader),
           loader: "js",
         };
       }
-      if (!["json", "jsonc", "json5", "toml", "yaml", "text"].includes(loader))
-        refuse(
-          file,
-          `is loaded as "${loader}", which a compiled main cannot contain`,
-        );
+      if (["json", "jsonc", "json5", "toml", "yaml", "text"].includes(loader))
+        return;
+      refuse(
+        file,
+        `is loaded as "${loader}", which a compiled main cannot contain`,
+      );
+      return NOTHING;
     });
   },
 };
@@ -248,17 +297,18 @@ function packageOf(file) {
   }
 }
 
+// An unsupported input never hides a defect.
+const errors = built.logs.filter(({ level }) => level === "error");
+if (!built.success || errors.length > 0)
+  fail(
+    errors
+      .map(({ message, position }) =>
+        position?.file ? `${inRoot(position.file)}: ${message}` : message,
+      )
+      .join("\n") || "the compiler failed without a message",
+  );
 const used = [];
 if (reasons.length === 0) {
-  const errors = built.logs.filter(({ level }) => level === "error");
-  if (!built.success || errors.length > 0)
-    fail(
-      errors
-        .map(({ message, position }) =>
-          position?.file ? `${inRoot(position.file)}: ${message}` : message,
-        )
-        .join("\n") || "the compiler failed without a message",
-    );
   const format = Object.entries(built.metafile.inputs).find(
     ([path]) => inRoot(resolve(root, path)) === entry,
   )?.[1].format;
