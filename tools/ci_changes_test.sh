@@ -256,11 +256,14 @@ for input in bunfig.toml .gitignore crates/keld-cli/templates/hello/.gitignore c
 done
 
 # An ignore or package change must reach the hosted formatter, without a JS/TS edit.
-for input in packages/@keld/api/package.json crates/keld-cli/templates/hello/package.json crates/keld-cli/templates/hello/.GITIGNORE crates/keld-cli/templates/hello/.GitIgnore; do
+for input in packages/@keld/*/package.json crates/keld-cli/templates/hello/package.json crates/keld-cli/templates/hello/.GITIGNORE crates/keld-cli/templates/hello/.GitIgnore; do
     config_classification="$(result_for_paths "$input")"
     expect_exact_output "native config input $input selects hosted formatting" hygiene true "$config_classification"
     expect_exact_output "native config input $input selects local formatting" local_js-fmt-check true "$config_classification"
     expect_exact_output "native config input $input selects generator tests" ts true "$config_classification"
+    if [[ "$input" == */package.json ]]; then
+        expect_exact_output "manifest $input selects local pin admission" local_hygiene true "$config_classification"
+    fi
 done
 
 empty_classification="$(printf '' | "$router" classify)"
