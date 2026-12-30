@@ -697,7 +697,8 @@ fn dispatch_result(
             let publication = handle.publish_auth(session, &ticket, response);
             #[cfg(test)]
             session.hold_after_ready_publication(ticket.key.1);
-            // A failure stops the tail, and the tail expects no lease of an answered call.
+            // Tests call this beside a live worker. A failure wakes it, and its tail counts
+            // every lease.
             drop(ticket);
             observe_auth_publication(handle, session, failure, publication);
         }

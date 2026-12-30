@@ -313,7 +313,8 @@ fn each_call_and_each_stop_wakes_the_parked_auth_worker() -> FixtureResult<()> {
     Ok(())
 }
 
-/// A caller that is still inside admission when the app stops is not a leaked lease.
+/// A failure stops the worker without the admission lock, so a caller can still be inside.
+/// Its lease is not a leak.
 #[test]
 fn the_stopped_auth_worker_waits_for_a_caller_inside_admission() -> FixtureResult<()> {
     let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
