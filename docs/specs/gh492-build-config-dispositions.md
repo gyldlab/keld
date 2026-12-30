@@ -33,8 +33,9 @@ fuses; changing the first migration proof's output; the update bridge in GH-583.
 
 Verified source and limits: All five pinned draw.io JSON files were read. They contain custom hooks, publisher-name arrays, nested file associations,
 platform metadata, Linux targets, an arm64 portable target, per-machine NSIS and user-selectable installation roots. The main
-CLI still reserves `build` as KELD-CLI-045. PR1407 proposes a narrow local macOS `keld.build.ts` literal schema; it is a draft
-with a separate owner, not an approved general destination for this translation. The architecture sketch is not a parser. The
+CLI now supports [scoped local macOS packaging and optional AOT](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/README.md#L240-L260).
+PR1407 remains a separate draft owner; its proposal is not an approved general destination for this translation.
+The architecture sketch is not a parser. The
 nine upstream fuse names below come from the pinned Electron tutorial. No configuration was evaluated and no app hook ran.
 
 All proposed API, schema, ownership and permission changes below are future contracts.
@@ -45,7 +46,7 @@ This documentation PR changes no runtime boundary and approves none of those cha
 ### AC1
 
 The implementation cites the exact approved build-schema revision and admitted target cells. Without it, only an
-inventory/report is allowed; no guessed executable config is emitted and `keld build` remains reserved.
+inventory/report is allowed; no guessed executable config is emitted. The existing scoped local macOS build is unchanged.
 
 Independent negative control: Replace the schema pin with the architecture sketch or unapproved PR1407 and attempt successful build-config emission; admission
 must fail.
