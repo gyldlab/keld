@@ -19,7 +19,10 @@ use windows::core::{HSTRING, Interface, w};
 use super::{Completion, HEADER, Session, callbacks, failure, hresult, pump_until};
 
 impl Session {
-    #[allow(unsafe_code)] // Private helper-thread queue calibration, before any COM/window allocation.
+    #[allow(
+        unsafe_code,
+        reason = "Private helper-thread queue calibration, before any COM/window allocation"
+    )]
     pub(in super::super) fn observe_message_pump() -> Result<Value, String> {
         const MESSAGE: u32 = WM_APP + 0x1185;
         const QUEUED: u32 = 100;
@@ -63,7 +66,10 @@ impl Session {
         )
     }
 
-    #[allow(unsafe_code)] // Test-only native request construction and navigation; no trust decision is made.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only native request construction and navigation; no trust decision is made"
+    )]
     pub(in super::super) fn host_request(&self, nonce: &str) -> Result<Value, String> {
         let environment = self
             .environment
@@ -111,14 +117,20 @@ impl Session {
         Ok(result)
     }
 
-    #[allow(unsafe_code)] // Test-only plain file navigation is the healthy native control.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only plain file navigation is the healthy native control"
+    )]
     pub(in super::super) fn navigate_plain(&self) -> Result<(), String> {
         // SAFETY: live view and exact owned fixture URI on the creating STA.
         unsafe { self.view()?.Navigate(&HSTRING::from(&self.uri)) }
             .map_err(|error| failure("Navigate", &error))
     }
 
-    #[allow(unsafe_code)] // Test-only page action; only the ensuing native events prove navigation.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only page action; only the ensuing native events prove navigation"
+    )]
     pub(in super::super) fn navigate_from_page(&self) -> Result<(), String> {
         let trace = Rc::clone(&self.trace);
         let callback = ExecuteScriptCompletedHandler::create(Box::new(move |result, body| {
@@ -135,7 +147,10 @@ impl Session {
         .map_err(|error| failure("page navigation dispatch", &error))
     }
 
-    #[allow(unsafe_code)] // Test-only evaluation of fixed owned fixture expressions; native completion is recorded.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only evaluation of fixed owned fixture expressions; native completion is recorded"
+    )]
     pub(in super::super) fn evaluate(&self, expression: &str, cdp: bool) -> Result<Value, String> {
         let slot: Completion<String> = Rc::new(RefCell::new(None));
         let output = Rc::clone(&slot);

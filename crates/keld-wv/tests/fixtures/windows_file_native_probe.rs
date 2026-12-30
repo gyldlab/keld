@@ -96,7 +96,7 @@ fn source_manifest() -> Value {
     ];
     let hashes: Vec<_> = sources
         .iter()
-        .map(|(path, bytes)| json!({"path":path,"sha256":format!("{:x}", Sha256::digest(bytes))}))
+        .map(|(path, bytes)| json!({"path":path,"sha256":sha256_hex(bytes)}))
         .collect();
     json!({
         "compiled_source_head":option_env!("KELD_W3_SOURCE_HEAD"),
@@ -105,7 +105,20 @@ fn source_manifest() -> Value {
     })
 }
 
-#[allow(unsafe_code)] // Test-only wait on the exact child process handle returned by Command::spawn.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut output, byte| {
+            let _ = write!(&mut output, "{byte:02x}");
+            output
+        })
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Test-only wait on the exact child process handle returned by Command::spawn"
+)]
 pub(super) fn run_in_child() -> Result<(), String> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|error| format!("fixture nonce: {error}"))?;
@@ -120,10 +133,8 @@ pub(super) fn run_in_child() -> Result<(), String> {
     let stderr =
         File::create_new(root.join("child.stderr.log")).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let executable_hash = format!(
-        "{:x}",
-        Sha256::digest(std::fs::read(&executable).map_err(|error| error.to_string())?)
-    );
+    let executable_hash =
+        sha256_hex(&std::fs::read(&executable).map_err(|error| error.to_string())?);
     let mut child = Command::new(&executable)
         .args([
             "--exact",

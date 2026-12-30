@@ -274,7 +274,7 @@ fn accepted_primary_links_keep_equal_principals_bound_to_original_reader() {
         },
         SessionShutdownState::new(),
         None,
-        super::super::AppReadyTrigger::NavigationReady,
+        None,
     )
     .expect("authenticated primary router A");
     let (owner_b, commands_b) = mpsc::channel();
@@ -287,7 +287,7 @@ fn accepted_primary_links_keep_equal_principals_bound_to_original_reader() {
         },
         SessionShutdownState::new(),
         None,
-        super::super::AppReadyTrigger::NavigationReady,
+        None,
     )
     .expect("authenticated primary router B");
     let handle_a = router_a.handle();

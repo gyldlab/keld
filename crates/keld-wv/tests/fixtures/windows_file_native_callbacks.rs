@@ -17,7 +17,10 @@ use windows::core::{BOOL, HSTRING, Interface, w};
 
 use super::{HEADER, NativeResult, Session, failure, read_string, record_result};
 
-#[allow(unsafe_code)] // Test-only native getters; every COM pointer remains on its creating STA.
+#[allow(
+    unsafe_code,
+    reason = "Test-only native getters; every COM pointer remains on its creating STA"
+)]
 pub(super) fn header(headers: &wv::ICoreWebView2HttpRequestHeaders) -> NativeResult<Value> {
     let mut present = BOOL(0);
     // SAFETY: live callback/request headers and a valid writable BOOL on this STA.
@@ -32,7 +35,10 @@ pub(super) fn header(headers: &wv::ICoreWebView2HttpRequestHeaders) -> NativeRes
     Ok(json!({"state":"present","value":value}))
 }
 
-#[allow(unsafe_code)] // Test-only native event getters on the callback's owning STA.
+#[allow(
+    unsafe_code,
+    reason = "Test-only native event getters on the callback's owning STA"
+)]
 fn navigation(args: &wv::ICoreWebView2NavigationStartingEventArgs) -> NativeResult<Value> {
     let mut id = 0;
     // SAFETY: event args are supplied by WebView2 for this callback; outputs are valid.
@@ -47,7 +53,10 @@ fn navigation(args: &wv::ICoreWebView2NavigationStartingEventArgs) -> NativeResu
 }
 
 impl Session {
-    #[allow(unsafe_code)] // Test-only WebView2 native event observers, all on the owning STA.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only WebView2 native event observers, all on the owning STA"
+    )]
     pub(super) fn register_navigation(&self) -> Result<(), String> {
         let view = self.view()?;
         let mut token = 0;
@@ -157,7 +166,10 @@ impl Session {
         Ok(())
     }
 
-    #[allow(unsafe_code)] // Test-only exact-fixture response and deny-all native permission/popup handlers.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only exact-fixture response and deny-all native permission/popup handlers"
+    )]
     pub(super) fn register_resources(&self) -> Result<(), String> {
         let view = self.view()?;
         let mut token = 0;
