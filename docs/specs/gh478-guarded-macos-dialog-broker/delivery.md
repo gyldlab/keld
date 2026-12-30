@@ -255,7 +255,9 @@ is complete.
 
 - **Status:** open
 - **Owner:** keld-native and keld-wv macOS owners
-- **Impact:** No real panel, modal-mode cancellation or physical cleanup acceptance is available.
+- **Impact:** Parented native panels and bounded historical message-panel
+  evidence exist. Parentless/hidden-parent presentation, exact timed physical
+  dismissal and callback-quiescence qualification remain open.
 - **Check:** Compile the selected parentless/hidden-parent prototype, approve any exact unsafe selector, and pass real UI-thread presentation, cancellation, callback-quiescence and healthy-follow-up tests.
 
 ### B-5: Path selection, alias and symlink semantics

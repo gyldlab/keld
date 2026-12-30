@@ -3,7 +3,7 @@
 Status: draft
 Tracker: GH-478
 Owner: gyldlab/keld
-Updated: 2026-11-17
+Updated: 2026-12-30
 Pin: ec29b7ce2b155a8c98f96036cbb9c54488b5c302
 ## 1. Goal & non-goals
 
@@ -16,6 +16,15 @@ Without the exact `app.system` permission literal `dialog`, no panel may appear.
 The first proof is macOS, with explicit legacy-profile disclosure and no implicit
 filesystem authority minting. A real OS-visible panel and a subsequent healthy call
 are part of acceptance; a typed JavaScript error by itself is not cleanup evidence.
+
+**Current source baseline (main `7fd8c65e`):** the selected macOS asynchronous
+[dialog facade](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/dialog.ts#L47-L185)
+and [parented native presentation](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-core/src/app_session/dialog_session/native_ui.rs#L156-L169)
+exist for Message, Open and Save. The [Open/Save compatibility tests](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/dialog.test.ts#L75-L114)
+retain parentless behavior as incomplete. Native cancellation source and a
+[historical bounded physical message-panel receipt](https://github.com/gyldlab/keld/issues/478#issuecomment-6974860582)
+do not establish the full delayed-admission, timing, parentless/hidden-parent
+or callback-quiescence criteria at current main. All qualification gates remain.
 
 Non-goals:
 - Implementing `showMessageBoxSync`, `showOpenDialogSync`, `showSaveDialogSync`,

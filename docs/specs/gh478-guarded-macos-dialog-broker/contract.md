@@ -77,14 +77,15 @@ The migration maps legacy A1–A13 to AC-1–AC-13 one-to-one. The acceptance me
 - **When:** The user selects a file or cancels the open panel.
 - **Then:** Given grant and a selected ordinary file on a real
   Mac, `dialog.showOpenDialog()` resolves a Promise to
-  `{canceled:false,filePaths:[<actual selected absolute POSIX path>]}`. For native
-  Cancel (including an empty selection), `{canceled:true,filePaths:[]}`. When
-  `multiSelections` is allowed, the result preserves selection order; the maximum
+  `{canceled:false,filePaths:[<actual selected absolute POSIX path>]}`. For actual
+  native Cancel, `{canceled:true,filePaths:[]}`. Native OK with zero selected
+  paths is an invalid result, not a user Cancel (see [current source](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-native/src/dialog/macos_file.rs#L517-L567)).
+  When `multiSelections` is allowed, the result preserves selection order; the maximum
   number of returned paths is bounded before a response is allocated.
 - **Negative control:**
-  - **Single fault:** Return last selected path on Cancel, or force directories-only when both flags are present
-  - **At-risk precondition:** The exact grant is admitted and a real macOS open panel is visible.
-  - **Expected RED:** ordinary-file selection/result fails; a files-only mutant fails the directory case.
+  - **Single fault:** Report empty native OK as Cancel, return last selected path on Cancel, or force directories-only when both flags are present
+  - **At-risk precondition:** The exact grant is admitted and a real macOS open panel is visible; use a result-validation fixture for native OK with zero selected paths.
+  - **Expected RED:** empty OK is not rejected, ordinary-file selection/result fails, or a files-only mutant fails the directory case.
 
 ### AC-3: save dialog result
 
@@ -259,8 +260,9 @@ The migration maps legacy A1–A13 to AC-1–AC-13 one-to-one. The acceptance me
   attempts are typed `DialogBusy` failures before another panel exists.
   A purely local Worker `abandon` or typed `KELD-IPC-006` is not sufficient:
   an independently observed same-link Host cancellation and a real AppKit
-  close/callback-quiescence witness are mandatory. This is an **unimplemented
-  cross-owner gate**, not a current WorkerLink capability.
+  close/callback-quiescence witness are mandatory. Current native cancellation
+  source exists, but the **cross-owner timing and native qualification gate**
+  remains open; source or a WorkerLink result alone cannot prove it.
   The timed-out original `CALL(c_orig)` and subsequent `Cancel(c_cancel)`
   are distinct correlations. An ACK/`REPLY(c_cancel)` proves only the Cancel
   disposition; for a still-pending admitted original, a live Host must
