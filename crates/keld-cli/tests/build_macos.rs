@@ -142,6 +142,27 @@ fn missing_policy_and_unsupported_signing_refuse_without_mutation() {
 }
 
 #[test]
+fn an_ordinary_build_checks_accepted_compiler_warnings_and_ignores_them() {
+    let project = tempfile::tempdir().expect("tempdir");
+    write_inputs(project.path());
+    for (warning, expected) in [
+        ("TS100096 fflate", "acceptedCompilerWarnings"),
+        // The absent Host input is the next check, so the warning was no obstacle.
+        ("TS100096 fflate@0.8.2", "macOS assembly"),
+    ] {
+        fs::write(
+            project.path().join("keld.build.ts"),
+            build_source().replace(
+                "outDir:",
+                &format!("acceptedCompilerWarnings:['{warning}'],outDir:"),
+            ),
+        )
+        .expect("write an accepted warning");
+        refused_without_output(project.path(), expected);
+    }
+}
+
+#[test]
 fn graph_source_must_be_paired_before_pack_writes_an_artifact() {
     let app_only = tempfile::tempdir().expect("isolated source-only project");
     write_inputs(app_only.path());
