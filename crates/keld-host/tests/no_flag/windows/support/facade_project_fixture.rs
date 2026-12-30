@@ -57,7 +57,7 @@ impl FacadeFixture {
                 .expect("absolute canonical package import")
         };
         let source = format!(
-            "import {{ app, BrowserWindow }} from {};\n\
+            "import {{ app, BrowserWindow, dialog }} from {};\n\
              import {{ app as hostApp, getWindowSnapshots, getDispatchedPendingWindowCloses, invokeWindow, invokeWindowBlocking, onWindowFactApplied }} from {};\nconst lastWindowAction: string = {};\nconst closeHoldRoot: string = {};\nconst closeHoldDeadlineMs = {};\n{}",
             import("packages/@keld/electron/src/index.ts"),
             import("packages/@keld/api/src/app.ts"),

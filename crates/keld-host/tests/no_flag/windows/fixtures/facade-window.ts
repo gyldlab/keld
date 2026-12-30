@@ -1,4 +1,4 @@
-// A real Electron facade role. Imports of app, BrowserWindow and the existing
+// A real Electron facade role. Imports of app, BrowserWindow, dialog and the existing
 // package-private window adapter are prepended by the Windows stage fixture.
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
@@ -496,6 +496,22 @@ try {
         (reply) =>
           report("DESTROY_REPLY", { id: value.ref.id, reply: reply.variant }),
         (error) => report("RAW_ERROR", { token: first, code: code(error) }),
+      );
+    } else if (verb === "OPEN") {
+      // GH-1189 T-1: the real async Open facade on a tracked parent. The
+      // result or typed failure is reported whenever it settles.
+      const value = item(first);
+      const token = second;
+      const pending = dialog.showOpenDialog(value.win, {});
+      report("OPEN_SENT", { id: value.ref.id, token });
+      void pending.then(
+        (result) =>
+          report("OPEN_RESULT", {
+            token,
+            canceled: result.canceled,
+            filePaths: result.filePaths,
+          }),
+        (error) => report("OPEN_ERROR", { token, code: code(error) }),
       );
     } else if (verb === "CRASH") {
       await new Promise<void>((resolve, reject) =>
