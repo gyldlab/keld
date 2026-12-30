@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::Session;
 
@@ -53,4 +53,43 @@ fn unresolved_environment_requires_process_exit_without_orderly_teardown() {
 #[test]
 fn unresolved_controller_requires_process_exit_without_orderly_teardown() {
     check_pending_creation(false);
+}
+
+fn work_session(deadline: Instant) -> Session {
+    let mut session = Session::new(
+        Path::new("unused-pure-fixture-profile"),
+        String::new(),
+        Vec::new(),
+    );
+    session.work_deadline = deadline;
+    session
+}
+
+#[test]
+fn completion_ready_at_work_deadline_gets_no_credit_and_stays_pending() {
+    let session = work_session(Instant::now());
+    let slot = Rc::new(RefCell::new(Some(Ok(7_u32))));
+    assert!(session.completion(&slot, "late").is_err());
+    assert!(
+        matches!(*slot.borrow(), Some(Ok(7))),
+        "late native result must stay for creation cleanup"
+    );
+    let on_time = work_session(Instant::now() + Duration::from_secs(5));
+    assert_eq!(on_time.completion(&slot, "on time"), Ok(7));
+}
+
+#[test]
+fn event_matched_at_work_deadline_gets_no_credit() {
+    let session = work_session(Instant::now());
+    session
+        .trace
+        .borrow_mut()
+        .record("late-event", serde_json::json!({}));
+    assert!(session.wait_event("late-event").is_err());
+    let on_time = work_session(Instant::now() + Duration::from_secs(5));
+    on_time
+        .trace
+        .borrow_mut()
+        .record("late-event", serde_json::json!({}));
+    assert_eq!(on_time.wait_event("late-event"), Ok(()));
 }

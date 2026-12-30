@@ -182,7 +182,9 @@ impl Session {
         let deadline = self
             .work_deadline
             .min(Instant::now() + Duration::from_secs(20));
-        if !pump_until(deadline, || slot.borrow().is_some()) {
+        // pump_until credits readiness before expiry; work must still beat its deadline.
+        // A late result stays in the slot for creation cleanup.
+        if !pump_until(deadline, || slot.borrow().is_some()) || Instant::now() >= deadline {
             return Err(format!(
                 "{operation}: absolute observation deadline expired"
             ));
@@ -211,11 +213,10 @@ impl Session {
                 .iter()
                 .any(|event| event["phase"] == phase && event["kind"] == kind)
         };
-        if pump_until(
-            self.work_deadline
-                .min(Instant::now() + Duration::from_secs(10)),
-            ready,
-        ) {
+        let deadline = self
+            .work_deadline
+            .min(Instant::now() + Duration::from_secs(10));
+        if pump_until(deadline, ready) && Instant::now() < deadline {
             Ok(())
         } else {
             Err(format!(
