@@ -391,6 +391,17 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
         typeof step.uses === "string" &&
         actionName(step.uses).startsWith("swatinem/rust-cache"),
     );
+    if (jobName === "macos-gui") {
+      const label = "Mac GUI must use the read-only check cache";
+      if (caches.length !== 1) fail(label);
+      exactKeys(caches[0]!, ["uses", "with"], label);
+      inputsMatch(
+        mapping(caches[0]!.with, label),
+        { "shared-key": "check", "save-if": "false" },
+        label,
+      );
+      continue;
+    }
     if (jobName === "macos-router") {
       const label = "B3 macOS docs-only Cargo cache";
       if (caches.length !== 1) fail(label + " must appear exactly once.");
@@ -488,7 +499,7 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
     inputsMatch(
       mapping(bunSetup.with, `jobs.${jobName} Bun setup inputs`),
       {
-        "bun-version": "1.4.4",
+        "bun-version": "1.5.0",
         "no-cache":
           jobName === "macos-gui" || jobName === "macos-router"
             ? "true"
@@ -581,7 +592,7 @@ function checkGH502NodeOracle(
     fail(`${label} must run its complete reviewed three-platform matrix.`);
   }
   const reviewedBunTestStepsSha256 =
-    "29aec1a983d657b877625a1ba8b4f3159dffe6953ba517c39d23b8894afeb66b";
+    "499ceb55a2173e3f74a6f547f01ea5e7f592a8bc73788699d88b67be7596bdb8";
   const bunSteps = stepsByJob.get("bun-test");
   if (
     !bunSteps ||
@@ -604,7 +615,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "915412ff23e8b7659517e607487dbeae018f2934"; // v4.39.5
+const approvedCodeqlActionSha = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"; // v4.39.7
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -958,7 +969,7 @@ export function checkPullRequestTargetWorkflow(
  * decision, and no job may fall back to runner-installed Rust.
  */
 const approvedRustToolchainAction =
-  "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8";
+  "dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31";
 const rustToolchainInstallerJobs = new Set([
   "changes",
   "router-contracts",
@@ -973,9 +984,19 @@ const rustToolchainInstallerJobs = new Set([
   "mermaid",
   "codeql-rust",
 ]);
+const routerGitleaksPreludeSha256 =
+  "851f0098e966a5f73453b9eed6af4488d4ed5f7e77e0570c790ac1ead55addf6";
+
+function reviewedGitleaksPrelude(steps: unknown[]): boolean {
+  return (
+    createHash("sha256")
+      .update(JSON.stringify(steps.slice(1, 3)))
+      .digest("hex") === routerGitleaksPreludeSha256
+  );
+}
 
 // The required-result command consumes these bindings in the documented
-// 35-argument order. Keep the environment and complete shell script bound to
+// 36-argument order. Keep the environment and complete shell script bound to
 // one reviewed contract: injected BASH_ENV/PATH or a prepended exit 0 must fail.
 const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHANGES: "${{ needs.changes.result }}",
@@ -985,7 +1006,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_GUI: "${{ needs['linux-gui-smoke'].result }}",
   KELD_RESULT_MSRV: "${{ needs.check.result }}",
   KELD_RESULT_DENY: "${{ needs.deny.result }}",
-  KELD_RESULT_SECRETS: "${{ needs.secrets.result }}",
+  KELD_RESULT_SECRETS: "${{ needs['router-contracts'].outputs.gitleaks }}",
   KELD_RESULT_HYGIENE: "${{ needs.hygiene.result }}",
   KELD_RESULT_MERMAID: "${{ needs.mermaid.result }}",
   KELD_ROUTE_RUST: "${{ needs.changes.outputs.rust }}",
@@ -1017,6 +1038,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_ROUTE_MEDIA:
     "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
   KELD_RESULT_ROUTER_CONTRACTS: "${{ needs['router-contracts'].result }}",
+  KELD_ROUTE_RUSTFMT: "${{ needs.changes.outputs.rustfmt }}",
 };
 
 const reviewedRequiredResultNames = Object.keys(reviewedRequiredResultBindings);
@@ -1256,16 +1278,18 @@ export function checkRustToolchainPins(
           `${label} is not the single approved Rust toolchain installer for its job.`,
         );
       }
-      // The selected compiler must be installed before any executable work.
+      // Only the exact pinned secret-scan prelude may precede router Rust setup.
       // A skipped or fail-open setup step silently falls back to runner Rust.
       const firstStep = mapping(job.steps[0], `jobs.${jobName}.steps[0]`);
+      const routerPrelude = jobName === "router-contracts";
       if (
-        index !== 1 ||
+        index !== (routerPrelude ? 3 : 1) ||
         actionName(actionRef(firstStep.uses, `jobs.${jobName}.steps[0]`)) !==
-          "actions/checkout"
+          "actions/checkout" ||
+        (routerPrelude && !reviewedGitleaksPrelude(job.steps))
       ) {
         fail(
-          `${label} must install Rust immediately after checkout, before any other step.`,
+          `${label} must install Rust after checkout and only the reviewed gitleaks prelude.`,
         );
       }
       if (
@@ -1309,10 +1333,10 @@ export function checkRustToolchainPins(
 // unreviewed mirror, or ambient interpreter. The local pin must agree.
 const approvedPythonAction =
   "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0";
-const approvedPythonVersion = "3.15.2";
+const approvedPythonVersion = "3.15.3";
 const pythonInstallerPositions = new Map([
   ["changes", 2],
-  ["router-contracts", 2],
+  ["router-contracts", 4],
   ["check", 2],
   ["workspace-contracts", 1],
   ["hygiene", 2],
@@ -1375,7 +1399,7 @@ const reviewedWorkflowActionRefs = new Set([
   // ships Node 24. This SHA is the commit actions/setup-node v7.2.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
   "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
-  "taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721",
+  "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
   "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
@@ -1412,6 +1436,11 @@ export function checkWorkflowSecurity(source: string): void {
   refuseInheritedCustomShell(workflow, "workflow");
   const jobs = mapping(workflow.jobs, "workflow.jobs");
   if (Object.keys(jobs).length === 0) fail("workflow.jobs must not be empty.");
+  if (
+    workflow["run-name"] !==
+    "${{ github.event_name == 'pull_request' && format('CI PR {0} {1}', github.event.number, github.sha) || github.event.head_commit.message }}"
+  )
+    fail("PR impact identity must bind the event number and tested merge");
   const changesJob = mapping(jobs.changes, "jobs.changes");
   const changesContract =
     "change router job must preserve its reviewed executable steps and context";
@@ -1419,7 +1448,10 @@ export function checkWorkflowSecurity(source: string): void {
   // packages, scanners, and required lanes. Freezing consumers is insufficient
   // if a PR can replace the producer bindings with false or Windows-only.
   const routerOutputNames = [
+    "test_focus",
+    "test_proofs",
     "rust",
+    "rustfmt",
     "docs",
     "mermaid",
     "hygiene",
@@ -1599,6 +1631,9 @@ export function checkWorkflowSecurity(source: string): void {
   inputsMatch(
     mapping(classifier.env, "changes classifier env"),
     {
+      KELD_CI_LOOKUP_TOKEN:
+        "${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}",
+      KELD_CI_PR: "${{ github.event.number || '' }}",
       KELD_CI_EVENT_NAME: "${{ github.event_name }}",
       KELD_CI_BASE_SHA: "${{ github.event.pull_request.base.sha || '' }}",
       KELD_CI_HEAD_SHA:
@@ -1777,6 +1812,11 @@ export function checkWorkflowSecurity(source: string): void {
         "# Only this wrapper publishes receipt status, not its child commands.",
         'readonly receipt_output="$GITHUB_OUTPUT"',
         "unset GITHUB_OUTPUT",
+        'if [[ -n "${KELD_CI_FOCUS:-}" ]]; then',
+        '  "$python_command" -B tools/ci_impact.py run "$receipt_output"',
+        '  echo "receipt_ok=true" >> "$receipt_output"',
+        "  exit 0",
+        "fi",
         'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
         "export KELD_TIA_HOSTED_INVOCATION",
         "for package in $packages; do",
@@ -1818,6 +1858,12 @@ export function checkWorkflowSecurity(source: string): void {
     inputsMatch(
       mapping(selected.env, `jobs.check ${name}.env`),
       {
+        ...(name === "test"
+          ? {
+              KELD_CI_FOCUS: "${{ needs.changes.outputs.test_focus }}",
+              KELD_CI_PROOFS: "${{ needs.changes.outputs.test_proofs }}",
+            }
+          : {}),
         KELD_CI_PACKAGES: "${{ needs.changes.outputs.packages }}",
         KELD_CI_UBUNTU_PACKAGES: "${{ needs.changes.outputs.ubuntu_packages }}",
       },
@@ -1859,7 +1905,7 @@ export function checkWorkflowSecurity(source: string): void {
   const routerJob = mapping(jobs["router-contracts"], "jobs.router-contracts");
   exactKeys(
     routerJob,
-    ["name", "runs-on", "timeout-minutes", "steps"],
+    ["name", "runs-on", "timeout-minutes", "outputs", "steps"],
     "router contract regression job",
   );
   if (
@@ -1871,9 +1917,16 @@ export function checkWorkflowSecurity(source: string): void {
       "router contract regression job must run unconditionally on hosted Ubuntu with the reviewed 10-minute bound.",
     );
   }
+  inputsMatch(
+    mapping(routerJob.outputs, "router contract regression outputs"),
+    { gitleaks: "${{ steps.gitleaks_scan.outcome }}" },
+    "router contract regression outputs",
+  );
   const routerSteps = stepsByJob.get("router-contracts")!;
+  exactKeys(routerSteps[0]!, ["uses", "with"], "router contracts checkout");
   if (
-    routerSteps.length !== 4 ||
+    routerSteps.length !== 6 ||
+    !reviewedGitleaksPrelude(routerSteps) ||
     actionName(actionRef(routerSteps[0]!.uses, "router contracts checkout")) !==
       "actions/checkout" ||
     scalar(
@@ -1881,7 +1934,7 @@ export function checkWorkflowSecurity(source: string): void {
         "fetch-depth"
       ],
     ) !== "0" ||
-    actionName(actionRef(routerSteps[1]!.uses, "router contracts compiler")) !==
+    actionName(actionRef(routerSteps[3]!.uses, "router contracts compiler")) !==
       "dtolnay/rust-toolchain"
   ) {
     fail(
@@ -1895,7 +1948,7 @@ export function checkWorkflowSecurity(source: string): void {
     "independent router contract regression tests",
   );
   if (
-    routerSteps[3]!.name !== "Router contract tests" ||
+    routerSteps[5]!.name !== "Router contract tests" ||
     changes.some(
       (step) =>
         step.name === "Router contract tests" ||
@@ -1919,7 +1972,8 @@ export function checkWorkflowSecurity(source: string): void {
   if (!fmt) fail("rustfmt job must exist.");
   const fmtJob = mapping(jobs.fmt, "jobs.fmt");
   if (
-    fmtJob.if !== "needs.changes.outputs.rust == 'true'" ||
+    fmtJob.if !==
+      "needs.changes.outputs.rustfmt == 'true' && needs.changes.outputs.rust_documentation_only == 'true'" ||
     Object.hasOwn(fmtJob, "continue-on-error")
   ) {
     fail(
@@ -1974,15 +2028,18 @@ export function checkWorkflowSecurity(source: string): void {
   // Perform the B3 cache-owner/write-policy pass after the formatter-specific
   // negative controls, preserving their established fail-closed diagnostics.
   checkB3RustCacheWritePolicy(stepsByJob);
-  // Freeze the routed runner eligibility, matrix count and complete executable
-  // order for both jobs that now own required macOS work.
+  // The hygiene step owns the only Ubuntu workspace run.
+  const hygieneJob = mapping(jobs.hygiene, "jobs.hygiene");
+  if (hygieneJob["runs-on"] !== "ubuntu-latest" || "strategy" in hygieneJob)
+    fail("Ubuntu workspace contracts require a single Ubuntu hygiene job.");
+  // Freeze the routed runner eligibility, matrix count and executable order.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "fb7871368f07953d545710b38ca7de93cb1b1aed38b8723d98893d431469109a",
+      "8472adb580a5feef4810f651887bf185022b4a68a861c6b81e91212c9787e255",
     "macos-router":
-      "e57d558187fd97636b5725f2b632804debcaa7e612bd2af75a78ccbe5857155e",
+      "35d37c96da3e673e511473c5c1a1b613733a4f6d80ecf22904658f16eb2f33cf",
     "workspace-contracts":
-      "c5fe077760130c05d941cbc2424a55f1dd50f9bbbb8fc635e51313b18b8d1961",
+      "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {
     if (
       !jobs[name] ||
@@ -2032,7 +2089,6 @@ export function checkWorkflowSecurity(source: string): void {
     "bun-test",
     "linux-gui-smoke",
     "deny",
-    "secrets",
     "hygiene",
     "mermaid",
     "codeql-rust",
@@ -2189,7 +2245,7 @@ export function checkWorkflowSecurity(source: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "6eb5fc84fdc09fd1eb84a70ab8bd88f2bb91d37016f76ea2350734df32140b82";
+    "a0faacfebf87d781643e7b78d5236f0fd2fd65ef82365db9fb5be0bc23b33879";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
@@ -2202,18 +2258,16 @@ export function checkWorkflowSecurity(source: string): void {
   // the complete parsed steps afterwards also rejects inserted executable
   // steps, changed ordering, and environment/PATH writers between gates.
   const reviewedStepInventories: Record<string, string> = {
-    fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
+    fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
-      "17c132fd49bd4b9039f17b9125275bf270bbf931fd54d7eb3709de9cc8a87249",
-    // The exact native test loop now adds fresh discovery and reconciliation.
-    // No package, platform, native status or separate lane is removed.
-    check: "b7a026628a7b5ebadcfae0964f9db2a493f5c2ef25a27f1941157bb4de24612f",
+      "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
+    check: "b76da84cbdacc6975fbcf5e7a524a46fd0d4cbf6fd34dace995d2636a0de0a86",
     "codeql-rust":
-      "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
+      "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":
-      "aa9e8f1307bdab6c9e522df3e3fe134551414da1831b93075d1a82e2656453ee",
+      "24393adaf86b052be252da161bb6ed510e6612a039dcd6247e64de09b315b717",
     "codeql-actions":
-      "665758e798f839003f18850e4fc203ea6f95e128ff530878d2b9d0440794b024",
+      "dfeebfc8b55e306e8d0d0c680c6fe76c8e7c700c6c336fca0423c9d4039d4a4e",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);
