@@ -402,7 +402,7 @@ pub fn build_macos_main(root: PathBuf, mode: MainMode) -> Result<ProducedMacosLo
         .validate()
         .map_err(|error| BuildError::input("Apple bundle metadata", error))?;
     let generated = installed_generated_sources(&app.entry, graph_capture.is_some())?;
-    let main = select_main(mode, build.accepted_compiler_warnings)?;
+    let main = select_main(mode, build.accepted_compiler_warnings);
     let package = MacosPackageInput {
         project_root: root,
         metadata,
@@ -457,22 +457,16 @@ pub fn build_macos_main(root: PathBuf, mode: MainMode) -> Result<ProducedMacosLo
     }
 }
 
+/// Both modes read one `keld.build.ts`, so an ordinary main ignores the accepted warnings.
 #[cfg(target_os = "macos")]
-fn select_main(
-    mode: MainMode,
-    accepted_warnings: Vec<MacosAcceptedWarning>,
-) -> Result<MacosMainRequest, BuildError> {
+fn select_main(mode: MainMode, accepted_warnings: Vec<MacosAcceptedWarning>) -> MacosMainRequest {
     match mode {
-        MainMode::Compiled { trim } => Ok(MacosMainRequest::Compiled(MacosCompileRequest {
+        MainMode::Ordinary => MacosMainRequest::Ordinary,
+        MainMode::Compiled { trim } => MacosMainRequest::Compiled(MacosCompileRequest {
             trim,
             launch_preload: keld_core::app_session::MACOS_LOCAL_LAUNCH_PRELOAD_PATH.to_owned(),
             accepted_warnings,
-        })),
-        MainMode::Ordinary if accepted_warnings.is_empty() => Ok(MacosMainRequest::Ordinary),
-        MainMode::Ordinary => Err(BuildError::input(
-            "keld.build.ts",
-            "acceptedCompilerWarnings applies only to a compiled main; remove it for this build",
-        )),
+        }),
     }
 }
 

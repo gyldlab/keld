@@ -142,18 +142,24 @@ fn missing_policy_and_unsupported_signing_refuse_without_mutation() {
 }
 
 #[test]
-fn an_accepted_compiler_warning_needs_a_compiled_main() {
+fn an_ordinary_build_checks_accepted_compiler_warnings_and_ignores_them() {
     let project = tempfile::tempdir().expect("tempdir");
     write_inputs(project.path());
-    fs::write(
-        project.path().join("keld.build.ts"),
-        build_source().replace(
-            "outDir:",
-            "acceptedCompilerWarnings:['TS100096 fflate@0.8.2'],outDir:",
-        ),
-    )
-    .expect("write an accepted warning");
-    refused_without_output(project.path(), "applies only to a compiled main");
+    for (warning, expected) in [
+        ("TS100096 fflate", "acceptedCompilerWarnings"),
+        // The absent Host input is the next check, so the warning was no obstacle.
+        ("TS100096 fflate@0.8.2", "macOS assembly"),
+    ] {
+        fs::write(
+            project.path().join("keld.build.ts"),
+            build_source().replace(
+                "outDir:",
+                &format!("acceptedCompilerWarnings:['{warning}'],outDir:"),
+            ),
+        )
+        .expect("write an accepted warning");
+        refused_without_output(project.path(), expected);
+    }
 }
 
 #[test]
