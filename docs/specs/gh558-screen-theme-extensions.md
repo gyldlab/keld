@@ -24,17 +24,19 @@ authorizes this draft, not feature implementation.
 - [Owning issue](https://github.com/gyldlab/keld/issues/558)
 - [Architecture 03](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md)
 - [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md)
-- [Existing desktop proposal](https://github.com/gyldlab/keld/blob/5de312ec0c8517cbb57733baaebc63e5d9ccd343/docs/specs/gh481-host-pushed-display-theme.md)
+- [Existing desktop proposal (#1164)](https://github.com/gyldlab/keld/blob/94023b520ba5c603a53b46bc3bbb03a7aac6ccbd/docs/specs/gh481-host-pushed-display-theme/index.md)
 - [Shared recovery decision input](https://github.com/gyldlab/keld/issues/481#issuecomment-6679089486)
 - [Screen contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/screen.md)
 - [Theme contract and platform fields](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/native-theme.md)
 - [Theme implementation](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_native_theme.cc)
-- [Separate Zettlr subscription owner GH1356](https://github.com/gyldlab/keld/blob/f8a23c14bcf670b84e042d63d95995f3fc62c14b/docs/specs/gh1356-system-preferences-theme.md)
+- [Separate Zettlr subscription owner GH1356 (#1422)](https://github.com/gyldlab/keld/blob/8faf9f953d78969a8af967b8a70bfbfc04e75503/docs/specs/gh1356-system-preferences-theme.md)
 - [Actual Zettlr display consumer](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/windows/index.ts)
 - [Actual Zettlr appearance consumer](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/appearance/index.ts)
 
-Verified source and limits: Main 0eb3ce exports app and BrowserWindow only; this complete extension is not a landed facade. GH481/PR1164 supplies a draft
-snapshot contract, and later public source handoffs report scoped S1 work; neither is blanket approval of GH558. The original
+Verified source and limits: Main 0eb3ce's app/BrowserWindow-only exports are historical. At current main `bb54f367001bf5d21de6a58f360cfa0b4afc6dd1`,
+selected-S1 [screen getters](https://github.com/gyldlab/keld/blob/bb54f367001bf5d21de6a58f360cfa0b4afc6dd1/packages/@keld/electron/src/screen.ts#L19-L59) and [dark-color getter](https://github.com/gyldlab/keld/blob/bb54f367001bf5d21de6a58f360cfa0b4afc6dd1/packages/@keld/electron/src/native-theme.ts#L14-L37)
+read the existing desktop mirror. The remaining geometry methods, events, theme setter and appearance properties still refuse.
+Reuse that GH481 foundation; neither its draft nor source handoffs qualify GH558. The original
 macOS snapshot and the later Windows recovery-policy decision are distinct. Electron's cursor result is a device-independent
 pixel (DIP) point. Zettlr persists getDisplayMatching(window.getBounds()).id and owns nativeTheme changes in its appearance
 provider. On macOS that provider unconditionally calls systemPreferences.subscribeNotification before registering its

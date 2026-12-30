@@ -24,8 +24,8 @@ family. This user-authorized document does not change the parked milestone.
 - [Owning parked issue](https://github.com/gyldlab/keld/issues/557)
 - [Architecture 03 tray literal](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md)
 - [Architecture 05 native ownership](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md)
-- [Existing application-menu owner](https://github.com/gyldlab/keld/blob/83ded4df3c2355d69bf88d6f4202749febd40eb1/docs/specs/gh480-guarded-macos-application-menu.md)
-- [Existing click/state proposal](https://github.com/gyldlab/keld/blob/092ba4ff958ad401bf4d7d70c49492f0f6fcff4d/docs/specs/gh556-non-role-menu-click.md)
+- [Existing application-menu owner (#1166)](https://github.com/gyldlab/keld/blob/65a327ccfea03c6a312f5639d3515106c77333d1/docs/specs/gh480-guarded-macos-application-menu/index.md)
+- [Existing click/state proposal (#1430)](https://github.com/gyldlab/keld/blob/fc861964c73389568d0cf1e5927364d457eb20d8/docs/specs/gh556-non-role-menu-click.md)
 - [Pinned Menu contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/menu.md)
 - [Pinned Tray contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/tray.md)
 - [Native popup owner](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_menu_mac.mm)
@@ -41,6 +41,9 @@ then sets tooltip/context menu and click activation. GH557 explicitly excludes a
 blocks an unmodified Zettlr Tray compatibility claim until a recorded disposition. No native proof was run here. The same pinned
 Zettlr menu provider also passes frame to popup for Writing Tools; an unsupported frame cannot be silently removed while
 claiming the original popup caller passed.
+
+Current main (`bb54f367001bf5d21de6a58f360cfa0b4afc6dd1`) already has [Menu construction and application-menu installation](https://github.com/gyldlab/keld/blob/bb54f367001bf5d21de6a58f360cfa0b4afc6dd1/packages/@keld/electron/src/menu.ts#L398-L420).
+These are reusable GH480 foundations; Tray and popup/closePopup remain absent on the facade. No GH557 callback or native qualification follows from those foundations.
 
 All proposed API, schema, ownership and permission changes below are future contracts.
 This documentation PR changes no runtime boundary and approves none of those changes.

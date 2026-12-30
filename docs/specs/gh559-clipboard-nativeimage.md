@@ -34,7 +34,9 @@ scheduled by its existing product owner.
 Verified source and limits: The pinned draw.io clipboardAction awaits writeText/readText and constructs one ClipboardItem containing a PNG Blob and an HTML
 string. NativeImage creation and toPNG occur synchronously before clipboard.write. Electron's pinned docs explicitly return
 promises for clipboard methods and accept string/Blob/promise item payloads. Its CreateFromDataURL parses the MIME and routes
-PNG through an image decoder; raw acceptance of corrupt bytes is not equivalent. Main exports neither clipboard nor nativeImage.
+PNG through an image decoder; raw acceptance of corrupt bytes is not equivalent. At the original pin, main exports neither clipboard nor nativeImage.
+At current main `bb54f367001bf5d21de6a58f360cfa0b4afc6dd1`, the [clipboard and nativeImage refusal surfaces and local ClipboardItem constructor](https://github.com/gyldlab/keld/blob/bb54f367001bf5d21de6a58f360cfa0b4afc6dd1/packages/@keld/electron/src/unsupported-bindings.ts#L48-L96) are exported.
+These local exports establish no OS clipboard or decoded-image behavior. The separate [component trial](https://github.com/gyldlab/keld/issues/559#issuecomment-7534267636) did not satisfy AC7; retain that acceptance gap.
 
 All proposed API, schema, ownership and permission changes below are future contracts.
 This documentation PR changes no runtime boundary and approves none of those changes.

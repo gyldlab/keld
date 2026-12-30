@@ -22,7 +22,8 @@ application-specific code. The first qualified platform is macOS.
 
 - [Owning issue](https://github.com/gyldlab/keld/issues/561)
 - [Existing broker specification](https://github.com/gyldlab/keld/blob/1063610e163cd97093084a5c1dc47b87939c04a3/docs/specs/gh478-guarded-macos-dialog-broker.md)
-- [Active scoped native owner](https://github.com/gyldlab/keld/issues/478#issuecomment-6681875758)
+- [Historical scoped native owner](https://github.com/gyldlab/keld/issues/478#issuecomment-6681875758)
+- [Current GH478 proposal (#1161)](https://github.com/gyldlab/keld/blob/2ba786fbbea93c722ef5355bdddc6b8465b19a3b/docs/specs/gh478-guarded-macos-dialog-broker/index.md)
 - [Shared blocking transport](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh527-worker-owned-blocking-call-transport.md)
 - [Architecture 03](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md)
 - [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md)
@@ -45,6 +46,10 @@ oracle and owner decision. B-4 keeps the certificate completion decision open. D
 
 FACT: The scoped GH478 proposal admits openDirectory but leaves createDirectory unsupported. Zettlr's pinned async caller
 uses both. The existing GH478 native work remains separately owned.
+
+At current main `bb54f367001bf5d21de6a58f360cfa0b4afc6dd1`, [async Open/Save and sync MessageBox](https://github.com/gyldlab/keld/blob/bb54f367001bf5d21de6a58f360cfa0b4afc6dd1/packages/@keld/electron/src/dialog.ts#L81-L201)
+are exposed, while sync Open/Save and ErrorBox still refuse. [Open normalization](https://github.com/gyldlab/keld/blob/bb54f367001bf5d21de6a58f360cfa0b4afc6dd1/packages/@keld/electron/src/file-dialog-options.ts#L263-L284) and [native setup](https://github.com/gyldlab/keld/blob/bb54f367001bf5d21de6a58f360cfa0b4afc6dd1/crates/keld-native/src/dialog/macos_file.rs#L350-L368)
+already carry both macOS file/folder choices; createDirectory is still unsupported. Reuse these foundations; actual mixed-panel selection and synchronous/remaining-option qualification are not established by source alone.
 
 All proposed API, schema, ownership and permission changes below are future contracts.
 This documentation PR changes no runtime boundary and approves none of those changes.
