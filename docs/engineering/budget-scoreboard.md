@@ -819,8 +819,8 @@ Every run and the scripts are in
 - **Keld:** `093c80e21423c6d410303c5c59aff888b8f1651b`, Bun 1.5.0+9749a871a, ad hoc signature.
 - **Electron:** the official draw.io 33.0.9 (Electron 45.8.2) and 31.7.0 (44.5.1). The small app
   is one page and one main file, the same on both frameworks, on Electron 45.8.2.
-- **Compiled:** a hand-built trial of [GH-1704](https://github.com/gyldlab/keld/issues/1704). `keld build`
-  cannot make it yet, so it is not a product number.
+- **Compiled:** a hand-built trial of [GH-1704](https://github.com/gyldlab/keld/issues/1704), made before
+  `keld build --aot`. Start and memory of that option are not measured; its size is in the specification, E-12.
 - **Launch:** ordinary `open`, or in the background with `open -g`. Window visibility was not checked.
 - Sizes are in MB (10^6 bytes), memory in MiB (2^20 bytes). Cells are medians, with the range in brackets.
 
