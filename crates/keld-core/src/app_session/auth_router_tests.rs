@@ -313,6 +313,28 @@ fn each_call_and_each_stop_wakes_the_parked_auth_worker() -> FixtureResult<()> {
     Ok(())
 }
 
+/// A failure stops the worker without the admission lock, so a caller can still be inside.
+/// Its lease is not a leak.
+#[test]
+fn the_stopped_auth_worker_waits_for_a_caller_inside_admission() -> FixtureResult<()> {
+    let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
+    let handle = fixture.router.handle.clone();
+    let session = Arc::clone(handle.auth.as_ref().ok_or("host auth owner absent")?);
+    let admission = handle.shutdown.transition_guard();
+    let ticket = session.reserve(1, CorrelationId(1))?;
+    let mut worker = fixture.router.auth_worker.take().ok_or("worker absent")?;
+    let (done, ended) = mpsc::channel();
+    let stop = std::thread::spawn(move || done.send(worker.stop_and_join()));
+    // Without the wait, the worker counts the lease now and fails.
+    assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
+    drop(ticket);
+    drop(admission);
+    ended.recv_timeout(Duration::from_secs(5))??;
+    stop.join().map_err(|_| "stop panicked")??;
+    fixture.finish()?;
+    Ok(())
+}
+
 /// A wait inside a publication can use up the unpark of a stop, so the flag must count too.
 #[test]
 fn a_stop_whose_unpark_is_used_up_does_not_park_the_auth_worker() {
