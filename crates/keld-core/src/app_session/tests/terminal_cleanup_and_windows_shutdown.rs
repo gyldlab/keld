@@ -289,25 +289,6 @@ fn owner_failure_stays_first_during_quit_but_not_after_a_window_teardown() {
 }
 
 #[test]
-#[cfg(any(target_os = "linux", windows))]
-fn direct_owner_ends_the_ui_fatally_only_when_it_failed_after_quit() {
-    let failed = || {
-        Err(app_detail(
-            "primary supervisor",
-            "capture retirement failed",
-        ))
-    };
-    let quit = SessionShutdownState::new();
-    assert!(quit.claim(super::SESSION_LIFECYCLE_QUIT));
-    assert!(super::owner_failed_after_quit(&failed(), &quit));
-    assert!(!super::owner_failed_after_quit(&Ok(()), &quit));
-
-    let lease_lost = SessionShutdownState::new();
-    assert!(lease_lost.claim(super::SESSION_CLI_LEASE_LOST));
-    assert!(!super::owner_failed_after_quit(&failed(), &lease_lost));
-}
-
-#[test]
 #[cfg(target_os = "macos")]
 fn link_shutdown_accepts_already_closed_but_propagates_other_io_errors() {
     finish_link_shutdown(

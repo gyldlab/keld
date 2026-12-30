@@ -6392,17 +6392,6 @@ struct DirectPrimaryOwner {
     handle: Option<JoinHandle<Result<(), HostAppError>>>,
 }
 
-/// Whether the owner itself must end the UI loop fatally after an accepted
-/// `Quit`. Bun may exit normally before the router's shutdown request, so the
-/// router reads a closed owner as success; only the owner knows that it failed.
-#[cfg(any(target_os = "linux", windows))]
-fn owner_failed_after_quit(
-    result: &Result<(), HostAppError>,
-    shutdown: &SessionShutdownState,
-) -> bool {
-    result.is_err() && shutdown.cause() == SESSION_LIFECYCLE_QUIT
-}
-
 #[cfg(any(target_os = "linux", windows))]
 impl DirectPrimaryOwner {
     #[allow(
@@ -6485,6 +6474,10 @@ impl DirectPrimaryOwner {
                         }
                     }
                     if let Some(outcome) = supervisor.try_wait_for_outcome() {
+                        #[cfg(test)]
+                        let outcome = tests::direct_primary_output::apply_shutdown_fault(
+                            &mut shutdown_fault, "accepted Quit", outcome,
+                        );
                         let session_running = shutdown.is_running();
                         let result = match outcome {
                             keld_runtime::SupervisorOutcome::Stopped if session_running => {
@@ -6507,7 +6500,14 @@ impl DirectPrimaryOwner {
                         }
                         // Ranked before the Fatal that ends the window loop.
                         .map_err(|error| owner_failure_by_causality(error, &shutdown));
-                        if session_running || owner_failed_after_quit(&result, &shutdown) {
+                        // Bun may exit normally before the router's shutdown request, so
+                        // the router reads a closed owner as success: a failed owner must
+                        // end the UI itself, from the Quit's reservation onward.
+                        if session_running
+                            || (result.is_err()
+                                && shutdown.reserved_cause.load(Ordering::Acquire)
+                                    == SESSION_LIFECYCLE_QUIT)
+                        {
                             let _ = window_commands.send(AppWindowCommand::Fatal);
                         }
                         return finish_direct_primary_output(
