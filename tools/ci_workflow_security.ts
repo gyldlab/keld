@@ -1413,7 +1413,7 @@ const reviewedWorkflowActionRefs = new Set([
   // ships Node 24. This SHA is the commit actions/setup-node v7.2.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
   "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
-  "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
+  "taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
   "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
@@ -2115,9 +2115,9 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
   // Freeze the routed runner eligibility, matrix count and executable order.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "8472adb580a5feef4810f651887bf185022b4a68a861c6b81e91212c9787e255",
+      "34a0c4ce377c44e1001562a6ad2caa7180637df6921147295dad6c477ee49707",
     "macos-router":
-      "35d37c96da3e673e511473c5c1a1b613733a4f6d80ecf22904658f16eb2f33cf",
+      "325deb5a9bf7c4d454fa978a53d9842d7d7582f74b0065da7254214d1cf11341",
     "workspace-contracts":
       "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {
@@ -2366,8 +2366,8 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
   const reviewedStepInventories: Record<string, string> = {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
-      "4d9979d522577c6bd851c79b8cb7e717874cacebe92851fe247e2ab32071c8fb",
-    check: "b76da84cbdacc6975fbcf5e7a524a46fd0d4cbf6fd34dace995d2636a0de0a86",
+      "7417214ac799ef2087e0376a3abe970d0c1c5f0b876a8fe1b34758a60a40a9f2",
+    check: "69f1a47069b1d03cd441d435b694a6db8125803adb431ef87b0481bb7cbe5c75",
     "codeql-rust":
       "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":
