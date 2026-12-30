@@ -984,6 +984,16 @@ const rustToolchainInstallerJobs = new Set([
   "mermaid",
   "codeql-rust",
 ]);
+const routerGitleaksPreludeSha256 =
+  "851f0098e966a5f73453b9eed6af4488d4ed5f7e77e0570c790ac1ead55addf6";
+
+function reviewedGitleaksPrelude(steps: unknown[]): boolean {
+  return (
+    createHash("sha256")
+      .update(JSON.stringify(steps.slice(1, 3)))
+      .digest("hex") === routerGitleaksPreludeSha256
+  );
+}
 
 // The required-result command consumes these bindings in the documented
 // 36-argument order. Keep the environment and complete shell script bound to
@@ -996,7 +1006,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_GUI: "${{ needs['linux-gui-smoke'].result }}",
   KELD_RESULT_MSRV: "${{ needs.check.result }}",
   KELD_RESULT_DENY: "${{ needs.deny.result }}",
-  KELD_RESULT_SECRETS: "${{ needs.secrets.result }}",
+  KELD_RESULT_SECRETS: "${{ needs['router-contracts'].outputs.gitleaks }}",
   KELD_RESULT_HYGIENE: "${{ needs.hygiene.result }}",
   KELD_RESULT_MERMAID: "${{ needs.mermaid.result }}",
   KELD_ROUTE_RUST: "${{ needs.changes.outputs.rust }}",
@@ -1268,16 +1278,18 @@ export function checkRustToolchainPins(
           `${label} is not the single approved Rust toolchain installer for its job.`,
         );
       }
-      // The selected compiler must be installed before any executable work.
+      // Only the exact pinned secret-scan prelude may precede router Rust setup.
       // A skipped or fail-open setup step silently falls back to runner Rust.
       const firstStep = mapping(job.steps[0], `jobs.${jobName}.steps[0]`);
+      const routerPrelude = jobName === "router-contracts";
       if (
-        index !== 1 ||
+        index !== (routerPrelude ? 3 : 1) ||
         actionName(actionRef(firstStep.uses, `jobs.${jobName}.steps[0]`)) !==
-          "actions/checkout"
+          "actions/checkout" ||
+        (routerPrelude && !reviewedGitleaksPrelude(job.steps))
       ) {
         fail(
-          `${label} must install Rust immediately after checkout, before any other step.`,
+          `${label} must install Rust after checkout and only the reviewed gitleaks prelude.`,
         );
       }
       if (
@@ -1324,7 +1336,7 @@ const approvedPythonAction =
 const approvedPythonVersion = "3.15.3";
 const pythonInstallerPositions = new Map([
   ["changes", 2],
-  ["router-contracts", 2],
+  ["router-contracts", 4],
   ["check", 2],
   ["workspace-contracts", 1],
   ["hygiene", 2],
@@ -1407,7 +1419,7 @@ function reviewedWorkflowActionUse(value: string): boolean {
 }
 
 /** Validate security effects over parsed workflow objects, never YAML line shapes. */
-export function checkWorkflowSecurity(source: string): void {
+export function checkWorkflowSecurity(source: string, root?: string): void {
   if (Buffer.byteLength(source) > 1024 * 1024)
     fail("workflow exceeds the 1 MiB parsing budget.");
   let parsed: unknown;
@@ -1517,6 +1529,43 @@ export function checkWorkflowSecurity(source: string): void {
       }
       const action = actionRef(step.uses, label);
       const identity = actionName(action);
+      // The Rust hygiene gate already verifies the exact setup-bun version. Use
+      // that same value rather than creating another version pin to maintain.
+      if (
+        root !== undefined &&
+        jobName === "hygiene" &&
+        identity === "oven-sh/setup-bun"
+      ) {
+        const version = mapping(step.with, label)["bun-version"];
+        if (typeof version !== "string")
+          fail(`${label} requires a string Bun version.`);
+        const expected = `bun@${version}`;
+        for (const directory of [
+          ...["api", "electron", "electron-updater", "kipc"].map(
+            (name) => `packages/@keld/${name}`,
+          ),
+          "crates/keld-cli/templates/hello",
+        ]) {
+          const file = `${directory}/package.json`;
+          const manifest: unknown = JSON.parse(
+            readFileSync(resolve(root, file), "utf8"),
+          );
+          // The package manager and JSON.parse disagree on duplicate keys.
+          // Require the exact value through both readers, without a new parser.
+          const pin = Bun.spawnSync(
+            [process.execPath, "pm", "pkg", "get", "packageManager"],
+            {
+              cwd: resolve(root, directory),
+            },
+          );
+          if (
+            mapping(manifest, file).packageManager !== expected ||
+            pin.exitCode !== 0 ||
+            pin.stdout.toString().trim() !== JSON.stringify(expected)
+          )
+            fail(`${file} must set packageManager to "${expected}".`);
+        }
+      }
       // These two installers may run only with their existing native consumer.
       if (
         jobName === "macos-router" &&
@@ -1893,7 +1942,7 @@ export function checkWorkflowSecurity(source: string): void {
   const routerJob = mapping(jobs["router-contracts"], "jobs.router-contracts");
   exactKeys(
     routerJob,
-    ["name", "runs-on", "timeout-minutes", "steps"],
+    ["name", "runs-on", "timeout-minutes", "outputs", "steps"],
     "router contract regression job",
   );
   if (
@@ -1905,9 +1954,16 @@ export function checkWorkflowSecurity(source: string): void {
       "router contract regression job must run unconditionally on hosted Ubuntu with the reviewed 10-minute bound.",
     );
   }
+  inputsMatch(
+    mapping(routerJob.outputs, "router contract regression outputs"),
+    { gitleaks: "${{ steps.gitleaks_scan.outcome }}" },
+    "router contract regression outputs",
+  );
   const routerSteps = stepsByJob.get("router-contracts")!;
+  exactKeys(routerSteps[0]!, ["uses", "with"], "router contracts checkout");
   if (
-    routerSteps.length !== 4 ||
+    routerSteps.length !== 6 ||
+    !reviewedGitleaksPrelude(routerSteps) ||
     actionName(actionRef(routerSteps[0]!.uses, "router contracts checkout")) !==
       "actions/checkout" ||
     scalar(
@@ -1915,7 +1971,7 @@ export function checkWorkflowSecurity(source: string): void {
         "fetch-depth"
       ],
     ) !== "0" ||
-    actionName(actionRef(routerSteps[1]!.uses, "router contracts compiler")) !==
+    actionName(actionRef(routerSteps[3]!.uses, "router contracts compiler")) !==
       "dtolnay/rust-toolchain"
   ) {
     fail(
@@ -1929,7 +1985,7 @@ export function checkWorkflowSecurity(source: string): void {
     "independent router contract regression tests",
   );
   if (
-    routerSteps[3]!.name !== "Router contract tests" ||
+    routerSteps[5]!.name !== "Router contract tests" ||
     changes.some(
       (step) =>
         step.name === "Router contract tests" ||
@@ -2070,7 +2126,6 @@ export function checkWorkflowSecurity(source: string): void {
     "bun-test",
     "linux-gui-smoke",
     "deny",
-    "secrets",
     "hygiene",
     "mermaid",
     "codeql-rust",
@@ -2281,7 +2336,7 @@ if (import.meta.main) {
       resolve(root, ".github/workflows/ci.yml"),
       "utf8",
     );
-    checkWorkflowSecurity(workflowSource);
+    checkWorkflowSecurity(workflowSource, root);
     checkPythonToolchainPin(
       readFileSync(resolve(root, ".python-version"), "utf8"),
     );

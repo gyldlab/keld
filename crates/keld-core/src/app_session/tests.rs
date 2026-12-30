@@ -434,3 +434,6 @@ include!("tests/terminal_cleanup_and_windows_shutdown.rs");
 
 #[cfg(any(target_os = "linux", windows))]
 pub(super) mod direct_primary_output;
+#[cfg(windows)]
+#[path = "tests/windows_startup_preparation.rs"]
+mod windows_startup_preparation;

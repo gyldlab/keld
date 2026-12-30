@@ -294,6 +294,11 @@
       ],
       "inputs": [
         "bunfig.toml",
+        "crates/keld-cli/templates/hello/package.json",
+        "packages/@keld/api/package.json",
+        "packages/@keld/electron/package.json",
+        "packages/@keld/electron-updater/package.json",
+        "packages/@keld/kipc/package.json",
         "crates/keld-cli/templates/hello/.gitignore",
         ".github/*",
         ".gitignore",
