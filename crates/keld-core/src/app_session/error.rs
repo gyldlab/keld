@@ -20,6 +20,9 @@ pub struct HostAppError {
     pub(super) detail: String,
     fix: &'static str,
     pub(super) resources: StartupResourceSnapshot,
+    /// A reply could not be written because the peer or its link is gone.
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub(super) link_lost: bool,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     pub(super) manifest_source: Option<Box<ManifestError>>,
     #[cfg(target_os = "macos")]
@@ -47,6 +50,8 @@ impl HostAppError {
             fix,
             resources: startup_resource_snapshot(),
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+            link_lost: false,
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             manifest_source: None,
             #[cfg(target_os = "macos")]
             admission_source: None,
@@ -63,6 +68,7 @@ impl HostAppError {
             detail,
             fix: "Apply the keld-guard correction above, rebuild the staged boot artifact, and relaunch.",
             resources: startup_resource_snapshot(),
+            link_lost: false,
             manifest_source: Some(Box::new(source)),
             #[cfg(target_os = "macos")]
             admission_source: None,

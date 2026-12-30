@@ -6,13 +6,16 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{FileExt as _, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{Dir, Mode, OFlags, open, openat};
+use rustix::fs::{Dir, FileType, Mode, OFlags, open, openat};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+
+use crate::MACOS_APP_RELATIVE_PATH;
 
 use super::{MacosExecutableInput, MacosGeneratedFile, MacosPackError, MacosPackageInput};
 
 const MAX_MEMBERS: usize = 100_000;
+pub(super) const MAX_BUNDLE_COMPONENTS: usize = 64;
 const MAX_CAPTURE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_GENERATED_BYTES: usize = 16 * 1024 * 1024;
 const RESERVED: [&str; 3] = [
@@ -185,7 +188,7 @@ pub(super) fn relative(path: &str) -> Result<(), MacosPackError> {
 }
 
 fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
-    relative(path)?;
+    app_relative(path)?;
     for part in path.split('/') {
         let lower = part.to_ascii_lowercase();
         if matches!(
@@ -208,6 +211,10 @@ fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
                 | "service-account.json"
                 | "id_rsa"
                 | "id_ed25519"
+                | "id_ecdsa"
+                | "id_dsa"
+                | ".git-credentials"
+                | ".envrc"
         ) || lower == ".env"
             || lower.starts_with(".env.")
             || [".pem", ".key", ".p8", ".p12", ".pfx"]
@@ -227,6 +234,82 @@ fn allowed_resource(path: &str) -> Result<(), MacosPackError> {
         }
     }
     Ok(())
+}
+
+/// Type declarations and source maps of installed packages: Bun runs a program without
+/// them, and they would be downloaded, stored and checked at every start. A stack trace
+/// through such a package then names its built code. The SDK's own packages, one of them
+/// installed as `electron`, stay whole because digests pin their trees, and `typescript`
+/// stays whole because its compiler reads its declarations while it runs.
+fn is_development_only(directory: &str, name: &str) -> bool {
+    let mut parts = directory.split('/');
+    let mut installed = false;
+    while parts.any(|part| part == "node_modules") {
+        installed = true;
+        if matches!(parts.next(), Some("@keld" | "electron" | "typescript")) {
+            return false;
+        }
+    }
+    if !installed {
+        return false;
+    }
+    let source = name.strip_suffix(".map").unwrap_or(name);
+    let declaration = [".d.ts", ".d.mts", ".d.cts"]
+        .into_iter()
+        .any(|suffix| source.ends_with(suffix));
+    let map = source != name
+        && [".js", ".mjs", ".cjs", ".css", ".ts", ".mts", ".cts"]
+            .into_iter()
+            .any(|suffix| source.ends_with(suffix));
+    declaration || map
+}
+
+#[cfg(test)]
+#[test]
+fn only_declarations_and_source_maps_of_installed_packages_are_left_out() {
+    for (directory, name) in [
+        ("node_modules/a", "index.d.ts"),
+        ("node_modules/a/dist", "index.js.map"),
+        ("node_modules/@scope/a", "index.d.cts.map"),
+        ("node_modules/a/node_modules/b", "index.d.mts"),
+    ] {
+        assert!(is_development_only(directory, name), "{directory}/{name}");
+    }
+    for (directory, name) in [
+        ("src", "index.d.ts"),
+        ("page", "app.js.map"),
+        ("node_modules/a", "index.ts"),
+        ("node_modules/a", "world.map"),
+        ("node_modules/a", "LICENSE"),
+        ("node_modules/@keld/api", "index.d.ts"),
+        ("node_modules/electron/dist", "index.d.ts"),
+        ("node_modules/@keld/api/dist", "index.js.map"),
+        ("node_modules/@keld/api/node_modules/b", "index.d.ts"),
+        ("node_modules/typescript/lib", "lib.es5.d.ts"),
+        ("node_modules/a/node_modules/typescript/lib", "lib.es5.d.ts"),
+    ] {
+        assert!(!is_development_only(directory, name), "{directory}/{name}");
+    }
+}
+
+fn app_relative(path: &str) -> Result<(), MacosPackError> {
+    relative(path)?;
+    let bundle_depth = MACOS_APP_RELATIVE_PATH.split('/').count() + path.split('/').count();
+    if bundle_depth > MAX_BUNDLE_COMPONENTS {
+        return Err(MacosPackError::new(
+            "resource plan",
+            "application resource exceeds the final bundle depth limit",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn app_path_budget_includes_the_bundle_prefix() {
+    let allowed = format!("{}main.js", "a/".repeat(60));
+    assert!(app_relative(&allowed).is_ok());
+    assert!(app_relative(&format!("a/{allowed}")).is_err());
 }
 
 pub(super) fn open_absolute(path: &Path, directory: bool) -> Result<File, MacosPackError> {
@@ -382,7 +465,7 @@ impl Capture {
     }
 
     fn add_generated(&mut self, path: &str, bytes: &[u8]) -> Result<(), MacosPackError> {
-        relative(path)?;
+        app_relative(path)?;
         require_inert_generated(path, bytes)?;
         if bytes.len() > MAX_GENERATED_BYTES
             || self.members.len() + self.generated.len() >= MAX_MEMBERS
@@ -412,7 +495,9 @@ impl Capture {
         Ok(())
     }
 
-    fn visit(&mut self, path: &str) -> Result<(), MacosPackError> {
+    /// Captures one resource and everything below it. `false` means that a directory
+    /// held only files that are left out, so the directory is left out as well.
+    fn visit(&mut self, path: &str) -> Result<bool, MacosPackError> {
         allowed_resource(path)?;
         if RESERVED.contains(&path) {
             return Err(MacosPackError::new(
@@ -461,6 +546,7 @@ impl Capture {
         );
         if metadata.is_dir() {
             let mut names = Vec::new();
+            let (mut kept, mut left_out) = (false, false);
             for entry in Dir::read_from(&file)
                 .map_err(|error| MacosPackError::new("directory capture", error))?
             {
@@ -477,12 +563,21 @@ impl Capture {
                             "resource member limit exceeded during enumeration",
                         ));
                     }
-                    names.push(name.to_owned());
+                    if entry.file_type() == FileType::RegularFile && is_development_only(path, name)
+                    {
+                        left_out = true;
+                    } else {
+                        names.push(name.to_owned());
+                    }
                 }
             }
             names.sort();
             for name in names {
-                self.visit(&format!("{path}/{name}"))?;
+                if self.visit(&format!("{path}/{name}"))? {
+                    kept = true;
+                } else {
+                    left_out = true;
+                }
             }
             if Identity::of(
                 &file
@@ -495,8 +590,18 @@ impl Capture {
                     "a source directory changed while enumerated",
                 ));
             }
+            if left_out && !kept {
+                self.members.remove(path);
+                return Ok(false);
+            }
         }
-        Ok(())
+        Ok(true)
+    }
+
+    /// Every captured project path, in order.
+    #[cfg(test)]
+    pub(super) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.members.keys().map(String::as_str)
     }
 
     pub(super) fn reject_output_overlap(

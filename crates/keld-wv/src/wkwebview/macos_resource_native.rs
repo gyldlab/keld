@@ -9,7 +9,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::sync::{
@@ -27,8 +27,8 @@ use objc2::{
     AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
 };
 use objc2_foundation::{
-    NSData, NSError, NSHTTPURLResponse, NSMutableDictionary, NSObject, NSObjectProtocol, NSString,
-    NSURL, NSURLRequest, ns_string,
+    NSError, NSHTTPURLResponse, NSMutableDictionary, NSObject, NSObjectProtocol, NSString, NSURL,
+    NSURLRequest, ns_string,
 };
 use objc2_web_kit::{WKURLSchemeHandler, WKURLSchemeTask, WKWebView, WKWebViewConfiguration};
 use tao::event_loop::EventLoopProxy;
@@ -268,17 +268,67 @@ pub(super) struct RetainedByteCredit {
     bytes: usize,
 }
 
+/// Room that response bodies leave in the source-wide account, so request
+/// metadata and navigation URLs still fit while large bodies are in flight.
+const BODY_CREDIT_HEADROOM: usize = 16 * 1024 * 1024;
+/// The part of the source-wide account that requests still waiting for their
+/// read may hold together, across all windows. Without this share a page could
+/// fill the account with waiting requests, and the read at the head of the queue
+/// would then wait for room that only its own followers could give back.
+const WAITING_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+// One largest body, held in its four copies, always fits beside a full share of
+// waiting requests. A waiting read therefore needs only other bodies to finish.
+const _: () = assert!(
+    ORIGINAL_WEBAPP_LIMITS.max_asset_bytes * 4 + WAITING_REQUEST_BYTES
+        <= ORIGINAL_WEBAPP_LIMITS.max_retained_bytes - BODY_CREDIT_HEADROOM
+);
+
+/// One waiting request, charged to the source-wide account and to the share of
+/// it that waiting requests may use. Both charges end with the native task.
+#[derive(Debug)]
+struct WaitingRequestCredit {
+    _share: RetainedByteCredit,
+    _retained: RetainedByteCredit,
+}
+
+impl WaitingRequestCredit {
+    fn reserve(
+        retained: &Arc<AtomicUsize>,
+        share: &Arc<AtomicUsize>,
+        bytes: usize,
+    ) -> Result<Self, IntakeReject> {
+        Ok(Self {
+            _share: RetainedByteCredit::reserve_within(share, bytes, WAITING_REQUEST_BYTES)?,
+            _retained: RetainedByteCredit::reserve(retained, bytes)?,
+        })
+    }
+}
+
 impl RetainedByteCredit {
     pub(super) fn reserve_more(&self, bytes: usize) -> Result<Self, IntakeReject> {
         Self::reserve(&self.account, bytes)
     }
 
     pub(super) fn reserve(account: &Arc<AtomicUsize>, bytes: usize) -> Result<Self, IntakeReject> {
+        Self::reserve_within(account, bytes, ORIGINAL_WEBAPP_LIMITS.max_retained_bytes)
+    }
+
+    fn reserve_body(account: &Arc<AtomicUsize>, bytes: usize) -> Result<Self, IntakeReject> {
+        Self::reserve_within(
+            account,
+            bytes,
+            ORIGINAL_WEBAPP_LIMITS.max_retained_bytes - BODY_CREDIT_HEADROOM,
+        )
+    }
+
+    fn reserve_within(
+        account: &Arc<AtomicUsize>,
+        bytes: usize,
+        limit: usize,
+    ) -> Result<Self, IntakeReject> {
         account
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                current
-                    .checked_add(bytes)
-                    .filter(|next| *next <= ORIGINAL_WEBAPP_LIMITS.max_retained_bytes)
+                current.checked_add(bytes).filter(|next| *next <= limit)
             })
             .map_err(|_| IntakeReject::RetainedByteLimit)?;
         Ok(Self {
@@ -292,6 +342,13 @@ impl Drop for RetainedByteCredit {
     fn drop(&mut self) {
         self.account.fetch_sub(self.bytes, Ordering::AcqRel);
     }
+}
+
+fn report_refused_request(reason: IntakeReject) {
+    eprintln!(
+        "KELD-WV-005: a page resource was refused before its read ({reason:?}); \
+         request fewer files at once, or open the window again"
+    );
 }
 
 struct BoundedNativeRequest {
@@ -308,7 +365,7 @@ struct PendingNativeTask {
     response_url: Retained<NSURL>,
     // Metadata remains in the ONE native task map while the reader is busy.
     waiting_read: Option<(SelectedRead, usize)>,
-    _metadata_credit: RetainedByteCredit,
+    _metadata_credit: WaitingRequestCredit,
 }
 
 /// Only `MainThreadOnly` code owns WK objects. The worker owns neither the
@@ -322,7 +379,10 @@ pub(super) struct HandlerIvars {
     document: Rc<RefCell<NativeDocumentOwner>>,
     ledger: RefCell<TaskLedger>,
     retained_bytes: Arc<AtomicUsize>,
+    waiting_request_bytes: Arc<AtomicUsize>,
     tasks: RefCell<BTreeMap<usize, PendingNativeTask>>,
+    /// Files already reported as too large, so a page cannot flood the log.
+    reported_oversized: RefCell<BTreeSet<String>>,
     reader: RefCell<ReaderCustody<ReadWork>>,
     wake: EventLoopProxy<WkUserEvent>,
 }
@@ -356,7 +416,10 @@ define_class!(
 impl KeldAppSchemeHandler {
     /// Install once into the SAME Host-selected `WKWebViewConfiguration` before
     /// Wry's guarded empty facade builder constructs its `WKWebView`.
-    #[allow(unsafe_code)] // Exact GH473 NSObject init + selected scheme registration.
+    #[allow(
+        unsafe_code,
+        reason = "Exact GH473 NSObject init + selected scheme registration"
+    )]
     pub(super) fn install(
         view: WebviewId,
         configuration: &WKWebViewConfiguration,
@@ -372,6 +435,7 @@ impl KeldAppSchemeHandler {
         // No worker exists during a partially built native WebView. The one
         // reader starts on the first authenticated WK task after binding.
         let retained_bytes = source.retained_credit_account();
+        let waiting_request_bytes = source.waiting_request_account();
         let fresh = mtm.alloc::<Self>().set_ivars(HandlerIvars {
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             lifecycle_census: RefCell::new(None),
@@ -381,7 +445,9 @@ impl KeldAppSchemeHandler {
             document,
             ledger: RefCell::new(TaskLedger::new(ORIGINAL_WEBAPP_LIMITS)),
             retained_bytes,
+            waiting_request_bytes,
             tasks: RefCell::new(BTreeMap::new()),
+            reported_oversized: RefCell::new(BTreeSet::new()),
             reader: RefCell::new(ReaderCustody::new()),
             wake,
         });
@@ -538,7 +604,7 @@ impl KeldAppSchemeHandler {
                     };
                     Self::trace_resource(category, None, None, None, None, None);
                 }
-                let _ = reason;
+                report_refused_request(reason);
                 Self::send_error(
                     task,
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -554,7 +620,10 @@ impl KeldAppSchemeHandler {
         Some(ticket)
     }
 
-    #[allow(unsafe_code)] // One exact current WKURLSchemeTask request getter.
+    #[allow(
+        unsafe_code,
+        reason = "One exact current WKURLSchemeTask request getter"
+    )]
     fn start_native(&self, view: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
         let Some(ticket) = self.admit_native_ticket(view, task) else {
             return;
@@ -612,9 +681,26 @@ impl KeldAppSchemeHandler {
         units: usize,
         selected: SelectedRead,
     ) {
-        let Ok(body_charge) = worst_case_charge(selected.size, 0, 0, ORIGINAL_WEBAPP_LIMITS) else {
-            self.reject_ticket(task, ticket);
-            return;
+        let body_charge = match worst_case_charge(selected.size, 0, 0, ORIGINAL_WEBAPP_LIMITS) {
+            Ok(charge) => charge,
+            Err(reason) => {
+                if reason != IntakeReject::AssetLimit {
+                    report_refused_request(reason);
+                } else if self
+                    .ivars()
+                    .reported_oversized
+                    .borrow_mut()
+                    .insert(selected.path.clone())
+                {
+                    eprintln!(
+                        "KELD-WV-005: the page file {:?} was refused because it is larger than \
+                         32 MiB; split it, or keep it outside the page's own files",
+                        selected.path
+                    );
+                }
+                self.reject_ticket(task, ticket);
+                return;
+            }
         };
         // No body credit or read is admitted while only metadata is pending.
         // Include the owned selected path and the native-task map record.
@@ -628,11 +714,17 @@ impl KeldAppSchemeHandler {
             self.reject_ticket(task, ticket);
             return;
         };
-        let Ok(metadata_credit) =
-            RetainedByteCredit::reserve(&self.ivars().retained_bytes, metadata_charge)
-        else {
-            self.reject_ticket(task, ticket);
-            return;
+        let metadata_credit = match WaitingRequestCredit::reserve(
+            &self.ivars().retained_bytes,
+            &self.ivars().waiting_request_bytes,
+            metadata_charge,
+        ) {
+            Ok(credit) => credit,
+            Err(reason) => {
+                report_refused_request(reason);
+                self.reject_ticket(task, ticket);
+                return;
+            }
         };
         let admitted = {
             let mut ledger = self.ivars().ledger.borrow_mut();
@@ -655,17 +747,21 @@ impl KeldAppSchemeHandler {
                 _metadata_credit: metadata_credit,
             },
         );
-        self.dispatch_waiting_read();
+        // The end of this turn starts the read, in turn with other windows.
     }
 
-    fn dispatch_waiting_read(&self) {
+    /// Start the oldest waiting read. While other windows hold the shared byte
+    /// budget the read stays queued: the event loop offers it again each turn,
+    /// and every owner of that budget ends in a turn of the same loop. Returns
+    /// whether the read is still waiting for that budget.
+    pub(super) fn dispatch_waiting_read(&self) -> bool {
         if self.ivars().reader.borrow().is_shutdown_requested() {
-            return;
+            return false;
         }
         loop {
             let next = self.ivars().ledger.borrow().next_queued_read();
             let Some(ticket) = next else {
-                return;
+                return false;
             };
             let key = ticket.native_identity();
             let waiting = {
@@ -693,8 +789,15 @@ impl KeldAppSchemeHandler {
                 self.complete_without_delivery(ticket);
                 continue;
             }
-            if self.submit_selected(ticket, lease, selected, charge) {
-                return;
+            let Ok(credit) = RetainedByteCredit::reserve_body(&self.ivars().retained_bytes, charge)
+            else {
+                if let Some(pending) = self.ivars().tasks.borrow_mut().get_mut(&key) {
+                    pending.waiting_read = Some((selected, charge));
+                }
+                return true;
+            };
+            if self.submit_selected(ticket, lease, selected, charge, credit) {
+                return false;
             }
         }
     }
@@ -705,12 +808,8 @@ impl KeldAppSchemeHandler {
         lease: ResourceLease,
         selected: SelectedRead,
         charge: usize,
+        credit: RetainedByteCredit,
     ) -> bool {
-        let Ok(credit) = RetainedByteCredit::reserve(&self.ivars().retained_bytes, charge) else {
-            drop(selected);
-            self.reject_pending(ticket);
-            return false;
-        };
         let admitted = self
             .ivars()
             .ledger
@@ -879,7 +978,6 @@ impl KeldAppSchemeHandler {
                 drop(pending);
                 self.complete_without_delivery(ticket);
             }
-            self.dispatch_waiting_read();
         }
     }
 
@@ -896,7 +994,7 @@ impl KeldAppSchemeHandler {
         // Response credit and every local native reference have now dropped.
         let _ = self.ivars().ledger.borrow_mut().delivery_quiesced(ticket);
         self.complete_without_delivery(ticket);
-        self.dispatch_waiting_read();
+        // The end of this turn starts the next read, in turn with other windows.
     }
 
     fn deliver_response(&self, response: ResourceCompleted) {
@@ -981,7 +1079,10 @@ impl KeldAppSchemeHandler {
         }
     }
 
-    #[allow(unsafe_code)] // Existing exact live task response/data/finish operations.
+    #[allow(
+        unsafe_code,
+        reason = "Existing exact live task response/data/finish operations"
+    )]
     fn send_verified_response(&self, pending: &PendingNativeTask, bytes: VerifiedBytes) {
         let ticket = pending.ticket;
         let task = &pending.retained_task;
@@ -1019,7 +1120,8 @@ impl KeldAppSchemeHandler {
         }))
         .is_ok();
         if sent_response && self.can_deliver(ticket, pending.lease) {
-            let data = NSData::from_vec(bytes.bytes);
+            let data = bytes.bytes.into_ns_data();
+            // SAFETY: the same live task; `can_deliver` just confirmed its lease.
             if objc2::exception::catch(AssertUnwindSafe(|| unsafe {
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                 self.record_lifecycle_callback(task);
@@ -1030,6 +1132,7 @@ impl KeldAppSchemeHandler {
             .is_ok()
                 && self.can_deliver(ticket, pending.lease)
             {
+                // SAFETY: the same live task; `can_deliver` just confirmed its lease.
                 let _ = objc2::exception::catch(AssertUnwindSafe(|| unsafe {
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                     self.record_lifecycle_callback(task);
@@ -1057,7 +1160,7 @@ impl KeldAppSchemeHandler {
                     Some(ticket),
                     Some(current),
                     Some(bytes.bytes.len() as u64),
-                    Some(sha2::Sha256::digest(&bytes.bytes).into()),
+                    Some(sha2::Sha256::digest(bytes.bytes.as_slice()).into()),
                     Some(bytes.mime),
                 ),
                 Err(_) => Self::trace_resource(
@@ -1143,7 +1246,10 @@ impl KeldAppSchemeHandler {
         let _ = self.ivars().ledger.borrow_mut().release(ticket);
     }
 
-    #[allow(unsafe_code)] // Error construction + one live WKURLSchemeTask failure.
+    #[allow(
+        unsafe_code,
+        reason = "Error construction + one live WKURLSchemeTask failure"
+    )]
     fn send_error(
         task: &ProtocolObject<dyn WKURLSchemeTask>,
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))] owner: &Self,
@@ -1310,6 +1416,29 @@ mod shutdown_tests {
             .recv_timeout(Duration::from_secs(3))
             .expect("actual post-join wake");
         custody.observe_termination(&event);
+    }
+
+    // Two windows, each with every task slot taken by a request of the largest
+    // size, leave the oldest read the room that its largest body needs.
+    #[test]
+    fn waiting_requests_never_take_the_room_of_the_largest_read() {
+        let retained = Arc::new(AtomicUsize::new(0));
+        let share = Arc::new(AtomicUsize::new(0));
+        let largest = super::super::macos_resource_intake::MAX_PENDING_METADATA_BYTES;
+        let mut waiting = Vec::new();
+        for _ in 0..2 * ORIGINAL_WEBAPP_LIMITS.task_slots {
+            waiting.extend(WaitingRequestCredit::reserve(&retained, &share, largest));
+        }
+        assert_eq!(waiting.len(), WAITING_REQUEST_BYTES / largest);
+        let body =
+            RetainedByteCredit::reserve_body(&retained, ORIGINAL_WEBAPP_LIMITS.max_asset_bytes * 4)
+                .expect("the oldest read starts");
+        assert!(WaitingRequestCredit::reserve(&retained, &share, largest).is_err());
+        waiting.pop();
+        assert!(WaitingRequestCredit::reserve(&retained, &share, largest).is_ok());
+        drop((waiting, body));
+        assert_eq!(retained.load(Ordering::Acquire), 0);
+        assert_eq!(share.load(Ordering::Acquire), 0);
     }
 
     // The deterministic gate models a regular-file read that ignores

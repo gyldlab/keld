@@ -267,24 +267,6 @@ fn report_checks(checks: impl Iterator<Item = crate::doctor::Check>) -> Result<(
     Err(DevError::Doctor(msg))
 }
 
-/// The preflight of a launch whose stage goes to the no-flag host. On Windows the host
-/// owns a schema-2 boot's admission (GH-1188 D2), so its `KELD-CORE-034`, not a second
-/// CLI verdict, answers that project here; `keld doctor` keeps its own refusal until the
-/// host admits the boot in every build (D15), which removes this exception.
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn staged_host_doctor_or_err(project_root: &Path) -> Result<(), DevError> {
-    #[cfg(windows)]
-    let facade = facade_mode_for_project(project_root).map_err(DevError::Doctor)?;
-    #[cfg(not(windows))]
-    let facade = false;
-    let checks = run_checks(Some(project_root));
-    report_checks(
-        checks
-            .into_iter()
-            .filter(|check| !(facade && check.label == "renderer")),
-    )
-}
-
 fn staged_host_launch_error(
     path: PathBuf,
     source: io::Error,
@@ -366,8 +348,25 @@ pub fn run_dev(project_root: &Path) -> Result<(), DevError> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn dev_host_command(staged_host: &Path, stage_root: &Path) -> Command {
+    let mut command = Command::new(staged_host);
+    command
+        .current_dir(stage_root)
+        .env("KELD_DEV_LEASE", "stdin-v1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(windows)]
+    command.env(WINDOWS_LAUNCH_GATE_ENV, WINDOWS_LAUNCH_GATE_ATTEMPT_JOB_V1);
+    // An installed application gets these from its `Info.plist`.
+    #[cfg(target_os = "macos")]
+    command.envs(keld_pack::MACOS_PAGE_ENVIRONMENT);
+    command
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn run_dev_host(project_root: &Path) -> Result<(), DevError> {
-    staged_host_doctor_or_err(project_root)?;
+    doctor_or_err(project_root)?;
     let cli_executable = std::env::current_exe()?;
     let developer_host = cli_executable
         .parent()
@@ -391,15 +390,7 @@ fn run_dev_host(project_root: &Path) -> Result<(), DevError> {
             "KELD-CLI-049: could not create Windows host-attempt Job: {error}"
         ))
     })?;
-    let mut command = Command::new(&staged_host);
-    command
-        .current_dir(stage.root())
-        .env("KELD_DEV_LEASE", "stdin-v1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
-    #[cfg(windows)]
-    command.env(WINDOWS_LAUNCH_GATE_ENV, WINDOWS_LAUNCH_GATE_ATTEMPT_JOB_V1);
+    let mut command = dev_host_command(&staged_host, stage.root());
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     command.process_group(0);
     // The terminal interrupts the CLI; its closed lease must let the host
@@ -869,6 +860,19 @@ pub fn start_dev_session_with_stdout_markers(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dev_host_gets_the_page_settings_of_an_installed_application() {
+        let command = super::dev_host_command("/stage/keld-host".as_ref(), "/stage".as_ref());
+        let given: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        for (key, value) in keld_pack::MACOS_PAGE_ENVIRONMENT {
+            assert_eq!(
+                given.get(key.as_ref() as &std::ffi::OsStr),
+                Some(&Some(value.as_ref()))
+            );
+        }
+    }
+
     #[test]
     fn valid_strict_request_reaches_host_admission_despite_static_doctor_unknown() {
         let root = tempfile::tempdir().expect("owned strict project");
@@ -1122,8 +1126,14 @@ mod tests {
     fn finds_config_from_nested_dir() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("app");
-        fs::create_dir_all(root.join("src")).expect("src");
-        fs::write(root.join("keld.config.ts"), "export default {}\n").expect("config");
+        #[cfg(windows)]
+        crate::boot::create_owned_windows_project_fixture(&root)
+            .expect("current-user-owned project fixture");
+        #[cfg(not(windows))]
+        {
+            fs::create_dir_all(root.join("src")).expect("src");
+            fs::write(root.join("keld.config.ts"), "export default {}\n").expect("config");
+        }
         assert_eq!(
             find_project_root(&root.join("src"))
                 .expect("owned project discovery")
@@ -1228,19 +1238,19 @@ mod tests {
         );
     }
 
-    /// GH-1188 D15 at T1: the staged-host preflight leaves only a valid Windows schema-2
-    /// project's renderer verdict to the host. A renderer project's missing renderer and
-    /// an invalid `initialWindow` still fail here, and `keld doctor` keeps its refusal.
+    /// GH-1188 D15 at T2: staged-host preflight and doctor share the admitted
+    /// facade contract. Missing renderer and invalid `initialWindow` remain errors;
+    /// no separate CLI filter may suppress a doctor finding.
     #[cfg(windows)]
     #[test]
-    fn staged_host_preflight_defers_only_a_valid_windows_facade_renderer_verdict() {
+    fn staged_host_preflight_and_doctor_agree_on_windows_facade_admission() {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::create_dir_all(dir.path().join("src")).expect("src");
         fs::write(dir.path().join("src/main.ts"), "export {}\n").expect("main");
         let config = dir.path().join("keld.config.ts");
 
         fs::write(&config, "export default {}\n").expect("renderer config");
-        let msg = staged_host_doctor_or_err(dir.path())
+        let msg = doctor_or_err(dir.path())
             .expect_err("a missing renderer must fail before staging")
             .to_string();
         assert!(msg.contains("[FAIL] renderer"), "{msg}");
@@ -1251,7 +1261,7 @@ mod tests {
             "export default { initialWindow: \"window\" } as const;\n",
         )
         .expect("invalid facade config");
-        let msg = staged_host_doctor_or_err(dir.path())
+        let msg = doctor_or_err(dir.path())
             .expect_err("an invalid initialWindow must fail before staging")
             .to_string();
         assert!(msg.contains("KELD-CLI-047"), "{msg}");
@@ -1261,7 +1271,7 @@ mod tests {
             "export default { entry: \"src/main.ts\", initialWindow: \"none\" } as const;\n",
         )
         .expect("facade config");
-        if let Err(error) = staged_host_doctor_or_err(dir.path()) {
+        if let Err(error) = doctor_or_err(dir.path()) {
             let msg = error.to_string();
             assert!(!msg.contains("renderer"), "{msg}");
         }
@@ -1270,11 +1280,14 @@ mod tests {
             .iter()
             .find(|check| check.label == "renderer")
             .expect("doctor renderer check");
-        assert!(!renderer.ok, "keld doctor keeps its T1 refusal");
         assert!(
-            renderer.detail.contains("KELD-CLI-047"),
-            "{}",
-            renderer.detail
+            renderer.ok,
+            "T2 admits the valid zero-renderer facade: {renderer:?}"
+        );
+        assert!(renderer.error.is_none());
+        assert!(
+            renderer.detail.contains("no initial renderer"),
+            "{renderer:?}"
         );
     }
 

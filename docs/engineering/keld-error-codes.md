@@ -11,8 +11,10 @@ CI: `crates/keld-cli/tests/error_registry.rs` (runs with workspace nextest).
 - A `KELD-*` code in `keld-ipc` / `keld-wv` / `keld-cli` / `keld-guard` /
   `keld-runtime` / `keld-native` / `keld-compat` / `keld-core` / `keld-update` /
   `keld-pack` / `keld-host` / `keld-updater-helper` `src`, `keld-cli` templates, the
-  `@keld/kipc` TypeScript transport `src`, the `@keld/api` public API `src`, or
-  workspace `tools/` that has no heading here fails the test.
+  `@keld/kipc` TypeScript transport `src`, the `@keld/api` public API `src`, the
+  `@keld/electron` compatibility facade `src`, the `@keld/electron-updater`
+  compatibility updater `src`, or workspace `tools/`
+  that has no heading here fails the test.
 - A heading here that is not emitted in those trees fails the test.
 - Every entry MUST have non-empty `crate`, `message`, and `fix` lines.
 
@@ -235,8 +237,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-WV-005
 
 - crate: keld-wv
-- message: Navigation (load HTML/URL) failed
-- fix: Check the target URL scheme and that the webview still exists.
+- message: Navigation (load HTML/URL) failed, or the Host refused what a page asked for
+- fix: Check the target URL scheme and that the webview still exists. A page cannot reload or leave its own document; load the page again from the app main instead. For a refused page resource, request fewer files at once.
 
 ## KELD-WV-006
 
@@ -280,6 +282,12 @@ match the crate that already emits the code. Do not invent a third spelling.
 - message: Original preload source was refused
 - fix: Restore the independently pinned package image and create the window again; inspect the reported source-refusal detail rather than substituting another preload.
 
+## KELD-WV-015
+
+- crate: keld-wv
+- message: A file that macOS asked the app to open, or a Dock click, did not reach the app
+- fix: Open the file again once the app window is running. The app must listen for `open-file` and `activate` from its main module or `will-finish-launching`. Each item must be a local file whose path is valid UTF-8 and at most 4096 bytes; web addresses and other URL schemes are not files.
+
 ## KELD-CLI-010
 
 - crate: keld-cli
@@ -302,7 +310,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-cli
 - message: Failed to write the hello template
-- fix: Check the parent path exists and is a writable directory.
+- fix: Resolve the reported I/O error and check that the parent path exists and is a writable directory. If the target directory was created, it may contain incomplete files. Inspect and preserve any files in that directory, then retry with an unused project name.
 
 ## KELD-CLI-030
 
@@ -823,49 +831,49 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-009
 
 - crate: keld-core
-- message: The bounded native Message request or generation nonce is invalid or was already accepted
-- fix: Use positive increasing nonces from the current authenticated app-link generation and source-exact bounded Message options.
+- message: The bounded native dialog request or generation nonce is invalid or was already accepted
+- fix: Use positive increasing nonces from the current authenticated app-link generation and source-exact bounded options for the requested dialog.
 
 ## KELD-NATIVE-010
 
 - crate: keld-core
 - message: This form of native dialog presentation is not yet supported by the current macOS adapter
-- fix: Supply a live parented BrowserWindow for the admitted Message operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
+- fix: Supply a live parented BrowserWindow for the admitted dialog operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
 
 ## KELD-NATIVE-011
 
 - crate: keld-core
-- message: The requested Message dialog parent is not an authenticated current-role BrowserWindow
+- message: The requested native dialog parent is not an authenticated current-role BrowserWindow
 - fix: Use the Host-minted current-window reference, not a forged object or numeric native pointer.
 
 ## KELD-NATIVE-012
 
 - crate: keld-core
-- message: The Message dialog parent was destroyed, closed, or belongs to a retired generation
+- message: The native dialog parent was destroyed, closed, or belongs to a retired generation
 - fix: Wait for the successor's current window admission before requesting a new native dialog.
 
 ## KELD-NATIVE-013
 
 - crate: keld-core
-- message: Another native Message dialog still owns this role's bounded panel capacity
+- message: Another native dialog still owns this role's bounded panel capacity
 - fix: Wait until the prior panel and its native callback have physically drained, then make a fresh request.
 
 ## KELD-NATIVE-014
 
 - crate: keld-core
-- message: The authenticated Message dialog exceeded its own finite native interaction deadline
+- message: The authenticated native dialog exceeded its own finite native interaction deadline
 - fix: Inspect the real OS session and perform a new user-directed action; never automatically replay an unknown effect.
 
 ## KELD-NATIVE-015
 
 - crate: keld-core
-- message: The original native Message operation was canceled before its terminal result committed
+- message: The original native dialog operation was canceled before its terminal result committed
 - fix: Treat the original correlation as canceled, not as a clicked Cancel button or an acknowledgement of the new Cancel correlation.
 
 ## KELD-NATIVE-016
 
 - crate: keld-core
-- message: The macOS native Message presentation or callback failed without a confirmed user selection
+- message: The macOS native dialog presentation or callback failed without a confirmed native result
 - fix: Inspect Host and AppKit's reported cause and retry only as a fresh user-directed action after physical cleanup.
 
 ## KELD-NATIVE-017
@@ -943,20 +951,26 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-COMPAT-012
 
 - crate: @keld/electron
-- message: `app.quit()` is not yet a cancelable Electron quit sequence with live or not-yet-censused native windows; a direct Host Quit would bypass unsaved-document close veto
-- fix: Close each native window through its cancelable `close` policy before requesting Quit. Full `before-quit`/`will-quit` and OS-initiated quit integration belongs to GH451; do not claim application compatibility until independently reviewed.
+- message: `app.quit()` asks every open window to close and ends the app after the last one, but it closed no window here: a window cannot be asked now because its page is still loading or already gone, the Host has not confirmed the open windows, or the app does not run as an installed Keld app. A direct Host Quit would skip the unsaved-document close veto
+- fix: Quit again in a moment, or close each window first. `will-quit` and the rest of the Electron quit order belong to GH451; do not claim application compatibility until independently reviewed.
 
 ## KELD-COMPAT-013
 
 - crate: @keld/electron
-- message: An Electron main-process member is linked but not implemented by this Keld compatibility surface
-- fix: Guard or remove the named member's call, property access or construction until the issue named in its typed refusal lands; do not treat the linked binding as a working stub.
+- message: An Electron main-process member that `@keld/electron` links but does not implement yet was called, read or constructed; the message names the member and its gyldlab/keld tracking issue
+- fix: Follow the named tracking issue for the first supported release and guard or remove the call site until then. The binding exists only so the module links; a silent stub is forbidden.
 
 ## KELD-COMPAT-014
 
 - crate: @keld/electron
 - message: A second owner defined a conflicting or incompatible main-role process fact before the canonical installer
 - fix: Remove the competing definition and use the process-facts owner through the Host-selected preload or facade import. A conflict refuses the complete set before writing another property.
+
+## KELD-COMPAT-015
+
+- crate: keld-core
+- message: Host-owned macOS application-menu diagnostic for a refused install, an install with an unknown outcome, or a native activation failure
+- fix: Inspect the Host menu diagnostic phase, result and cause code. A refusal can occur before native admission and does not establish that native work started. Correct the recorded cause before a fresh deliberate install; never replay an unknown effect.
 
 ## KELD-COMPAT-040
 
@@ -975,6 +989,12 @@ match the crate that already emits the code. Do not invent a third spelling.
 - crate: @keld/electron
 - message: The application tried to assign app.name, which this bounded session-facts surface does not support
 - fix: Declare the application name in keld.config.ts and rebuild. The Host owns the admitted name; setName remains separate work.
+
+## KELD-COMPAT-050
+
+- crate: @keld/electron-updater
+- message: A packaged migrated app called checkForUpdates while its Host exposes no updater path
+- fix: Keep updates disabled in the migrated app until the Host update channel exists (F09-T5, KEL-53). Do not restore an application-owned feed; setFeedURL is intentionally inert.
 
 ## KELD-COMPAT-051
 
@@ -1082,7 +1102,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-core
 - message: The staged app root or a fixed boot target failed validation
-- fix: Regenerate the owner-private stage with exact mode, readable regular files, and no symlink or path escape.
+- fix: For a staged app, regenerate the owner-private stage with exact mode, readable regular files, and no symlink or path escape. For an installed macOS app, reinstall the intact signed `.app`; do not edit its contents.
 
 ## KELD-CORE-037
 
@@ -1298,7 +1318,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-update
 - message: The verified executable image does not carry exactly one readable, canonical expected-identity container
-- fix: Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` is reserved (`KELD-CLI-045`) and cannot perform this repair today. The installed image refuses to run until it carries a valid container.
+- fix: For nested `KELD-PACK-012`, make sure the volume is readable and relaunch; reinstall only if the failure persists. Reinstall the signed package if its executable image is damaged. For a new image, the packaging integration must embed one valid expected-identity container before signing; `keld build` packages only local macOS arm64 apps and cannot perform this repair. The installed image refuses to run until it carries a valid container.
 
 ## KELD-UPDATE-020
 
@@ -1352,7 +1372,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The executable image carries no `.keldeai` expected-identity container
-- fix: The packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. `keld build` is reserved (`KELD-CLI-045`) and is not an available packaging command.
+- fix: Reinstall the trusted signed package if this is an installed image. For a new image, the packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing. `keld build` packages only local macOS arm64 apps and cannot embed this container.
 
 ## KELD-PACK-008
 
@@ -1376,7 +1396,7 @@ match the crate that already emits the code. Do not invent a third spelling.
 
 - crate: keld-pack
 - message: The expected-identity container is not canonical
-- fix: The image's identity container is damaged or was produced by another tool. Reinstall a trusted signed package or correct the Windows packaging integration's `keld-pack` embedding step before signing a new image. The local macOS build command does not implement this Windows producer or authenticate Windows installations.
+- fix: The image's identity container is damaged or was produced by another tool. Reinstall a trusted signed package or correct the Windows packaging integration's `keld-pack` embedding step before signing a new image. The local macOS build command does not implement this Windows producer or authenticate Windows installations. If the `keld-pack` writer reports a read-back self-check failure, discard its output and report a Keld build defect instead.
 
 ## KELD-PACK-012
 

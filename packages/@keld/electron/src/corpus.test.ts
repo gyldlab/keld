@@ -14,29 +14,29 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import {
   decodeLifecycleEvent,
-  decodeRuntimeProcessInit,
   decodeRuntimeInitialized,
+  decodeRuntimeProcessInit,
 } from "@keld/kipc/runtime-process-facts";
 
 import {
-  FrameKind,
-  FrameReader,
-  HEADER_LEN,
-  MAX_FRAME_LEN,
-  RECEIVE_POLICIES,
-  WINDOW_CHANNEL,
-  type FrameHeader,
-  type ReceivePolicy,
+  type AllocatedChannel,
   decodeVarint,
   echoReplyWaiter,
   errorFromErrFrame,
   eventReceiver,
+  type FrameHeader,
+  FrameKind,
+  FrameReader,
+  HEADER_LEN,
   lifecycleReplyWaiter,
+  MAX_FRAME_LEN,
   primaryAppReceiver,
   privilegedCallReceiver,
+  RECEIVE_POLICIES,
+  type ReceivePolicy,
   replyWaiter,
-  type AllocatedChannel,
   validateReceivedHeader,
+  WINDOW_CHANNEL,
   windowReceiver,
 } from "../../kipc/src/transport.ts";
 import {

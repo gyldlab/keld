@@ -14,16 +14,19 @@
 // blocks appear directly in this module today; the allow sanctions the
 // transitive platform calls and future direct objc2 bindings, which must each
 // carry their own `// SAFETY:` proof.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "reviewed macOS WebKit boundary described in the module proof above"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -56,13 +59,19 @@ mod macos_document;
 pub use macos_document::MacNativeDocumentFixture;
 mod macos_navigation_owner;
 mod macos_profile;
+mod macos_resource_body;
 mod macos_resource_intake;
 mod macos_resource_native;
 mod macos_resource_source;
 mod macos_termination;
 mod managed_windows;
+mod page_collection;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 pub use application_name_fixture::run_application_name_fixture_child;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod page_collection_fixture;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub use page_collection_fixture::run_page_collection_fixture_child;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 mod preload_native_fixture;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -79,7 +88,7 @@ pub use macos_bridge::{
     RendererBridgeEndpoint, RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
     RendererRoleWitness,
 };
-use macos_bridge::{BridgeNavigationHandle, MacRendererBridge};
+use macos_bridge::{BridgeNavigationHandle, MacRendererBridge, RendererOutcomeChannel};
 use macos_document::{NativeAttempt, NativeCommittedStamp};
 use macos_navigation_owner::KeldNavigationOwner;
 use macos_resource_native::{KeldAppSchemeHandler, ReaderTerminated, ResourceCompleted};
@@ -343,7 +352,7 @@ pub struct WkWebViewEngine {
     event_loop: Option<EventLoop<WkUserEvent>>,
     views: BTreeMap<u32, View>,
     renderer_bridges: BTreeMap<u32, MacRendererBridge>,
-    renderer_outcomes: Option<Receiver<RendererBridgeOutcome>>,
+    renderer_outcomes: Option<RendererOutcomeChannel>,
     renderer_requests: Option<(std::sync::mpsc::SyncSender<RendererBridgeRequest>, u16)>,
     /// Set exactly once by Core after GH499 graph and GH552 policy admission.
     /// A JS call cannot choose this source or supply a second webapp root.
@@ -355,6 +364,21 @@ pub struct WkWebViewEngine {
     media_prompt_probe: Option<MacMediaPromptProbe>,
     /// KEL-62: navigation completion (`PageLoadEvent::Finished`), not window create.
     startup: Arc<Mutex<StartupTrace>>,
+}
+
+fn original_facade_quit_route(
+    ready_trigger: AppReadyTrigger,
+    host_init_emitted: bool,
+    installed_original_facade: bool,
+    selected_initial_resource: bool,
+) -> bool {
+    if installed_original_facade {
+        native_original_lifecycle_ready(ready_trigger, host_init_emitted, true)
+    } else {
+        // Preserve the existing legacy initial-resource Quit route. Reopen
+        // and OpenFile still require the explicit installed composition.
+        ready_trigger == AppReadyTrigger::HostInitialized && selected_initial_resource
+    }
 }
 
 impl fmt::Debug for WkWebViewEngine {
@@ -624,7 +648,9 @@ impl WkWebViewEngine {
     ///
     /// `commands` is bridged through tao's [`tao::event_loop::EventLoopProxy`],
     /// so I/O threads never touch a window handle and the UI thread does not
-    /// poll. Closing the last window emits [`AppWindowEvent::LastWindowClosed`]
+    /// poll. Its sender wakes the bridge when the loop ends, so the channel stays
+    /// connected: a producer that ends must send Quit or Fatal itself.
+    /// Closing the last window emits [`AppWindowEvent::LastWindowClosed`]
     /// but keeps the event loop alive until the app sends Quit. The engine is
     /// borrowed so its profile owner and exclusive locks outlive Core's ordered
     /// app-link and child cleanup after this method returns.
@@ -635,7 +661,7 @@ impl WkWebViewEngine {
     /// reports a fatal session command, or tao exits non-zero.
     pub fn run_app_until_quit(
         &mut self,
-        commands: Receiver<AppWindowCommand>,
+        commands: (Sender<AppWindowCommand>, Receiver<AppWindowCommand>),
         events: Sender<AppWindowEvent>,
     ) -> Result<(), WvError> {
         let mut unproved = false;
@@ -643,7 +669,7 @@ impl WkWebViewEngine {
             commands,
             events,
             None,
-            AppReadyTrigger::NavigationReady,
+            (AppReadyTrigger::NavigationReady, false),
             &mut |_, _, _, _, _| Ok((true, None)),
             (&mut unproved, || {}),
         )
@@ -651,6 +677,10 @@ impl WkWebViewEngine {
 
     /// Runs the same application loop with a main-owned native presentation service.
     ///
+    /// `composition` pairs the Ready trigger with Core's retained installed
+    /// original-selection admission. This is independent of the legacy initial
+    /// view resource slot; Core still validates the current subscribed owner
+    /// before publishing native lifecycle intents.
     /// `anchor` is the host-created view, never a caller-supplied selector.
     /// The resolver returns its actual `AppKit` window through wry's safe accessor.
     /// `service` receives the main-thread marker, the legacy Auth anchor,
@@ -661,10 +691,10 @@ impl WkWebViewEngine {
     /// only the current live Wry-owned
     /// `NSWindow`; neither accepts a native pointer or creates a window. It
     /// returns (actual owner drained, next original absolute deadline), or an
-    /// owned-custody failure. `retains_main_custody` is set on that failed cut,
-    /// requiring the caller to retain this engine and the concrete service.
-    /// A pending
-    /// owner keeps its view and the main loop alive through terminal commands.
+    /// owned-custody failure. `retains_main_custody` remains true, including
+    /// setup failure, until native presentation and view release is proved.
+    /// The caller retains this engine and service while custody is unproved.
+    /// A pending owner keeps its view and the loop alive through terminal commands.
     ///
     /// # Errors
     ///
@@ -677,10 +707,10 @@ impl WkWebViewEngine {
     )]
     pub fn run_app_until_quit_with_main_owner<F>(
         &mut self,
-        commands: Receiver<AppWindowCommand>,
+        commands: (Sender<AppWindowCommand>, Receiver<AppWindowCommand>),
         events: Sender<AppWindowEvent>,
         anchor: Option<WebviewId>,
-        ready_trigger: AppReadyTrigger,
+        composition: (AppReadyTrigger, bool),
         service: &mut F,
         // Keep the main-custody result paired with the loop-entry clock handoff.
         // Neither moves its underlying AppKit/profile owner to another thread.
@@ -695,8 +725,11 @@ impl WkWebViewEngine {
             bool,
         ) -> Result<(bool, Option<Instant>), WvError>,
     {
+        let (ready_trigger, original_lifecycle_admitted) = composition;
         let (retains_main_custody, on_loop_entry) = startup;
-        *retains_main_custody = false;
+        // Core already owns native presentation and may own a live view.
+        // Setup errors precede any proof of physical release.
+        *retains_main_custody = true;
         let Some(main_thread) = MainThreadMarker::new() else {
             return Err(WvError::EventLoop(String::from(
                 "presentation requires the main thread",
@@ -712,6 +745,7 @@ impl WkWebViewEngine {
         let resource_wake = proxy.clone();
         let stop_bridge = Arc::new(AtomicBool::new(false));
         let stop_for_bridge = Arc::clone(&stop_bridge);
+        let (command_wake, commands) = commands;
         let terminal_intent = Arc::new(AtomicBool::new(false));
         let terminal_intent_for_bridge = Arc::clone(&terminal_intent);
         let fatal_outcome = Arc::new(AtomicBool::new(false));
@@ -723,13 +757,16 @@ impl WkWebViewEngine {
             terminal_intent_for_bridge,
             fatal_for_bridge,
         )?;
-        let renderer_bridge = self
+        let renderer_start = self
             .renderer_outcomes
             .take()
-            .map(|outcomes| {
+            .map(|(outcome_wake, outcomes)| {
                 spawn_renderer_outcome_bridge(outcomes, proxy.clone(), Arc::clone(&stop_bridge))
+                    .map(|bridge| (outcome_wake, bridge))
             })
-            .transpose()?;
+            .transpose();
+        let (bridge, renderer_bridge) =
+            finish_wake_startup((command_wake, bridge), renderer_start, &stop_bridge)?;
         let navigation_timed_out = Arc::new(AtomicBool::new(false));
         let navigation_timed_out_in_loop = Arc::clone(&navigation_timed_out);
         let navigation_deadline = Instant::now() + crate::INITIAL_NAVIGATION_DEADLINE;
@@ -741,8 +778,12 @@ impl WkWebViewEngine {
         let mut terminal_requested = false;
         let mut closing = Vec::new();
         let mut main_owner_failure = None;
+        // Core has at most one native event outstanding, so one slot suffices.
+        let mut undelivered_event: Option<RendererBridgeRequest> = None;
+        let mut first_reader = 0;
         let mut resource_unproved = false;
         let mut host_init_emitted = false;
+        let mut early_opens = Vec::new();
         let profile = &self.profile;
         let selected_resource = self.original_resource.as_ref();
         let next_id = &mut self.next_id;
@@ -823,10 +864,7 @@ impl WkWebViewEngine {
                         None
                     }
                 };
-                let observed_at = Instant::now();
-                if events.send(AppWindowEvent::DesktopObserved { facts }).is_err()
-                    || events.send(AppWindowEvent::HostInitialized { observed_at }).is_err()
-                {
+                if !send_first_init(&events, facts, &mut early_opens) {
                     fatal_in_loop.store(true, Ordering::Release);
                     terminal_requested = true;
                     destroy_renderer_bridges(&mut renderer_bridges);
@@ -945,19 +983,22 @@ impl WkWebViewEngine {
                         // Untargeted capacity notices have their own service
                         // branch above. Preserve end-of-turn retirement checks
                         // even if a future outcome has no specific view.
-                        let delivered = outcome.webview().and_then(|id| {
-                            renderer_bridges
-                                .get(&id.0)
-                                .zip(views.get(&id.0))
-                                .map(|(bridge, view)| {
-                                    let native = view.webview.webview();
-                                    bridge.deliver(&native, outcome)
-                                })
+                        let target = outcome.webview().and_then(|id| {
+                            renderer_bridges.get(&id.0).zip(views.get(&id.0))
                         });
-                        if delivered.is_some_and(|result| result.is_err()) {
-                            fatal_in_loop.store(true, Ordering::Release);
-                            terminal_requested = true;
-                            destroy_renderer_bridges(&mut renderer_bridges);
+                        let receipt = match target {
+                            Some((bridge, view)) => bridge.deliver(&view.webview.webview(), outcome),
+                            None => Ok(outcome.receipt_when_undelivered()),
+                        };
+                        match receipt {
+                            Ok(Some(receipt)) => undelivered_event = Some(receipt),
+                            Ok(None) => {}
+                            Err(error) => {
+                                main_owner_failure.get_or_insert(error);
+                                fatal_in_loop.store(true, Ordering::Release);
+                                terminal_requested = true;
+                                destroy_renderer_bridges(&mut renderer_bridges);
+                            }
                         }
                     }
                     Event::UserEvent(WkUserEvent::Resource(completion)) => {
@@ -1016,22 +1057,56 @@ impl WkWebViewEngine {
                             let _ = events.send(AppWindowEvent::LastWindowClosed);
                         }
                     }
+                    Event::Reopen { has_visible_windows: false, .. }
+                        if native_original_lifecycle_ready(ready_trigger, host_init_emitted, original_lifecycle_admitted) =>
+                    {
+                        if events.send(AppWindowEvent::NativeOriginalReopenRequested).is_err() {
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
+                        }
+                    }
+                    Event::Opened { urls }
+                        if native_original_open_file_selected(ready_trigger, original_lifecycle_admitted) =>
+                    {
+                        let (paths, refused) = local_open_paths(&urls);
+                        let (sent, excess) =
+                            queue_opens(&events, host_init_emitted, &mut early_opens, paths);
+                        if excess != 0 {
+                            eprintln!("KELD-WV-015: {excess} file(s) were not opened because too many were opened before the app started; open them again once the app is running");
+                        }
+                        if !sent {
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
+                        }
+                        if refused != 0 {
+                            eprintln!("KELD-WV-015: {refused} item(s) were not opened because each must be a local file with a bounded UTF-8 path");
+                        }
+                    }
                     Event::UserEvent(WkUserEvent::NativeQuitRequested) => {
-                        match native_quit.request_renderer_close(
+                        if original_facade_quit_route(
                             ready_trigger,
-                            navigation_finished(&startup_in_loop),
-                            &views,
-                            &closing,
+                            host_init_emitted,
+                            original_lifecycle_admitted,
+                            selected_resource.is_some(),
                         ) {
-                            Ok(true) => {}
-                            Ok(false) => eprintln!(
-                                "KELD-WV-004: native Quit retained; this window composition has no admitted renderer close route"
-                            ),
-                            Err(error) => {
-                                main_owner_failure.get_or_insert(error);
-                                fatal_in_loop.store(true, Ordering::Release);
-                                terminal_requested = true;
+                            native_quit.consume_intent();
+                            // The existing app Quit owner decides how to close or
+                            // settle; no native window receives performClose here.
+                            if events.send(AppWindowEvent::MacNativeQuitRequested).is_err() {
+                                eprintln!("KELD-WV-004: native Quit retained; the app lifecycle coordinator is unavailable");
                             }
+                        } else if views.is_empty() {
+                            // No window is left to ask, so this Quit ends the
+                            // application.
+                            native_quit.consume_intent();
+                            terminal_requested = true;
+                        } else if let Err(error) = native_quit
+                            .request_renderer_closes(&views, &closing)
+                            .and_then(|()| managed_windows::request_closes(&views, &events))
+                        {
+                            main_owner_failure.get_or_insert(error);
+                            fatal_in_loop.store(true, Ordering::Release);
+                            terminal_requested = true;
                         }
                     }
                     Event::WindowEvent {
@@ -1093,6 +1168,15 @@ impl WkWebViewEngine {
                     resource_unproved = true;
                     *control_flow = ControlFlow::Exit;
                     return;
+            }
+            for (id, bridge) in &renderer_bridges {
+                bridge.settle_event_after_turn(views.get(id));
+            }
+            managed_windows::dispatch_waiting_reads(&views, &mut first_reader);
+            if let Some((requests, _)) = renderer_endpoint.as_ref() {
+                // A full endpoint keeps the receipt here; Core's next dequeue
+                // wakes this loop. An ended endpoint has no charge left to free.
+                macos_bridge::offer_retained(requests, &mut undelivered_event);
             }
             // Real completion drives release; the original absolute deadline
             // supplies only a failure turn when the nudge/outcome is missing.
@@ -1199,63 +1283,65 @@ impl WkWebViewEngine {
                     )
                 }))
             .then_some(navigation_deadline);
-            let wake=[navigation_wake,owner_deadline,managed_windows::resource_shutdown_deadline(&views),pending_renderer_retirement_deadline(&views, &renderer_bridges)].into_iter().flatten().min();
+            // While the main owner is still draining, retirement cannot consume an
+            // expired deadline. Keep its cutoff for release_all, but do not use
+            // it to wake this turn again ahead of the main owner's next poll.
+            let now = Instant::now();
+            let can_wake = |deadline: &Instant| !terminal_requested || *deadline > now;
+            let wake = [
+                navigation_wake,
+                owner_deadline,
+                managed_windows::resource_shutdown_deadline(&views).filter(can_wake),
+                pending_renderer_retirement_deadline(&views, &renderer_bridges).filter(can_wake),
+            ]
+            .into_iter()
+            .flatten()
+            .min();
             *control_flow = wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil);
         });
+        if !early_opens.is_empty() {
+            let count = early_opens.len();
+            eprintln!(
+                "KELD-WV-015: {count} file(s) were not opened because the app did not start; open them again once the app is running"
+            );
+        }
         // Tao drops its stored callback on every return, including external
         // NSApp.run termination. The callback only borrowed these real owners.
         let mut tail_failure = main_owner_failure.or_else(|| native_quit.failure());
         // Retire the callback before native tail servicing can pump AppKit again.
-        // Late requests still cancel but cannot reach the ended UI loop.
+        // Late requests are ignored and cannot reach the ended UI loop.
         drop(native_quit);
         let mut drained = !resource_unproved;
-        while drained {
-            let progress = {
-                let mut resolve = || {
-                    anchor
-                        .and_then(|id| views.get(&id.0))
-                        .and_then(|view| view.webview.webview().window())
-                };
-                let mut resolve_view = |id: WebviewId| {
-                    views
-                        .get(&id.0)
-                        .and_then(|view| view.registry_managed.then_some(view))
-                        .and_then(|view| view.webview.webview().window())
-                };
-                let mut request_close = |window: &NSWindow| {
-                    managed_windows::request_native_close(&views, &events, window, true)
-                };
-                service(
-                    main_thread,
-                    &mut resolve,
-                    &mut resolve_view,
-                    &mut request_close,
-                    true,
-                )
-            };
-            let progress = match progress {
-                Ok(progress) => progress,
-                Err(error) => {
-                    tail_failure.get_or_insert(error);
-                    drained = false;
-                    break;
-                }
-            };
-            if progress.0 {
-                break;
-            }
-            let Some(original_deadline) = progress.1 else {
-                tail_failure = Some(WvError::EventLoop(String::from(
-                    "native main tail custody remains unproved",
-                )));
-                break;
-            };
-            if let Err(error) =
-                macos_bridge::service_main_tail_before(main_thread, original_deadline)
-            {
-                tail_failure = Some(error);
-                break;
-            }
+        if drained
+            && let Err(error) = crate::engine::drain_main_tail(
+                || {
+                    let mut resolve = || {
+                        anchor
+                            .and_then(|id| views.get(&id.0))
+                            .and_then(|view| view.webview.webview().window())
+                    };
+                    let mut resolve_view = |id: WebviewId| {
+                        views
+                            .get(&id.0)
+                            .and_then(|view| view.registry_managed.then_some(view))
+                            .and_then(|view| view.webview.webview().window())
+                    };
+                    let mut request_close = |window: &NSWindow| {
+                        managed_windows::request_native_close(&views, &events, window, true)
+                    };
+                    service(
+                        main_thread,
+                        &mut resolve,
+                        &mut resolve_view,
+                        &mut request_close,
+                        true,
+                    )
+                },
+                |deadline| macos_bridge::service_main_tail_before(main_thread, deadline),
+            )
+        {
+            tail_failure.get_or_insert(error);
+            drained = false;
         }
         if drained {
             destroy_renderer_bridges(&mut renderer_bridges);
@@ -1279,14 +1365,12 @@ impl WkWebViewEngine {
             }
         }
         if !drained {
-            *retains_main_custody = true;
             self.views = views;
             self.renderer_bridges = renderer_bridges;
         }
         stop_bridge.store(true, Ordering::Release);
-        let _ = bridge.join();
-        if let Some(renderer_bridge) = renderer_bridge {
-            let _ = renderer_bridge.join();
+        if let Err(error) = retire_app_wake_workers(bridge, renderer_bridge) {
+            tail_failure.get_or_insert(error);
         }
         if !drained {
             // Returning this failure is not a drain receipt. Core still owns
@@ -1297,6 +1381,9 @@ impl WkWebViewEngine {
                 ))
             }));
         }
+        // Physical release is proved. Wake-worker and profile failures still
+        // determine the ordinary result, independently of native custody.
+        *retains_main_custody = false;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         if let Some(probe) = self.media_prompt_probe.take() {
             probe.finish();
@@ -1501,10 +1588,11 @@ fn run_app_wake_bridge(
 ) {
     let mut terminal_forwarded = false;
     loop {
+        let received = commands.recv();
         if stop.load(Ordering::Acquire) {
             return;
         }
-        match commands.recv_timeout(Duration::from_millis(100)) {
+        match received {
             Ok(command) => {
                 terminal_forwarded |= mark_terminal_intent(terminal_intent, &command);
                 if matches!(&command, AppWindowCommand::Fatal) {
@@ -1515,10 +1603,8 @@ fn run_app_wake_bridge(
                 // continues delivering main-owner stop/callback wakes until
                 // the UI loop observes its physical owner drained.
             }
-            Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Acquire) => return,
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) if terminal_forwarded => return,
-            Err(RecvTimeoutError::Disconnected) => {
+            Err(_) if terminal_forwarded => return,
+            Err(_) => {
                 mark_terminal_intent(terminal_intent, &AppWindowCommand::Fatal);
                 fatal_outcome.store(true, Ordering::Release);
                 forward(AppWindowCommand::Fatal);
@@ -1536,23 +1622,65 @@ fn spawn_renderer_outcome_bridge(
     thread::Builder::new()
         .name("keld-wv-macos-renderer-wake".to_owned())
         .spawn(move || {
-            loop {
+            while let Ok(outcome) = outcomes.recv() {
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
-                match outcomes.recv_timeout(Duration::from_millis(100)) {
-                    Ok(outcome) => {
-                        let _ = proxy.send_event(WkUserEvent::Renderer(outcome));
-                    }
-                    Err(RecvTimeoutError::Timeout) if stop.load(Ordering::Acquire) => return,
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
+                let _ = proxy.send_event(WkUserEvent::Renderer(outcome));
             }
         })
         .map_err(|error| {
             WvError::EventLoop(format!("failed to start renderer outcome bridge: {error}"))
         })
+}
+
+/// A wake thread, and a sender that ends its blocking receive.
+type WakeWorker<T> = (Sender<T>, thread::JoinHandle<()>);
+type AppWakeWorkers = (
+    WakeWorker<AppWindowCommand>,
+    Option<WakeWorker<RendererBridgeOutcome>>,
+);
+
+// Startup of the optional renderer worker must not strand an existing command
+// worker. Keep the original failure and any failed retirement.
+fn finish_wake_startup(
+    command: WakeWorker<AppWindowCommand>,
+    renderer_start: Result<Option<WakeWorker<RendererBridgeOutcome>>, WvError>,
+    stop: &AtomicBool,
+) -> Result<AppWakeWorkers, WvError> {
+    match renderer_start {
+        Ok(renderer) => Ok((command, renderer)),
+        Err(primary) => {
+            stop.store(true, Ordering::Release);
+            match retire_app_wake_workers(command, None) {
+                Ok(()) => Err(primary),
+                Err(cleanup) => Err(WvError::EventLoop(format!("{primary}; {cleanup}"))),
+            }
+        }
+    }
+}
+
+// Consume both real wake handles even when the first worker panicked. The caller
+// has set the stop: a worker then drops what it receives, so any value wakes it.
+fn retire_app_wake_workers(
+    (command_wake, command): WakeWorker<AppWindowCommand>,
+    renderer: Option<WakeWorker<RendererBridgeOutcome>>,
+) -> Result<(), WvError> {
+    let _ = command_wake.send(AppWindowCommand::Quit);
+    let command_panicked = command.join().is_err();
+    let renderer_panicked = renderer.is_some_and(|(outcome_wake, worker)| {
+        let _ = outcome_wake.send(RendererBridgeOutcome::ControlCapacity);
+        worker.join().is_err()
+    });
+    let owner = match (command_panicked, renderer_panicked) {
+        (false, false) => return Ok(()),
+        (true, false) => "command wake owner",
+        (false, true) => "renderer wake owner",
+        (true, true) => "command and renderer wake owners",
+    };
+    Err(WvError::EventLoop(format!(
+        "{owner} did not retire cleanly"
+    )))
 }
 
 fn destroy_renderer_bridges(bridges: &mut BTreeMap<u32, MacRendererBridge>) {
@@ -1590,6 +1718,93 @@ fn pending_renderer_retirement_deadline(
         .filter(|(id, _)| views.contains_key(*id))
         .filter_map(|(_, bridge)| bridge.retirement_deadline())
         .min()
+}
+
+// Installed managed-window admission is not a legacy initial-resource observation.
+fn native_original_open_file_selected(
+    ready_trigger: AppReadyTrigger,
+    original_lifecycle_admitted: bool,
+) -> bool {
+    ready_trigger == AppReadyTrigger::HostInitialized && original_lifecycle_admitted
+}
+
+/// The local files among the URLs of one open request, in order, and how many of the
+/// URLs were refused. One bad item does not stop the rest, and a path is no grant.
+fn local_open_paths(urls: &[url::Url]) -> (Vec<String>, usize) {
+    let paths: Vec<String> = urls
+        .iter()
+        .filter(|url| {
+            url.scheme() == "file"
+                && url.host_str().is_none_or(|host| host == "localhost")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        })
+        .filter_map(|url| url.to_file_path().ok()?.to_str().map(str::to_owned))
+        .filter(|path| {
+            path.starts_with('/')
+                && path.len() <= 4096
+                && !path.contains(['\0', '\\'])
+                && !path.split('/').any(|part| part == "..")
+        })
+        .collect();
+    let refused = urls.len() - paths.len();
+    (paths, refused)
+}
+
+/// `AppKit` hands over a cold file-open before Init. Core ends the launch when anything
+/// but the Init pair is first in its queue after the Init deadline, so files wait for it.
+/// Returns whether Core still listens, and how many files were over the startup limit.
+/// Core publishes files only after genuine Ready and subscription.
+fn queue_opens(
+    events: &Sender<AppWindowEvent>,
+    host_init_emitted: bool,
+    early_opens: &mut Vec<String>,
+    mut paths: Vec<String>,
+) -> (bool, usize) {
+    if host_init_emitted {
+        return (send_opens(events, &mut paths), 0);
+    }
+    let room = crate::MAX_STARTUP_OPEN_FILES - early_opens.len();
+    let excess = paths.len().saturating_sub(room);
+    paths.truncate(room);
+    early_opens.append(&mut paths);
+    (true, excess)
+}
+
+fn send_opens(events: &Sender<AppWindowEvent>, opens: &mut Vec<String>) -> bool {
+    opens.drain(..).all(|path| {
+        events
+            .send(AppWindowEvent::NativeOriginalOpenFileRequested { path })
+            .is_ok()
+    })
+}
+
+fn send_first_init(
+    events: &Sender<AppWindowEvent>,
+    facts: Option<crate::AppDesktopFacts>,
+    early_opens: &mut Vec<String>,
+) -> bool {
+    let observed_at = Instant::now();
+    events
+        .send(AppWindowEvent::DesktopObserved { facts })
+        .is_ok()
+        && events
+            .send(AppWindowEvent::HostInitialized { observed_at })
+            .is_ok()
+        && send_opens(events, early_opens)
+}
+
+fn native_original_lifecycle_ready(
+    ready_trigger: AppReadyTrigger,
+    host_init_emitted: bool,
+    original_lifecycle_admitted: bool,
+) -> bool {
+    ready_trigger == AppReadyTrigger::HostInitialized
+        && host_init_emitted
+        && original_lifecycle_admitted
 }
 
 fn is_terminal_app_event(event: &Event<'_, WkUserEvent>) -> bool {
@@ -1663,12 +1878,193 @@ mod startup_tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        WkUserEvent, first_host_init_turn, page_load_trace_handler, run_app_wake_bridge,
-        wry_page_load,
+        WkUserEvent, first_host_init_turn, native_original_lifecycle_ready,
+        page_load_trace_handler, run_app_wake_bridge, wry_page_load,
     };
     use crate::AppWindowCommand;
     use crate::startup::{PageLoad, StartupPhase, StartupTrace, phase_for_page_load};
     use tao::event::{Event, StartCause};
+
+    #[test]
+    fn partial_wake_startup_failure_stops_and_joins_actual_command_worker() {
+        use super::{WvError, finish_wake_startup};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::{sync::mpsc, thread};
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stop);
+        let (commands, received) = mpsc::channel();
+        let (done, observed) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let (terminal, fatal) = (AtomicBool::new(false), AtomicBool::new(false));
+            super::run_app_wake_bridge(&received, &worker_stop, &terminal, &fatal, |_| {
+                panic!("a stopped worker forwards nothing")
+            });
+            done.send(()).expect("worker completion witness");
+        });
+        let result = finish_wake_startup(
+            (commands, worker),
+            Err(WvError::EventLoop(String::from("renderer startup failure"))),
+            &stop,
+        );
+        assert!(matches!(result, Err(WvError::EventLoop(message))
+            if message == "renderer startup failure"));
+        assert!(stop.load(Ordering::Acquire));
+        observed
+            .try_recv()
+            .expect("command worker completed before return");
+    }
+
+    #[test]
+    fn partial_wake_startup_preserves_join_failure() {
+        use super::{WvError, finish_wake_startup};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::thread;
+
+        let stop = AtomicBool::new(false);
+        let result = finish_wake_startup(
+            (
+                std::sync::mpsc::channel().0,
+                thread::spawn(|| panic!("isolated command worker failure")),
+            ),
+            Err(WvError::EventLoop(String::from("renderer startup failure"))),
+            &stop,
+        );
+        assert!(stop.load(Ordering::Acquire));
+        assert!(matches!(result, Err(WvError::EventLoop(message))
+            if message.contains("renderer startup failure") && message.contains("command wake owner did not retire")));
+    }
+
+    #[test]
+    fn wake_retirement_observes_all_worker_exits() {
+        use super::{WvError, retire_app_wake_workers};
+        use std::sync::mpsc::channel;
+        use std::thread;
+
+        assert!(retire_app_wake_workers((channel().0, thread::spawn(|| {})), None).is_ok());
+        for (command_fails, renderer_fails, expected) in [
+            (false, false, None),
+            (
+                true,
+                false,
+                Some("command wake owner did not retire cleanly"),
+            ),
+            (
+                false,
+                true,
+                Some("renderer wake owner did not retire cleanly"),
+            ),
+            (
+                true,
+                true,
+                Some("command and renderer wake owners did not retire cleanly"),
+            ),
+        ] {
+            let command =
+                thread::spawn(move || assert!(!command_fails, "isolated command failure"));
+            let renderer =
+                thread::spawn(move || assert!(!renderer_fails, "isolated renderer failure"));
+            let retired =
+                retire_app_wake_workers((channel().0, command), Some((channel().0, renderer)));
+            match (retired, expected) {
+                (Ok(()), None) => {}
+                (Err(WvError::EventLoop(message)), Some(expected)) => assert_eq!(message, expected),
+                (result, expected) => {
+                    panic!("unexpected wake retirement: {result:?}; expected {expected:?}")
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn installed_original_lifecycle_is_independent_of_initial_view_resources() {
+        use crate::engine::AppReadyTrigger;
+        for trigger in [
+            AppReadyTrigger::HostInitialized,
+            AppReadyTrigger::NavigationReady,
+        ] {
+            for initialized in [false, true] {
+                for admitted in [false, true] {
+                    assert_eq!(
+                        native_original_lifecycle_ready(trigger, initialized, admitted),
+                        trigger == AppReadyTrigger::HostInitialized && initialized && admitted
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cold_open_file_selection_does_not_publish_ready() {
+        use super::native_original_open_file_selected;
+        use crate::engine::AppReadyTrigger;
+        assert!(native_original_open_file_selected(
+            AppReadyTrigger::HostInitialized,
+            true
+        ));
+        assert!(!native_original_open_file_selected(
+            AppReadyTrigger::HostInitialized,
+            false
+        ));
+        assert!(!native_original_open_file_selected(
+            AppReadyTrigger::NavigationReady,
+            true
+        ));
+        assert!(!native_original_lifecycle_ready(
+            AppReadyTrigger::HostInitialized,
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn opening_several_files_at_once_keeps_every_good_one() {
+        let url = |text: &str| text.parse().expect("fixture URL");
+        let urls = [
+            url("file:///tmp/a.drawio"),
+            url("https://example.com/x.drawio"),
+            url("file:///tmp/b%20c.drawio"),
+            url("file:///tmp/a.drawio?query"),
+        ];
+        let expected = ["/tmp/a.drawio", "/tmp/b c.drawio"].map(str::to_owned);
+        assert_eq!(super::local_open_paths(&urls), (expected.to_vec(), 2));
+    }
+
+    #[test]
+    fn files_opened_before_init_are_bounded_and_follow_the_init_pair_in_order() {
+        use super::{queue_opens, send_first_init};
+        use crate::AppWindowEvent::{
+            DesktopObserved, HostInitialized, NativeOriginalOpenFileRequested,
+        };
+        let files = |ids: std::ops::Range<usize>| -> Vec<String> {
+            ids.map(|id| format!("/tmp/{id}.drawio")).collect()
+        };
+        let (events, queue) = std::sync::mpsc::channel();
+        let mut early = Vec::new();
+        for (batch, excess) in [(0..100, 0), (100..128, 0), (128..129, 1), (129..329, 200)] {
+            let result = queue_opens(&events, false, &mut early, files(batch));
+            assert_eq!(result, (true, excess));
+        }
+        assert!(queue.try_recv().is_err(), "nothing may precede the Init");
+        assert!(send_first_init(&events, None, &mut early));
+        assert!(early.is_empty(), "no file is delivered twice");
+        assert!(matches!(
+            queue.try_recv(),
+            Ok(DesktopObserved { facts: None })
+        ));
+        assert!(matches!(queue.try_recv(), Ok(HostInitialized { .. })));
+        // The limit is for the wait only: a running app gets every file.
+        let live = queue_opens(&events, true, &mut early, files(400..600));
+        assert_eq!(live, (true, 0));
+        let opened: Vec<String> = queue
+            .try_iter()
+            .map(|event| match event {
+                NativeOriginalOpenFileRequested { path } => path,
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect();
+        assert_eq!(opened, [files(0..128), files(400..600)].concat());
+    }
 
     #[test]
     fn facade_ready_is_only_the_first_real_tao_init_turn() {
@@ -1846,6 +2242,20 @@ mod startup_tests {
     }
 
     #[test]
+    fn a_command_after_the_stop_only_ends_the_app_wake_bridge() {
+        let (commands, receiver) = std::sync::mpsc::channel();
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        let terminal_intent = std::sync::atomic::AtomicBool::new(false);
+        let fatal_outcome = std::sync::atomic::AtomicBool::new(false);
+        commands.send(AppWindowCommand::Fatal).expect("live bridge");
+        run_app_wake_bridge(&receiver, &stop, &terminal_intent, &fatal_outcome, |_| {
+            panic!("the UI loop has already ended")
+        });
+        assert!(!terminal_intent.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!fatal_outcome.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
     fn app_wake_bridge_disconnect_before_terminal_remains_fatal() {
         let (commands, receiver) = std::sync::mpsc::channel();
         drop(commands);
@@ -1985,6 +2395,49 @@ mod original_document_destroy_admission_tests {
         );
         assert!(!admission.try_accept_on_ui());
         assert!(!admission.cancel_before_admission());
+    }
+}
+
+#[cfg(test)]
+mod native_quit_route_tests {
+    use super::{AppReadyTrigger, original_facade_quit_route};
+
+    #[test]
+    fn installed_original_facade_routes_quit_without_a_preselected_view_source() {
+        assert!(original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            true,
+            true,
+            false,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            true,
+            true,
+        ));
+    }
+
+    #[test]
+    fn native_quit_route_preserves_fixture_and_other_composition_boundaries() {
+        assert!(original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            false,
+            false,
+            true,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::HostInitialized,
+            true,
+            false,
+            false,
+        ));
+        assert!(!original_facade_quit_route(
+            AppReadyTrigger::NavigationReady,
+            true,
+            true,
+            true,
+        ));
     }
 }
 

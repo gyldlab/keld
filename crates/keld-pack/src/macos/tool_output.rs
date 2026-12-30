@@ -378,11 +378,9 @@ fn capture_with_timeout(
             ));
         }
     };
-    let stdout =
-        String::from_utf8(bytes.stdout).map_err(|error| MacosPackError::new(phase, error))?;
-    let stderr =
-        String::from_utf8(bytes.stderr).map_err(|error| MacosPackError::new(phase, error))?;
     if !status.success() {
+        let stdout = String::from_utf8_lossy(&bytes.stdout);
+        let stderr = String::from_utf8_lossy(&bytes.stderr);
         return Err(MacosPackError::new(
             phase,
             format!(
@@ -392,6 +390,10 @@ fn capture_with_timeout(
             ),
         ));
     }
+    let stdout =
+        String::from_utf8(bytes.stdout).map_err(|error| MacosPackError::new(phase, error))?;
+    let stderr =
+        String::from_utf8(bytes.stderr).map_err(|error| MacosPackError::new(phase, error))?;
     Ok(ToolOutput { stdout, stderr })
 }
 
@@ -409,7 +411,10 @@ pub(super) fn plist_json(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used)] // Native child OS oracle and fixture failures must fail the test.
+    #![allow(
+        clippy::expect_used,
+        reason = "Native child OS oracle and fixture failures must fail the test"
+    )]
 
     use std::fs;
     use std::os::unix::process::CommandExt as _;
@@ -548,8 +553,8 @@ mod tests {
             "{diagnostic}"
         );
         assert!(
-            diagnostic.ends_with("; owned child terminated and reaped")
-                || diagnostic.ends_with("; owned child already exited and reaped"),
+            diagnostic.contains("; owned child terminated and reaped")
+                || diagnostic.contains("; owned child already exited and reaped"),
             "{diagnostic}"
         );
         let pid = fs::read_to_string(pid_path).expect("observed native child PID");

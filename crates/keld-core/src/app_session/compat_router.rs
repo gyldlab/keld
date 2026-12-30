@@ -10,27 +10,32 @@
 use super::PrimaryCallerContext;
 use super::window_registry::{RendererRoute, WindowOwner};
 use super::{
-    ActivePrimaryGeneration, HostAppError, PrimaryRouterHandle, app_detail, app_ipc, encode,
-    with_primary_caller_locked, write_frame,
+    ActivePrimaryGeneration, HostAppError, PrimaryRouterHandle, app_detail, app_ipc,
+    app_reply_write, encode, with_primary_caller_locked, write_frame,
 };
 use keld_guard::verified_manifest::VerifiedManifest;
-use keld_guard::{Principal, RendererChannelQuery};
+use keld_guard::{DenyReason, Principal, RendererChannelQuery};
 use keld_ipc::compat_control::{
     self, CompatControlEvent, CompatControlRequest, CompatControlResponse, ConsumerDisposition,
-    TerminalDisposition,
+    DispatchCertainty, TerminalDisposition,
 };
 use keld_ipc::frame::{CorrelationId, FrameKind};
 use keld_ipc::guard_dispatch::{dispatch_privileged_query, preflight_privileged_query};
-use keld_ipc::{CallError, LifecycleResponse, SubscribeRefusal};
+use keld_ipc::link::AppLinkDeadlines as _;
+use keld_ipc::{CallError, IpcError, LifecycleResponse, SubscribeRefusal};
 use keld_wv::WebviewId;
 use keld_wv::wkwebview::{
     MacNativeDocumentLease, RendererBridgeOperation, RendererBridgeOutcome, RendererBridgeRequest,
     RendererRoleWitness,
 };
-use keld_wv::wv_link::{WvConsumerDisposition, WvTerminalDisposition};
+use keld_wv::wv_link::{WvConsumerDisposition, WvDispatchCertainty, WvTerminalDisposition};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, mpsc::Sender};
+use std::sync::{
+    Mutex,
+    mpsc::{Sender, SyncSender},
+};
 
 /// A native-checked source stamp. These numeric fields are not credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +70,10 @@ enum Admission {
     TooLarge,
     InvalidNativeIdentity,
 }
-const MAX_DATA_RETAINED_BYTES: usize = 262_144;
+/// One lane retains one encoded frame; both bridges admit the same value.
+const MAX_DATA_RETAINED_BYTES: usize = compat_control::COMPAT_DATA_FRAME_BYTES;
+const _: () =
+    assert!(keld_wv::wv_link::MAX_COMPAT_PAYLOAD_LEN == compat_control::COMPAT_VALUE_BYTES);
 const MAX_CONTROL_BYTES: usize = compat_control::COMPAT_CONTROL_FRAME_BYTES;
 
 struct Charge {
@@ -78,7 +86,7 @@ struct Charge {
     // Opaque native authority is retained, never recreated from the numeric key.
     document: Option<MacNativeDocumentLease>,
     pending_reply: Option<CorrelationId>,
-    terminal: Option<ConsumerDisposition>,
+    terminal: Option<TerminalDisposition>,
 }
 impl Charge {
     fn owned_by(&self, caller: &PrimaryCallerContext) -> bool {
@@ -156,21 +164,33 @@ impl CompatLedger {
         self.data[direction.index()].is_some()
     }
 
+    fn pending_delivery(&self, caller: &PrimaryCallerContext, correlation: CorrelationId) -> bool {
+        self.data[Direction::MainToRenderer.index()]
+            .as_ref()
+            .is_some_and(|charge| {
+                charge.owned_by(caller) && charge.pending_reply == Some(correlation)
+            })
+    }
+
     /// The real `WorkerLink` must have advanced `R_BYTES` and `R_RECS` first.
+    /// True only for the first receipt for this retained charge.
     fn consumer_released(
         &mut self,
         direction: Direction,
         key: NativeRouteKey,
         caller: &PrimaryCallerContext,
-    ) {
+    ) -> bool {
         if let Some(charge) = &mut self.data[direction.index()]
             && charge.key == key
             && charge.owned_by(caller)
+            && !charge.consumer_done
             && !caller.reader_stop.load(Ordering::Acquire)
         {
             charge.consumer_done = true;
+            self.clear_if_complete(direction);
+            return true;
         }
-        self.clear_if_complete(direction);
+        false
     }
 
     /// This notification is legal only from worker19's native completion
@@ -182,6 +202,29 @@ impl CompatLedger {
             charge.native_done = true;
         }
         self.clear_if_complete(direction);
+    }
+
+    // A refused Send or native abort frees only its own undelivered preflight.
+    // Neither a numeric call id nor a copied document stamp grants authority
+    // over another native binding, and this never touches either DATA lane.
+    fn clear_matching_preflight(
+        &mut self,
+        key: NativeRouteKey,
+        invocation_id: u32,
+        caller: &PrimaryCallerContext,
+        document: Option<&MacNativeDocumentLease>,
+    ) -> bool {
+        let matched = self.preflight.as_ref().is_some_and(|preflight| {
+            preflight.call == invocation_id
+                && same_caller(&preflight.caller, caller)
+                && document.is_some_and(|document| {
+                    exact_document(document, key) && preflight.document.same_binding(document)
+                })
+        });
+        if matched {
+            self.preflight = None;
+        }
+        matched
     }
 
     fn document_retired(&mut self, webview: u32, navigation: u32) {
@@ -320,6 +363,13 @@ fn preflight_role_matches(
     role.is_some_and(|witness| witness.matches(&caller.reader_stop))
 }
 
+/// A busy lane is not an answer. The dispatcher keeps the owned request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NamedDispatch {
+    Settled,
+    LaneBusy,
+}
+
 struct PreflightAdmission {
     caller: PrimaryCallerContext,
     document: MacNativeDocumentLease,
@@ -334,14 +384,56 @@ pub(super) struct CompatSession {
     outcomes: Sender<RendererBridgeOutcome>,
     subscribed: Option<PrimaryCallerContext>,
     ledger: CompatLedger,
+    /// Permitted preflights that met the occupied DATA lane, at most one per
+    /// view. Busy is backpressure: only a real refusal may answer "denied",
+    /// because the original call is then dropped without running.
+    parked: VecDeque<RendererBridgeRequest>,
+    /// The dispatcher's own bounded queue, used only to wake it for `parked`.
+    lane_wake: Option<SyncSender<RendererBridgeRequest>>,
+    /// Topics whose denial is already in the log, so a page cannot flood it.
+    reported_denials: BTreeSet<String>,
 }
 impl CompatSession {
+    /// The log line for a denied topic, once per topic. The page only learns
+    /// that its call was refused. The last line says that the list is full, so
+    /// a page that fills it cannot make a later denial look like none.
+    fn denial_line(&mut self, topic: &str, reason: &DenyReason) -> Option<String> {
+        const MAX_REPORTED: usize = 64;
+        if self.reported_denials.len() >= MAX_REPORTED
+            || !self.reported_denials.insert(topic.to_owned())
+        {
+            return None;
+        }
+        let mut line = format!("a page's message on {topic:?} was refused: {reason}");
+        if self.reported_denials.len() == MAX_REPORTED {
+            line.push_str(
+                " This is the last refused message named here; restart the application to see others.",
+            );
+        }
+        Some(line)
+    }
     pub(super) fn new(verified: VerifiedManifest, outcomes: Sender<RendererBridgeOutcome>) -> Self {
         Self {
             verified,
             outcomes,
             subscribed: None,
             ledger: CompatLedger::new(),
+            parked: VecDeque::new(),
+            lane_wake: None,
+            reported_denials: BTreeSet::new(),
+        }
+    }
+    fn lane_busy(&self) -> bool {
+        self.ledger.occupied(Direction::RendererToMain) || self.ledger.preflight.is_some()
+    }
+    /// Call after another thread may have freed the lane. A full queue needs no
+    /// wake: its next dequeue re-examines `parked` after this release.
+    fn wake_parked(&self) {
+        if !self.parked.is_empty()
+            && !self.lane_busy()
+            && let Some(wake) = &self.lane_wake
+        {
+            let _ = wake.try_send(RendererBridgeRequest::lane_released());
         }
     }
     fn send(&self, outcome: RendererBridgeOutcome) -> Result<(), HostAppError> {
@@ -349,6 +441,73 @@ impl CompatSession {
             .send(outcome)
             .map_err(|_| app_detail("compat native outcome", "existing native endpoint ended"))
     }
+    // Reply settlement and native custody are separate. Both actual completion
+    // witnesses and a settled reply are required, regardless of retirement order.
+    fn release_completed_native_event(&mut self, key: NativeRouteKey) -> Result<(), HostAppError> {
+        let direction = Direction::MainToRenderer;
+        if self.ledger.data[direction.index()]
+            .as_ref()
+            .is_some_and(|charge| {
+                charge.key == key
+                    && charge.consumer_done
+                    && charge.native_done
+                    && charge.pending_reply.is_none()
+            })
+        {
+            self.send(RendererBridgeOutcome::EventReleased {
+                webview: WebviewId(key.webview),
+                navigation: u64::from(key.navigation),
+                request: key.message,
+            })?;
+            self.ledger.clear_if_complete(direction);
+        }
+        Ok(())
+    }
+    // Under the transition, current-generation and ledger locks. The primary
+    // reader can reach this cut after both receipts but before the native
+    // dispatcher reacquires current. Only one of them may settle this key.
+    fn write_completed_native_event(
+        &mut self,
+        active: &mut ActivePrimaryGeneration,
+        caller: &PrimaryCallerContext,
+        key: NativeRouteKey,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
+        let Some(charge) = &mut self.ledger.data[Direction::MainToRenderer.index()] else {
+            return Ok(());
+        };
+        if charge.key != key
+            || !charge.owned_by(caller)
+            || !charge.consumer_done
+            || !charge.native_done
+        {
+            return Ok(());
+        }
+        let Some(correlation) = charge.pending_reply else {
+            return Ok(());
+        };
+        let Some(disposition) = charge.terminal.clone() else {
+            return Ok(());
+        };
+        let payload =
+            compat_control::encode_response(&CompatControlResponse::Deliver { disposition })
+                .map_err(|source| app_ipc("compat response", &source))?;
+        match write_response_frame(active, correlation, &payload) {
+            Ok(()) => {
+                charge.pending_reply = None;
+                self.release_completed_native_event(key)
+            }
+            Err(source) => {
+                if matches!(source, IpcError::Io(_) | IpcError::Timeout) {
+                    // A partially written terminal must never be retried by retirement.
+                    charge.pending_reply = None;
+                    *failed = Some(active.attempt);
+                }
+                Err(app_ipc("compat response writer", &source))
+            }
+        }
+    }
+
     fn subscribed_to(&self, caller: &PrimaryCallerContext) -> bool {
         caller.identity.is_primary()
             && !caller.reader_stop.load(Ordering::Acquire)
@@ -378,6 +537,37 @@ fn exact_document(document: &MacNativeDocumentLease, key: NativeRouteKey) -> boo
     document.stamp().view().0 == key.webview
         && document.stamp().observed_generation() == key.navigation
 }
+/// A receipt proves its document with the native lease. Only an event that never
+/// reached a document has none; its exact key, matched by the caller, names it.
+fn names_charged_document(request: &RendererBridgeRequest, charge: &Charge) -> bool {
+    match request.document_lease() {
+        Some(lease) => charge
+            .document
+            .as_ref()
+            .is_some_and(|held| held.stamp() == lease.stamp()),
+        None => matches!(
+            request.operation(),
+            RendererBridgeOperation::EventRetired {
+                certainty: WvDispatchCertainty::NotDispatched,
+            }
+        ),
+    }
+}
+fn refused_stale_send(
+    request: &RendererBridgeRequest,
+    key: NativeRouteKey,
+) -> RendererBridgeOutcome {
+    RendererBridgeOutcome::SendResult {
+        webview: request.webview(),
+        navigation: request.navigation(),
+        request: key.message,
+        disposition: WvTerminalDisposition::Refused {
+            code: String::from("KELD-WV-011"),
+            message: String::from("original send no longer has its admitted role and document"),
+        },
+    }
+}
+
 fn principal(route: &RendererRoute) -> Principal {
     Principal::Webview {
         id: route.document.stamp().view().0,
@@ -425,11 +615,24 @@ fn consumer(disposition: &WvConsumerDisposition) -> ConsumerDisposition {
         },
     }
 }
+/// A page writes its own refusal. One that the application link would refuse to
+/// encode must not end the session, so a fixed refusal takes its place.
 fn terminal(disposition: ConsumerDisposition) -> TerminalDisposition {
-    match disposition {
+    let disposition = match disposition {
         ConsumerDisposition::Consumed => TerminalDisposition::Consumed,
         ConsumerDisposition::NoListener => TerminalDisposition::NoListener,
         ConsumerDisposition::Refused { error } => TerminalDisposition::Refused { error },
+    };
+    let response = CompatControlResponse::Deliver { disposition };
+    let valid = compat_control::validate_response(&response).is_ok();
+    match response {
+        CompatControlResponse::Deliver { disposition } if valid => disposition,
+        _ => TerminalDisposition::Refused {
+            error: CallError {
+                code: String::from("KELD-COMPAT-103"),
+                message: String::from("the page refused this event without a valid reason"),
+            },
+        },
     }
 }
 fn write_response(
@@ -439,15 +642,49 @@ fn write_response(
 ) -> Result<(), HostAppError> {
     let payload = compat_control::encode_response(response)
         .map_err(|source| app_ipc("compat response", &source))?;
+    write_response_frame(active, correlation, &payload)
+        .map_err(|source| app_reply_write("compat response writer", &source))
+}
+
+fn write_response_frame(
+    active: &mut ActivePrimaryGeneration,
+    correlation: CorrelationId,
+    payload: &[u8],
+) -> Result<(), IpcError> {
     write_frame(
         &mut active.writer,
         FrameKind::Reply,
         0,
         keld_ipc::channel_table::COMPAT_CONTROL.id(),
         correlation,
-        &payload,
+        payload,
     )
-    .map_err(|source| app_ipc("compat response writer", &source))
+}
+
+// As with GH527 terminal ERR delivery, retirement does not depend on an old
+// peer remaining reachable. Encoding faults are not transport loss. The caller
+// closes this writer; a failed/partial reply must never be retried.
+fn write_retirement_response(
+    active: &mut ActivePrimaryGeneration,
+    correlation: CorrelationId,
+) -> Result<(), HostAppError> {
+    let payload = compat_control::encode_response(&CompatControlResponse::Deliver {
+        disposition: TerminalDisposition::RouteRetired {
+            certainty: DispatchCertainty::OutcomeUnknown,
+        },
+    })
+    .map_err(|source| app_ipc("compat retirement response", &source))?;
+    if active
+        .writer
+        .set_app_link_write_deadline(Some(super::HOST_ANSWER_BUDGET))
+        .is_err()
+    {
+        return Ok(());
+    }
+    match write_response_frame(active, correlation, &payload) {
+        Ok(()) | Err(IpcError::Io(_) | IpcError::Timeout) => Ok(()),
+        Err(source) => Err(app_ipc("compat retirement response writer", &source)),
+    }
 }
 fn write_error(
     active: &mut ActivePrimaryGeneration,
@@ -460,7 +697,31 @@ fn write_error(
         correlation,
         error,
     )
-    .map_err(|source| app_ipc("compat call refusal", &source))
+    .map_err(|source| app_reply_write("compat call refusal", &source))
+}
+
+// Record only an actual ordered app-link transport failure. Encoding,
+// admission and native endpoint errors remain independent session faults.
+fn write_compat_event(
+    active: &mut ActivePrimaryGeneration,
+    payload: &[u8],
+    phase: &'static str,
+    failed: &mut Option<u32>,
+) -> Result<(), HostAppError> {
+    write_frame(
+        &mut active.writer,
+        FrameKind::Event,
+        0,
+        keld_ipc::channel_table::COMPAT_CONTROL.id(),
+        CorrelationId(0),
+        payload,
+    )
+    .map_err(|source| {
+        if matches!(source, IpcError::Io(_) | IpcError::Timeout) {
+            *failed = Some(active.attempt);
+        }
+        app_ipc(phase, &source)
+    })
 }
 
 /// The caller retains the current primary and a Registry-qualified route.
@@ -468,6 +729,7 @@ fn write_error(
 fn write_document_bound(
     active: &mut ActivePrimaryGeneration,
     route: &RendererRoute,
+    failed: &mut Option<u32>,
 ) -> Result<(), HostAppError> {
     if !route.document.is_current() {
         return Ok(());
@@ -480,18 +742,70 @@ fn write_document_bound(
         window_incarnation: route.window.incarnation.0,
     })
     .map_err(|source| app_ipc("compat document binding", &source))?;
-    write_frame(
-        &mut active.writer,
-        FrameKind::Event,
-        0,
-        keld_ipc::channel_table::COMPAT_CONTROL.id(),
-        CorrelationId(0),
-        &payload,
-    )
-    .map_err(|source| app_ipc("compat document binding writer", &source))
+    write_compat_event(active, &payload, "compat document binding writer", failed)
+}
+
+// Only called after the existing final Guard and native lease check.
+fn write_renderer_message(
+    ledger: &mut CompatLedger,
+    active: &mut ActivePrimaryGeneration,
+    caller: &PrimaryCallerContext,
+    route: &RendererRoute,
+    key: NativeRouteKey,
+    payload: &[u8],
+    failed: &mut Option<u32>,
+) -> Result<(), HostAppError> {
+    ledger
+        .reserve(Direction::RendererToMain, key, caller, payload.len())
+        .map_err(|_| {
+            app_detail(
+                "compat renderer admission",
+                "bounded renderer DATA lane is occupied",
+            )
+        })?;
+    if let Some(charge) = &mut ledger.data[Direction::RendererToMain.index()] {
+        charge.document = Some(route.document.clone());
+    }
+    ledger.preflight = None;
+    write_compat_event(active, payload, "compat renderer event writer", failed)
 }
 
 impl PrimaryRouterHandle {
+    fn with_native_compat_caller(
+        &self,
+        caller: &PrimaryCallerContext,
+        dispatch: impl FnOnce(
+            &mut Option<ActivePrimaryGeneration>,
+            &mut Option<u32>,
+        ) -> Result<(), HostAppError>,
+    ) -> Result<(), HostAppError> {
+        let mut failed = None;
+        let result = with_primary_caller_locked(&self.current, &self.shutdown, caller, |current| {
+            // The operation's Registry/compat guards must be dropped before
+            // retirement re-enters those same owners.
+            let result = dispatch(current, &mut failed);
+            match (failed, result) {
+                (Some(attempt), Err(primary)) => self
+                    .retire_current_generation_locked(
+                        current,
+                        attempt,
+                        "application call retired after failed native compatibility event",
+                        "failed native compatibility link close",
+                    )
+                    .map_err(|cleanup| super::append_app_cleanup(primary, [Err(cleanup)])),
+                (_, result) => result,
+            }
+        });
+        // Runtime may re-enter retirement and observe old-process drain before
+        // this dispatcher drops its original native input. Neither witness
+        // refunds the other's retained DATA. Never retry a failed frame.
+        if let Some(attempt) = failed {
+            super::collapse_app_results([result, self.link_failed(attempt)])
+        } else {
+            result
+        }
+    }
+
     /// Called only with transition/current held and a Registry-qualified native
     /// Registered route for that exact current `WindowOwner`. Windows may be held:
     /// this final availability producer acquires only compat, never current or
@@ -501,8 +815,9 @@ impl PrimaryRouterHandle {
         caller: &PrimaryCallerContext,
         active: &mut ActivePrimaryGeneration,
         route: RendererRoute,
+        failed: &mut Option<u32>,
     ) -> Result<(), HostAppError> {
-        self.compat_registered_route_state_locked(caller, route, true, Some(active))
+        self.compat_registered_route_state_locked(caller, route, true, Some((active, failed)))
     }
 
     /// Caller owns the same current/Registry retirement cut and passes the
@@ -523,7 +838,7 @@ impl PrimaryRouterHandle {
         caller: &PrimaryCallerContext,
         route: RendererRoute,
         ready: bool,
-        binding_writer: Option<&mut ActivePrimaryGeneration>,
+        binding_writer: Option<(&mut ActivePrimaryGeneration, &mut Option<u32>)>,
     ) -> Result<(), HostAppError> {
         let Some(compat) = &self.compat else {
             return Ok(());
@@ -536,8 +851,8 @@ impl PrimaryRouterHandle {
         {
             return Ok(());
         }
-        if let Some(active) = binding_writer {
-            write_document_bound(active, &route)?;
+        if let Some((active, failed)) = binding_writer {
+            write_document_bound(active, &route, failed)?;
         }
         let result = state.send(RendererBridgeOutcome::RouteState {
             webview: route.document.stamp().view(),
@@ -562,6 +877,7 @@ impl PrimaryRouterHandle {
         caller: &PrimaryCallerContext,
         active: &mut ActivePrimaryGeneration,
         rebind_recovered: bool,
+        failed: &mut Option<u32>,
     ) -> Result<bool, HostAppError> {
         let Some(windows) = &self.windows else {
             return Ok(false);
@@ -579,7 +895,7 @@ impl PrimaryRouterHandle {
             {
                 return Ok(());
             }
-            write_document_bound(active, &route)
+            write_document_bound(active, &route, failed)
         })?;
         Ok(rebound)
     }
@@ -649,7 +965,7 @@ impl PrimaryRouterHandle {
         let Some(caller) = caller else {
             return Ok(());
         };
-        with_primary_caller_locked(&self.current, &self.shutdown, &caller, |current| {
+        self.with_native_compat_caller(&caller, |current, failed| {
             let active = current.as_mut().ok_or_else(|| {
                 app_detail("compat native registration", "validated role disappeared")
             })?;
@@ -661,7 +977,7 @@ impl PrimaryRouterHandle {
                 .map_err(|_| app_detail("compat native registration", "session lock poisoned"))?
                 .subscribed_to(&caller);
             if subscribed {
-                self.compat_registered_document_bounds_locked(&caller, active, false)?;
+                self.compat_registered_document_bounds_locked(&caller, active, false, failed)?;
             }
             self.compat_registered_routes_state_locked(&caller, true)
         })
@@ -674,9 +990,65 @@ impl PrimaryRouterHandle {
         &self,
         request: RendererBridgeRequest,
     ) -> Result<Option<RendererBridgeRequest>, HostAppError> {
-        if matches!(request.operation(), RendererBridgeOperation::Invoke) {
-            return Ok(Some(request));
+        // Waiting calls go first, so no newcomer can overtake one forever.
+        if matches!(
+            request.operation(),
+            RendererBridgeOperation::Preflight { .. }
+        ) {
+            self.dispatch_parked_preflights()?;
         }
+        let legacy = match request.operation() {
+            RendererBridgeOperation::Invoke => Some(request),
+            RendererBridgeOperation::LaneReleased => None,
+            _ => {
+                self.dispatch_owned_renderer_request(request)?;
+                None
+            }
+        };
+        // Every dequeue ends here, so a preflight parked behind the lane runs
+        // as soon as it is free, whichever request or thread released it.
+        self.dispatch_parked_preflights()?;
+        Ok(legacy)
+    }
+
+    fn dispatch_parked_preflights(&self) -> Result<(), HostAppError> {
+        while let Some(parked) = self.next_parked_preflight()? {
+            self.dispatch_owned_renderer_request(parked)?;
+        }
+        Ok(())
+    }
+
+    /// Install the dispatcher's own queue before native windows can use it.
+    pub(super) fn install_lane_wake(
+        &self,
+        wake: SyncSender<RendererBridgeRequest>,
+    ) -> Result<(), HostAppError> {
+        if let Some(compat) = &self.compat {
+            compat
+                .lock()
+                .map_err(|_| app_detail("compat lane wake", "session lock poisoned"))?
+                .lane_wake = Some(wake);
+        }
+        Ok(())
+    }
+
+    fn next_parked_preflight(&self) -> Result<Option<RendererBridgeRequest>, HostAppError> {
+        let Some(compat) = &self.compat else {
+            return Ok(None);
+        };
+        let mut state = compat
+            .lock()
+            .map_err(|_| app_detail("compat parked preflight", "session lock poisoned"))?;
+        if state.lane_busy() {
+            return Ok(None);
+        }
+        Ok(state.parked.pop_front())
+    }
+
+    fn dispatch_owned_renderer_request(
+        &self,
+        request: RendererBridgeRequest,
+    ) -> Result<(), HostAppError> {
         let physical_input = if matches!(request.operation(), RendererBridgeOperation::Send { .. })
         {
             key(&request).zip(request.document_lease().cloned())
@@ -684,6 +1056,19 @@ impl PrimaryRouterHandle {
             None
         };
         let result = self.dispatch_named_renderer_request(&request);
+        if matches!(result, Ok(NamedDispatch::LaneBusy))
+            && let Some(compat) = &self.compat
+        {
+            let mut state = compat
+                .lock()
+                .map_err(|_| app_detail("compat parked preflight", "session lock poisoned"))?;
+            // A view owns one pending call, so a newer one replaces a dead one.
+            state
+                .parked
+                .retain(|parked| parked.webview() != request.webview());
+            state.parked.push_back(request);
+            return Ok(());
+        }
         drop(request); // releases the actual native payload and charged frame facts
         if let (Some(compat), Some((key, document))) = (&self.compat, physical_input) {
             let mut state = compat.lock().map_err(|_| {
@@ -702,21 +1087,20 @@ impl PrimaryRouterHandle {
                 state.ledger.native_quiesced(Direction::RendererToMain, key);
             }
         }
-        result?;
-        Ok(None)
+        result.map(|_| ())
     }
 
     /// Operates on borrowed input while this owner retains its physical charge.
-    #[allow(clippy::too_many_lines)] // one native endpoint dispatch keeps final writer/Guard and both release witnesses visible
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one native endpoint dispatch keeps final writer/Guard and both release witnesses visible"
+    )]
     fn dispatch_named_renderer_request(
         &self,
         request: &RendererBridgeRequest,
-    ) -> Result<bool, HostAppError> {
-        if matches!(request.operation(), RendererBridgeOperation::Invoke) {
-            return Ok(false);
-        }
+    ) -> Result<NamedDispatch, HostAppError> {
         let Some(compat) = &self.compat else {
-            return Ok(true);
+            return Ok(NamedDispatch::Settled);
         };
         let Some(key) = key(request) else {
             return Err(app_detail(
@@ -726,7 +1110,26 @@ impl PrimaryRouterHandle {
         };
         if matches!(request.operation(), RendererBridgeOperation::Registered) {
             self.note_renderer_registered(request, key)?;
-            return Ok(true);
+            return Ok(NamedDispatch::Settled);
+        }
+        // An abandoned call must not be admitted later: nobody would send for
+        // it, and its reservation would hold the lane for every window.
+        let retired = matches!(request.operation(), RendererBridgeOperation::Retired);
+        if retired
+            || matches!(
+                request.operation(),
+                RendererBridgeOperation::PreflightAborted
+            )
+        {
+            compat
+                .lock()
+                .map_err(|_| app_detail("compat parked preflight", "session lock poisoned"))?
+                .parked
+                .retain(|parked| {
+                    parked.webview() != request.webview()
+                        || parked.navigation() != request.navigation()
+                        || !(retired || parked.request() == request.request())
+                });
         }
         let caller = {
             let state = compat
@@ -738,7 +1141,8 @@ impl PrimaryRouterHandle {
                     state.ledger.preflight.as_ref().map(|p| p.caller.clone())
                 }
                 RendererBridgeOperation::Consumed { .. }
-                | RendererBridgeOperation::EventQuiesced { .. } => state.ledger.data
+                | RendererBridgeOperation::EventQuiesced { .. }
+                | RendererBridgeOperation::EventRetired { .. } => state.ledger.data
                     [Direction::MainToRenderer.index()]
                 .as_ref()
                 .map(|c| c.owner.clone()),
@@ -782,13 +1186,13 @@ impl PrimaryRouterHandle {
                         navigation: request.navigation(),
                         request: request.request(),
                         disposition: WvTerminalDisposition::RouteRetired {
-                            certainty: keld_wv::wv_link::WvDispatchCertainty::NotDispatched,
+                            certainty: WvDispatchCertainty::NotDispatched,
                         },
                     })?;
                 }
                 _ => {}
             }
-            return Ok(true);
+            return Ok(NamedDispatch::Settled);
         };
         // Completion may outlive current role/document. It updates only the original
         // retained charge; final response still goes through that caller's fence.
@@ -796,12 +1200,14 @@ impl PrimaryRouterHandle {
             request.operation(),
             RendererBridgeOperation::Consumed { .. }
                 | RendererBridgeOperation::EventQuiesced { .. }
+                | RendererBridgeOperation::EventRetired { .. }
         ) {
             self.complete_native_event(compat, &caller, key, request)?;
-            return Ok(true);
+            return Ok(NamedDispatch::Settled);
         }
         let mut dispatched_to_owner = false;
-        with_primary_caller_locked(&self.current, &self.shutdown, &caller, |current| {
+        let mut settled = NamedDispatch::Settled;
+        self.with_native_compat_caller(&caller, |current, failed| {
             dispatched_to_owner = true;
             let active = current
                 .as_mut()
@@ -832,15 +1238,7 @@ impl PrimaryRouterHandle {
                             navigation: key.navigation,
                         })
                         .map_err(|source| app_ipc("compat retirement event", &source))?;
-                    write_frame(
-                        &mut active.writer,
-                        FrameKind::Event,
-                        0,
-                        keld_ipc::channel_table::COMPAT_CONTROL.id(),
-                        CorrelationId(0),
-                        &payload,
-                    )
-                    .map_err(|source| app_ipc("compat retirement writer", &source))?;
+                    write_compat_event(active, &payload, "compat retirement writer", failed)?;
                 }
                 return Ok(());
             }
@@ -848,15 +1246,12 @@ impl PrimaryRouterHandle {
                 request.operation(),
                 RendererBridgeOperation::PreflightAborted
             ) {
-                if state.ledger.preflight.as_ref().is_some_and(|p| {
-                    p.call == key.message
-                        && same_caller(&p.caller, &caller)
-                        && request
-                            .document_lease()
-                            .is_some_and(|lease| lease.stamp() == p.document.stamp())
-                }) {
-                    state.ledger.preflight = None;
-                }
+                state.ledger.clear_matching_preflight(
+                    key,
+                    key.message,
+                    &caller,
+                    request.document_lease(),
+                );
                 return Ok(());
             }
             drop(state); // order: transition -> current -> Registry -> compat
@@ -890,35 +1285,41 @@ impl PrimaryRouterHandle {
                     .is_some_and(|route| route.document.is_current());
             match request.operation() {
                 RendererBridgeOperation::Preflight { channel } => {
-                    let accepted = accepted
-                        && !state.ledger.occupied(Direction::RendererToMain)
-                        && state.ledger.preflight.is_none()
+                    let decision = route.as_ref().filter(|_| accepted).map(|route| {
+                        preflight_privileged_query(
+                            state.verified.manifest(),
+                            principal(route),
+                            query(&state, route, channel),
+                        )
+                    });
+                    if let Some(Err(reason)) = &decision
+                        && let Some(line) = state.denial_line(channel, reason)
+                    {
+                        eprintln!("{line}");
+                    }
+                    let accepted = matches!(decision, Some(Ok(())))
                         && route.as_ref().is_some_and(|route| {
                             let (Some(url), Some(origin)) = (request.url(), request.origin())
                             else {
                                 return false;
                             };
-                            preflight_privileged_query(
-                                state.verified.manifest(),
-                                principal(route),
-                                query(&state, route, channel),
-                            )
+                            compat_control::encode_event(&CompatControlEvent::RendererMessage {
+                                webview: key.webview,
+                                navigation: key.navigation,
+                                message: key.message,
+                                window_id: route.window.id.0,
+                                window_incarnation: route.window.incarnation.0,
+                                url: url.to_owned(),
+                                origin: origin.to_owned(),
+                                topic: channel.clone(),
+                                payload: Vec::new(),
+                            })
                             .is_ok()
-                                && compat_control::encode_event(
-                                    &CompatControlEvent::RendererMessage {
-                                        webview: key.webview,
-                                        navigation: key.navigation,
-                                        message: key.message,
-                                        window_id: route.window.id.0,
-                                        window_incarnation: route.window.incarnation.0,
-                                        url: url.to_owned(),
-                                        origin: origin.to_owned(),
-                                        topic: channel.clone(),
-                                        payload: Vec::new(),
-                                    },
-                                )
-                                .is_ok()
                         });
+                    if accepted && state.lane_busy() {
+                        settled = NamedDispatch::LaneBusy;
+                        return Ok(());
+                    }
                     if accepted {
                         let route = route.as_ref().ok_or_else(|| {
                             app_detail("compat preflight", "admitted native route disappeared")
@@ -937,27 +1338,27 @@ impl PrimaryRouterHandle {
                         accepted,
                     })
                 }
-                RendererBridgeOperation::Send { channel } => {
+                RendererBridgeOperation::Send {
+                    channel,
+                    invocation_id,
+                } => {
                     let admitted = accepted
                         && state.ledger.preflight.as_ref().is_some_and(|p| {
                             same_caller(&p.caller, &caller)
+                                && p.call == *invocation_id
                                 && p.channel == *channel
-                                && route.as_ref().is_some_and(|route| {
-                                    p.document.stamp() == route.document.stamp()
-                                })
+                                && route
+                                    .as_ref()
+                                    .is_some_and(|route| p.document.same_binding(&route.document))
                         });
                     if !admitted {
-                        return state.send(RendererBridgeOutcome::SendResult {
-                            webview: request.webview(),
-                            navigation: request.navigation(),
-                            request: key.message,
-                            disposition: WvTerminalDisposition::Refused {
-                                code: String::from("KELD-WV-011"),
-                                message: String::from(
-                                    "original send no longer has its admitted role and document",
-                                ),
-                            },
-                        });
+                        state.ledger.clear_matching_preflight(
+                            key,
+                            *invocation_id,
+                            &caller,
+                            request.document_lease(),
+                        );
+                        return state.send(refused_stale_send(request, key));
                     }
                     let route = route.as_ref().ok_or_else(|| {
                         app_detail("compat send", "admitted native route disappeared")
@@ -994,7 +1395,13 @@ impl PrimaryRouterHandle {
                     // Only this callback can reserve/write. Repeat native currentness
                     // after encoding, then final exact Guard at the actual writer cut.
                     if !route.document.is_current() {
-                        return Ok(());
+                        state.ledger.clear_matching_preflight(
+                            key,
+                            *invocation_id,
+                            &caller,
+                            request.document_lease(),
+                        );
+                        return state.send(refused_stale_send(request, key));
                     }
                     let CompatSession {
                         verified,
@@ -1015,36 +1422,38 @@ impl PrimaryRouterHandle {
                             if !route.document.is_current() {
                                 return Ok(());
                             }
-                            ledger
-                                .reserve(Direction::RendererToMain, key, &caller, payload.len())
-                                .map_err(|_| {
-                                    app_detail(
-                                        "compat renderer admission",
-                                        "bounded renderer DATA lane is occupied",
-                                    )
-                                })?;
-                            if let Some(charge) =
-                                &mut ledger.data[Direction::RendererToMain.index()]
-                            {
-                                charge.document = Some(route.document.clone());
-                            }
-                            ledger.preflight = None;
-                            write_frame(
-                                &mut active.writer,
-                                FrameKind::Event,
-                                0,
-                                keld_ipc::channel_table::COMPAT_CONTROL.id(),
-                                CorrelationId(0),
-                                &payload,
-                            )
-                            .map_err(|source| app_ipc("compat renderer event writer", &source))?;
                             // The outer custody owner sets native-input quiescence
                             // only after dropping this actual owned native request.
-                            Ok(())
+                            write_renderer_message(
+                                ledger, active, &caller, route, key, &payload, failed,
+                            )
                         },
                     );
                     match dispatched {
-                        Ok(result) => result,
+                        Ok(result) => {
+                            // The final Guard callback can observe revocation
+                            // after route admission. No DATA was reserved in that
+                            // case, so complete the original Send and its exact
+                            // preflight rather than stranding the capacity slot.
+                            if !route.document.is_current()
+                                && ledger.clear_matching_preflight(
+                                    key,
+                                    *invocation_id,
+                                    &caller,
+                                    request.document_lease(),
+                                )
+                            {
+                                outcomes
+                                    .send(refused_stale_send(request, key))
+                                    .map_err(|_| {
+                                        app_detail(
+                                            "compat native refusal",
+                                            "existing native endpoint ended",
+                                        )
+                                    })?;
+                            }
+                            result
+                        }
                         Err(reason) => {
                             ledger.preflight = None;
                             let error = CallError::from(&reason);
@@ -1089,18 +1498,43 @@ impl PrimaryRouterHandle {
                         navigation: request.navigation(),
                         request: request.request(),
                         disposition: WvTerminalDisposition::RouteRetired {
-                            certainty: keld_wv::wv_link::WvDispatchCertainty::NotDispatched,
+                            certainty: WvDispatchCertainty::NotDispatched,
                         },
                     })?;
                 }
                 _ => {}
             }
         }
-        Ok(true)
+        Ok(settled)
+    }
+
+    /// Only deferred replies retain a CALL correlation across reader turns.
+    /// Renderer messages use a separate namespace. A fresh control CALL must
+    /// remain decodable even when both DATA directions are occupied.
+    pub(super) fn compat_call_admission(
+        &self,
+        caller: &PrimaryCallerContext,
+        correlation: CorrelationId,
+    ) -> keld_ipc::link::GuardedCallAdmission {
+        use keld_ipc::link::GuardedCallAdmission;
+        let Some(compat) = &self.compat else {
+            return GuardedCallAdmission::RejectSession;
+        };
+        let Ok(state) = compat.lock() else {
+            return GuardedCallAdmission::RejectSession;
+        };
+        if state.ledger.pending_delivery(caller, correlation) {
+            GuardedCallAdmission::RejectSession
+        } else {
+            GuardedCallAdmission::Admit
+        }
     }
 
     /// Called by the sole canonical primary reader after shared header admission.
-    #[allow(clippy::too_many_lines)] // sole canonical CALL dispatch keeps role fence, final Guard, and deferred terminal ownership together
+    #[allow(
+        clippy::too_many_lines,
+        reason = "sole canonical CALL dispatch keeps role fence, final Guard, and deferred terminal ownership together"
+    )]
     pub(super) fn dispatch_compat(
         &self,
         caller: &PrimaryCallerContext,
@@ -1110,7 +1544,7 @@ impl PrimaryRouterHandle {
         let Some(compat) = &self.compat else {
             return Err(app_detail("compat call", "compat service unavailable"));
         };
-        with_primary_caller_locked(&self.current, &self.shutdown, caller, |current| {
+        self.with_native_compat_caller(caller, |current, failed| {
             let active = current
                 .as_mut()
                 .ok_or_else(|| app_detail("compat call", "validated role disappeared"))?;
@@ -1120,6 +1554,14 @@ impl PrimaryRouterHandle {
             let mut state = compat
                 .lock()
                 .map_err(|_| app_detail("compat ledger", "session lock poisoned"))?;
+            if state.ledger.pending_delivery(caller, correlation) {
+                return Err(app_ipc(
+                    "compat correlation admission",
+                    &IpcError::Protocol {
+                        detail: "compat CALL reuses an already-pending correlation",
+                    },
+                ));
+            }
             if !state.subscribed_to(caller) {
                 return write_error(
                     active,
@@ -1150,21 +1592,20 @@ impl PrimaryRouterHandle {
                     navigation,
                     message,
                 };
-                let matched = state.ledger.data[Direction::RendererToMain.index()]
-                    .as_ref()
-                    .is_some_and(|charge| charge.key == key && charge.owned_by(caller));
                 // This request is the actual WorkerLink post-R_BYTES/R_RECS
-                // receipt. Unknown/stale/duplicate receipts free nothing.
-                if matched {
-                    state
-                        .ledger
-                        .consumer_released(Direction::RendererToMain, key, caller);
+                // receipt. Unknown/stale/duplicate receipts free nothing and
+                // must not emit a second terminal outcome.
+                if state
+                    .ledger
+                    .consumer_released(Direction::RendererToMain, key, caller)
+                {
                     state.send(RendererBridgeOutcome::SendResult {
                         webview: WebviewId(webview),
                         navigation: u64::from(navigation),
                         request: message,
                         disposition: native_terminal(disposition),
                     })?;
+                    state.wake_parked();
                 }
                 let result = write_response(active, correlation, &CompatControlResponse::Released);
                 state.ledger.release_control(caller, correlation.0);
@@ -1172,11 +1613,6 @@ impl PrimaryRouterHandle {
             }
             drop(state);
             let (webview, navigation, topic, value) = match request {
-                CompatControlRequest::DeliverToCurrentMain {
-                    webview,
-                    topic,
-                    payload,
-                } => (webview, None, topic, payload),
                 CompatControlRequest::DeliverToOriginalDocument {
                     webview,
                     navigation,
@@ -1221,6 +1657,12 @@ impl PrimaryRouterHandle {
                     navigation: route.document.stamp().observed_generation(),
                     message: correlation.0,
                 };
+                // Do not refuse a fresh delivery solely because a completed
+                // predecessor is waiting for this same writer.
+                if let Some(previous) = &state.ledger.data[Direction::MainToRenderer.index()] {
+                    let previous = previous.key;
+                    state.write_completed_native_event(active, caller, previous, failed)?;
+                }
                 if state.ledger.occupied(Direction::MainToRenderer) {
                     return write_error(active, correlation, &CallError::admission_capacity());
                 }
@@ -1289,7 +1731,6 @@ impl PrimaryRouterHandle {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // exact consumer and physical completion jointly own one deferred terminal write
     fn complete_native_event(
         &self,
         compat: &Mutex<CompatSession>,
@@ -1306,12 +1747,7 @@ impl PrimaryRouterHandle {
             };
             if charge.key != key
                 || !charge.owned_by(caller)
-                || !request.document_lease().is_some_and(|lease| {
-                    charge
-                        .document
-                        .as_ref()
-                        .is_some_and(|held| held.stamp() == lease.stamp())
-                })
+                || !names_charged_document(request, charge)
             {
                 return Ok(());
             }
@@ -1321,13 +1757,12 @@ impl PrimaryRouterHandle {
                         return Ok(());
                     }
                     charge.consumer_done = true;
-                    charge.terminal = Some(consumer(disposition));
+                    charge.terminal = Some(terminal(consumer(disposition)));
                 }
                 RendererBridgeOperation::EventQuiesced { completed } => {
                     if charge.native_done {
                         return Ok(());
                     }
-                    charge.native_done = true; // actual WK evaluation completion only
                     if !completed {
                         // Actual evaluation failure is not a consumer receipt or
                         // proof of no effect. Retain the charge and let the existing
@@ -1337,6 +1772,25 @@ impl PrimaryRouterHandle {
                             "native event evaluation failed after a possible original effect; end this session without replaying the delivery",
                         ));
                     }
+                    charge.native_done = true; // actual successful WK evaluation completion only
+                }
+                RendererBridgeOperation::EventRetired { certainty } => {
+                    // The native owner's last word: this document is gone, so
+                    // neither remaining receipt can follow.
+                    if !charge.consumer_done {
+                        charge.consumer_done = true;
+                        charge.terminal = Some(TerminalDisposition::RouteRetired {
+                            certainty: match certainty {
+                                WvDispatchCertainty::NotDispatched => {
+                                    DispatchCertainty::NotDispatched
+                                }
+                                WvDispatchCertainty::OutcomeUnknown => {
+                                    DispatchCertainty::OutcomeUnknown
+                                }
+                            },
+                        });
+                    }
+                    charge.native_done = true;
                 }
                 _ => return Ok(()),
             }
@@ -1344,17 +1798,21 @@ impl PrimaryRouterHandle {
                 return Ok(());
             }
             if charge.pending_reply.is_none() {
-                // Retirement has already written its real terminal. Both physical
-                // witnesses now allow this exact native pending-event to release.
-                state.send(RendererBridgeOutcome::EventReleased {
-                    webview: WebviewId(key.webview),
-                    navigation: u64::from(key.navigation),
-                    request: key.message,
-                })?;
-                state.ledger.clear_if_complete(Direction::MainToRenderer);
-                return Ok(());
+                return state.release_completed_native_event(key);
             }
         }
+        self.finish_completed_native_event(compat, caller, key)
+    }
+
+    // The caller has recorded both receipts. Recheck their exact owner under
+    // the existing transition fence before attempting the one terminal write.
+    fn finish_completed_native_event(
+        &self,
+        compat: &Mutex<CompatSession>,
+        caller: &PrimaryCallerContext,
+        key: NativeRouteKey,
+    ) -> Result<(), HostAppError> {
+        let mut failed_attempt = None;
         with_primary_caller_locked(&self.current, &self.shutdown, caller, |current| {
             let active = current.as_mut().ok_or_else(|| {
                 app_detail("compat native completion", "validated role disappeared")
@@ -1362,37 +1820,25 @@ impl PrimaryRouterHandle {
             let mut state = compat
                 .lock()
                 .map_err(|_| app_detail("compat native completion", "session lock poisoned"))?;
-            let Some(charge) = &state.ledger.data[Direction::MainToRenderer.index()] else {
-                return Ok(());
-            };
-            if charge.key != key
-                || !charge.owned_by(caller)
-                || !charge.consumer_done
-                || !charge.native_done
-            {
-                return Ok(());
+            let result =
+                state.write_completed_native_event(active, caller, key, &mut failed_attempt);
+            if let Some(attempt) = failed_attempt {
+                drop(state);
+                self.retire_current_generation_locked(
+                    current,
+                    attempt,
+                    "application call retired after failed compatibility delivery reply",
+                    "failed compatibility delivery link close",
+                )
+            } else {
+                result
             }
-            let Some(correlation) = charge.pending_reply else {
-                return Ok(());
-            };
-            let Some(disposition) = charge.terminal.clone() else {
-                return Ok(());
-            };
-            write_response(
-                active,
-                correlation,
-                &CompatControlResponse::Deliver {
-                    disposition: terminal(disposition),
-                },
-            )?;
-            state.send(RendererBridgeOutcome::EventReleased {
-                webview: WebviewId(key.webview),
-                navigation: u64::from(key.navigation),
-                request: key.message,
-            })?;
-            state.ledger.clear_if_complete(Direction::MainToRenderer);
-            Ok(())
-        })
+        })?;
+        if let Some(attempt) = failed_attempt {
+            // The generation owner can re-enter retirement. No locks are held.
+            self.link_failed(attempt)?;
+        }
+        Ok(())
     }
 
     /// Table-derived supported guarded-event subscription, before window fallback.
@@ -1442,7 +1888,8 @@ impl PrimaryRouterHandle {
                 // Ordered on the same writer after this owner's window facts.
                 // The API applies this replay before settling its Subscribe;
                 // no native availability or DATA grant exists at this cut.
-                self.compat_registered_document_bounds_locked(caller, active, true)?
+                // This is the primary reader's own synchronous operation.
+                self.compat_registered_document_bounds_locked(caller, active, true, &mut None)?
             } else {
                 false
             };
@@ -1456,7 +1903,7 @@ impl PrimaryRouterHandle {
                 correlation,
                 &payload,
             )
-            .map_err(|source| app_ipc("compat Subscribe writer", &source))?;
+            .map_err(|source| app_reply_write("compat Subscribe writer", &source))?;
             if accepted {
                 if let Some(compat) = &self.compat {
                     compat
@@ -1504,6 +1951,7 @@ impl PrimaryRouterHandle {
                 state.subscribed = None;
             }
             state.ledger.role_retired(&caller);
+            let mut terminals = [Ok(()), Ok(())];
             for direction in [Direction::RendererToMain, Direction::MainToRenderer] {
                 let Some(charge) = &mut state.ledger.data[direction.index()] else {
                     continue;
@@ -1512,30 +1960,36 @@ impl PrimaryRouterHandle {
                     continue;
                 }
                 let key = charge.key;
-                if let Some(correlation) = charge.pending_reply {
-                    write_response(
-                        active,
-                        correlation,
-                        &CompatControlResponse::Deliver {
-                            disposition: TerminalDisposition::RouteRetired {
-                                certainty: compat_control::DispatchCertainty::OutcomeUnknown,
-                            },
-                        },
-                    )?;
-                    charge.pending_reply = None;
+                // Each direction owns its independent terminal. A failed
+                // native or role endpoint cannot skip the other settlement.
+                if let Some(correlation) = charge.pending_reply.take()
+                    && let Err(error) = write_retirement_response(active, correlation)
+                {
+                    terminals[direction.index()] = Err(error);
+                    continue;
                 }
                 if direction == Direction::RendererToMain {
-                    state.send(RendererBridgeOutcome::SendResult {
-                        webview: WebviewId(key.webview),
-                        navigation: u64::from(key.navigation),
-                        request: key.message,
-                        disposition: WvTerminalDisposition::RouteRetired {
-                            certainty: keld_wv::wv_link::WvDispatchCertainty::OutcomeUnknown,
-                        },
-                    })?;
+                    // A receipt already published the terminal outcome even
+                    // if native input has not yet quiesced.
+                    if !charge.consumer_done {
+                        terminals[direction.index()] =
+                            state.send(RendererBridgeOutcome::SendResult {
+                                webview: WebviewId(key.webview),
+                                navigation: u64::from(key.navigation),
+                                request: key.message,
+                                disposition: WvTerminalDisposition::RouteRetired {
+                                    certainty: WvDispatchCertainty::OutcomeUnknown,
+                                },
+                            });
+                    }
+                } else {
+                    // Both receipts may have arrived just before retirement
+                    // acquired current. Complete the release here as well as
+                    // when the final native receipt arrives after retirement.
+                    terminals[direction.index()] = state.release_completed_native_event(key);
                 }
             }
-            Ok(())
+            super::collapse_app_results(terminals)
         })();
         super::collapse_app_results([availability, settlement])
     }
@@ -1590,6 +2044,7 @@ impl PrimaryRouterHandle {
             state
                 .ledger
                 .framework_quiesced_after_drain(direction, key, caller);
+            state.wake_parked();
         }
         Ok(())
     }
@@ -1670,13 +2125,13 @@ mod tests {
             ledger.reserve(Direction::RendererToMain, stamp(5), &owner, 0),
             Err(Admission::AtCapacity)
         );
-        ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner);
+        assert!(ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner));
         assert!(ledger.occupied(Direction::RendererToMain));
-        ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner);
+        assert!(!ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner));
         assert!(ledger.occupied(Direction::RendererToMain));
         ledger.native_quiesced(Direction::RendererToMain, stamp(4));
         assert!(!ledger.occupied(Direction::RendererToMain));
-        ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner);
+        assert!(!ledger.consumer_released(Direction::RendererToMain, stamp(4), &owner));
         assert_eq!(
             ledger.reserve(Direction::RendererToMain, stamp(5), &owner, 0),
             Ok(())
@@ -1826,7 +2281,12 @@ mod tests {
             );
         }
         assert_eq!(
-            ledger.reserve(Direction::RendererToMain, stamp(1), &owner, 262_145),
+            ledger.reserve(
+                Direction::RendererToMain,
+                stamp(1),
+                &owner,
+                MAX_DATA_RETAINED_BYTES + 1
+            ),
             Err(Admission::TooLarge)
         );
         assert!(!ledger.occupied(Direction::RendererToMain));

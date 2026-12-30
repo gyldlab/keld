@@ -13,7 +13,7 @@ const POLICY: &str =
     r#"{"profile":"legacy","windows":{"editor":{"web":{"csp":"original-editor-offline"}}}}"#;
 const HEADER: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self'; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'";
 const EMPTY_STYLE_POLICY: &str = r#"{"profile":"legacy","windows":{"editor":{"web":{"csp":"original-editor-offline-empty-style"}}}}"#;
-const EMPTY_STYLE_HEADER: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'";
+const EMPTY_STYLE_HEADER: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; style-src-attr 'unsafe-inline'; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'";
 
 struct PolicyFile(PathBuf);
 impl PolicyFile {
@@ -55,7 +55,13 @@ fn explicit_empty_style_catalog_choice_preserves_the_existing_strict_header()
         resolved.verified_sha256(),
         <[u8; 32]>::from(Sha256::digest(EMPTY_STYLE_POLICY.as_bytes()))
     );
-    assert!(!resolved.response_header().contains("unsafe-inline"));
+    // Inline text is admitted in style attributes only, never in elements or scripts.
+    let inline: Vec<_> = resolved
+        .response_header()
+        .split("; ")
+        .filter(|directive| directive.contains("unsafe-inline"))
+        .collect();
+    assert_eq!(inline, ["style-src-attr 'unsafe-inline'"]);
     assert!(!resolved.response_header().contains("unsafe-hashes"));
     let strict = PolicyFile::new(POLICY.as_bytes())?;
     assert_eq!(
@@ -66,9 +72,12 @@ fn explicit_empty_style_catalog_choice_preserves_the_existing_strict_header()
         HEADER
     );
     assert_eq!(
-        EMPTY_STYLE_HEADER.replace(" 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='", ""),
+        EMPTY_STYLE_HEADER.replace(
+            " 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; style-src-attr 'unsafe-inline'",
+            ""
+        ),
         HEADER,
-        "the explicit new choice adds exactly one initial-empty-text hash",
+        "the explicit new choice adds one initial-empty-text hash and style attributes",
     );
     Ok(())
 }

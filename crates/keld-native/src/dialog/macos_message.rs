@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use block2::RcBlock;
 use keld_ipc::IpcError;
@@ -62,6 +63,17 @@ fn response_index(response: NSModalResponse, count: usize) -> Result<Option<u32>
         .map_err(|_| invalid("native Message button index overflow"))
 }
 
+// Invoke only once AppKit has called back and the sheet is no longer visible.
+// Validation must not hide the already-observed physical drain from Core.
+fn drained_response_index(
+    state: &mut PanelState,
+    response: NSModalResponse,
+    buttons: usize,
+) -> Result<Option<u32>, IpcError> {
+    *state = PanelState::Drained;
+    response_index(response, buttons)
+}
+
 fn normalize_access_keys(input: &str) -> String {
     let mut chars = input.chars().peekable();
     let mut output = String::with_capacity(input.len());
@@ -78,13 +90,29 @@ fn normalize_access_keys(input: &str) -> String {
     output
 }
 
+fn button_title(label: &str, normalize: bool) -> String {
+    let title = if normalize {
+        normalize_access_keys(label)
+    } else {
+        label.to_owned()
+    };
+    // Like pinned Electron, replace empty titles after access-key normalization
+    // so AppKit never receives an empty title for an explicitly declared button.
+    // https://github.com/electron/electron/blob/v44.4.5/shell/browser/ui/message_box_mac.mm#L60-L66
+    if title.is_empty() {
+        "(empty)".to_owned()
+    } else {
+        title
+    }
+}
+
 /// One retained native sheet and its one-shot completion block. This type is
 /// `MainThreadOnly` through its owned `NSAlert`; it must never cross a worker.
 /// The caller MUST hold it until [`Self::poll_outcome`] confirms invisibility
 /// and the completion callback has run. No locks are held while `AppKit` runs.
 pub struct MacMessagePanel {
     alert: Retained<NSAlert>,
-    completion: Rc<Cell<Option<NSModalResponse>>>,
+    completion: Rc<Cell<Option<(NSModalResponse, Instant)>>>,
     callback: RcBlock<dyn Fn(NSModalResponse)>,
     buttons: usize,
     checkbox: bool,
@@ -100,6 +128,31 @@ impl std::fmt::Debug for MacMessagePanel {
             .field("checkbox", &self.checkbox)
             .finish_non_exhaustive()
     }
+}
+
+// Electron chooses an omitted cancel ID after normalizing labels, and
+// assigns Escape only when the alert has multiple explicit buttons.
+fn escape_button(options: &MessageOptions) -> Option<u32> {
+    if options.buttons.len() <= 1 {
+        return None;
+    }
+    options.cancel_id.or_else(|| {
+        options
+            .buttons
+            .iter()
+            .position(|label| {
+                let is_cancel = |text: &str| {
+                    text.eq_ignore_ascii_case("cancel") || text.eq_ignore_ascii_case("no")
+                };
+                if options.normalize_access_keys {
+                    is_cancel(&normalize_access_keys(label))
+                } else {
+                    is_cancel(label)
+                }
+            })
+            .and_then(|index| u32::try_from(index).ok())
+            .or(Some(u32::from(options.default_id == Some(0))))
+    })
 }
 
 impl MacMessagePanel {
@@ -124,23 +177,40 @@ impl MacMessagePanel {
             }
         });
         let count = options.buttons.len().max(1);
-        for (index, label) in options.buttons.iter().enumerate() {
-            let index = u32::try_from(index)
-                .map_err(|_| invalid("native Message button count exceeds u32 domain"))?;
-            let text = if options.normalize_access_keys {
-                normalize_access_keys(label)
-            } else {
-                label.clone()
-            };
-            let button = alert.addButtonWithTitle(&NSString::from_str(&text));
-            if index == 0 && options.default_id.is_some_and(|id| id > 0) {
-                button.setKeyEquivalent(&NSString::from_str(""));
+        let escape = escape_button(options);
+        for label in &options.buttons {
+            let text = button_title(label, options.normalize_access_keys);
+            let _ = alert.addButtonWithTitle(&NSString::from_str(&text));
+        }
+        // Match pinned Electron's ordering after all explicit buttons exist:
+        // clear the initial default, bind Return, then bind Escape. Leave the
+        // implicit native OK button alone.
+        if !options.buttons.is_empty() {
+            let buttons = alert.buttons();
+            if buttons.count() != options.buttons.len() {
+                return Err(invalid("native Message button count mismatch"));
             }
-            if options.default_id == Some(index) {
-                button.setKeyEquivalent(&NSString::from_str("\r"));
+            if let Some(default) = options.default_id {
+                let index = usize::try_from(default)
+                    .map_err(|_| invalid("native Message default button index overflow"))?;
+                buttons
+                    .objectAtIndex(0)
+                    .setKeyEquivalent(&NSString::from_str(""));
+                buttons
+                    .objectAtIndex(index)
+                    .setKeyEquivalent(&NSString::from_str("\r"));
             }
-            if options.cancel_id == Some(index) {
+            if let Some(cancel) = escape {
+                let index = usize::try_from(cancel)
+                    .map_err(|_| invalid("native Message cancel button index overflow"))?;
+                let button = buttons.objectAtIndex(index);
                 button.setKeyEquivalent(&NSString::from_str("\u{1b}"));
+                // Electron v44.4.5 message_box_mac.mm:69-85 assigns Escape
+                // last and highlights a shared explicit default/cancel button.
+                // Do not invent a second key equivalent or an event monitor.
+                if options.default_id == Some(cancel) {
+                    button.highlight(true);
+                }
             }
         }
         if let Some(label) = &options.checkbox_label {
@@ -159,7 +229,7 @@ impl MacMessagePanel {
         let completion_for_block = Rc::clone(&completion);
         let callback: RcBlock<dyn Fn(NSModalResponse)> = RcBlock::new(move |response| {
             if completion_for_block.get().is_none() {
-                completion_for_block.set(Some(response));
+                completion_for_block.set(Some((response, Instant::now())));
             }
         });
         Ok(Self {
@@ -217,6 +287,13 @@ impl MacMessagePanel {
         }
     }
 
+    /// Monotonic observation time of the first native callback, even if
+    /// the sheet is not yet physically drained.
+    #[must_use]
+    pub fn callback_at(&self) -> Option<Instant> {
+        self.completion.get().map(|(_, at)| at)
+    }
+
     /// Returns the single genuine outcome only after callback and real window
     /// invisibility. An outstanding cancellation is not proof of that drain.
     ///
@@ -227,13 +304,13 @@ impl MacMessagePanel {
         if self.state == PanelState::Prepared || self.state == PanelState::Drained {
             return Ok(None);
         }
-        let Some(response) = self.completion.get() else {
+        let Some((response, _)) = self.completion.get() else {
             return Ok(None);
         };
         if self.alert.window().isVisible() {
             return Ok(None);
         }
-        let value = response_index(response, self.buttons)?.map_or(
+        let value = drained_response_index(&mut self.state, response, self.buttons)?.map_or(
             MacMessageOutcome::Dismissed,
             |response| {
                 let checked = self.checkbox
@@ -247,7 +324,6 @@ impl MacMessagePanel {
                 })
             },
         );
-        self.state = PanelState::Drained;
         Ok(Some(value))
     }
 
@@ -297,6 +373,94 @@ mod tests {
         }
         assert!(response_index(NSAlertFirstButtonReturn + 3, 3).is_err());
         assert!(response_index(0, 3).is_err());
+    }
+
+    #[test]
+    fn hidden_callback_drains_even_when_appkit_response_is_invalid() {
+        for native_failure in [-1000, -1001, -1002, NSAlertFirstButtonReturn + 3] {
+            let mut state = PanelState::Presented;
+            assert!(
+                drained_response_index(&mut state, native_failure, 3).is_err(),
+                "invalid AppKit result must not synthesize a selection or Cancel"
+            );
+            assert_eq!(
+                state,
+                PanelState::Drained,
+                "the callback has run and the sheet is physically invisible"
+            );
+        }
+        let mut state = PanelState::CancelRequested;
+        assert!(matches!(
+            drained_response_index(&mut state, -1, 3),
+            Ok(None)
+        ));
+        assert_eq!(state, PanelState::Drained);
+        let mut state = PanelState::Presented;
+        assert!(matches!(
+            drained_response_index(&mut state, NSAlertFirstButtonReturn + 1, 3),
+            Ok(Some(1))
+        ));
+        assert_eq!(state, PanelState::Drained);
+    }
+
+    fn message_options(buttons: &[&str]) -> MessageOptions {
+        MessageOptions {
+            message: "Confirm".to_owned(),
+            kind: MessageKind::Question,
+            buttons: buttons.iter().map(|label| (*label).to_owned()).collect(),
+            default_id: None,
+            cancel_id: None,
+            normalize_access_keys: false,
+            title: None,
+            detail: None,
+            no_link: false,
+            checkbox_label: None,
+            checkbox_checked: None,
+        }
+    }
+
+    #[test]
+    fn empty_or_single_button_uses_native_key_equivalent() {
+        for buttons in [&[][..], &["OK"][..], &["Cancel"][..]] {
+            let mut options = message_options(buttons);
+            assert_eq!(escape_button(&options), None);
+            options.default_id = Some(0);
+            options.cancel_id = Some(0);
+            assert_eq!(escape_button(&options), None);
+        }
+    }
+
+    #[test]
+    fn multi_button_escape_matches_pinned_electron() {
+        let mut options = message_options(&["Save", "Later", "Discard"]);
+        assert_eq!(escape_button(&options), Some(0));
+        options.default_id = Some(0);
+        assert_eq!(escape_button(&options), Some(1));
+
+        options.buttons = ["Save", "Later", "&nO", "Cancel"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(escape_button(&options), Some(3));
+        options.normalize_access_keys = true;
+        assert_eq!(escape_button(&options), Some(2));
+
+        options.default_id = Some(2);
+        options.cancel_id = Some(2);
+        assert_eq!(escape_button(&options), Some(2));
+        options.cancel_id = Some(1);
+        assert_eq!(escape_button(&options), Some(1));
+    }
+
+    #[test]
+    fn explicit_empty_button_titles_use_the_pinned_electron_fallback() {
+        assert_eq!(button_title("", false), "(empty)");
+        assert_eq!(button_title("", true), "(empty)");
+        assert_eq!(button_title("&", true), "(empty)");
+        assert_eq!(button_title("&", false), "&");
+        assert_eq!(button_title("&&", true), "&");
+        assert_eq!(button_title("&Save", true), "Save");
+        assert_eq!(button_title("Save && Close", true), "Save & Close");
+        assert_eq!(button_title("Discard Changes", false), "Discard Changes");
     }
 
     #[test]

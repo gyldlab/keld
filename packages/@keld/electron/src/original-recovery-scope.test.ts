@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { encodeCompatControlEvent } from "@keld/kipc/compat-control";
 import { makeFixture } from "./original-recovery-startup.test-role.ts";
 
 test("API: exact finished original document is observed without native I/O", () => {
@@ -104,3 +105,36 @@ for (const change of [
     expect(current?.()).toBe(false);
   });
 }
+
+test("getURL follows the page's own fragment, as its IPC sender does", () => {
+  const f = makeFixture(),
+    ref = f.hostWindow();
+  f.commit(ref, 7);
+  const contents = f.enumerate()[0]!.webContents;
+  const committed = "keld-original://qualified/index.html";
+  const message = (navigation: number, number: number, url: string) =>
+    f.compat.apply(
+      f.compat.decode(
+        encodeCompatControlEvent({
+          variant: "RendererMessage",
+          webview: ref.id,
+          navigation,
+          message: number,
+          window_id: ref.id,
+          window_incarnation: ref.incarnation,
+          url,
+          origin: "keld-original://qualified",
+          topic: "rendererReq",
+          payload: new Uint8Array([0]),
+        }),
+      ),
+    );
+  expect(contents.getURL()).toBe(committed);
+  message(7, 1, committed + "#/route");
+  expect(contents.getURL()).toBe(committed + "#/route");
+  // A new document starts at its own address, and an old page cannot move it.
+  f.commit(ref, 8);
+  expect(contents.getURL()).toBe(committed);
+  message(7, 2, committed + "#/late");
+  expect(contents.getURL()).toBe(committed);
+});

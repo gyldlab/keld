@@ -18,19 +18,21 @@
 
 import "./entry-identity.ts";
 import { app } from "./app.ts";
-import { BrowserWindow } from "./browser-window.ts";
+import {
+  awaitOriginalIpcWindowCloseVeto,
+  BrowserWindow,
+  captureOriginalIpcWindowCloseSeq,
+  destroyOriginalIpcWindowDocument,
+  findIpcSenderContents,
+} from "./browser-window.ts";
 import { dialog } from "./dialog.ts";
 import { Menu, MenuItem } from "./menu.ts";
 import { nativeTheme } from "./native-theme.ts";
 import { screen } from "./screen.ts";
 import { session } from "./session.ts";
-import { ipcMain, installIpcMainDelivery } from "./ipc-main.ts";
+import { installIpcMainDelivery, ipcMain } from "./ipc-main.ts";
 import {
-  findIpcSenderContents,
-  awaitOriginalIpcWindowCloseVeto,
-  destroyOriginalIpcWindowDocument,
-} from "./browser-window.ts";
-import {
+  app as hostApp,
   registerCompatMainConsumer,
   sendCompatRequest,
 } from "@keld/api/internal/app";
@@ -40,25 +42,90 @@ installIpcMainDelivery({
   register: registerCompatMainConsumer,
   findSender: findIpcSenderContents,
   send: sendCompatRequest,
+  captureCloseSeq: captureOriginalIpcWindowCloseSeq,
   awaitCloseVeto: awaitOriginalIpcWindowCloseVeto,
   destroyOriginalDocument: destroyOriginalIpcWindowDocument,
-  report(error) {
+  report(error, source) {
     try {
-      console.error("KELD main IPC delivery failed:", error);
+      if (source) {
+        console.error("KELD main IPC delivery failed:", source, error);
+      } else {
+        console.error("KELD main IPC delivery failed:", error);
+      }
     } catch {
       /* diagnostic only */
     }
   },
 });
+// Electron keeps the main process alive when a promise nobody awaits rejects,
+// and prints a warning; Bun ends the process. An application's own listener
+// replaces this one. This one runs first, so that it still counts a one-time
+// listener added before this import. A throw or awaited rejection in the entry
+// module never reaches it, so that still ends the process.
+process.prependListener("unhandledRejection", (reason) => {
+  if (process.listenerCount("unhandledRejection") > 1) return;
+  try {
+    console.error("KELD unhandled promise rejection:", reason);
+  } catch {
+    /* diagnostic only */
+  }
+});
+// Electron also outlives an uncaught exception: it shows the error in a dialog.
+// Keld reports it. An application that fails before it is ready still ends. So
+// does one whose entry module fails later: Bun gives that failure the origin
+// "unhandledRejection", and an ordinary rejection goes to the listener above.
+process.prependListener("uncaughtException", (error, origin) => {
+  if (process.listenerCount("uncaughtException") > 1) return;
+  const running = hostApp.isReady() && origin !== "unhandledRejection";
+  try {
+    console.error("KELD uncaught exception:", error);
+  } catch {
+    /* diagnostic only */
+  }
+  if (!running) process.exit(1);
+});
 import {
-  ClipboardItem,
   clipboard,
+  ClipboardItem,
   nativeImage,
   shell,
 } from "./unsupported-bindings.ts";
 
 // One property owner is shared with the installed pre-entry bootstrap.
 import { installMainProcessFacts } from "./process-facts.ts";
+export type {
+  BrowserWindowEventMap,
+  BrowserWindowOptions,
+  CloseEvent,
+  WebContents,
+  WebContentsEventMap,
+  WebPreferences,
+} from "./types/browser-window.ts";
+export type {
+  MessageBoxOptions,
+  MessageBoxResult,
+  OpenDialogOptions,
+  OpenDialogResult,
+  SaveDialogOptions,
+  SaveDialogResult,
+} from "./types/dialog.ts";
+export type {
+  IpcMain,
+  IpcMainEvent,
+  IpcMainListener,
+  WebFrameMain,
+} from "./types/ipc-main.ts";
+export type {
+  MenuItemClick,
+  MenuItemConstructorOptions,
+  MenuItemType,
+} from "./types/menu.ts";
+export type {
+  DefaultSession,
+  WebRequestFilter,
+  WebRequestListener,
+} from "./types/session.ts";
+export type { TrackingIssue, UnsupportedKind } from "./types/unsupported.ts";
 installMainProcessFacts(
   process,
   hostLaunchFacts?.kind === "local-development"
@@ -80,30 +147,13 @@ export {
   shell,
   ipcMain,
 };
-export type {
-  IpcMainEvent,
-  IpcMainListener,
-  IpcMain,
-  WebFrameMain,
-} from "./ipc-main.ts";
-export type {
-  MessageBoxOptions,
-  MessageBoxResult,
-  OpenDialogOptions,
-  OpenDialogResult,
-  SaveDialogOptions,
-  SaveDialogResult,
-} from "./dialog.ts";
-export type {
-  BrowserWindowEventMap,
-  BrowserWindowOptions,
-  CloseEvent,
-  WebContents,
-  WebContentsEventMap,
-  WebPreferences,
-} from "./browser-window.ts";
-export type { KeldCallError } from "./link.ts";
-export type { TrackingIssue, UnsupportedKind } from "./unsupported.ts";
+export { isCallError, type KeldCallError } from "@keld/kipc";
+export { ELECTRON_VERSION_SHIM } from "./process-facts.ts";
+export {
+  UNSUPPORTED_MEMBER_CODE,
+  UnsupportedMemberError,
+  isUnsupportedMemberError,
+} from "./unsupported.ts";
 
 const electron = {
   ipcMain,
@@ -121,15 +171,3 @@ const electron = {
   shell,
 };
 export default electron;
-
-export type {
-  MenuItemConstructorOptions,
-  MenuItemClick,
-  MenuItemType,
-} from "./menu.ts";
-
-export type {
-  DefaultSession,
-  WebRequestFilter,
-  WebRequestListener,
-} from "./session.ts";

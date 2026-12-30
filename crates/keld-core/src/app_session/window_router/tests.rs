@@ -933,10 +933,10 @@ fn window_router_existing_primary_reader_admits_the_named_window_policy() -> Tes
         decode::<WindowResponse>(&bytes).expect("Create response"),
         WindowResponse::Created { window }
     );
-    caller.reader_stop.store(true, Ordering::Release);
+    fixture.handle.shutdown.stop_reader();
     join.join()
         .expect("join actual reader")
-        .expect("bounded poll exits on existing reader-stop owner");
+        .expect("the reader ends when its owner stops it");
     Ok(())
 }
 
@@ -1357,6 +1357,12 @@ impl WindowSession {
         WindowRef,
         keld_wv::NativeNavigationContext,
     )> {
+        // These component fixtures replace the Host's session after Ready.
+        // Qualify the registry before the original-page admission path.
+        assert!(
+            self.registry.mark_ready(),
+            "original recovery fixture requires a serviceable registry"
+        );
         self.registry
             .fixture_original_document(owner, WebviewId(700), Some(false), true)
     }
@@ -1396,6 +1402,265 @@ fn original_menu_quit_selection_reuses_exact_bootstrap_source_and_subscribed_own
         !session.original_menu_quit_selected(owner),
         "retired source cannot qualify"
     );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_original_reopen_uses_current_ready_owner_without_terminal_command() -> TestResult {
+    use std::io::{ErrorKind, Read as _};
+    fn no_intent(fixture: &mut Fixture) -> TestResult {
+        for event in [
+            AppWindowEvent::NativeOriginalReopenRequested,
+            AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+        ] {
+            fixture.handle.window_native_event(event)?;
+        }
+        let mut byte = [0_u8; 1];
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("ineligible OS intent must not publish");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+        assert!(
+            fixture.commands.try_recv().is_err(),
+            "no native terminal command"
+        );
+        Ok(())
+    }
+    let mut fixture = Fixture::new(Some(true))?;
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+    no_intent(&mut fixture)?; // no original source or subscribed role
+    let (_retained_stage, selection) =
+        crate::app_session::tests::gh499_graph::original_quit_selection();
+    fixture
+        .handle
+        .windows
+        .as_ref()
+        .expect("window owner")
+        .lock()
+        .expect("window lock")
+        .install_original_selection(selection)?;
+    no_intent(&mut fixture)?; // original selection alone is insufficient
+    fixture.subscribe()?;
+    no_intent(&mut fixture)?; // selected and subscribed, but not Ready
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_secs(3)))?;
+    fixture.ready()?;
+    // The files of the two earlier opens of the selected app are retained. Reopen
+    // remains a post-Ready intent.
+    for _ in 0..2 {
+        let (header, bytes) = read_frame(&mut fixture.peer)?;
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+        );
+        assert_eq!(
+            decode::<LifecycleEvent>(&bytes)?,
+            LifecycleEvent::OpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            }
+        );
+    }
+    for (event, expected) in [
+        (
+            AppWindowEvent::NativeOriginalReopenRequested,
+            LifecycleEvent::ReopenRequested,
+        ),
+        (
+            AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+            LifecycleEvent::OpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+        ),
+    ] {
+        fixture.handle.window_native_event(event)?;
+        let (header, bytes) = read_frame(&mut fixture.peer)?;
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+        );
+        assert_eq!(decode::<LifecycleEvent>(&bytes)?, expected);
+    }
+    fixture
+        .handle
+        .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+            path: "../bad".into(),
+        })?;
+    assert!(
+        fixture.commands.try_recv().is_err(),
+        "intent is not terminal"
+    );
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+    let caller = fixture.caller()?;
+    caller.reader_stop.store(true, Ordering::Release);
+    no_intent(&mut fixture)?; // retired role must not receive intent
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn initial_native_files_are_delivered_after_both_ready_and_subscription() -> TestResult {
+    use std::io::{ErrorKind, Read as _};
+    for ready_first in [false, true] {
+        let mut fixture = Fixture::new(Some(true))?;
+        let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+        fixture
+            .handle
+            .windows
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .install_original_selection(selection)?;
+        fixture
+            .handle
+            .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/initial.drawio".into(),
+            })?;
+        fixture
+            .handle
+            .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/later.drawio".into(),
+            })?;
+        if ready_first {
+            fixture.ready()?;
+        } else {
+            fixture.subscribe()?;
+        }
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+        let mut byte = [0_u8; 1];
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("both milestones required");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_secs(3)))?;
+        if ready_first {
+            fixture.subscribe()?;
+        } else {
+            fixture.ready()?;
+        }
+        for path in ["/private/tmp/initial.drawio", "/private/tmp/later.drawio"] {
+            let (header, bytes) = read_frame(&mut fixture.peer)?;
+            assert_eq!(
+                (header.kind, header.channel, header.corr),
+                (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+            );
+            assert_eq!(
+                decode::<LifecycleEvent>(&bytes)?,
+                LifecycleEvent::OpenFileRequested { path: path.into() }
+            );
+        }
+        // Re-subscribing must not replay the initial documents.
+        fixture.subscribe()?;
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("startup file consumed");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn initial_native_file_is_discarded_on_initial_role_retirement() -> TestResult {
+    let fixture = Fixture::new(Some(true))?;
+    let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+    let windows = fixture.handle.windows.as_ref().unwrap();
+    windows
+        .lock()
+        .unwrap()
+        .install_original_selection(selection)?;
+    fixture
+        .handle
+        .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+            path: "/private/tmp/initial.drawio".into(),
+        })?;
+    let caller = fixture.caller()?;
+    let owner = WindowOwner::new(caller.identity, caller.attempt);
+    {
+        let _transition = fixture.handle.shutdown.transition_guard();
+        let _current = fixture.handle.current.lock().unwrap();
+        fixture.handle.retire_window_owner(owner)?;
+    }
+    let session = windows.lock().unwrap();
+    assert!(session.startup_open.is_none());
+    Ok(())
+}
+
+/// The app's link has just broken and nobody has retired it yet.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_opened_on_a_broken_link_is_reported() -> TestResult {
+    use std::io::{Read as _, Seek as _};
+    const CHILD: &str = "KELD_BROKEN_LINK_OPEN_FILE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut fixture = Fixture::new(Some(true))?;
+        let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+        fixture
+            .handle
+            .windows
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .install_original_selection(selection)?;
+        fixture.subscribe()?;
+        fixture.ready()?;
+        drop(fixture.peer);
+        // The write owner decides what the broken link means for the session.
+        let _ =
+            fixture
+                .handle
+                .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                    path: "/private/tmp/a.drawio".into(),
+                });
+        return Ok(());
+    }
+    let mut stderr = tempfile::tempfile()?;
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "app_session::window_router::tests::a_file_opened_on_a_broken_link_is_reported",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr.try_clone()?)
+        .status()?;
+    assert!(status.success(), "{status:?}");
+    stderr.rewind()?;
+    let mut text = String::new();
+    stderr.read_to_string(&mut text)?;
+    assert_eq!(text.matches("KELD-WV-015: 1 file(s)").count(), 1, "{text}");
+    assert!(!text.contains("a.drawio"), "the path is the user's");
     Ok(())
 }
 

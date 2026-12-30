@@ -60,6 +60,10 @@ fn zero_first_kgc1_guardian_role() {
                     }
                     Err(source) => panic!("send KGC1 adversarial byte: {source}"),
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "drips input more slowly than the deadline under test"
+                )]
                 thread::sleep(Duration::from_millis(10));
             }
             dripped = Some(delivered);

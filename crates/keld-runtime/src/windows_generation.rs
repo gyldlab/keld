@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus};
 use std::time::Duration;
 
-use crate::windows_job::{WindowsLaunchedProcess, WindowsProcessJob};
+use crate::windows_job::{WindowsJobProcess, WindowsLaunchedProcess, WindowsProcessJob};
 use crate::windows_lpac::{WindowsLpacStdio, WindowsSuspendedChild, create_private_pipe};
 
 const FAMILY_RETIRE_DEADLINE: Duration = Duration::from_secs(10);
@@ -177,6 +177,17 @@ impl AsRawHandle for WindowsCapturedReader {
 enum Kind {
     Standard(Child),
     Generation(WindowsRoleChild),
+}
+
+/// Native generation children are already in their pre-resume generation Job; a
+/// further session family Job assigned here nests inside it.
+impl<'a> From<&'a WindowsSupervisedChild> for WindowsJobProcess<'a> {
+    fn from(child: &'a WindowsSupervisedChild) -> Self {
+        match &child.kind {
+            Kind::Standard(child) => child.into(),
+            Kind::Generation(child) => child.launch.child().into(),
+        }
+    }
 }
 
 /// Supervisor's Windows child, including the exact family-retirement responsibility.

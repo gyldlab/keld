@@ -1,6 +1,5 @@
-import type { MenuItemConstructorOptions } from "./menu.ts";
-
 /** Source-shaped original macOS electron.js:1949-2069; original is not evaluated. */
+import type { MenuItemConstructorOptions } from "./types/menu.ts";
 export function drawioMenuTemplate(
   disableUpdate: boolean,
   dontCheckUpdates: boolean | undefined,

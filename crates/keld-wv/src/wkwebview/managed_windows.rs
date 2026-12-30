@@ -24,7 +24,7 @@ use super::macos_resource_native::KeldAppSchemeHandler;
 use super::macos_resource_source::AdmittedWebAppSource;
 use super::{
     MacProfileOwner, MacRendererBridge, MacResourceView, RendererBridgeEndpoint, StartupPhase,
-    StartupTrace, View, WkUserEvent, mark_startup, page_load_trace_handler,
+    StartupTrace, View, WkUserEvent, mark_startup, page_collection, page_load_trace_handler,
 };
 use crate::WebviewId;
 use crate::engine::{
@@ -151,6 +151,8 @@ impl NativeBuild<'_> {
             })
             .transpose()
             .map_err(BuildFailure::webview)?;
+        // After the bridge, which gives the configuration a script controller of its own.
+        page_collection::install(&configuration);
         let navigation = installed
             .as_ref()
             .map(|installed| installed.bridge.navigation_handle());
@@ -353,6 +355,25 @@ pub(super) fn request_native_close(
     )
 }
 
+/// An operating-system Quit asks every registry-owned window to close, as its
+/// close button does. Each window's own `close` handler may still refuse.
+pub(super) fn request_closes(
+    views: &BTreeMap<u32, View>,
+    events: &Sender<AppWindowEvent>,
+) -> Result<(), WvError> {
+    views
+        .iter()
+        .filter(|(_, view)| view.registry_managed)
+        .try_for_each(|(id, _)| {
+            send(
+                events,
+                AppWindowEvent::WindowCloseRequested {
+                    view: WebviewId(*id),
+                },
+            )
+        })
+}
+
 pub(super) fn command(
     command: AppWindowCommand,
     native: &NativeBuild<'_>,
@@ -472,9 +493,7 @@ fn load_admitted_original(
     let Some(owner) = native.resource.as_ref() else {
         return refuse(NativeNavigationRefusal::MissingSource);
     };
-    let Ok(query) = query.as_str() else {
-        return refuse(NativeNavigationRefusal::InvalidQuery);
-    };
+    let query = query.as_str();
     // This command reports operation outcomes through the existing
     // captured-context event. Ok means handled, never Loaded.
     owner
@@ -913,7 +932,7 @@ pub(super) fn release(
 ) -> Result<bool, WvError> {
     let view = managed_view(views, id)?;
     if let Some(bridge) = bridges.get(&id.0) {
-        bridge.destroy();
+        bridge.retire(&view.webview.webview());
     }
     if let Some(resource) = view.resource.as_ref() {
         // The native document and every task become invalid immediately.
@@ -922,9 +941,9 @@ pub(super) fn release(
         resource.navigation.destroy();
         resource.handler.request_shutdown();
     }
-    let bridge_drained = bridges
-        .get(&id.0)
-        .map_or(Ok(true), MacRendererBridge::try_finish_retirement)?;
+    let bridge_drained = bridges.get(&id.0).map_or(Ok(true), |bridge| {
+        bridge.try_finish_retirement(&view.webview.webview())
+    })?;
     let resource_drained = view
         .resource
         .as_ref()
@@ -975,6 +994,26 @@ pub(super) fn finish_pending_releases(
     Ok(drained)
 }
 
+/// Offer every waiting page read the source-wide byte budget again. Any window
+/// may have released part of it in this turn.
+pub(super) fn dispatch_waiting_reads(views: &BTreeMap<u32, View>, first: &mut u32) {
+    offer_in_turn(views, first, |view| {
+        view.resource
+            .as_ref()
+            .is_some_and(|resource| resource.handler.dispatch_waiting_read())
+    });
+}
+
+/// `first` is the window that met a full budget last time. It goes first, and
+/// the others wait until its read fits, so windows with many or small reads
+/// cannot keep it waiting for ever.
+fn offer_in_turn<T>(views: &BTreeMap<u32, T>, first: &mut u32, waits: impl Fn(&T) -> bool) {
+    let mut turn = views.range(*first..).chain(views.range(..*first));
+    if let Some((id, _)) = turn.find(|(_, view)| waits(view)) {
+        *first = *id;
+    }
+}
+
 /// The earliest original reader deadline is a failure guard, never progress.
 pub(super) fn resource_shutdown_deadline(
     views: &BTreeMap<u32, View>,
@@ -1007,7 +1046,9 @@ pub(super) fn release_all(
 
 #[cfg(test)]
 mod tests {
-    use super::{appkit_registry_bounds, checked_logical_bounds, next_view_id, registry_frame};
+    use super::{
+        appkit_registry_bounds, checked_logical_bounds, next_view_id, offer_in_turn, registry_frame,
+    };
     use objc2_foundation::{NSPoint, NSRect, NSSize};
     use tao::dpi::{PhysicalPosition, PhysicalSize};
 
@@ -1125,6 +1166,34 @@ mod tests {
             assert!(appkit_registry_bounds(invalid, primary).is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_window_that_met_a_full_budget_is_served_before_the_others() {
+        use std::cell::Cell;
+        // Window 1 always has a small read ready; window 2 needs the full budget.
+        let views = std::collections::BTreeMap::from([(1, 1_u32), (2, 4), (3, 1)]);
+        let (free, served) = (Cell::new(2), Cell::new([0; 5]));
+        let offer = |need: &u32| {
+            if free.get() < *need {
+                return true;
+            }
+            free.set(free.get() - need);
+            let mut count = served.get();
+            count[*need as usize] += 1;
+            served.set(count);
+            false
+        };
+        let mut first = 0;
+        offer_in_turn(&views, &mut first, offer);
+        assert_eq!((first, served.get()[1]), (2, 1));
+        // The small read ended, but the budget is not whole yet: nobody else.
+        free.set(3);
+        offer_in_turn(&views, &mut first, offer);
+        assert_eq!((first, served.get()[1], free.get()), (2, 1, 3));
+        free.set(4);
+        offer_in_turn(&views, &mut first, offer);
+        assert_eq!(served.get()[4], 1);
     }
 
     #[test]

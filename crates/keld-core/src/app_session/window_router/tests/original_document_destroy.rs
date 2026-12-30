@@ -4,11 +4,12 @@ use super::{Fixture, TestResult, fact, owner_from, reply};
 use keld_ipc::CorrelationId;
 use keld_ipc::codec::decode;
 use keld_ipc::link::read_frame;
-use keld_ipc::window::{WindowEvent, WindowRequest, WindowResponse};
+use keld_ipc::window::{CloseVerdict, WindowEvent, WindowRequest, WindowResponse};
 use keld_ipc::{FrameKind, LIFECYCLE_CHANNEL, LifecycleEvent};
 use keld_wv::wkwebview::OriginalDocumentDestroyAdmission;
-use keld_wv::{AppWindowEvent, WebviewId};
+use keld_wv::{AppWindowCommand, AppWindowEvent, WebviewId};
 use std::sync::Arc;
+use std::time::Duration;
 
 #[test]
 fn original_document_destroy_waits_for_release_and_keeps_fact_reply_order() -> TestResult {
@@ -75,6 +76,7 @@ fn original_document_destroy_missing_source_is_nonfatal_and_generic_destroy_unch
         &WindowRequest::DestroyOriginalDocument {
             window,
             document_generation: 2,
+            close_seq: 1,
         },
         20,
     )?;
@@ -107,7 +109,7 @@ fn original_document_destroy_is_cancelled_before_current_take_interleaving() -> 
         .lock()
         .map_err(|_| std::io::Error::other("registry lock poisoned"))?
         .registry
-        .reserve_original_document_destroy(
+        .fixture_original_destroy_decision(
             owner,
             CorrelationId(20),
             window,
@@ -154,7 +156,7 @@ fn poisoned_registry_cancels_native_ticket_before_current_take_and_keeps_failure
         .lock()
         .map_err(|_| std::io::Error::other("Registry initially unpoisoned"))?
         .registry
-        .reserve_original_document_destroy(
+        .fixture_original_destroy_decision(
             owner,
             CorrelationId(20),
             window,
@@ -213,5 +215,78 @@ fn poisoned_registry_cancels_native_ticket_before_current_take_and_keeps_failure
         0,
         "actual retired app link must close"
     );
+    Ok(())
+}
+
+#[test]
+fn original_document_destroy_dispatch_uses_the_latest_settled_veto_of_the_same_document()
+-> TestResult {
+    let mut fixture = Fixture::new(Some(true))?;
+    fixture.subscribe()?;
+    fixture.ready()?;
+    let owner = owner_from(&fixture)?;
+    let (_root, native, window, _) = fixture
+        .handle
+        .windows
+        .as_ref()
+        .expect("registry")
+        .lock()
+        .map_err(|_| std::io::Error::other("registry lock poisoned"))?
+        .registry
+        .fixture_original_document(owner, WebviewId(700), Some(false), true)?;
+    let stamp = native.document().stamp();
+    let teardown = |close_seq| WindowRequest::DestroyOriginalDocument {
+        window,
+        document_generation: stamp.observed_generation(),
+        close_seq,
+    };
+    for close_seq in 1..=2 {
+        let request_correlation = 20 + u32::try_from(close_seq)? * 4;
+        fixture.call(&WindowRequest::RequestClose { window }, request_correlation)?;
+        fact(
+            &mut fixture,
+            &WindowEvent::CloseRequested { window, close_seq },
+        )?;
+        reply(
+            &mut fixture,
+            request_correlation,
+            WindowResponse::CloseRequested { close_seq },
+        )?;
+        fixture.call(&teardown(close_seq), request_correlation + 1)?;
+        fixture.error(request_correlation + 1, "KELD-CORE-054")?;
+        assert!(fixture.commands.try_recv().is_err());
+        fixture.call(
+            &WindowRequest::CloseReply {
+                window,
+                close_seq,
+                verdict: CloseVerdict::Veto,
+            },
+            request_correlation + 2,
+        )?;
+        reply(
+            &mut fixture,
+            request_correlation + 2,
+            WindowResponse::ReplyApplied,
+        )?;
+    }
+    fixture.call(&teardown(1), 31)?;
+    fixture.error(31, "KELD-CORE-054")?;
+    assert!(fixture.commands.try_recv().is_err());
+    fixture.call(&teardown(2), 32)?;
+    let AppWindowCommand::DestroyOriginalDocument {
+        view,
+        expected,
+        admission,
+    } = fixture.commands.recv_timeout(Duration::from_secs(3))?
+    else {
+        return Err("expected the scoped native command for the matching Veto".into());
+    };
+    assert_eq!(view, WebviewId(700));
+    assert_eq!(expected.stamp(), stamp);
+    assert!(admission.cancel_before_admission());
+    fixture
+        .handle
+        .window_native_event(AppWindowEvent::OriginalDocumentDestroyDecision { view, admission })?;
+    fixture.error(32, "KELD-CORE-054")?;
     Ok(())
 }

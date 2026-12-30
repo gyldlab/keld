@@ -19,6 +19,12 @@ use tao::event_loop::ControlFlow;
 use tao::platform::run_return::EventLoopExtRunReturn;
 use wry::WebViewExtMacOS;
 
+mod call_flood;
+mod event_retired;
+mod page_reload;
+mod resource_budget;
+mod send_backpressure;
+
 fn failure(detail: impl Into<String>) -> WvError {
     WvError::EventLoop(format!("preload native fixture: {}", detail.into()))
 }
@@ -108,6 +114,16 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
         "preload-origin"
             | "preload-preflight-facts"
             | "preload-postbind-burst"
+            | "preload-send-backpressure"
+            | "preload-event-retired"
+            | "preload-event-page-killed"
+            | "preload-event-page-stuck"
+            | "preload-page-stuck"
+            | "preload-call-flood"
+            | "preload-call-flood-loading"
+            | "preload-resource-budget"
+            | "preload-page-reload"
+            | "preload-resource-fanout"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
             | "preload-postbind-retire-order"
@@ -138,7 +154,12 @@ pub(super) fn run(source: &Arc<AdmittedWebAppSource>, case: &str) -> Result<Valu
         if matches!(&event, Event::LoopDestroyed) {
             return;
         }
-        *control = ControlFlow::WaitUntil(fixture.deadline);
+        *control = ControlFlow::WaitUntil(if case.ends_with("page-stuck") {
+            // The product loop wakes for its own retirement deadline.
+            Instant::now() + Duration::from_millis(50)
+        } else {
+            fixture.deadline
+        });
         let native = NativeBuild {
             target,
             profile: &engine.profile,
@@ -162,6 +183,7 @@ struct NavigationObservation {
     first_url: Option<String>,
     commits: u32,
     started: u32,
+    failed: u32,
     last_fact: Value,
     finished: bool,
 }
@@ -267,6 +289,8 @@ struct PreloadFixture<'a> {
     progress: ScenarioProgress,
     retirement: RetirementObservation,
     ending: FixtureEnding,
+    held_budget: Option<resource_budget::HeldBudget>,
+    stuck_process: i32,
 }
 impl<'a> PreloadFixture<'a> {
     fn new(
@@ -296,7 +320,8 @@ impl<'a> PreloadFixture<'a> {
             image_bytes: Some(1657),
         };
         let deadline = Instant::now() + Duration::from_secs(25);
-        let query = OriginalEntryQuery::new("inert-preload-native=1").map_err(failure)?;
+        let query = OriginalEntryQuery::new("inert-preload-native=1")
+            .map_err(|error| failure(error.to_string()))?;
         Ok(Self {
             platform: FixtureViews {
                 bridges: BTreeMap::new(),
@@ -334,6 +359,10 @@ impl<'a> PreloadFixture<'a> {
             },
             retirement: RetirementObservation::default(),
             ending: FixtureEnding::default(),
+            held_budget: (case == "preload-resource-budget")
+                .then(|| resource_budget::HeldBudget::new(source.retained_credit_account()))
+                .transpose()?,
+            stuck_process: 0,
         })
     }
     fn image(budget: &AppPreloadBudget) -> Result<Arc<super::AppPreloadImage>, WvError> {
@@ -345,7 +374,9 @@ impl<'a> PreloadFixture<'a> {
         .into_bytes();
         // Independent pin of the generic inert preload, not draw.io's preload.
         if bytes.len() != 1657
-            || format!("{:x}", sha2::Sha256::digest(&bytes))
+            || sha2::Sha256::digest(&bytes)
+                .iter()
+                .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
                 != "83018b62154e41fe2459a65a4bc2c4f69bbc9fe03de00012b5517590d6538477"
         {
             return Err(failure("generic native fixture preload changed"));
@@ -383,15 +414,26 @@ impl<'a> PreloadFixture<'a> {
                     x: None,
                     y: None,
                     original_source: Some(Arc::clone(self.source)),
-                    preload_image: self.image.take(),
+                    preload_image: if self.case.ends_with("page-stuck") {
+                        self.image.clone()
+                    } else {
+                        self.image.take()
+                    },
                 },
             )?;
         }
         self.consume_platform_event(event)?;
         self.consume_app_observations(native)?;
+        for (id, bridge) in &self.platform.bridges {
+            bridge.settle_event_after_turn(self.platform.views.get(id));
+        }
+        super::managed_windows::dispatch_waiting_reads(&self.platform.views, &mut 0);
         let Some(id) = self.selected else {
             return Ok(());
         };
+        if self.case == "preload-send-backpressure" && !self.release_full_receiver(id)? {
+            return Ok(());
+        }
         self.consume_renderer_requests(id)?;
         if self.ending.terminal {
             return Ok(());
@@ -400,6 +442,18 @@ impl<'a> PreloadFixture<'a> {
             "preload-attempt-hook-denied" | "preload-attempt-hook-reentrant" => {}
             "preload-control-error" => self.advance_control(id)?,
             "preload-preflight-facts" => self.advance_preflight(id)?,
+            "preload-send-backpressure" => self.advance_send_backpressure(id)?,
+            "preload-event-retired" => self.advance_event_retired(native, id)?,
+            "preload-event-page-killed" => self.advance_event_page_killed(id)?,
+            "preload-event-page-stuck" | "preload-page-stuck" => {
+                self.advance_event_page_stuck(native, id)?;
+            }
+            "preload-call-flood" | "preload-call-flood-loading" => {
+                self.advance_call_flood(native, id)?;
+            }
+            "preload-resource-budget" => self.advance_resource_budget(id)?,
+            "preload-page-reload" => self.advance_page_reload(native, id)?,
+            "preload-resource-fanout" => self.advance_resource_fanout(id)?,
             "preload-postbind-burst"
             | "preload-postbind-effect-burst"
             | "preload-postbind-refusal-order"
@@ -434,13 +488,7 @@ impl<'a> PreloadFixture<'a> {
                 }
             }
             Event::UserEvent(WkUserEvent::RendererCustody) => {
-                for (id, bridge) in &self.platform.bridges {
-                    if let Some(view) = self.platform.views.get(id) {
-                        bridge.service_original_calls(&view.webview.webview())?;
-                    } else {
-                        bridge.flush_controls();
-                    }
-                }
+                self.service_bridges()?;
             }
             Event::UserEvent(WkUserEvent::PreloadFixtureSnapshot {
                 view,
@@ -568,6 +616,16 @@ impl<'a> PreloadFixture<'a> {
                 );
                 self.ending.terminal = true;
             }
+            crate::engine::MacOriginalNavigationFact::Failed {
+                revoked: Some(_), ..
+            } if self.case.starts_with("preload-call-flood") => self.navigation.failed += 1,
+            crate::engine::MacOriginalNavigationFact::Failed { revoked: None, .. }
+                if self.case == "preload-page-reload" && matches!(self.progress.stage, 4 | 6) =>
+            {
+                self.navigation.failed += 1;
+            }
+            crate::engine::MacOriginalNavigationFact::Failed { .. }
+                if self.case == "preload-event-page-killed" && self.progress.stage >= 2 => {}
             crate::engine::MacOriginalNavigationFact::Failed { attempt, revoked } => {
                 self.navigation.last_fact = json!({"kind":"failed","operation":context.operation().get(),"view":context.view().0,"attempt_view":attempt.view().0,"revoked":revoked.is_some()});
                 return Err(failure(format!(
@@ -596,7 +654,24 @@ impl<'a> PreloadFixture<'a> {
             if request.webview() != id {
                 return Err(failure("foreign native request view"));
             }
+            let Some(request) = self.accept_budget_request(id, request)? else {
+                continue;
+            };
             match request.operation() {
+                RendererBridgeOperation::Preflight { .. }
+                    if self.case == "preload-send-backpressure" =>
+                {
+                    if self.accept_request_preflight(id, request)? {
+                        // The original preflight occupies the single slot until
+                        // the actual WebKit call and its terminal have finished.
+                        return Ok(());
+                    }
+                }
+                RendererBridgeOperation::Send { .. }
+                    if self.case == "preload-send-backpressure" =>
+                {
+                    self.accept_send(id, &request)?;
+                }
                 RendererBridgeOperation::Preflight { channel }
                     if self.case == "preload-preflight-facts" =>
                 {
@@ -613,7 +688,7 @@ impl<'a> PreloadFixture<'a> {
                 {
                     self.admit_burst_preflight(id, &request, channel)?;
                 }
-                RendererBridgeOperation::Send { channel }
+                RendererBridgeOperation::Send { channel, .. }
                     if matches!(
                         self.case,
                         "preload-postbind-burst"
@@ -656,6 +731,11 @@ impl<'a> PreloadFixture<'a> {
                     self.delivery.consumed = true;
                     self.delivery.disposition = Some(format!("{actual:?}"));
                 }
+                RendererBridgeOperation::EventRetired { certainty }
+                    if self.case.starts_with("preload-event-") =>
+                {
+                    self.observe_event_retired(&request, *certainty)?;
+                }
                 RendererBridgeOperation::EventQuiesced { completed } => {
                     if request.request() != self.delivery.id || !*completed {
                         return Err(failure("actual WK event evaluation failed"));
@@ -669,12 +749,16 @@ impl<'a> PreloadFixture<'a> {
                 }
             }
             // Real removal from this one bounded test receiver supplies capacity.
-            for (id, bridge) in &self.platform.bridges {
-                if let Some(view) = self.platform.views.get(id) {
-                    bridge.service_original_calls(&view.webview.webview())?;
-                } else {
-                    bridge.flush_controls();
-                }
+            self.service_bridges()?;
+        }
+        Ok(())
+    }
+    fn service_bridges(&self) -> Result<(), WvError> {
+        for (id, bridge) in &self.platform.bridges {
+            if let Some(view) = self.platform.views.get(id) {
+                bridge.service_original_calls(&view.webview.webview())?;
+            } else {
+                bridge.flush_controls();
             }
         }
         Ok(())
@@ -785,15 +869,20 @@ impl<'a> PreloadFixture<'a> {
                 .stamp()
                 .observed_generation(),
         );
-        self.platform.bridge(id)?.deliver(
-            &self.platform.view(id)?.webview.webview(),
-            RendererBridgeOutcome::Event {
-                webview: id,
-                navigation,
-                request,
-                channel: channel.to_owned(),
-                payload,
-            },
+        no_receipt(
+            self.platform
+                .bridge(id)?
+                .deliver(
+                    &self.platform.view(id)?.webview.webview(),
+                    RendererBridgeOutcome::Event {
+                        webview: id,
+                        navigation,
+                        request,
+                        channel: channel.to_owned(),
+                        payload,
+                    },
+                )?
+                .as_ref(),
         )
     }
     fn advance_control(&mut self, id: WebviewId) -> Result<(), WvError> {
@@ -1007,14 +1096,19 @@ impl<'a> PreloadFixture<'a> {
                 (true, successor.clone()),
                 (false, old),
             ] {
-                self.platform.bridge(id)?.deliver(
-                    &self.platform.view(id)?.webview.webview(),
-                    RendererBridgeOutcome::RouteState {
-                        webview: id,
-                        navigation: request.navigation(),
-                        ready,
-                        role,
-                    },
+                no_receipt(
+                    self.platform
+                        .bridge(id)?
+                        .deliver(
+                            &self.platform.view(id)?.webview.webview(),
+                            RendererBridgeOutcome::RouteState {
+                                webview: id,
+                                navigation: request.navigation(),
+                                ready,
+                                role,
+                            },
+                        )?
+                        .as_ref(),
                 )?;
             }
             self.receiver_role = successor;
@@ -1022,14 +1116,19 @@ impl<'a> PreloadFixture<'a> {
         }
         // This admits only the existing local Rust test receiver. It is neither
         // a HostGuard decision nor proof of an authenticated Bun subscription.
-        self.platform.bridge(id)?.deliver(
-            &self.platform.view(id)?.webview.webview(),
-            RendererBridgeOutcome::Preflight {
-                webview: id,
-                navigation: request.navigation(),
-                request: request.request(),
-                accepted: self.case != "preload-postbind-refusal-order",
-            },
+        no_receipt(
+            self.platform
+                .bridge(id)?
+                .deliver(
+                    &self.platform.view(id)?.webview.webview(),
+                    RendererBridgeOutcome::Preflight {
+                        webview: id,
+                        navigation: request.navigation(),
+                        request: request.request(),
+                        accepted: self.case != "preload-postbind-refusal-order",
+                    },
+                )?
+                .as_ref(),
         )
     }
     fn consume_burst_send(
@@ -1070,14 +1169,19 @@ impl<'a> PreloadFixture<'a> {
         self.burst.send_seen = self.burst.send_count == count;
         // Consumption is real at this test port; production transport is not
         // involved. The matching test response is sent only after this observation.
-        self.platform.bridge(id)?.deliver(
-            &self.platform.view(id)?.webview.webview(),
-            RendererBridgeOutcome::SendResult {
-                webview: id,
-                navigation: request.navigation(),
-                request: request.request(),
-                disposition: crate::wv_link::WvTerminalDisposition::Consumed,
-            },
+        no_receipt(
+            self.platform
+                .bridge(id)?
+                .deliver(
+                    &self.platform.view(id)?.webview.webview(),
+                    RendererBridgeOutcome::SendResult {
+                        webview: id,
+                        navigation: request.navigation(),
+                        request: request.request(),
+                        disposition: crate::wv_link::WvTerminalDisposition::Consumed,
+                    },
+                )?
+                .as_ref(),
         )
     }
     fn start_burst(&mut self, id: WebviewId, effect_burst: bool) -> Result<(), WvError> {
@@ -1222,6 +1326,10 @@ impl<'a> PreloadFixture<'a> {
         Ok(())
     }
     fn observe_burst_page(&mut self, id: WebviewId) -> Result<(), WvError> {
+        self.snapshot_burst_page(id)?;
+        self.check_burst_page(id)
+    }
+    fn snapshot_burst_page(&mut self, id: WebviewId) -> Result<(), WvError> {
         if !self.page.inflight && self.page.value.is_none() {
             self.page.inflight = true;
             let wake = self.proxy.clone();
@@ -1245,6 +1353,9 @@ impl<'a> PreloadFixture<'a> {
                 )
                 .map_err(|error| failure(error.to_string()))?;
         }
+        Ok(())
+    }
+    fn check_burst_page(&mut self, id: WebviewId) -> Result<(), WvError> {
         if let Some(page) = self.page.value.take() {
             let refused = matches!(
                 self.case,
@@ -1252,7 +1363,8 @@ impl<'a> PreloadFixture<'a> {
             );
             if page["order"] != json!([1, 2, 3])
                 || page["responses"].as_u64() != Some(u64::from(!refused))
-                || page["errors"].as_u64() != Some(0)
+                // A refused or retired request ends in the page's own error callback.
+                || page["errors"].as_u64() != Some(u64::from(refused))
                 || if refused {
                     page["response"] != serde_json::Value::Null || page["refusals"] != json!([4])
                 } else {
@@ -2091,8 +2203,14 @@ impl<'a> PreloadFixture<'a> {
         if !self.platform.views.is_empty() {
             engine.views = std::mem::take(&mut self.platform.views);
             engine.renderer_bridges = std::mem::take(&mut self.platform.bridges);
-            std::mem::forget(engine);
-            std::mem::forget(event_loop);
+            #[allow(
+                clippy::mem_forget,
+                reason = "a failed test child keeps its native owners until it exits"
+            )]
+            {
+                std::mem::forget(engine);
+                std::mem::forget(event_loop);
+            }
             return Err(self.ending.problem.unwrap_or_else(|| {
                 failure("native custody remains unproved; retained to child exit")
             }));
@@ -2100,6 +2218,7 @@ impl<'a> PreloadFixture<'a> {
         if let Some(error) = self.ending.problem {
             return Err(error);
         }
+        require_successful_tao_exit(code)?;
         if !self.retirement.released || self.budget.retained_bytes() != Some(0) {
             return Err(failure(
                 "native loop exited without proved view/image release",
@@ -2118,6 +2237,26 @@ impl<'a> PreloadFixture<'a> {
         report["run_return_code"] = json!(code);
         report["released"] = json!(self.retirement.released);
         Ok(report)
+    }
+}
+
+fn require_successful_tao_exit(code: i32) -> Result<(), WvError> {
+    if code == 0 {
+        return Ok(());
+    }
+    Err(failure(format!("Tao run_return exited with status {code}")))
+}
+
+#[cfg(test)]
+#[test]
+fn preload_fixture_rejects_nonzero_tao_exit_even_with_a_report() {
+    assert!(require_successful_tao_exit(0).is_ok());
+    for code in [1, -1, 17] {
+        let error = require_successful_tao_exit(code).expect_err("nonzero Tao status");
+        assert!(
+            error.to_string().contains(&format!("status {code}")),
+            "{error}"
+        );
     }
 }
 
@@ -2177,6 +2316,16 @@ fn observe_conditional_successor(
     })
 }
 
+/// These cases address the living document only, so no receipt may be owed.
+fn no_receipt(owed: Option<&super::RendererBridgeRequest>) -> Result<(), WvError> {
+    owed.map_or(Ok(()), |receipt| {
+        Err(failure(format!(
+            "outcome for request {} met no living document",
+            receipt.request()
+        )))
+    })
+}
+
 fn release_event(
     bridges: &BTreeMap<u32, super::MacRendererBridge>,
     views: &BTreeMap<u32, super::View>,
@@ -2184,19 +2333,22 @@ fn release_event(
     lease: &MacNativeDocumentLease,
     delivery: u32,
 ) -> Result<(), WvError> {
-    bridges
-        .get(&id.0)
-        .ok_or_else(|| failure("bridge absent"))?
-        .deliver(
-            &views
-                .get(&id.0)
-                .ok_or_else(|| failure("view absent"))?
-                .webview
-                .webview(),
-            RendererBridgeOutcome::EventReleased {
-                webview: id,
-                navigation: u64::from(lease.stamp().observed_generation()),
-                request: delivery,
-            },
-        )
+    no_receipt(
+        bridges
+            .get(&id.0)
+            .ok_or_else(|| failure("bridge absent"))?
+            .deliver(
+                &views
+                    .get(&id.0)
+                    .ok_or_else(|| failure("view absent"))?
+                    .webview
+                    .webview(),
+                RendererBridgeOutcome::EventReleased {
+                    webview: id,
+                    navigation: u64::from(lease.stamp().observed_generation()),
+                    request: delivery,
+                },
+            )?
+            .as_ref(),
+    )
 }

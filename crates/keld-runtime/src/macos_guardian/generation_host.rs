@@ -1,19 +1,22 @@
 //! One owner for host-side primary generation control and recovery transitions.
-use super::generation_wire::initial_generation_record_timeout;
+use super::generation_wire::{bound_generation_control, initial_generation_record_timeout};
 use super::process_group::{
     require_attested_group_absence_after_signal, terminate_attested_group,
     validate_guardian_child_group,
 };
+use crate::macos_wake::Wake;
+use std::sync::{Arc, PoisonError};
+use std::time::Duration;
+
 use super::{
     BoundRoleGeneration, CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED,
     CONTROL_REGISTERED, CONTROL_REVOKE, CONTROL_REVOKED, CONTROL_SPAWNED,
-    DEFAULT_ADMISSION_TIMEOUT, GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE,
-    GenerationControlReader, GenerationControlRecord, GenerationLease, GuardedPrimaryUpdate,
-    Instant, Mutex, Receiver, RecoveryState, RegisteredPrimaryGeneration, RevocationCause,
-    RoleEvent, RoleGenerationLease, RoleGenerationOwner, RoleOwner, RolePrincipal,
-    RoleProcessDrained, RuntimeError, SUPERVISED_QUIT_ACK_DEADLINE, Sender, collapse_failures,
-    decode_revocation_cause, io, lifecycle_error, lock_generation, lock_recovery, mpsc, thread,
-    write_generation_control,
+    DEFAULT_ADMISSION_TIMEOUT, GUARDIAN_SHUTDOWN_DEADLINE, GenerationControlReader,
+    GenerationControlRecord, GenerationLease, GuardedPrimaryUpdate, Instant, Mutex, Receiver,
+    RecoveryState, RegisteredPrimaryGeneration, RevocationCause, RoleEvent, RoleGenerationLease,
+    RoleGenerationOwner, RoleOwner, RolePrincipal, RoleProcessDrained, RuntimeError,
+    SUPERVISED_QUIT_ACK_DEADLINE, Sender, collapse_failures, decode_revocation_cause, io,
+    lifecycle_error, lock_generation, lock_recovery, mpsc, thread, write_generation_control,
 };
 
 #[cfg(test)]
@@ -31,26 +34,71 @@ pub(super) struct GenerationRegistrationFence {
     // A complete fixed PREPARE has arrived on the actual authenticated
     // generation-control stream, before the worker acquires recovery state.
     pub(super) received_prepare: Option<mpsc::SyncSender<()>>,
+    // Test-only native receipt after an idle KGC1 poll, armed by the parent
+    // while shutdown holds recovery state. It must never block that worker.
+    pub(super) received_idle: Option<(
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        mpsc::SyncSender<()>,
+    )>,
     // Independent test-only receipt after a complete authentic SPAWNED
     // record was decoded and its real OS parent/birth validated, but before
     // the host decides whether shutdown permits REGISTERED.
     pub(super) received_spawned: Option<mpsc::SyncSender<u32>>,
 }
 
+type OnChange = Box<dyn Fn(bool) + Send>;
+
+/// Tells the owner of a [`super::GuardedPrimary`] when it has something to observe.
+#[derive(Default)]
+pub(super) struct GenerationChanges(Mutex<(bool, Option<OnChange>)>);
+
+impl std::fmt::Debug for GenerationChanges {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("GenerationChanges")
+    }
+}
+
+impl GenerationChanges {
+    /// `ending`: the Guardian or this worker ends. It stays set for a later [`Self::watch`].
+    pub(super) fn signal(&self, ending: bool) {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.0 |= ending;
+        if let (ending, Some(on_change)) = &*state {
+            on_change(*ending);
+        }
+    }
+
+    pub(super) fn watch(&self, on_change: OnChange) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).1 = Some(on_change);
+        self.signal(false);
+    }
+}
+
+/// Signals the end of the worker also when it panics.
+pub(super) struct WorkerEnd(pub(super) Arc<GenerationChanges>);
+
+impl Drop for WorkerEnd {
+    fn drop(&mut self) {
+        self.0.signal(true);
+    }
+}
+
 /// The retained Guardian PID and the original authenticated-bootstrap deadline
 /// belong to one generation-control host admission, not separate callers.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct GenerationHostAdmission {
     guardian_pid: u32,
     first_record_deadline: Instant,
+    pub(super) changes: Arc<GenerationChanges>,
     pub(super) require_runtime_process_facts: bool,
 }
 
 impl GenerationHostAdmission {
-    pub(super) const fn new(guardian_pid: u32, first_record_deadline: Instant) -> Self {
+    pub(super) fn new(guardian_pid: u32, first_record_deadline: Instant) -> Self {
         Self {
             guardian_pid,
             first_record_deadline,
+            changes: Arc::default(),
             require_runtime_process_facts: false,
         }
     }
@@ -70,7 +118,10 @@ pub(super) struct HostGenerationState {
     pub(super) initial_decision_deadline: Option<Instant>,
 }
 
-#[allow(clippy::too_many_lines)] // one owner keeps every private protocol transition contiguous
+#[allow(
+    clippy::too_many_lines,
+    reason = "one owner keeps every private protocol transition contiguous"
+)]
 pub(super) fn run_generation_host(
     admission: GenerationHostAdmission,
     mut control: std::os::unix::net::UnixStream,
@@ -80,12 +131,15 @@ pub(super) fn run_generation_host(
     #[cfg(test)] provision_fence: Option<&GenerationProvisionFence>,
     #[cfg(test)] registration_fence: Option<&GenerationRegistrationFence>,
 ) -> Result<(), RuntimeError> {
-    control
-        .set_read_timeout(Some(GENERATION_CONTROL_POLL))
+    let changes = admission.changes;
+    bound_generation_control(&control)
         .map_err(|source| lifecycle_error("macOS guardian generation host deadline", source))?;
-    control
-        .set_write_timeout(Some(GENERATION_CONTROL_POLL))
-        .map_err(|source| lifecycle_error("macOS guardian generation host deadline", source))?;
+    let wake_failed = |source| lifecycle_error("macOS guardian generation host wake", source);
+    let wake = Wake::new().map_err(wake_failed)?;
+    wake.watch_readable(&control).map_err(wake_failed)?;
+    let mut guardian_runs = wake
+        .watch_exit(admission.guardian_pid)
+        .map_err(wake_failed)?;
     let (events_tx, events_rx) = mpsc::channel();
     let (bound_tx, bound_rx) = mpsc::channel();
     let mut owner = RoleGenerationOwner::new(
@@ -107,7 +161,25 @@ pub(super) fn run_generation_host(
         if let Some(lease) = state.lease.as_mut() {
             lease.poll()?;
         }
-        forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+        forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
+        // Only the next record or the Guardian's exit can change an idle state. Every other
+        // state has a deadline or an owner without a signal, so it keeps the timed read.
+        let idle = !first_record_pending
+            && control_reader.filled == 0
+            && state.pending_prepare.is_none()
+            && !state
+                .lease
+                .as_ref()
+                .is_some_and(GenerationLease::needs_poll);
+        if guardian_runs
+            && wake
+                .wait((!idle).then_some(Duration::ZERO))
+                .map_err(wake_failed)?
+                == Some(admission.guardian_pid)
+        {
+            guardian_runs = false;
+            changes.signal(true);
+        }
         // Authentication is not permission to hold the host's generation
         // worker forever with an open zero-byte KGC1 stream. The first fixed
         // control record shares the ORIGINAL authenticated-bootstrap deadline;
@@ -121,6 +193,8 @@ pub(super) fn run_generation_host(
         ) {
             Ok(record) => record,
             Err(error) if runtime_io_kind(&error) == Some(io::ErrorKind::UnexpectedEof) => {
+                // The end can wait 5 s for an acknowledgement before this worker ends.
+                changes.signal(true);
                 let result = finish_generation_control_eof(
                     error,
                     control_reader.filled,
@@ -128,11 +202,49 @@ pub(super) fn run_generation_host(
                     current_generation,
                     recovery_decision,
                 );
-                forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+                forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
                 return result;
             }
             Err(error) => return Err(error),
         };
+        #[cfg(test)]
+        if record.is_none()
+            && let Some((armed, idle)) =
+                registration_fence.and_then(|fence| fence.received_idle.as_ref())
+            && armed.load(std::sync::atomic::Ordering::Acquire)
+        {
+            // The worker must never wait for the observer.
+            let _ = idle.try_send(());
+        }
+        // After the retained OS Child has a terminal status, a peer that
+        // keeps KGC1 open without supplying another native record must not
+        // prevent the host from joining this worker. Drain any already-ready
+        // full control record first so queued CLEAR still gets validated.
+        // A complete control frame must reach its normal transition first.
+        // In particular the test's pre-S PREPARE receipt is emitted below
+        // while shutdown holds recovery's mutex through the actual S write.
+        // Taking that mutex for a complete record deadlocks PREPARE. Even
+        // an idle poll must not wait for the same mutex: the host can hold
+        // it while S is being committed and PREPARE can arrive next.
+        if record.is_none()
+            && reaped_shutdown_ready_without_wait(recovery_decision, current_generation)
+        {
+            let interrupted = lifecycle_error(
+                "macOS guardian generation worker after Guardian exit",
+                io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "original Guardian was reaped before native control peer closed",
+                ),
+            );
+            // A PREPARED but not REGISTERED lease can still own a native
+            // admission listener. Revoke it rather than detaching its worker.
+            if let Some(lease) = state.lease.take()
+                && let Err(cleanup) = lease.revoke(RevocationCause::Shutdown)
+            {
+                return Err(collapse_failures(vec![interrupted, cleanup]));
+            }
+            return Err(interrupted);
+        }
         if first_record_pending {
             if Instant::now() >= admission.first_record_deadline {
                 // A fully buffered late frame is not accepted after the
@@ -162,8 +274,11 @@ pub(super) fn run_generation_host(
                 )
             })?;
         }
-        let expected_attempt = lock_recovery(recovery_decision).expected_attempt;
         if let Some(record) = record {
+            // No recovery mutex acquisition on an idle KGC1 poll. A host
+            // holding denial through S must remain able to deliver its
+            // complete PREPARE receipt before any recovery-state read.
+            let expected_attempt = lock_recovery(recovery_decision).expected_attempt;
             if state.pending_prepare.is_some() {
                 return Err(invalid_control_transition(
                     "pending prepare",
@@ -275,7 +390,7 @@ pub(super) fn run_generation_host(
                     *lock_generation(current_generation) = Some(
                         RegisteredPrimaryGeneration::authenticated(record.attempt, group_identity),
                     );
-                    forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+                    forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
                     #[cfg(test)]
                     if let Some(fence) =
                         registration_fence.filter(|fence| fence.attempt == record.attempt)
@@ -333,7 +448,7 @@ pub(super) fn run_generation_host(
                         attempt: record.attempt,
                         principal,
                     });
-                    forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+                    forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
                     write_generation_control(
                         &mut control,
                         &GenerationControlRecord::new(CONTROL_REVOKED, record.attempt),
@@ -412,9 +527,9 @@ pub(super) fn run_generation_host(
                             retired.principal,
                             retired.attempt,
                         );
-                        let _ = updates_tx.send(GuardedPrimaryUpdate::Role(
-                            RoleEvent::ProcessDrained { retirement },
-                        ));
+                        let drained =
+                            GuardedPrimaryUpdate::Role(RoleEvent::ProcessDrained { retirement });
+                        let _ = send_update(updates_tx, &changes, drained);
                     }
                     write_generation_control(
                         &mut control,
@@ -484,12 +599,13 @@ pub(super) fn run_generation_host(
         state.lease = Some(provisioned.lease);
         state.pending_prepare = None;
         state.initial_decision_deadline = None;
-        forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+        forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
         if let Err(error) = write_generation_control(&mut control, &response) {
             if matches!(
                 runtime_io_kind(&error),
                 Some(io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset)
             ) {
+                changes.signal(true);
                 let result = finish_generation_control_eof(
                     error,
                     control_reader.filled,
@@ -497,11 +613,38 @@ pub(super) fn run_generation_host(
                     current_generation,
                     recovery_decision,
                 );
-                forward_generation_updates(updates_tx, &bound_rx, &events_rx)?;
+                forward_generation_updates(updates_tx, &changes, &bound_rx, &events_rx)?;
                 return result;
             }
             return Err(error);
         }
+    }
+}
+
+fn reaped_shutdown_ready_without_wait(
+    recovery: &Mutex<RecoveryState>,
+    current_generation: &Mutex<Option<RegisteredPrimaryGeneration>>,
+) -> bool {
+    let requested = match recovery.try_lock() {
+        Ok(guard) => guard.guardian_reaped_shutdown_at.is_some(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+            poisoned.into_inner().guardian_reaped_shutdown_at.is_some()
+        }
+        // An owned shutdown is performing its S/denial transaction. Let the
+        // native KGC1 reader poll again so a complete PREPARE can be handled
+        // before it attempts another recovery-state read.
+        Err(std::sync::TryLockError::WouldBlock) => false,
+    };
+    if !requested {
+        return false;
+    }
+    // The host may request interruption while a queued CLEAR still owns
+    // the registered group. Only honor it after that transition retires
+    // the group; the recovery guard has already been dropped.
+    match current_generation.try_lock() {
+        Ok(guard) => guard.is_none(),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().is_none(),
+        Err(std::sync::TryLockError::WouldBlock) => false,
     }
 }
 
@@ -631,19 +774,29 @@ pub(super) fn finish_generation_control_eof(
 
 fn forward_generation_updates(
     updates_tx: &Sender<GuardedPrimaryUpdate>,
+    changes: &GenerationChanges,
     bound_rx: &Receiver<BoundRoleGeneration>,
     events_rx: &Receiver<RoleEvent>,
 ) -> Result<(), RuntimeError> {
     while let Ok(bound) = bound_rx.try_recv() {
-        updates_tx
-            .send(GuardedPrimaryUpdate::Bound(bound))
-            .map_err(|_| generation_consumer_gone())?;
+        send_update(updates_tx, changes, GuardedPrimaryUpdate::Bound(bound))?;
     }
     while let Ok(event) = events_rx.try_recv() {
-        updates_tx
-            .send(GuardedPrimaryUpdate::Role(event))
-            .map_err(|_| generation_consumer_gone())?;
+        send_update(updates_tx, changes, GuardedPrimaryUpdate::Role(event))?;
     }
+    Ok(())
+}
+
+/// The only sender of updates, because the owner looks for one only after a signal.
+fn send_update(
+    updates_tx: &Sender<GuardedPrimaryUpdate>,
+    changes: &GenerationChanges,
+    update: GuardedPrimaryUpdate,
+) -> Result<(), RuntimeError> {
+    updates_tx
+        .send(update)
+        .map_err(|_| generation_consumer_gone())?;
+    changes.signal(false);
     Ok(())
 }
 

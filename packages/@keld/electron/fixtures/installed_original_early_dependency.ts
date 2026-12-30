@@ -1,4 +1,5 @@
 /** First application dependency: observations only, never an admission fixture. */
+import "./installed_original_dependency_start.ts";
 import { app } from "../src/app.ts";
 
 function fact(read: () => unknown): unknown {

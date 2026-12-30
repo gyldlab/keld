@@ -21,7 +21,7 @@ use objc2::MainThreadMarker;
 use super::window_registry::WindowOwner;
 use super::{
     ActivePrimaryGeneration, HostAppError, PrimaryCallerContext, PrimaryRouterHandle, app_detail,
-    app_ipc, encode, with_primary_caller_locked, write_frame,
+    app_ipc, app_reply_write, encode, with_primary_caller_locked, write_frame,
 };
 
 const GUARD_FIX: &str = "Add the exact menu literal to app.system in the verified permissions source and rebuild the app.";
@@ -29,6 +29,10 @@ const RETIRED_FIX: &str = "Install a fresh menu from the current authenticated a
 const CAPACITY_FIX: &str =
     "Wait for the outstanding menu installation to finish before submitting another installation.";
 const UNKNOWN_FIX: &str = "Inspect the Host installation outcome before a fresh deliberate install; never automatically replay an unknown effect.";
+// GH480 first-proof terminal diagnostics have one Host-owned registry identity.
+// The original typed ERR and its independently registered cause code remain unchanged.
+const DIAGNOSTIC_CODE: &str = "KELD-COMPAT-015";
+const DIAGNOSTIC_FIX: &str = "Inspect the Host menu diagnostic phase, result and cause code; correct the verified permission or native failure before a fresh deliberate install. Never replay an unknown effect.";
 
 struct MenuWork {
     caller: PrimaryCallerContext,
@@ -154,6 +158,28 @@ impl MenuSession {
         }
         Ok(())
     }
+    /// Native cancellation only disarms the installation. The current
+    /// writer still owns any reserved call and its terminal response.
+    fn clear_native_installation(
+        &self,
+        caller: Option<&PrimaryCallerContext>,
+        phase: &'static str,
+    ) -> Result<(), HostAppError> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| app_detail(phase, "menu lock poisoned"))?;
+        if caller.is_none_or(|caller| {
+            state
+                .installed
+                .as_ref()
+                .is_some_and(|installed| same_caller(&installed.caller, caller))
+        }) {
+            state.installed = None;
+        }
+        Ok(())
+    }
+
     /// A duplicate outstanding correlation is terminal; distinct fresh calls
     /// remain decodable so the route can emit one typed/captured capacity ERR.
     pub(super) fn admission(
@@ -208,43 +234,67 @@ fn native_reason(error: &IpcError) -> &'static str {
 }
 impl std::fmt::Display for Diagnostic<'_> {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            out,
-            "{} phase={} result={} correlation={} role={:?} menu-generation={:?} ticket={:?} fix={:?}",
-            self.error.code,
-            self.phase,
-            self.result,
-            self.correlation,
-            self.role,
-            self.generation,
-            self.ticket,
-            self.fix
-        )?;
+        let mut record = serde_json::json!({
+            "code": DIAGNOSTIC_CODE,
+            "cause_code": self.error.code.as_str(),
+            "phase": self.phase,
+            "result": self.result,
+            "correlation": (self.correlation != 0).then_some(self.correlation),
+            "role_generation": self.role,
+            "menu_generation": self.generation,
+            "ticket": self.ticket,
+            "fix": DIAGNOSTIC_FIX,
+            "cause_fix": self.fix,
+        });
         if let Some(evidence) = self.activation {
-            write!(
-                out,
-                " activation-generation={} activation-command={} activation-sequence={} native-action={:?} native-tree-current-before-dispatch={} native-cause={:?}",
-                evidence.stamp.generation,
-                evidence.stamp.command,
-                evidence.stamp.sequence,
-                evidence.action,
-                evidence.tree_current_before_dispatch,
-                evidence.reason,
-            )?;
+            let fields = record.as_object_mut().ok_or(std::fmt::Error)?;
+            fields.insert(
+                "activation_generation".to_owned(),
+                serde_json::json!(evidence.stamp.generation),
+            );
+            fields.insert(
+                "activation_command".to_owned(),
+                serde_json::json!(evidence.stamp.command),
+            );
+            fields.insert(
+                "activation_sequence".to_owned(),
+                serde_json::json!(evidence.stamp.sequence),
+            );
+            fields.insert(
+                "native_action".to_owned(),
+                serde_json::json!(evidence.action.map(|action| format!("{action:?}"))),
+            );
+            fields.insert(
+                "native_tree_current_before_dispatch".to_owned(),
+                serde_json::json!(evidence.tree_current_before_dispatch),
+            );
+            fields.insert(
+                "native_cause".to_owned(),
+                serde_json::json!(evidence.reason),
+            );
             if let Some(focus) = evidence.focus {
-                write!(
-                    out,
-                    " app-active-at-click={} key-window-at-click={} main-window-at-click={} app-active-before-dispatch={} key-window-before-dispatch={} main-window-before-dispatch={}",
-                    focus.at_click.app_active,
-                    focus.at_click.key_window_present,
-                    focus.at_click.main_window_present,
-                    focus.before_dispatch.app_active,
-                    focus.before_dispatch.key_window_present,
-                    focus.before_dispatch.main_window_present,
-                )?;
+                for (name, value) in [
+                    ("app_active_at_click", focus.at_click.app_active),
+                    ("key_window_at_click", focus.at_click.key_window_present),
+                    ("main_window_at_click", focus.at_click.main_window_present),
+                    (
+                        "app_active_before_dispatch",
+                        focus.before_dispatch.app_active,
+                    ),
+                    (
+                        "key_window_before_dispatch",
+                        focus.before_dispatch.key_window_present,
+                    ),
+                    (
+                        "main_window_before_dispatch",
+                        focus.before_dispatch.main_window_present,
+                    ),
+                ] {
+                    fields.insert(name.to_owned(), serde_json::json!(value));
+                }
             }
         }
-        Ok(())
+        out.write_str(&record.to_string())
     }
 }
 fn diagnostic(record: &Diagnostic<'_>) {
@@ -280,6 +330,17 @@ fn install_error(
     result: &'static str,
     fix: &'static str,
 ) -> Result<(), HostAppError> {
+    write_install_error(active, correlation, error, result, fix)
+        .map_err(|source| app_reply_write("menu correlated ERR", &source))
+}
+
+fn write_install_error(
+    active: &mut ActivePrimaryGeneration,
+    correlation: CorrelationId,
+    error: &CallError,
+    result: &'static str,
+    fix: &'static str,
+) -> Result<(), IpcError> {
     diagnostic(&Diagnostic {
         error,
         phase: "install",
@@ -297,15 +358,14 @@ fn install_error(
         correlation,
         error,
     )
-    .map_err(|source| app_ipc("menu correlated ERR", &source))
 }
 fn install_reply(
     active: &mut ActivePrimaryGeneration,
     correlation: CorrelationId,
     receipt: MenuInstallReceipt,
-) -> Result<(), HostAppError> {
+) -> Result<(), (&'static str, IpcError)> {
     let result = (|| {
-        let bytes = encode(&receipt).map_err(|source| app_ipc("menu receipt encode", &source))?;
+        let bytes = encode(&receipt).map_err(|source| ("menu receipt encode", source))?;
         write_frame(
             &mut active.writer,
             FrameKind::Reply,
@@ -314,7 +374,7 @@ fn install_reply(
             correlation,
             &bytes,
         )
-        .map_err(|source| app_ipc("menu correlated receipt", &source))
+        .map_err(|source| ("menu correlated receipt", source))
     })();
     if result.is_err() {
         diagnostic(&Diagnostic {
@@ -332,6 +392,14 @@ fn install_reply(
     result
 }
 
+/// The user's Quit reached the Host while no application generation could answer it.
+fn report_undelivered_quit() {
+    eprintln!(
+        "keld-core: Quit was not delivered because the application cannot receive it now; if it is \
+         starting or restarting, choose Quit again once its window responds"
+    );
+}
+
 impl PrimaryRouterHandle {
     fn original_menu_quit_selected(
         &self,
@@ -346,6 +414,43 @@ impl PrimaryRouterHandle {
                 .map_err(|_| app_detail("native menu Quit selection", "window lock poisoned"))?;
             Ok(windows.original_menu_quit_selected(window_owner(caller)))
         })
+    }
+    /// Deliver an OS-originated intent to the existing original-app Quit owner.
+    /// Do not require a window or an installed menu item to exist: Cmd+Q after
+    /// the last window closes still belongs to the subscribed app generation.
+    pub(super) fn request_original_native_quit(&self) -> Result<(), HostAppError> {
+        let transition = self.shutdown.transition_guard();
+        if !self.shutdown.is_running() {
+            return Ok(());
+        }
+        let mut current = self
+            .current
+            .lock()
+            .map_err(|_| app_detail("OS Quit intent", "generation lock poisoned"))?;
+        let Some(active) = current.as_mut().filter(|active| {
+            active.identity.is_primary() && !active.reader_stop.load(super::Ordering::Acquire)
+        }) else {
+            report_undelivered_quit();
+            return Ok(());
+        };
+        let caller = PrimaryCallerContext {
+            attempt: active.attempt,
+            identity: active.identity,
+            reader_stop: Arc::clone(&active.reader_stop),
+        };
+        if !self.original_menu_quit_selected(&caller)? {
+            report_undelivered_quit();
+            return Ok(());
+        }
+        // The typed OS notification is a lifecycle intent, not an app-owned
+        // menu effect. The selected current owner's Quit handler may veto it.
+        if let Err(source) = publish_quit_requested(active) {
+            let failure = quit_intent_write_failure(self, &mut current, caller.attempt, &source);
+            drop(current);
+            drop(transition);
+            return failure.finish(self);
+        }
+        Ok(())
     }
     pub(super) fn dispatch_menu(
         &self,
@@ -402,8 +507,9 @@ impl PrimaryRouterHandle {
     }
 }
 
-// Called only inside the final canonical menu Guard effect and current-role
-// fence. This unit carries intent, not a terminal Quit/permission/window cause.
+// The current-role fence covers both the typed OS notification and app menu
+// activation. The latter also requires its canonical Guard effect.
+// This unit carries intent, not a terminal Quit/permission/window cause.
 fn publish_quit_requested(active: &mut ActivePrimaryGeneration) -> Result<(), IpcError> {
     let payload = encode(&LifecycleEvent::QuitRequested)?;
     write_frame(
@@ -421,18 +527,129 @@ fn retire_quit_intent_write_failure(
     attempt: u32,
     source: &IpcError,
     menu_state: std::sync::MutexGuard<'_, MenuState>,
-) -> HostAppError {
+) -> MenuWriteFailure {
     // Retirement re-enters this same menu owner. The current/transition fence
     // remains held by the caller, while the menu state lock ends before it.
     drop(menu_state);
-    let primary = app_ipc("native menu QuitRequested write", source);
-    let retirement = router.retire_current_generation_locked(
+    quit_intent_write_failure(router, current, attempt, source)
+}
+fn quit_intent_write_failure(
+    router: &PrimaryRouterHandle,
+    current: &mut Option<ActivePrimaryGeneration>,
+    attempt: u32,
+    source: &IpcError,
+) -> MenuWriteFailure {
+    retire_menu_write_failure(
+        router,
         current,
         attempt,
+        source,
+        "native menu QuitRequested write",
         "native menu Quit intent retired after failed write",
         "native menu Quit intent link close",
-    );
-    super::append_app_cleanup(primary, [retirement])
+    )
+}
+
+fn retire_menu_write_failure(
+    router: &PrimaryRouterHandle,
+    current: &mut Option<ActivePrimaryGeneration>,
+    attempt: u32,
+    source: &IpcError,
+    phase: &'static str,
+    pending_detail: &'static str,
+    link_phase: &'static str,
+) -> MenuWriteFailure {
+    // The exact caller and transition are still fenced by the caller.
+    let primary = app_ipc(phase, source);
+    let retirement =
+        router.retire_current_generation_locked(current, attempt, pending_detail, link_phase);
+    MenuWriteFailure {
+        primary,
+        retirement,
+        attempt,
+        link_lost: matches!(source, IpcError::Io(_) | IpcError::Timeout),
+    }
+}
+
+struct MenuWriteFailure {
+    primary: HostAppError,
+    retirement: Result<(), HostAppError>,
+    attempt: u32,
+    link_lost: bool,
+}
+
+impl MenuWriteFailure {
+    /// Recover only after dropping the writer fence. Do not replay the old
+    /// role's native effect, intent, or correlated response.
+    fn finish(self, router: &PrimaryRouterHandle) -> Result<(), HostAppError> {
+        let Self {
+            primary,
+            retirement,
+            attempt,
+            link_lost,
+        } = self;
+        if !link_lost {
+            return Err(super::append_app_cleanup(primary, [retirement]));
+        }
+        match (retirement, router.link_failed(attempt)) {
+            (Ok(()), Ok(())) => {
+                let _ = writeln!(std::io::stderr().lock(), "{primary}");
+                Ok(())
+            }
+            (retirement, recovery) => {
+                Err(super::append_app_cleanup(primary, [retirement, recovery]))
+            }
+        }
+    }
+}
+
+fn settle_install(
+    router: &PrimaryRouterHandle,
+    current: &mut Option<ActivePrimaryGeneration>,
+    mut state: std::sync::MutexGuard<'_, MenuState>,
+    work: MenuWork,
+    installed: Result<Result<MenuInstallReceipt, IpcError>, CallError>,
+) -> Result<Option<MenuWriteFailure>, HostAppError> {
+    let active = current
+        .as_mut()
+        .ok_or_else(|| app_detail("menu install", "current caller disappeared"))?;
+    let attempt = work.caller.attempt;
+    let correlation = work.correlation;
+    let write_error = |active, error: &CallError, result, fix| {
+        write_install_error(active, correlation, error, result, fix)
+            .map_err(|source| ("menu correlated ERR", source))
+    };
+    let write = match installed {
+        Err(error) => write_error(active, &error, "denied", GUARD_FIX),
+        Ok(Err(_)) => write_error(
+            active,
+            &MenuFault::NativeFailure.call_error(),
+            "native-failed",
+            MenuFault::NativeFailure.fix(),
+        ),
+        Ok(Ok(receipt)) => {
+            state.installed = Some(InstalledOwner {
+                caller: work.caller,
+                generation: receipt.generation,
+            });
+            install_reply(active, correlation, receipt)
+        }
+    };
+    let Err((phase, source)) = write else {
+        return Ok(None);
+    };
+    // Retirement takes this same state lock. Retain the current/transition
+    // fences but release menu state before it re-enters the menu owner.
+    drop(state);
+    Ok(Some(retire_menu_write_failure(
+        router,
+        current,
+        attempt,
+        &source,
+        phase,
+        "menu installation retired after failed terminal write",
+        "menu installation link close",
+    )))
 }
 
 /// Main-thread-only native owner composed into the existing WV service closure.
@@ -460,20 +677,9 @@ impl MenuMainOwner {
     ) -> Result<(), HostAppError> {
         if stopping || !router.shutdown.is_running() {
             self.native.cancel();
-            let mut state = self
+            return self
                 .session
-                .state
-                .lock()
-                .map_err(|_| app_detail("menu shutdown", "menu lock poisoned"))?;
-            state.installed = None;
-            if let Some(work) = state.pending.take() {
-                report_retired_install(
-                    &CallError::generation_retired(),
-                    work.caller.attempt,
-                    work.correlation,
-                );
-            }
-            return Ok(());
+                .clear_native_installation(None, "menu shutdown");
         }
         self.install_pending(router)?;
         self.dispatch_activation(router, request_close)
@@ -491,12 +697,10 @@ impl MenuMainOwner {
             return Ok(());
         };
         let mut entered = false;
+        let mut failure = None;
         let result =
             with_primary_caller_locked(&router.current, &router.shutdown, &caller, |current| {
                 entered = true;
-                let active = current
-                    .as_mut()
-                    .ok_or_else(|| app_detail("menu install", "current caller disappeared"))?;
                 let mut state = self
                     .session
                     .state
@@ -509,30 +713,15 @@ impl MenuMainOwner {
                 let installed = self
                     .session
                     .authorize(|| self.native.install(&work.request));
-                match installed {
-                    Err(error) => {
-                        install_error(active, work.correlation, &error, "denied", GUARD_FIX)
-                    }
-                    Ok(Err(_)) => install_error(
-                        active,
-                        work.correlation,
-                        &MenuFault::NativeFailure.call_error(),
-                        "native-failed",
-                        MenuFault::NativeFailure.fix(),
-                    ),
-                    Ok(Ok(receipt)) => {
-                        state.installed = Some(InstalledOwner {
-                            caller: work.caller,
-                            generation: receipt.generation,
-                        });
-                        install_reply(active, work.correlation, receipt)
-                    }
-                }
+                failure = settle_install(router, current, state, work, installed)?;
+                Ok(())
             });
         if !entered {
-            self.session.retire(window_owner(&caller))?;
+            self.session
+                .clear_native_installation(Some(&caller), "menu retirement")?;
         }
-        result
+        result?;
+        failure.map_or(Ok(()), |failure| failure.finish(router))
     }
     fn dispatch_activation(
         &mut self,
@@ -551,6 +740,7 @@ impl MenuMainOwner {
             return Ok(());
         };
         let mut entered = false;
+        let mut failure = None;
         let result = with_primary_caller_locked(
             &router.current,
             &router.shutdown,
@@ -613,13 +803,14 @@ impl MenuMainOwner {
                 if let Some(source) = quit_write_failure {
                     // Retirement re-enters the existing menu owner: release that
                     // state lock first while retaining transition/current fences.
-                    return Err(retire_quit_intent_write_failure(
+                    failure = Some(retire_quit_intent_write_failure(
                         router,
                         current,
                         owner.caller.attempt,
                         &source,
                         state,
                     ));
+                    return Ok(());
                 }
                 finish_menu_activation(
                     &mut self.native,
@@ -634,9 +825,11 @@ impl MenuMainOwner {
         );
         if !entered {
             self.native.cancel();
-            self.session.retire(window_owner(&owner.caller))?;
+            self.session
+                .clear_native_installation(Some(&owner.caller), "menu retirement")?;
         }
-        result
+        result?;
+        failure.map_or(Ok(()), |failure| failure.finish(router))
     }
 }
 fn discard_invalid_activation(
@@ -799,15 +992,33 @@ mod activation_diagnostic_tests {
             }),
         };
         let line = diagnostic.to_string();
-        assert!(line.starts_with(
-            "KELD-NATIVE-017 phase=activation result=native-failed correlation=0 role=Some(1) menu-generation=Some(1) ticket=None"
-        ));
-        assert!(line.contains(
-            "activation-generation=1 activation-command=13 activation-sequence=2 native-action=Some(NativeRole(Quit)) native-tree-current-before-dispatch=false native-cause=\"native menu tree is no longer installed\""
-        ));
-        assert!(line.contains(
-            "app-active-at-click=false key-window-at-click=false main-window-at-click=true app-active-before-dispatch=true key-window-before-dispatch=true main-window-before-dispatch=true"
-        ));
+        let parsed: serde_json::Value =
+            serde_json::from_str(&line).expect("complete native activation JSONL");
+        assert_eq!(parsed["code"], "KELD-COMPAT-015");
+        assert_eq!(parsed["cause_code"], "KELD-NATIVE-017");
+        assert_eq!(parsed["fix"], DIAGNOSTIC_FIX);
+        assert_eq!(parsed["cause_fix"], MenuFault::NativeFailure.fix());
+        assert_eq!(parsed["phase"], "activation");
+        assert_eq!(parsed["result"], "native-failed");
+        assert!(parsed["correlation"].is_null());
+        assert_eq!(parsed["role_generation"], 1);
+        assert_eq!(parsed["menu_generation"], 1);
+        assert!(parsed["ticket"].is_null());
+        assert_eq!(parsed["activation_generation"], 1);
+        assert_eq!(parsed["activation_command"], 13);
+        assert_eq!(parsed["activation_sequence"], 2);
+        assert_eq!(parsed["native_action"], "NativeRole(Quit)");
+        assert_eq!(parsed["native_tree_current_before_dispatch"], false);
+        assert_eq!(
+            parsed["native_cause"],
+            "native menu tree is no longer installed"
+        );
+        assert_eq!(parsed["app_active_at_click"], false);
+        assert_eq!(parsed["key_window_at_click"], false);
+        assert_eq!(parsed["main_window_at_click"], true);
+        assert_eq!(parsed["app_active_before_dispatch"], true);
+        assert_eq!(parsed["key_window_before_dispatch"], true);
+        assert_eq!(parsed["main_window_before_dispatch"], true);
         assert!(!line.contains("0x"), "native handles must stay private");
     }
 
@@ -847,16 +1058,22 @@ mod activation_diagnostic_tests {
                     reason: "native menu action had no key window at click",
                 }),
             };
-            let expected = format!(
-                "app-active-at-click={} key-window-at-click={} main-window-at-click={} app-active-before-dispatch={} key-window-before-dispatch={} main-window-before-dispatch={}",
-                mask & 1 != 0,
-                mask & 2 != 0,
-                mask & 4 != 0,
-                mask & 8 != 0,
-                mask & 16 != 0,
-                mask & 32 != 0,
-            );
-            assert!(diagnostic.to_string().ends_with(&expected), "mask {mask}");
+            let line = diagnostic.to_string();
+            let fields: serde_json::Value =
+                serde_json::from_str(&line).expect("native activation JSONL");
+            for (index, key) in [
+                "app_active_at_click",
+                "key_window_at_click",
+                "main_window_at_click",
+                "app_active_before_dispatch",
+                "key_window_before_dispatch",
+                "main_window_before_dispatch",
+            ]
+            .iter()
+            .enumerate()
+            {
+                assert_eq!(fields[*key], flags[index], "mask {mask} field {key}");
+            }
         }
     }
 }

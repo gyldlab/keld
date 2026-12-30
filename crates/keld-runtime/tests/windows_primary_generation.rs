@@ -1,7 +1,11 @@
 //! Real-Windows KEL-75/T8 primary-generation contract.
 
 #![cfg(windows)]
-#![allow(clippy::expect_used, clippy::panic)] // Integration-test failures are assertion oracles.
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "Integration-test failures are assertion oracles"
+)]
 
 use std::fs;
 use std::io::{BufReader, ErrorKind, Read, Write};
@@ -22,6 +26,9 @@ use keld_runtime::primary::{
     PrimaryRoleSupervisor,
 };
 use keld_runtime::{RestartPolicy, SupervisorOutcome};
+
+#[path = "windows_primary_generation/families.rs"]
+mod families;
 
 const EVENT_DEADLINE: Duration = Duration::from_secs(10);
 const CONTROL_POLL: Duration = Duration::from_millis(200);
@@ -125,7 +132,7 @@ fn run_clean_successor_cycle(fixture: &PrimaryFixture) {
     echo.join();
 }
 
-fn start_primary(fixture: &PrimaryFixture) -> PrimaryRoleSupervisor {
+fn primary_config(fixture: &PrimaryFixture) -> PrimaryRoleConfig {
     // Native generation admission needs an absolute executable. The fixture
     // resolves Bun only here, never inside an installed Host's trust boundary.
     let path = std::env::var_os("PATH").expect("native Bun integration prerequisite PATH");
@@ -133,18 +140,20 @@ fn start_primary(fixture: &PrimaryFixture) -> PrimaryRoleSupervisor {
         .map(|directory| directory.join("bun.exe"))
         .find_map(|candidate| std::fs::canonicalize(candidate).ok())
         .expect("native Bun integration prerequisite executable on PATH");
-    PrimaryRoleSupervisor::start_with_bound_generations(
-        PrimaryRoleConfig::new(bun)
-            .arg(PrimaryFixture::script_path())
-            .arg(fixture.control_port().to_string())
-            .current_dir(fixture.dir())
-            .restart_policy(RestartPolicy {
-                max_crashes: 3,
-                window_secs: 30,
-            })
-            .admission_timeout(Duration::from_secs(10)),
-    )
-    .expect("Windows primary role must spawn under Bun")
+    PrimaryRoleConfig::new(bun)
+        .arg(PrimaryFixture::script_path())
+        .arg(fixture.control_port().to_string())
+        .current_dir(fixture.dir())
+        .restart_policy(RestartPolicy {
+            max_crashes: 3,
+            window_secs: 30,
+        })
+        .admission_timeout(Duration::from_secs(10))
+}
+
+fn start_primary(fixture: &PrimaryFixture) -> PrimaryRoleSupervisor {
+    PrimaryRoleSupervisor::start_with_bound_generations(primary_config(fixture))
+        .expect("Windows primary role must spawn under Bun")
 }
 
 fn expect_provisioned(

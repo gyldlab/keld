@@ -290,6 +290,56 @@ fn compile_local_boot_bytes(
     }
 }
 
+// Format successful Pack output without asserting unobserved runtime admission.
+// The caller emits this report only after native packaging succeeds.
+#[cfg(any(target_os = "macos", test))]
+fn successful_local_build_report(
+    app: &std::path::Path,
+    dmg: &std::path::Path,
+    receipt: &std::path::Path,
+) -> String {
+    format!(
+        "Requested security profile: legacy\n{}\nBuilt app: {}\nBuilt DMG: {}\nBuild receipt: {}\n",
+        keld_guard::LEGACY_PROFILE_FORFEIT,
+        app.display(),
+        dmg.display(),
+        receipt.display()
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn installed_generated_sources(
+    original_relative: &str,
+    original_graph: bool,
+) -> Result<Vec<MacosGeneratedFile>, BuildError> {
+    keld_core::app_session::macos_local_launch_bootstrap_sources()
+        .into_iter()
+        // Ordinary applications may use this app-root filename themselves.
+        // Only the sealed original-graph route owns the generated fourth leaf.
+        .filter(|(path, _)| {
+            original_graph || *path != keld_core::app_session::MACOS_LOCAL_RUNTIME_ENTRY_PATH
+        })
+        .map(|(path, bytes)| {
+            let bytes = if original_graph
+                && path == keld_core::app_session::MACOS_LOCAL_RUNTIME_ENTRY_PATH
+            {
+                // The same original entry is compiled into boot, generated
+                // here before Pack's census, and checked by installed Core.
+                keld_core::app_session::macos_local_original_entry_bootstrap_source(
+                    original_relative,
+                )
+                .map_err(|error| BuildError::input("installed original entry", error))?
+            } else {
+                bytes.to_vec()
+            };
+            Ok(MacosGeneratedFile {
+                path: path.to_owned(),
+                bytes,
+            })
+        })
+        .collect()
+}
+
 #[cfg(target_os = "macos")]
 fn run_macos_native() -> Result<(), BuildError> {
     let root = env::current_dir()
@@ -320,12 +370,15 @@ fn run_macos_native() -> Result<(), BuildError> {
         version: app.version,
         bundle_version: build.bundle_version,
         minimum_system_version: build.minimum_system_version,
-        icon: build.icon.is_some(),
-        bun_sha256: build.bun.sha256,
+        // Pack takes these from the files it seals.
+        bun_tree_sha256: [0; 32],
+        boot_sha256: [0; 32],
+        icon_sha256: None,
     };
     metadata
         .validate()
         .map_err(|error| BuildError::input("Apple bundle metadata", error))?;
+    let generated = installed_generated_sources(&app.entry, graph_capture.is_some())?;
     let package = MacosPackageInput {
         project_root: root,
         metadata,
@@ -345,13 +398,7 @@ fn run_macos_native() -> Result<(), BuildError> {
         icon: build.icon,
         boot,
         permissions,
-        generated: keld_core::app_session::macos_local_launch_bootstrap_sources()
-            .into_iter()
-            .map(|(path, bytes)| MacosGeneratedFile {
-                path: path.to_owned(),
-                bytes: bytes.to_vec(),
-            })
-            .collect(),
+        generated,
         out_dir: build.out_dir,
     };
     let result = if let Some((selected, expected)) = graph_capture {
@@ -383,15 +430,71 @@ fn run_macos_native() -> Result<(), BuildError> {
         keld_pack::produce_macos_local(&package)
             .map_err(|error| BuildError::input("macOS assembly", error))?
     };
-    println!("Built app: {}", result.app.display());
-    println!("Built DMG: {}", result.dmg.display());
-    println!("Build receipt: {}", result.receipt.display());
+    print!(
+        "{}",
+        successful_local_build_report(&result.app, &result.dmg, &result.receipt)
+    );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pack_stages_one_exact_original_entry_source_before_graph_capture() {
+        let original = installed_generated_sources("src/main.mjs", true)
+            .expect("Host-selected original entry is canonical");
+        let ordinary = installed_generated_sources("src/main.mjs", false)
+            .expect("plain installed application retains only three generated owners");
+        assert_eq!(original.len(), 4);
+        assert_eq!(ordinary.len(), 3);
+
+        let selected = keld_core::app_session::MACOS_LOCAL_RUNTIME_ENTRY_PATH;
+        for index in 0..3 {
+            assert_eq!(original[index].path, ordinary[index].path);
+            assert_eq!(original[index].bytes, ordinary[index].bytes);
+        }
+        assert_eq!(original[3].path, selected);
+        assert!(ordinary.iter().all(|source| source.path != selected));
+        // The producer boundary must stage the complete Core-owned byte image.
+        // Do not couple Pack's receipt check to JavaScript implementation names.
+        assert_eq!(
+            original[3].bytes,
+            keld_core::app_session::macos_local_original_entry_bootstrap_source("src/main.mjs")
+                .expect("Core renders the selected original"),
+            "Pack must stage the exact original bootstrap that installed Core admits"
+        );
+        let space = installed_generated_sources("src/with space.mjs", true)
+            .expect("a graph-approved entry with a space is buildable");
+        assert_eq!(
+            space[3].bytes,
+            keld_core::app_session::macos_local_original_entry_bootstrap_source(
+                "src/with space.mjs"
+            )
+            .expect("Core renders the space-containing original"),
+            "Pack must preserve Core's complete rendering of a literal path with a space"
+        );
+        for valid in ["src/main#fragment.mjs", "src/main%25.mjs"] {
+            assert!(
+                installed_generated_sources(valid, true).is_ok(),
+                "a valid graph filename is a filesystem member, not an import URL: {valid}"
+            );
+        }
+        for invalid in [
+            "src/../other.mjs",
+            "src/./main.mjs",
+            "src\\main.mjs",
+            "src/main?query.mjs",
+            "src/folder?name/main.mjs",
+        ] {
+            assert!(
+                installed_generated_sources(invalid, true).is_err(),
+                "producer must preserve the graph path refusal: {invalid}"
+            );
+        }
+    }
 
     #[test]
     fn local_package_requires_explicit_legacy_policy_at_guard_boundary() {
@@ -448,6 +551,24 @@ mod tests {
             .expect_err("native Windows required");
         assert_eq!(error.exit_code(), 2);
         assert!(error.to_string().contains("no inputs were read"));
+    }
+
+    #[test]
+    fn successful_local_build_discloses_the_requested_legacy_profile_and_forfeiture() {
+        let report = successful_local_build_report(
+            std::path::Path::new("Example.app"),
+            std::path::Path::new("Example.dmg"),
+            std::path::Path::new("build-receipt.json"),
+        );
+        assert_eq!(
+            report,
+            format!(
+                "Requested security profile: legacy\n{}\nBuilt app: Example.app\nBuilt DMG: Example.dmg\nBuild receipt: build-receipt.json\n",
+                keld_guard::LEGACY_PROFILE_FORFEIT
+            )
+        );
+        assert!(!report.contains("strict verified"));
+        assert!(!report.contains("effective profile"));
     }
 
     #[test]

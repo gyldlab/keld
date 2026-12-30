@@ -2,7 +2,7 @@
   "schema": "keld.compat.denominator/v1",
   "panel": "showcase",
   "corpus_id": "electron-native-v1",
-  "corpus_sha256": "sha256:a2ce4eb6c833d7080dbc8b912d1fd1c37624a8422b3d2860eed6942e5baeae57",
+  "corpus_sha256": "sha256:472d13209b18fe3b0d09ae0d6915e26b46bc50f82b1853cb16c834034866af8a",
   "kind": "primary_workflow",
   "cells": [
     {

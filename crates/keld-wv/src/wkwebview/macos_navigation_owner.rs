@@ -18,8 +18,9 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSString, NSURL, NSURLRequest};
 use objc2_web_kit::{
     WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
-    WKNavigationResponse, WKNavigationResponsePolicy, WKWebView,
+    WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType, WKWebView,
 };
+use sha2::{Digest, Sha256};
 
 use super::macos_document::{
     NativeAttempt, NativeCommittedStamp, NativeDocumentOwner, RetainedNavigationWitness,
@@ -120,6 +121,57 @@ impl FixtureNativeFailures {
 struct NativeLoad {
     context: NativeNavigationContext,
     witness: RetainedNavigationWitness,
+    committed_url: Option<(NativeCommittedStamp, [u8; 32])>,
+    /// Present until `WebKit` starts this load. Until then a step of the old page
+    /// replaces it, and `WebKit` reports neither a failure nor a finish.
+    unstarted: Option<UnstartedLoad>,
+}
+
+struct UnstartedLoad {
+    url: String,
+    allowed: bool,
+}
+
+/// Whether a page may take this main-frame step. It may move to a fragment of its own
+/// page; anything else would replace the document behind the Host's back. A history step
+/// to the page without a fragment loads an older document again.
+fn page_may_navigate(kind: WKNavigationType, current: &str, target: &str) -> bool {
+    let page = |url: &str| url.split('#').next().map(str::to_owned);
+    target.contains('#')
+        && page(current) == page(target)
+        && matches!(
+            kind,
+            WKNavigationType::LinkActivated
+                | WKNavigationType::Other
+                | WKNavigationType::BackForward
+        )
+}
+
+// A missing/changed URL or a non-current commit stays on the normal
+// capture and qualification path. The supplied predicate checks the native
+// observations against the original stamp, not just the document's URL.
+fn is_exact_commit_replay<Stamp>(
+    committed: Option<(Stamp, [u8; 32])>,
+    observed_url: Option<[u8; 32]>,
+    is_same_current_commit: impl FnOnce(Stamp) -> bool,
+) -> bool {
+    committed.is_some_and(|(stamp, digest)| {
+        is_same_current_commit(stamp) && observed_url == Some(digest)
+    })
+}
+
+// A replay can compare its bounded native URL with the already qualified
+// one without allocating another owned string or taking shared data credit.
+fn bounded_native_url_digest(url: &NSString) -> Option<[u8; 32]> {
+    let units = url.length();
+    if units == 0 || units > ORIGINAL_WEBAPP_LIMITS.max_url_utf16_units {
+        return None;
+    }
+    let mut digest = Sha256::new();
+    for index in 0..units {
+        digest.update(url.characterAtIndex(index).to_le_bytes());
+    }
+    Some(digest.finalize().into())
 }
 
 // Cold, native-owner preparation only. This function neither mints a document
@@ -163,6 +215,13 @@ define_class!(
             action: &WKNavigationAction,
             handler: &block2::Block<dyn Fn(WKNavigationActionPolicy)>,
         ) {
+            if self.refuses_navigation(view, action) {
+                eprintln!(
+                    "KELD-WV-005: a page tried to reload or leave its own document; the document stays open, and only the application can load it again"
+                );
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                return;
+            }
             // SAFETY: original Wry delegate implements this exact selector,
             // still retained on the UI thread by this proxy and Wry's webview.
             unsafe {
@@ -212,6 +271,22 @@ define_class!(
             };
             self.record_native_finish(view, navigation);
             self.forward_finish(view, navigation);
+        }
+
+        #[unsafe(method(webView:didStartProvisionalNavigation:))]
+        fn did_start(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            if self.owns(view)
+                && let Some(navigation) = navigation
+                && let Some(load) = self
+                    .ivars()
+                    .actual_load
+                    .borrow_mut()
+                    .as_mut()
+                    .filter(|load| load.witness.matches(self.ivars().view, navigation))
+            {
+                load.unstarted = None;
+            }
+            // Wry 0.56.1 does not implement this optional selector.
         }
 
         #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
@@ -315,7 +390,10 @@ impl KeldNavigationOwner {
     /// Wrap Wry's real installed navigation delegate after the guarded empty
     /// facade `WKWebView` exists. Original delegate remains live/retained;
     /// create exactly one wrapper per native view on the UI owner.
-    #[allow(unsafe_code)] // Read/set WK weak delegate, one MainThreadOnly init.
+    #[allow(
+        unsafe_code,
+        reason = "Read/set WK weak delegate, one MainThreadOnly init"
+    )]
     pub(super) fn install(
         view_id: WebviewId,
         view: &WKWebView,
@@ -385,6 +463,82 @@ impl KeldNavigationOwner {
         true
     }
 
+    /// Only a Host load may replace the document. `WebKit` would commit a page's
+    /// own reload or navigation without a Host witness, and the window would then
+    /// be dead for good.
+    #[allow(unsafe_code, reason = "Getters of the callback's own action and view")]
+    fn refuses_navigation(&self, view: &WKWebView, action: &WKNavigationAction) -> bool {
+        if !self.owns(view) {
+            return false;
+        }
+        // SAFETY: WebKit lends this live action to the main-thread callback of the
+        // checked view. The getters retain nothing beyond this function.
+        let (main_frame, download, kind, target, current) = unsafe {
+            (
+                action
+                    .targetFrame()
+                    .is_some_and(|frame| frame.isMainFrame()),
+                action.shouldPerformDownload(),
+                action.navigationType(),
+                action.request().URL().and_then(|url| url.absoluteString()),
+                view.URL().and_then(|url| url.absoluteString()),
+            )
+        };
+        if !main_frame {
+            return false;
+        }
+        if download {
+            // It stays on the page, yet `WebKit` drops the load it had not started.
+            self.fail_replaced_load();
+            return false;
+        }
+        let target = target.map(|url| url.to_string());
+        if kind == WKNavigationType::Other
+            && let Some(load) = self
+                .ivars()
+                .actual_load
+                .borrow_mut()
+                .as_mut()
+                .and_then(|load| load.unstarted.as_mut())
+                .filter(|load| Some(&load.url) == target.as_ref())
+        {
+            load.allowed = true;
+            return false;
+        }
+        self.fail_replaced_load();
+        let (Some(target), Some(current)) = (target, current) else {
+            return true;
+        };
+        !page_may_navigate(kind, &current.to_string(), &target)
+    }
+
+    /// A page step after the Host load was allowed, but before `WebKit` started it, has
+    /// replaced that load without a callback. Settle it, so the application can retry.
+    fn fail_replaced_load(&self) {
+        let replaced = self
+            .ivars()
+            .actual_load
+            .borrow_mut()
+            .take_if(|load| load.unstarted.as_ref().is_some_and(|load| load.allowed));
+        if let Some(load) = replaced {
+            self.settle_failed(&load);
+        }
+    }
+
+    fn settle_failed(&self, load: &NativeLoad) {
+        let attempt = load.witness.attempt;
+        let previous = self.ivars().document.borrow().current_stamp();
+        self.ivars().document.borrow_mut().fail_attempt(attempt);
+        self.ivars().finished.set(None);
+        self.publish(
+            load.context,
+            MacOriginalNavigationFact::Failed {
+                attempt: MacNativeAttempt(attempt),
+                revoked: previous.map(MacNativeDocumentStamp),
+            },
+        );
+    }
+
     fn revoke_unexpected(&self) {
         let accepted = self
             .ivars()
@@ -410,7 +564,7 @@ impl KeldNavigationOwner {
 
     /// A stamped event is historical evidence only. Each native operation
     /// must perform this exact live-owner test on the UI turn that uses it.
-    #[allow(dead_code)] // GH484/GH462 native page/eval admission consumers
+    #[allow(dead_code, reason = "GH484/GH462 native page/eval admission consumers")]
     pub(super) fn still_current(&self, expected: MacNativeDocumentStamp) -> bool {
         self.ivars().document.borrow().current_stamp() == Some(expected.0)
     }
@@ -471,7 +625,10 @@ impl KeldNavigationOwner {
     /// Run one accepted Host operation on the actual UI-owned WK view.
     /// Normal refusals and native failures are correlated observations, never
     /// a fatal command error or an app-visible load-success acknowledgement.
-    #[allow(unsafe_code)] // Same actual WK loadRequest operation and retained result.
+    #[allow(
+        unsafe_code,
+        reason = "Same actual WK loadRequest operation and retained result"
+    )]
     pub(super) fn load_verified_entry(
         &self,
         view: &WKWebView,
@@ -536,10 +693,21 @@ impl KeldNavigationOwner {
             );
             return;
         }
-        self.ivars()
-            .actual_load
-            .borrow_mut()
-            .replace(NativeLoad { context, witness });
+        // Read now: `WebKit` normalizes the URL it was asked for and shows it as the
+        // view's own only until the old page next changes its address.
+        // SAFETY: a getter on the same live view, on its UI thread.
+        let pending = unsafe { view.URL() }
+            .or_else(|| request.URL())
+            .and_then(|url| url.absoluteString());
+        self.ivars().actual_load.borrow_mut().replace(NativeLoad {
+            context,
+            witness,
+            committed_url: None,
+            unstarted: pending.map(|url| UnstartedLoad {
+                url: url.to_string(),
+                allowed: false,
+            }),
+        });
         self.publish(
             context,
             MacOriginalNavigationFact::Started {
@@ -694,6 +862,7 @@ impl KeldNavigationOwner {
         };
         let attempt = witness.witness.attempt;
         let context = witness.context;
+        let committed_url = witness.committed_url;
         drop(expected);
         // SAFETY: UI-owned native WKWebView actual committed URL (post-redirect)
         // is corroborated with the selected original entry and source object.
@@ -702,6 +871,15 @@ impl KeldNavigationOwner {
             self.revoke_unexpected();
             return;
         };
+        let url_digest = bounded_native_url_digest(&actual_url);
+        if is_exact_commit_replay(committed_url, url_digest, |stamp| {
+            stamp.attempt == attempt
+                && stamp.native_commit == identity
+                && stamp.source == self.ivars().source.source_id()
+                && self.still_current(MacNativeDocumentStamp(stamp))
+        }) {
+            return;
+        }
         let Ok(actual_url) =
             MacNavigationUrl::capture(&actual_url, &self.ivars().source.retained_credit_account())
         else {
@@ -726,38 +904,7 @@ impl KeldNavigationOwner {
         );
         match result {
             Ok(stamp) if previous != Some(stamp) => {
-                let observed = MacNativeDocumentStamp(stamp);
-                let lease = self.ivars().document.borrow().lease_for(stamp);
-                let Some(lease) =
-                    lease.filter(|lease| lease.belongs_to_source(&self.ivars().source))
-                else {
-                    self.record_native_fail(view, Some(native));
-                    return;
-                };
-                let document = MacNativeDocumentLease(lease);
-                if let Some(hook) = self.ivars().commit_hook.as_ref() {
-                    if let Err(error) = hook(view, observed) {
-                        eprintln!("{error}");
-                        self.record_native_fail(view, Some(native));
-                        return;
-                    }
-                    if !self.still_current(observed) {
-                        self.record_native_fail(view, Some(native));
-                        return;
-                    }
-                }
-                if !document.is_current() || !self.still_current(observed) {
-                    self.record_native_fail(view, Some(native));
-                    return;
-                }
-                self.publish(
-                    context,
-                    MacOriginalNavigationFact::Committed {
-                        stamp: MacNativeDocumentStamp(stamp),
-                        native_url: actual_url,
-                        document,
-                    },
-                );
+                self.publish_validated_commit(view, native, context, stamp, actual_url, url_digest);
             }
             Ok(_) => {}
             Err(_) => {
@@ -806,32 +953,93 @@ impl KeldNavigationOwner {
         }
     }
 
+    fn publish_validated_commit(
+        &self,
+        view: &WKWebView,
+        native: &WKNavigation,
+        context: NativeNavigationContext,
+        stamp: NativeCommittedStamp,
+        actual_url: MacNavigationUrl,
+        url_digest: Option<[u8; 32]>,
+    ) {
+        let observed = MacNativeDocumentStamp(stamp);
+        let lease = self.ivars().document.borrow().lease_for(stamp);
+        let Some(lease) = lease.filter(|lease| lease.belongs_to_source(&self.ivars().source))
+        else {
+            self.record_native_fail(view, Some(native));
+            return;
+        };
+        let document = MacNativeDocumentLease(lease);
+        if let Some(load) = self
+            .ivars()
+            .actual_load
+            .borrow_mut()
+            .as_mut()
+            .filter(|load| load.witness.matches(self.ivars().view, native))
+        {
+            load.committed_url = url_digest.map(|digest| (stamp, digest));
+        }
+        if let Some(hook) = self.ivars().commit_hook.as_ref() {
+            if let Err(error) = hook(view, observed) {
+                eprintln!("{error}");
+                self.record_native_fail(view, Some(native));
+                return;
+            }
+            if !self.still_current(observed) {
+                self.record_native_fail(view, Some(native));
+                return;
+            }
+        }
+        if !document.is_current() || !self.still_current(observed) {
+            self.record_native_fail(view, Some(native));
+            return;
+        }
+        self.publish(
+            context,
+            MacOriginalNavigationFact::Committed {
+                stamp: MacNativeDocumentStamp(stamp),
+                native_url: actual_url,
+                document,
+            },
+        );
+    }
+
     fn record_native_fail(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
         if !self.owns(view) {
             return;
         }
-        let owned = self.ivars().actual_load.borrow();
-        let Some(witness) = owned.as_ref() else {
-            return;
-        };
-        if navigation.is_some_and(|nav| witness.witness.matches(self.ivars().view, nav)) {
-            let attempt = witness.witness.attempt;
-            let context = witness.context;
-            drop(owned);
-            let previous = self.ivars().document.borrow().current_stamp();
-            self.ivars().document.borrow_mut().fail_attempt(attempt);
-            self.ivars().actual_load.borrow_mut().take();
-            self.ivars().finished.set(None);
-            self.publish(
-                context,
-                MacOriginalNavigationFact::Failed {
-                    attempt: MacNativeAttempt(attempt),
-                    revoked: previous.map(MacNativeDocumentStamp),
-                },
-            );
-        }
+        let failed = navigation.and_then(|navigation| {
+            self.ivars()
+                .actual_load
+                .borrow_mut()
+                .take_if(|load| load.witness.matches(self.ivars().view, navigation))
+        });
         // An unrelated renderer provisional cancellation is not a matching
         // Host load failure; GH542 current committed B stays usable.
+        if let Some(load) = failed {
+            self.settle_failed(&load);
+        }
+    }
+
+    /// The bridge revoked this exact document. `WebKit` still finishes its page,
+    /// so only this owner can settle the load and tell Core the document ended.
+    pub(super) fn fail_revoked(&self, stamp: NativeCommittedStamp) {
+        let load = self
+            .ivars()
+            .actual_load
+            .borrow_mut()
+            .take_if(|load| load.witness.attempt == stamp.attempt);
+        let Some(load) = load else {
+            return;
+        };
+        self.ivars().finished.set(None);
+        self.publish(
+            load.context,
+            MacOriginalNavigationFact::Failed {
+                attempt: MacNativeAttempt(stamp.attempt),
+                revoked: Some(MacNativeDocumentStamp(stamp)),
+            },
+        );
     }
 
     pub(super) fn current_committed(&self) -> Option<NativeCommittedStamp> {
@@ -848,7 +1056,7 @@ impl KeldNavigationOwner {
             .and_then(|stamp| (stamp.attempt == attempt).then_some(attempt))
     }
 
-    #[allow(unsafe_code)] // Native Wry-delegate exact method forward only.
+    #[allow(unsafe_code, reason = "Native Wry-delegate exact method forward only")]
     fn forward_commit(&self, view: &WKWebView, navigation: &WKNavigation) {
         // SAFETY: Wry original implements this exact WKNavigationDelegate
         // selector and was retained from this same native WebView.
@@ -861,7 +1069,7 @@ impl KeldNavigationOwner {
         }
     }
 
-    #[allow(unsafe_code)] // Native Wry-delegate exact method forward only.
+    #[allow(unsafe_code, reason = "Native Wry-delegate exact method forward only")]
     fn forward_finish(&self, view: &WKWebView, navigation: &WKNavigation) {
         // SAFETY: Wry original implements exact didFinishNavigation; its native
         // page-load callbacks keep their existing behavior and ordering.
@@ -974,6 +1182,61 @@ mod native_entry_request_tests {
     use super::*;
 
     const ENTRY: &str = "keld-resource://0123456789abcdef0123456789abcdef/index.html";
+
+    #[test]
+    fn a_page_may_only_move_to_a_fragment_of_itself() {
+        use super::{WKNavigationType as Kind, page_may_navigate};
+        let page = "keld-app://a/index.html?q";
+        let fragment = "keld-app://a/index.html?q#z";
+        assert!(page_may_navigate(Kind::Other, page, fragment));
+        assert!(page_may_navigate(Kind::BackForward, page, fragment));
+        assert!(!page_may_navigate(Kind::BackForward, page, page));
+        assert!(!page_may_navigate(Kind::Reload, page, page));
+        assert!(!page_may_navigate(Kind::Other, page, page));
+        assert!(!page_may_navigate(Kind::Other, page, "about:blank"));
+        assert!(!page_may_navigate(Kind::LinkActivated, page, page));
+    }
+
+    #[test]
+    fn replay_bypasses_capture_only_with_same_current_commit_and_bounded_url() {
+        let stamp = 17;
+        let url = [1; 32];
+        let committed = Some((stamp, url));
+        let same_current = |observed| observed == stamp;
+
+        assert!(is_exact_commit_replay(committed, Some(url), same_current));
+        assert!(!is_exact_commit_replay(None, Some(url), same_current));
+        assert!(!is_exact_commit_replay(committed, None, same_current));
+        assert!(!is_exact_commit_replay(
+            committed,
+            Some([2; 32]),
+            same_current,
+        ));
+        assert!(!is_exact_commit_replay(committed, Some(url), |_| false));
+    }
+
+    #[test]
+    fn native_replay_url_digest_uses_bounded_exact_utf16() {
+        let cap = ORIGINAL_WEBAPP_LIMITS.max_url_utf16_units;
+        let at_cap = format!("{}é", "x".repeat(cap - 1));
+        let repeated = NSString::from_str(&at_cap);
+        let digest = bounded_native_url_digest(&repeated).expect("exact cap fits");
+        let mut expected = Sha256::new();
+        for unit in at_cap.encode_utf16() {
+            expected.update(unit.to_le_bytes());
+        }
+        let expected: [u8; 32] = expected.finalize().into();
+        assert_eq!(digest, expected);
+        assert_ne!(
+            bounded_native_url_digest(&NSString::from_str(&format!("{}o", "x".repeat(cap - 1)))),
+            Some(digest),
+        );
+        assert_eq!(
+            bounded_native_url_digest(&NSString::from_str(&(at_cap + "x"))),
+            None,
+        );
+        assert_eq!(bounded_native_url_digest(&NSString::from_str("")), None);
+    }
 
     fn native_absolute(entry: &str) -> Option<Retained<NSString>> {
         NSURL::URLWithString(&NSString::from_str(entry))?.absoluteString()
