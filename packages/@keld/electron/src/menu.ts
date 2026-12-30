@@ -101,7 +101,6 @@ function inspectMenuArray<T>(read: () => T): T {
   }
 }
 function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
-  if (depth > 8) return invalid("menu exceeds depth bound");
   const output = Object.create(Menu.prototype) as Menu;
   if (
     input !== null &&
@@ -140,6 +139,7 @@ function buildMenu(input: unknown, build: BuildState, depth: number): Menu {
     length > 256
   )
     return invalid("menu exceeds node bound");
+  if (length > 0 && depth > 8) return invalid("menu exceeds depth bound");
   // The own-key census is still needed to reject extras. Do it only after
   // checking length, then inspect descriptors for bounded indices only.
   const keys = inspectMenuArray(() => Reflect.ownKeys(array));

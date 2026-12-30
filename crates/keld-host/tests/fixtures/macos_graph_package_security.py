@@ -19,6 +19,8 @@ import sys
 import tempfile
 import time
 
+import macos_local_package_security as security
+
 STARTED = "bound primary"
 
 
@@ -79,24 +81,40 @@ CASES = [
 ]
 
 
-def start(app: Path, home: Path, log: Path) -> str:
+def start(app: Path, home: Path, log: Path, expected: str) -> tuple[str, bool]:
     (home / "Library/Application Support").mkdir(parents=True)
+    status = None
     with log.open("wb") as output:
         host = subprocess.Popen([app / "Contents/MacOS/keld-host"], cwd="/", stdin=subprocess.DEVNULL,
                                 stdout=output, stderr=output,
                                 env={"HOME": str(home), "PATH": "/usr/bin:/bin"})
-        # The first start of a new copy can wait several seconds for macOS.
-        deadline = time.monotonic() + 40
-        while host.poll() is None and time.monotonic() < deadline:
-            if STARTED in log.read_text(errors="replace"):
-                break
-            time.sleep(0.05)
-        if host.poll() is None:
-            host.kill()
-        host.wait()
+        try:
+            # The first start of a new copy can wait several seconds for macOS.
+            if expected == STARTED:
+                deadline = time.monotonic() + 40
+                while host.poll() is None and time.monotonic() < deadline:
+                    if STARTED in log.read_text(errors="replace"):
+                        break
+                    time.sleep(0.05)
+            else:
+                # A refusal must exit on its own, not leave a hung Host that
+                # happened to print the expected diagnostic.
+                try:
+                    status = host.wait(timeout=40)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            if host.poll() is None:
+                host.kill()
+            host.wait(timeout=5)
     for _ in range(100):
-        if subprocess.run(["/usr/bin/pgrep", "-f", str(app)], capture_output=True).returncode:
-            return log.read_text(errors="replace")
+        if not security.exact_census(app):
+            text = log.read_text(errors="replace")
+            passed = expected in text and (
+                expected == STARTED or (status is not None and status > 0 and STARTED not in text))
+            if expected != STARTED and not passed:
+                text += f"\nNatural Host refusal exit: {status!r} (None means timeout)"
+            return text, passed
         time.sleep(0.05)
     raise RuntimeError(f"a process of {app} outlived its Host")
 
@@ -117,8 +135,7 @@ def main() -> int:
             if sign:
                 subprocess.run(["/usr/bin/codesign", "--sign", "-", "--force", "--timestamp=none", app],
                                check=True, capture_output=True)
-            output = start(app, folder / "home", folder / "log")
-            passed = expected in output and (expected == STARTED or STARTED not in output)
+            output, passed = start(app, folder / "home", folder / "log", expected)
             failed += not passed
             print("PASS" if passed else "FAIL", "|", name, "" if passed else f"| {output[-600:]}", flush=True)
             shutil.rmtree(folder)

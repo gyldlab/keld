@@ -1363,7 +1363,8 @@ impl<'a> PreloadFixture<'a> {
             );
             if page["order"] != json!([1, 2, 3])
                 || page["responses"].as_u64() != Some(u64::from(!refused))
-                || page["errors"].as_u64() != Some(0)
+                // A refused or retired request ends in the page's own error callback.
+                || page["errors"].as_u64() != Some(u64::from(refused))
                 || if refused {
                     page["response"] != serde_json::Value::Null || page["refusals"] != json!([4])
                 } else {

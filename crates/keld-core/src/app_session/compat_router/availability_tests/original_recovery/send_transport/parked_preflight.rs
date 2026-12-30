@@ -1,6 +1,7 @@
 //! One DATA lane serves every window. A permitted preflight that meets it busy
 //! must wait and then run once; only a real refusal may answer "denied".
 use super::{SendFixture, TestResult};
+use keld_guard::DenyReason;
 use keld_ipc::CorrelationId;
 use keld_ipc::compat_control::{CompatControlRequest, ConsumerDisposition, encode_request};
 use keld_ipc::link::read_frame;
@@ -153,5 +154,28 @@ fn busy_lane_still_refuses_an_ungranted_channel_at_once() -> TestResult {
         preflight(&fixture, request, &format!("not-granted-{request}"))?;
     }
     assert_eq!(reported().len(), 64);
+    Ok(())
+}
+
+#[test]
+fn a_full_denial_log_says_that_later_denials_are_not_named() -> TestResult {
+    let fixture = SendFixture::new()?;
+    let mut state = fixture.state.lock().expect("compat state");
+    let mut line = |topic: &str| {
+        let reason = DenyReason::ChannelForbidden {
+            channel: topic.to_owned(),
+        };
+        state.denial_line(topic, &reason)
+    };
+    let lines: Vec<_> = (0..64)
+        .map(|index| line(&format!("made-up-{index}")).expect("a new topic is named"))
+        .collect();
+    let (last, earlier) = lines.split_last().expect("64 lines");
+    assert!(
+        last.contains("the last refused message named here"),
+        "{last}"
+    );
+    assert!(!earlier.iter().any(|line| line.contains("the last refused")));
+    assert_eq!(line("really-missing"), None);
     Ok(())
 }

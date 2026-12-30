@@ -177,26 +177,38 @@ describe("app.whenReady on link death", () => {
 
 describe("window-all-closed Electron default quit", () => {
   test("LastWindowClosed default-quits with zero listeners, after last removeListener, and not while a listener remains", async () => {
-    child = Bun.spawn({
-      cmd: ["bun", "./window_all_closed_default.ts"],
-      cwd: fixtures,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
-        ...process.env,
-        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
-      },
-    });
-    const { stdout, stderr, code } = await waitChildOrKill(child, 8_000);
-    expect(stderr).toContain("KELD application listener error:");
-    expect(code).toBe(0);
-    expect(stdout).toContain("KEL72_DEFAULT_QUIT");
-    expect(stdout).toContain("KEL72_WINDOW_ALL_CLOSED_SECOND");
-    expect(stdout).toContain("KEL72_DEFAULT_QUIT_AFTER_REMOVE");
-    expect(stdout).toContain("KEL72_REMAINING");
-    expect(stdout).not.toContain("KEL72_DROPPED_FIRED");
-    expect(stdout).toContain("KEL72_QUIT_CALLS=2");
-  }, 10_000);
+    const deadline = performance.now() + 14_000;
+    for (const scenario of ["immediate", "after-remove"]) {
+      child = Bun.spawn({
+        cmd: [process.execPath, "./window_all_closed_default.ts", scenario],
+        cwd: fixtures,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, KELD_APP_LINK: `1#${"ab".repeat(32)}` },
+      });
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0)
+        throw new Error("window-all-closed fixture budget expired");
+      const { stdout, stderr, code } = await waitChildOrKill(
+        child,
+        Math.min(8_000, remaining),
+      );
+      expect(code, stderr).toBe(0);
+      if (scenario === "immediate") {
+        expect(stderr).toBe("");
+        expect(stdout).toContain("KEL72_DEFAULT_QUIT");
+        expect(stdout).toContain("KEL72_ACCEPTED_QUIT_NOT_REPEATED");
+      } else {
+        expect(stderr).toContain("KELD application listener error:");
+        expect(stdout).toContain("KEL72_WINDOW_ALL_CLOSED_SECOND");
+        expect(stdout).toContain("KEL72_DEFAULT_QUIT_AFTER_REMOVE");
+        expect(stdout).toContain("KEL72_REMAINING");
+        expect(stdout).not.toContain("KEL72_DROPPED_FIRED");
+      }
+      expect(stdout).toContain("KEL72_QUIT_CALLS=1");
+      expect(stdout).toContain("KEL72_QUIT_EVENTS=1");
+    }
+  }, 15_000);
 });
 
 describe("GH451 D2 local before-quit preflight", () => {

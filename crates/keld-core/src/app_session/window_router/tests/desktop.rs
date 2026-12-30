@@ -11,8 +11,10 @@ use keld_ipc::channel_table::{Authority, ReceiveClass};
 use keld_ipc::codec::decode;
 use keld_ipc::link::read_frame;
 use keld_ipc::window::{DesktopFact, DesktopFacts};
-use keld_ipc::{LIFECYCLE_CHANNEL, SubscribeRefusal};
+use keld_ipc::{LIFECYCLE_CHANNEL, LifecycleEvent, SubscribeRefusal};
 use keld_wv::{AppDesktopDisplay, AppDesktopFacts, AppDesktopRect};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 fn desktop_fixture() -> TestResult<Fixture> {
     let fixture = Fixture::new(Some(true))?;
@@ -355,4 +357,60 @@ fn desktop_epoch_and_payload_limit_fail_before_publication() {
     assert!(epoch.advance().is_err(), "never wrap to zero after max");
     assert!(super::super::admit_desktop_payload_bytes(32 * 1024).is_ok());
     assert!(super::super::admit_desktop_payload_bytes(32 * 1024 + 1).is_err());
+}
+
+/// The order in which the native loop queues a cold open. Core reads it only after the
+/// first-Init deadline, and the Init itself was in time.
+#[test]
+fn a_cold_open_file_survives_a_coordinator_that_wakes_after_the_init_deadline() -> TestResult {
+    let mut fixture = desktop_fixture()?;
+    let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+    fixture
+        .handle
+        .windows
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .install_original_selection(selection)?;
+    let deadline = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    let clock = std::sync::OnceLock::from(deadline);
+    let (send, events) = mpsc::channel();
+    let path = String::from("/private/tmp/cold.drawio");
+    for event in [
+        AppWindowEvent::DesktopObserved {
+            facts: Some(observed(false)),
+        },
+        AppWindowEvent::HostInitialized {
+            observed_at: deadline.checked_sub(Duration::from_millis(1)).unwrap(),
+        },
+        AppWindowEvent::NativeOriginalOpenFileRequested { path: path.clone() },
+    ] {
+        send.send(event)?;
+    }
+    drop(send);
+    crate::app_session::coordinate_window_events(
+        &events,
+        &fixture.handle,
+        &fixture.handle.window_commands,
+        crate::app_session::AppReadyTrigger::HostInitialized,
+        |_| Ok(()),
+        Some((&clock, |error| panic!("a timely Init was refused: {error}"))),
+    )?;
+    pending(&fixture, 71)?;
+    let mut seen = Vec::new();
+    while seen.last() != Some(&LifecycleEvent::OpenFileRequested { path: path.clone() }) {
+        let (header, bytes) = read_frame(&mut fixture.peer)?;
+        if (header.kind, header.channel) == (FrameKind::Event, LIFECYCLE_CHANNEL) {
+            seen.push(decode::<LifecycleEvent>(&bytes)?);
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            LifecycleEvent::Ready,
+            LifecycleEvent::OpenFileRequested { path },
+        ]
+    );
+    Ok(())
 }

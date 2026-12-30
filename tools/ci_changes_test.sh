@@ -256,11 +256,14 @@ for input in bunfig.toml .gitignore crates/keld-cli/templates/hello/.gitignore c
 done
 
 # An ignore or package change must reach the hosted formatter, without a JS/TS edit.
-for input in packages/@keld/api/package.json crates/keld-cli/templates/hello/package.json crates/keld-cli/templates/hello/.GITIGNORE crates/keld-cli/templates/hello/.GitIgnore; do
+for input in packages/@keld/*/package.json crates/keld-cli/templates/hello/package.json crates/keld-cli/templates/hello/.GITIGNORE crates/keld-cli/templates/hello/.GitIgnore; do
     config_classification="$(result_for_paths "$input")"
     expect_exact_output "native config input $input selects hosted formatting" hygiene true "$config_classification"
     expect_exact_output "native config input $input selects local formatting" local_js-fmt-check true "$config_classification"
     expect_exact_output "native config input $input selects generator tests" ts true "$config_classification"
+    if [[ "$input" == */package.json ]]; then
+        expect_exact_output "manifest $input selects local pin admission" local_hygiene true "$config_classification"
+    fi
 done
 
 empty_classification="$(printf '' | "$router" classify)"
@@ -1133,6 +1136,134 @@ docs_pr_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVEN
 expect_flags "docs-only pull request classifies the same diff" "$docs_only" "$docs_pr_result"
 expect_codeql "docs-only pull request selects no CodeQL language" "$codeql_none" "$docs_pr_result"
 
+# #1728: main advanced after GitHub recorded the event base. The tested
+# merge contains a main-only Rust change, PR prose and a merge-only owner.
+(
+    cd "$temp_dir"
+    export PATH="$temp_dir/fake-bin:$PATH"
+    old_branch="$(git symbolic-ref --short HEAD)"
+    trap 'git checkout -q "$old_branch"' EXIT
+    git checkout -q --detach "$base_sha"
+    mkdir -p .github docs crates/keld-runtime/src
+    printf 'initial\n' | tee docs/guide.md .github/CODEOWNERS > crates/keld-runtime/src/lib.rs
+    printf '[submodule "lib"]\n\tpath = docs/lib\n\tignore = all\n' > .gitmodules
+    git add docs/guide.md .github/CODEOWNERS .gitmodules crates/keld-runtime/src/lib.rs
+    git commit -qm 'event base'
+    base_sha="$(git rev-parse HEAD)"
+    printf 'prose\n' > docs/guide.md
+    git commit -qam 'PR prose'
+    source="$(git rev-parse HEAD)"
+    git checkout -q --detach "$base_sha"
+    printf 'runtime\n' > crates/keld-runtime/src/lib.rs
+    git commit -qam 'main advances'
+    runtime_sha="$(git rev-parse HEAD)"
+    git checkout "$source" -- docs/guide.md
+    printf 'merge only\n' > .github/CODEOWNERS
+    git add .github/CODEOWNERS
+    preview="$(git commit-tree "$(git write-tree)" -p "$runtime_sha" -p "$source" -m preview)"
+    git checkout -q --detach "$preview"
+    git update-ref refs/remotes/origin/main "$runtime_sha"
+    export KELD_CI_EVENT_NAME=pull_request KELD_CI_PR=1728 KELD_CI_BASE_SHA="$base_sha"
+    export KELD_CI_HEAD_SHA="$source" GITHUB_SHA="$preview" GITHUB_BASE_REF=main GITHUB_REF=refs/pull/1728/merge
+    got="$("$router" github)"
+    expect_exact_output "verified main advance skips unrelated workspace" workspace false "$got"
+    expect_exact_output "verified main advance keeps PR prose" docs true "$got"
+    expect_exact_output "verified main advance keeps merge-only owner" hygiene true "$got"
+    expect_package_token "verified main advance keeps intervening Rust" keld-runtime "$got"
+    expect_codeql "verified main advance retains Rust analysis" "$codeql_rust_only" "$got"
+
+    fallback="$(KELD_CI_BASE_SHA="" "$router" github)"
+    expect_full_preview() {
+        if [[ "$2" != "$fallback" ]]; then
+            echo "FAIL: $1 differs from the full unavailable-base route" >&2
+            diff -u <(printf '%s\n' "$fallback") <(printf '%s\n' "$2") >&2
+            exit 1
+        fi
+    }
+    printf 'import ntpath\nntpath.isreserved = None\n' > fake-bin/sitecustomize.py
+    got="$(PYTHONPATH="$temp_dir/fake-bin" "$router" github 2>target/advance.err)"
+    expect_full_preview "missing Windows name check" "$got"
+    if ! grep -Fq 'ntpath.isreserved' target/advance.err; then
+        echo "FAIL: missing Windows name check was not diagnosed" >&2
+        exit 1
+    fi
+    expect_full_preview "wrong merge ref" "$(GITHUB_REF=refs/pull/9/merge "$router" github)"
+    expect_full_preview "wrong checkout" "$(GITHUB_SHA="$source" "$router" github)"
+    expect_full_preview "other target branch" "$(GITHUB_BASE_REF=feature "$router" github)"
+    expect_full_preview "wrong source" "$(KELD_CI_HEAD_SHA="$docs_sha" "$router" github)"
+    expect_full_preview "divergent base" "$(KELD_CI_BASE_SHA="$source" "$router" github)"
+    git update-ref refs/remotes/origin/main "$base_sha"
+    expect_full_preview "main rolled back" "$("$router" github)"
+    git update-ref refs/remotes/origin/main "$runtime_sha"
+    # A gitlink can be invisible to git diff. A case alias can
+    # materialize the wrong contents on macOS or Windows.
+    for path in docs/lib docs/GUIDE.md docs/café.md; do
+        if [[ "$path" == docs/lib ]]; then
+            git update-index --add --cacheinfo "160000,$base_sha,$path"
+        else
+            git -c core.ignorecase=false update-index --add --cacheinfo "100644,$(git rev-parse "$base_sha:docs/guide.md"),$path"
+        fi
+        GITHUB_SHA="$(git commit-tree "$(git write-tree)" -p "$runtime_sha" -p "$source" -m nonportable)"
+        git update-ref --no-deref HEAD "$GITHUB_SHA"
+        # Keep membership identical to isolate the path and mode check.
+        if "$python_command" -B tools/ci_inputs.py --disjoint-advance HEAD HEAD HEAD; then
+            echo "FAIL: nonportable layout accepted for $path" >&2
+            exit 1
+        fi
+        expect_full_preview "unverified tree entry $path" "$("$router" github)"
+        git update-ref --no-deref HEAD "$preview"
+        git read-tree "$preview"
+    done
+    # Use tree objects alone. A filesystem can reject these names at checkout.
+    for name in CoN.md AUX.txt lpt1.log final. .git .GiT . ..; do
+        tree="$(printf '040000 tree %s\t%s\n' "$(git rev-parse "$preview:docs")" "$name" | git mktree)"
+        if "$python_command" -B tools/ci_inputs.py --disjoint-advance "$tree" "$tree" "$tree"; then
+            echo "FAIL: reserved directory accepted for $name" >&2
+            exit 1
+        fi
+    done
+    # Reverting the intervening Rust path makes the event-to-merge diff
+    # look like prose only. It must not remove Rust validation.
+    GITHUB_SHA="$(git commit-tree "$source^{tree}" -p "$runtime_sha" -p "$source" -m revert)"
+    git checkout -q --detach "$GITHUB_SHA"
+    expect_full_preview "overlapping paths retain all lanes" "$("$router" github)"
+)
+
+# A main advance with an unchanged tree can leave a PR eligible for Echo
+# focus. Only the exact-base preview may consult previous native results.
+(
+    snapshot="$temp_dir/target/advance-echo"
+    "$python_command" -B - "$repo_root" "$snapshot" <<'PY'
+import sys
+from pathlib import Path
+repo, snapshot = map(Path, sys.argv[1:])
+sys.path.insert(0, str(repo / "tools"))
+from test_ci_local import tracked_snapshot
+tracked_snapshot(repo, snapshot)
+PY
+    cd "$snapshot"
+    export KELD_CI_BASE_SHA="$(git rev-parse HEAD)" KELD_CI_EVENT_NAME=pull_request KELD_CI_PR=1728
+    export GITHUB_BASE_REF=main GITHUB_REF=refs/pull/1728/merge GITHUB_EVENT_PATH="" GITHUB_OUTPUT=""
+    echo '// changed Echo test vector' >> crates/keld-ipc/tests/echo_unicode.rs
+    git commit -qam 'Echo test'
+    export KELD_CI_HEAD_SHA="$(git rev-parse HEAD)"
+    advanced="$(git commit-tree "$KELD_CI_BASE_SHA^{tree}" -p "$KELD_CI_BASE_SHA" -m advance)"
+    git update-ref refs/remotes/origin/main "$advanced"
+    for parent in "$KELD_CI_BASE_SHA" "$advanced"; do
+        tested="$(git commit-tree "$KELD_CI_HEAD_SHA^{tree}" -p "$parent" -p "$KELD_CI_HEAD_SHA" -m preview)"
+        git checkout -q --detach "$tested"
+        got="$(GITHUB_SHA="$tested" "$router" github)"
+        if [[ "$parent" == "$KELD_CI_BASE_SHA" ]]; then
+            expect_exact_output "matching base can focus Echo" test_focus echo "$got"
+        elif grep -Eq '^test_(focus|proofs)=' <<<"$got"; then
+            echo "FAIL: advanced main admitted Echo focus or reuse" >&2
+            exit 1
+        else
+            expect_exact_output "advanced main retains ordinary Echo routing" workspace false "$got"
+        fi
+    done
+)
+
 # A base-only CI input must not pull in the entire matrix for a docs PR.
 # A merge-only affected path must still reach its owner, even if a source-head
 # comparison or a three-dot comparison would never see it.
@@ -1223,7 +1354,7 @@ diagram_sha="$(git -C "$temp_dir" rev-parse HEAD)"
 diagram_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$docs_sha" GITHUB_SHA="$diagram_sha" "$router" github)"
 expect_mermaid_flag "diagram addition selects Mermaid" true "$diagram_result"
 
-python3 - "$temp_dir/diagram.md" <<'PY'
+"$python_command" - "$temp_dir/diagram.md" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 path.write_text(path.read_text().replace("# Diagram", "# Prose-only edit"))
@@ -1232,7 +1363,7 @@ prose_diagram_sha="$(git -C "$temp_dir" add diagram.md && git -C "$temp_dir" com
 prose_diagram_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$diagram_sha" GITHUB_SHA="$prose_diagram_sha" "$router" github)"
 expect_mermaid_flag "prose-only edit in a diagram file skips Mermaid" false "$prose_diagram_result"
 
-python3 - "$temp_dir/diagram.md" <<'PY'
+"$python_command" - "$temp_dir/diagram.md" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 path.write_text(path.read_text().replace('A["external"]', 'A["changed external"]'))
@@ -1246,7 +1377,7 @@ renamed_diagram_sha="$(git -C "$temp_dir" commit -qm diagram-rename && git -C "$
 renamed_diagram_result="$(cd "$temp_dir" && PATH="$temp_dir/fake-bin:$PATH" KELD_CI_EVENT_NAME=push KELD_CI_BEFORE_SHA="$changed_diagram_sha" GITHUB_SHA="$renamed_diagram_sha" "$router" github)"
 expect_mermaid_flag "diagram file rename selects Mermaid" true "$renamed_diagram_result"
 
-python3 - "$temp_dir/renamed.md" <<'PY'
+"$python_command" - "$temp_dir/renamed.md" <<'PY'
 import pathlib, sys
 path = pathlib.Path(sys.argv[1])
 path.write_text(path.read_text().replace("```mermaid", "```mermaidx"))
@@ -1534,7 +1665,7 @@ case "$(uname -s)" in
     MINGW* | MSYS*) python_command=python ;;
     *) python_command=python3 ;;
 esac
-"$python_command" -B "$repo_root/tools/test_ci_local.py" InputContractTests ProductionConsumerTests RouterFailureBoundaryTests SelectionTests TempRepositoryMaintenanceTests FmtIncludedBashCompatibilityTests
+"$python_command" -B "$repo_root/tools/test_ci_local.py" InputContractTests ProductionConsumerTests RouterFailureBoundaryTests SelectionTests TempRepositoryMaintenanceTests RouterPythonCompatibilityTests FmtIncludedBashCompatibilityTests
 "$python_command" -B "$repo_root/tools/test_ci_impact.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_receipt.py"
 "$python_command" -B "$repo_root/tools/test_ci_validation_run.py"

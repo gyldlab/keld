@@ -5,9 +5,10 @@ ignorePatterns = []
 [lint]
 denyWarnings = true
 
-# Filled in by keld-wv when it builds the diagnostic scripts.
+# Filled in by keld-wv (diagnostic scripts) and keld-core (start file).
 [lint.globals]
 __KELD_BOOT_DIAGNOSTIC_COMMON__ = "readonly"
+__KELD_SELECTED_ENTRY__ = "readonly"
 
 [lint.categories]
 all = "off"

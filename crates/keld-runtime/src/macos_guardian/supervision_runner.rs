@@ -4,11 +4,11 @@ use super::host_liveness::{
     observe_failed_initial_preparation_shutdown, observe_pre_generation_shutdown,
 };
 use super::{
-    AsFd, CapturedOutput, Command, CrashLedger, Duration, GenerationControlPeer,
-    GenerationControlReader, GuardedPrimaryPreparer, REGISTRATION_ENV, REGISTRATION_LEN,
-    REGISTRATION_MAGIC, Read, RestartPolicy, RuntimeError, SupervisedGuardianPreparer, Supervisor,
-    SupervisorOutcome, Write, await_guarded_primary_liveness, collapse_failures, handshake_client,
-    io, lifecycle_error, observe_supervised_liveness, parse_app_link, set_liveness_nonblocking,
+    AsFd, CapturedOutput, Command, CrashLedger, GenerationControlPeer, GenerationControlReader,
+    GuardedPrimaryPreparer, REGISTRATION_ENV, REGISTRATION_LEN, REGISTRATION_MAGIC, Read,
+    RestartPolicy, RuntimeError, SupervisedGuardianPreparer, Supervisor, SupervisorOutcome, Write,
+    await_guarded_primary_liveness, collapse_failures, handshake_client, io, lifecycle_error,
+    observe_supervised_liveness, parse_app_link, set_liveness_nonblocking,
     validate_liveness_bootstrap,
 };
 #[cfg(test)]
@@ -78,7 +78,15 @@ where
                 break;
             }
         }
-        if let Some(event) = supervisor.recv_event(Duration::from_millis(20))
+        let event = match supervisor.recv_event_or_readable(&liveness) {
+            Ok(event) => event,
+            Err(source) => {
+                liveness_result = Err(lifecycle_error("macOS guardian liveness wait", source));
+                supervisor.shutdown();
+                break;
+            }
+        };
+        if let Some(event) = event
             && matches!(
                 event,
                 crate::SupervisorEvent::Exited { .. }

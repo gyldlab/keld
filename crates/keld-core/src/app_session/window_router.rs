@@ -147,6 +147,17 @@ fn original_refusal_detail(error: keld_wv::NativeNavigationRefusal) -> &'static 
     }
 }
 
+/// The paths are the user's: say how many files were not opened, not which.
+#[cfg(target_os = "macos")]
+fn report_unopened_files(count: usize) {
+    if count != 0 {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "KELD-WV-015: {count} file(s) were not opened because the app process cannot receive them now; open them again once the app is running"
+        );
+    }
+}
+
 /// One optional facade service for the whole app session. None in the parent is
 /// the permanent renderer mode; current production boot constructors pass None.
 pub(super) struct WindowSession {
@@ -156,6 +167,10 @@ pub(super) struct WindowSession {
     original_selection: Option<std::sync::Arc<super::original_webapp::OriginalLoadSelection>>,
     // The one subscription owner is this live link, not the window instances.
     subscribed: Option<WindowOwner>,
+    // Files opened during the initial Host startup, in order. `None` once they are
+    // delivered or the first role retires: they never pass to a later role.
+    #[cfg(target_os = "macos")]
+    startup_open: Option<Vec<String>>,
     #[cfg(target_os = "macos")]
     desktop_required: bool,
     #[cfg(target_os = "macos")]
@@ -178,6 +193,8 @@ impl WindowSession {
             #[cfg(target_os = "macos")]
             original_selection: None,
             subscribed: None,
+            #[cfg(target_os = "macos")]
+            startup_open: Some(Vec::new()),
             #[cfg(target_os = "macos")]
             desktop_required: false,
             #[cfg(target_os = "macos")]
@@ -215,8 +232,9 @@ impl WindowSession {
         self.original_selection = Some(std::sync::Arc::new(selection));
         Ok(())
     }
-    /// Read-only selection on the same subscribed owner; the parent separately
-    /// holds its current-role/Ready/transition fence through intent publication.
+    /// Read-only original source selection shared by native lifecycle routes;
+    /// each caller separately holds its current-role/Ready/
+    /// transition fence through publication.
     #[cfg(target_os = "macos")]
     pub(super) fn original_menu_quit_selected(&self, owner: WindowOwner) -> bool {
         self.native_supported && self.original_selection.is_some() && self.subscribed == Some(owner)
@@ -964,6 +982,11 @@ impl PrimaryRouterHandle {
                 session.subscribed = None;
             }
             #[cfg(target_os = "macos")]
+            {
+                // An initial OS intent cannot become a successor's intent.
+                report_unopened_files(session.startup_open.take().unwrap_or_default().len());
+            }
+            #[cfg(target_os = "macos")]
             if session
                 .pending_desktop
                 .is_some_and(|pending| pending.owner == retired)
@@ -1070,11 +1093,16 @@ impl PrimaryRouterHandle {
                 let caller_owner = WindowOwner::new(caller.identity, caller.attempt);
                 #[cfg(target_os = "macos")]
                 if session.desktop_required {
-                    return subscribe_desktop_locked(
+                    subscribe_desktop_locked(
                         &mut session,
                         active,
                         caller_owner,
                         correlation,
+                        &mut failed,
+                    )?;
+                    return self.flush_original_startup_open_locked(
+                        &mut session,
+                        current,
                         &mut failed,
                     );
                 }
@@ -1105,7 +1133,10 @@ impl PrimaryRouterHandle {
                     correlation,
                     LifecycleResponse::Subscribed,
                     &mut failed,
-                )
+                )?;
+                #[cfg(target_os = "macos")]
+                self.flush_original_startup_open_locked(&mut session, current, &mut failed)?;
+                Ok(())
             })();
             self.finish_window_write(current, failed, result)
         });
@@ -2161,6 +2192,130 @@ impl PrimaryRouterHandle {
         }
     }
 
+    // Caller owns transition -> current -> windows. These native OS intents
+    // are not renderer calls, filesystem grants, or terminal commands.
+    #[cfg(target_os = "macos")]
+    fn write_original_lifecycle(
+        active: &mut ActivePrimaryGeneration,
+        lifecycle: &LifecycleEvent,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
+        let mut scratch = [0_u8; keld_ipc::lifecycle::MAX_NATIVE_OPEN_FILE_PATH_BYTES + 8];
+        let bytes = keld_ipc::codec::encode_into(lifecycle, &mut scratch)
+            .map_err(|source| app_ipc("native original lifecycle intent encode", &source))?;
+        write_payload(
+            active,
+            FrameKind::Event,
+            LIFECYCLE_CHANNEL,
+            CorrelationId(0),
+            bytes,
+            failed,
+        )
+    }
+
+    /// Ready and Subscribe may finish in either order. Consume the cold-start
+    /// slot only at the existing current-owner delivery boundary.
+    #[cfg(target_os = "macos")]
+    fn flush_original_startup_open_locked(
+        &self,
+        session: &mut WindowSession,
+        current: &mut Option<ActivePrimaryGeneration>,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
+        if session.startup_open.is_some()
+            && self.shutdown.is_running()
+            && self.window_ready.load(Ordering::Acquire)
+            && let Some(recipient) = session.subscribed
+            && session.original_menu_quit_selected(recipient)
+            && let Some(active) = active_owner(current, recipient)
+        {
+            let retained = session.startup_open.take().unwrap_or_default();
+            if active.attempt == 1 {
+                let mut left = retained.len();
+                for path in retained {
+                    let event = LifecycleEvent::OpenFileRequested { path };
+                    Self::write_original_lifecycle(active, &event, failed)
+                        .inspect_err(|_| report_unopened_files(left))?;
+                    left -= 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Caller retains the existing shutdown transition across Ready and the
+    /// initial-file handoff. Drop the registry guard before writer retirement.
+    #[cfg(target_os = "macos")]
+    pub(super) fn flush_original_startup_open_guarded(&self) -> Result<(), HostAppError> {
+        let Some(windows) = &self.windows else {
+            return Ok(());
+        };
+        let mut current = self
+            .current
+            .lock()
+            .map_err(|_| app_detail("native original startup file", "generation lock poisoned"))?;
+        let mut failed = None;
+        let result = {
+            let mut session = windows.lock().map_err(|_| {
+                app_detail("native original startup file", "registry lock poisoned")
+            })?;
+            self.flush_original_startup_open_locked(&mut session, &mut current, &mut failed)
+        };
+        self.finish_window_write(&mut current, failed, result)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn publish_original_lifecycle_locked(
+        &self,
+        session: &mut WindowSession,
+        current: &mut Option<ActivePrimaryGeneration>,
+        lifecycle: &LifecycleEvent,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
+        if let LifecycleEvent::OpenFileRequested { path } = lifecycle
+            && !keld_ipc::lifecycle::valid_native_open_file_path(path)
+        {
+            return Ok(());
+        }
+        if !self.shutdown.is_running() {
+            return Ok(());
+        }
+        let report = |_: &HostAppError| {
+            if matches!(lifecycle, LifecycleEvent::OpenFileRequested { .. }) {
+                report_unopened_files(1);
+            }
+        };
+        self.flush_original_startup_open_locked(session, current, failed)
+            .inspect_err(report)?;
+        if self.window_ready.load(Ordering::Acquire)
+            && let Some(recipient) = session.subscribed
+            && session.original_menu_quit_selected(recipient)
+            && let Some(active) = active_owner(current, recipient)
+        {
+            return Self::write_original_lifecycle(active, lifecycle, failed).inspect_err(report);
+        }
+        let LifecycleEvent::OpenFileRequested { path } = lifecycle else {
+            return Ok(());
+        };
+        // Retain the files of the native OS startup events, in order. No early
+        // publication, extra grant, or recovery replay.
+        if session.native_supported
+            && session.original_selection.is_some()
+            && !self.pre_ready_link_failed.load(Ordering::Acquire)
+            && self.last_revoked_attempt.load(Ordering::Acquire) == 0
+            && current.as_ref().is_none_or(|active| {
+                active.attempt == 1 && !active.reader_stop.load(Ordering::Acquire)
+            })
+            && let Some(files) = &mut session.startup_open
+            && files.len() < keld_wv::MAX_STARTUP_OPEN_FILES
+        {
+            files.push(path.clone());
+        } else {
+            report_unopened_files(1);
+        }
+        Ok(())
+    }
+
     // Caller owns transition -> current -> windows. This dispatch performs the
     // registry transition and its ordered effects without changing lock custody.
     fn window_native_event_locked(
@@ -2172,6 +2327,24 @@ impl PrimaryRouterHandle {
     ) -> Result<(), HostAppError> {
         let subscribed = session.subscribed;
         let fact = match native_event {
+            #[cfg(target_os = "macos")]
+            AppWindowEvent::NativeOriginalReopenRequested => {
+                return self.publish_original_lifecycle_locked(
+                    session,
+                    current,
+                    &LifecycleEvent::ReopenRequested,
+                    failed,
+                );
+            }
+            #[cfg(target_os = "macos")]
+            AppWindowEvent::NativeOriginalOpenFileRequested { path } => {
+                return self.publish_original_lifecycle_locked(
+                    session,
+                    current,
+                    &LifecycleEvent::OpenFileRequested { path },
+                    failed,
+                );
+            }
             #[cfg(target_os = "macos")]
             AppWindowEvent::DesktopObserved { facts } => {
                 return desktop_observed_locked(session, current, facts, failed);
@@ -2247,6 +2420,16 @@ impl PrimaryRouterHandle {
                 ));
             }
         };
+        Self::publish_native_fact_locked(session, current, subscribed, fact, failed)
+    }
+
+    fn publish_native_fact_locked(
+        session: &mut WindowSession,
+        current: &mut Option<ActivePrimaryGeneration>,
+        subscribed: Option<WindowOwner>,
+        fact: FactOutcome,
+        failed: &mut Option<u32>,
+    ) -> Result<(), HostAppError> {
         match fact {
             FactOutcome::Event(fact) => owned_event(
                 current,

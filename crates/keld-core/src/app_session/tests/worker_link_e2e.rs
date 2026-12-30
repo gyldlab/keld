@@ -863,7 +863,7 @@ fn lifecycle_quit_reserves_without_accepting_before_owner_receipt() {
     let (t, mut client) = guarded_test_router();
     let handle = t.router.handle();
     handle.signal_ready().expect("initial framed Ready");
-    assert_lifecycle_event(&mut client, LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut client, &LifecycleEvent::Ready);
     write_quit_call(&mut client, 143);
 
     let command = t

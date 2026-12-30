@@ -217,10 +217,11 @@ test("compat text and payload bounds count wire bytes", () => {
     url: "\uFEFF" + "a".repeat(4093),
     origin: "é".repeat(512),
     topic: "é".repeat(128),
-    payload: new Uint8Array(4096).fill(42),
+    payload: new Uint8Array(8_388_608).fill(42),
   };
   const encoded = encodeCompatControlEvent(event);
-  expect(decodeCompatControlEvent(encoded)).toEqual(event);
+  const decoded = decodeCompatControlEvent(encoded);
+  expect(decoded).toEqual(event);
   // Independently assemble the wire fields to check the decoder, rather than
   // using the production encoder to reject the over-limit value first.
   function wire(
@@ -229,29 +230,28 @@ test("compat text and payload bounds count wire bytes", () => {
     topic: string,
     payload: Uint8Array,
   ) {
-    return Uint8Array.of(
-      0,
-      1,
-      2,
-      3,
-      7,
-      0x82,
-      2,
-      ...encodePostcardString(url),
-      ...encodePostcardString(origin),
-      ...encodePostcardString(topic),
-      ...encodeVarint(payload.length),
-      ...payload,
+    return new Uint8Array(
+      Buffer.concat([
+        Uint8Array.of(0, 1, 2, 3, 7, 0x82, 2),
+        encodePostcardString(url),
+        encodePostcardString(origin),
+        encodePostcardString(topic),
+        encodeVarint(payload.length),
+        payload,
+      ]),
     );
   }
-  expect(wire(event.url, event.origin, event.topic, event.payload)).toEqual(
-    new Uint8Array(encoded),
-  );
+  expect(
+    Buffer.compare(
+      wire(event.url, event.origin, event.topic, event.payload),
+      encoded,
+    ),
+  ).toBe(0);
   for (const input of [
     wire(event.url + "a", event.origin, event.topic, event.payload),
     wire(event.url, event.origin + "a", event.topic, event.payload),
     wire(event.url, event.origin, event.topic + "a", event.payload),
-    wire(event.url, event.origin, event.topic, new Uint8Array(4097)),
+    wire(event.url, event.origin, event.topic, new Uint8Array(8_388_609)),
   ]) {
     expect(() => decodeCompatControlEvent(input)).toThrow("KELD-IPC-003");
   }

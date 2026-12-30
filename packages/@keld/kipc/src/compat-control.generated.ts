@@ -20,9 +20,9 @@ export type CompatDiagnostic = {
   readonly message: string;
 };
 
-const DATA_MAX = 16384;
-const CONTROL_MAX = 4096;
-const VALUE_MAX = 4096;
+const DATA_MAX = 8_400_896;
+const CONTROL_MAX = 4_096;
+const VALUE_MAX = 8_388_608;
 
 // Capture the allocator while the trusted module initializes.
 const OwnedPayloadBytes = Uint8Array;

@@ -305,6 +305,11 @@ pub enum MacDialogUiOutcome {
     Failed,
 }
 
+/// Files that macOS asks for before the app can hear about them. With the path limit
+/// of 4 KiB they take at most half of the app's 1 MiB ring when they are delivered.
+#[cfg(target_os = "macos")]
+pub const MAX_STARTUP_OPEN_FILES: usize = 128;
+
 /// Observable UI-owned milestone delivered to the host session coordinator.
 #[derive(Debug, PartialEq)]
 #[cfg_attr(not(target_os = "macos"), derive(Clone, Copy, Eq))]
@@ -332,6 +337,15 @@ pub enum AppWindowEvent {
     /// This is not permission or a terminal outcome; Core still admits the intent.
     #[cfg(target_os = "macos")]
     MacNativeQuitRequested,
+    /// Actual Tao reopen with no visible windows in the selected original app.
+    #[cfg(target_os = "macos")]
+    NativeOriginalReopenRequested,
+    /// One local file URL of an open request received from Tao's `AppKit` `openURLs` callback.
+    #[cfg(target_os = "macos")]
+    NativeOriginalOpenFileRequested {
+        /// Bounded local POSIX path from the native URL.
+        path: String,
+    },
     /// The native build completed; this snapshot is read from the built window.
     WindowBuilt {
         /// The host correlation from `CreateWindow`.
@@ -722,7 +736,7 @@ mod main_tail_tests {
 
 /// Only the initial renderer owns the original startup navigation deadline.
 /// Registry-created pages can appear arbitrarily later and never rearm it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) const fn initial_renderer_pending(registry_managed: bool, closing: bool) -> bool {
     !registry_managed && !closing
 }

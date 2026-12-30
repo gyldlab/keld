@@ -70,16 +70,16 @@ assert.equal(
 // package-artifact.test.ts, including its two-CWD reproducibility/provider controls.
 const expected = js
   ? [
-      "0e6c98a51e0f03a9f23daeaf11c10146e696d15d123eb2ae64f43a209c348f4d",
+      "e617dc127ce66893fc3c3fd474e496ec60d7516b15c9335202f2020df402a84a",
       "88a48d0688b82983eb2c1f21f52715062fa1ab4b79fd515f96503c990dd43324",
       "8429237e7d0f75eef35b0bc5f9739a6b5543ae11f6b02b7f8821d28574d5e454",
-      "1e2e56989951ff7213a286e1834e76cdb655bbe381991ea839c41486fa0d2398",
+      "89af6437a404c62fbf0577b424cf338807fb764686f957fd2ca556fc82674864",
     ]
   : [
-      "951c56568f43d18cd23e3aabd0094fa14d178063f3333319749785f82180a594",
+      "d0198cc625ac5cd5db803116bec3b9e3d5be3df5cdef78752c7d470aa9b92708",
       "ebc34f0333932b2e868fd1f97f7d629a0331d9a04a2339a84f67a3cf02b5c24b",
       "daa4c971f0f4a3bbef4902bf5fb041727ffb83ca1bf1ee293fa83b49b8a7d51c",
-      "ebccea2578896e778f37f234a84ed1422710c0c43ff0936635f45ee70c8330b0",
+      "27931ccbeb762ad277355c3a61a55dda24b364e863757b2dc5de3ccaf9e6200c",
     ];
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const values = [source, codecPath, mirror, transportPath].map((path) =>
@@ -164,6 +164,7 @@ try {
     assert.deepEqual(statics, []);
     assert.deepEqual(bindings, [
       "linkError",
+      "stateArraySort",
       "stateDefineProperty",
       "stateFreeze",
       "stateMap",
@@ -210,8 +211,8 @@ try {
     assert.equal(
       sha(tagged),
       js
-        ? "4a61b3153641480f7a8f2799ea533708116c2a596695cc46e02c1e2d65ac850b"
-        : "58beb5a99254f896878d317184ad7585806cd73c2e172042184f571c0a42a055",
+        ? "ff6e410063465ae770c5086c5994a63d34841ef9f3a9a0eaa588c57b7c91aab0"
+        : "81edc0eef19240153fb65b465a95dd942ecd906b0dc5568b430dd12168c66c3b",
     );
   } finally {
     await snap.dispose();
@@ -255,6 +256,7 @@ try {
   const actual = readModule();
   for (const name of [
     "WINDOW_CHANNEL",
+    "stateArraySort",
     "stateFreeze",
     "stateDefineProperty",
     "stateOwnData",

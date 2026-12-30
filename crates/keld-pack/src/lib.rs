@@ -31,14 +31,16 @@ pub use host_identity::read_host_identity;
 pub use host_identity::{embed_host_identity, read_host_identity_bytes};
 #[cfg(target_os = "macos")]
 pub use macos::{
-    MacosCopiedMember, MacosCopiedMemberKind, MacosExecutableInput, MacosGeneratedFile,
-    MacosGraphCompiled, MacosPackError, MacosPackageInput, ProducedMacosLocal, produce_macos_local,
+    MacosAcceptedWarning, MacosCompileRequest, MacosCopiedMember, MacosCopiedMemberKind,
+    MacosExecutableInput, MacosGeneratedFile, MacosGraphCompiled, MacosMain, MacosMainRequest,
+    MacosPackError, MacosPackageInput, ProducedMacosLocal, produce_macos_local,
     produce_macos_local_with_graph, validate_macos_executable_metadata,
 };
 #[cfg(target_os = "macos")]
 pub use macos_metadata::{
     MACOS_APP_RELATIVE_PATH, MACOS_BUN_RELATIVE_PATH, MACOS_HOST_EXECUTABLE, MACOS_LOCAL_TARGET,
-    MAX_MACOS_METADATA_BYTES, MacosBundleMetadata, MacosMetadataError, macos_bun_tree_sha256,
+    MACOS_PAGE_ENVIRONMENT, MAX_MACOS_METADATA_BYTES, MacosBundleMetadata, MacosMetadataError,
+    macos_bun_tree_sha256,
 };
 
 /// Exact relative path of the content-authenticated Slice-A update policy.

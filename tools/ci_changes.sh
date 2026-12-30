@@ -15,6 +15,10 @@ unset KELD_CI_LOOKUP_TOKEN
 
 readonly TRUE=true
 readonly FALSE=false
+case "$(uname -s)" in
+    MINGW* | MSYS*) python_command=python ;;
+    *) python_command=python3 ;;
+esac
 
 rust="$FALSE"
 test_focus=""
@@ -202,14 +206,10 @@ emit() {
 # change; malformed contracts fail before any selection is published. No
 # source-text inference is involved.
 apply_consumer_contract() {
-    local source_root python_command independent_scans="$FALSE"
+    local source_root independent_scans="$FALSE"
     local prior_workspace="$workspace"
     local prior_mermaid="$mermaid" prior_codeql_js="$codeql_javascript_typescript" prior_codeql_actions="$codeql_actions"
     source_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-    case "$(uname -s)" in
-        MINGW* | MSYS*) python_command=python ;;
-        *) python_command=python3 ;;
-    esac
     # github/local nest this assignment inside another command substitution,
     # where Bash clears errexit. An explicit exit owns this failure boundary.
     consumer_contract="$("$python_command" -B "$source_root/tools/ci_inputs.py" "$(git rev-parse --show-toplevel)" "$@")" || exit 1
@@ -1141,10 +1141,23 @@ classify_github_event() {
             base_sha="${KELD_CI_BASE_SHA:-}"
             # Route the tree actually tested. Comparing base to the source
             # directly also counts changes that landed only on the base.
-            local source_sha="${KELD_CI_HEAD_SHA:-}" preview
+            local source_sha="${KELD_CI_HEAD_SHA:-}" preview actual_base=""
             preview="$(git show -s --format='%H %P' HEAD)" || preview=""
             if [[ "$source_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$preview" == "${GITHUB_SHA:-} $base_sha $source_sha" ]] && \
                 git cat-file -e "${source_sha}^{commit}" 2>/dev/null; then
+                head_sha="$GITHUB_SHA"
+            # Main can advance between the event and the tested merge (#1728).
+            # Keep the event base so unvalidated main changes stay in scope.
+            # A shared path could hide a revert in that range. Fall back on
+            # overlap, a missing ref or any ancestry or diff error.
+            elif [[ "${GITHUB_BASE_REF:-}" == main && "${KELD_CI_PR:-}" =~ ^[1-9][0-9]*$ &&
+                    "${GITHUB_REF:-}" == "refs/pull/$KELD_CI_PR/merge" &&
+                    "$base_sha" =~ ^[0-9a-f]{40}$ && "$source_sha" =~ ^[0-9a-f]{40}$ ]] &&
+                actual_base="$(git rev-parse --verify --quiet refs/remotes/origin/main)" &&
+                [[ "$preview" == "${GITHUB_SHA:-} $actual_base $source_sha" ]] &&
+                git cat-file -e "${source_sha}^{commit}" 2>/dev/null &&
+                git rev-list --first-parent "$actual_base" | grep -Fx "$base_sha" >/dev/null &&
+                "$python_command" -B "$(dirname "${BASH_SOURCE[0]}")/ci_inputs.py" --disjoint-advance "$base_sha" "$actual_base" "$GITHUB_SHA"; then
                 head_sha="$GITHUB_SHA"
             fi
             # Missing or mismatched checkout/parents use the full fallback below.
@@ -1176,10 +1189,9 @@ classify_github_event() {
         return
     fi
 
-    # A previous result never changes the PR range or skips a whole job.
-    # Discovery on the current native runner owns the final comparison.
+    # Only an exact event-base match can authorize test focus or reuse.
     local result scope
-    if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" ]]; then
+    if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" && -z "${actual_base:-}" ]]; then
         scope="$(printf '%s' "$lookup_token" | python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_impact.py" "$base_sha" "$head_sha" "$source_sha")"
         read -r test_proofs test_focus <<<"$scope"
     fi

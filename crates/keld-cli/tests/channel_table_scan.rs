@@ -530,13 +530,13 @@ fn bridge_admitted_id_is_never_a_positional_literal() {
         // Mutate exactly one branch per scan; neither may mask the other.
         (
             session,
-            "let renderer_endpoint = RendererBridgeEndpoint::new(\n            renderer_requests_tx,\n            renderer_outcomes_rx,\n            keld_ipc::channel_table::ECHO.wire_id(),",
-            "let renderer_endpoint = RendererBridgeEndpoint::new(\n            renderer_requests_tx,\n            renderer_outcomes_rx,\n            1,",
+            "let renderer_endpoint = RendererBridgeEndpoint::new(\n            renderer_requests_tx,\n            (renderer_outcomes_wake, renderer_outcomes_rx),\n            keld_ipc::channel_table::ECHO.wire_id(),",
+            "let renderer_endpoint = RendererBridgeEndpoint::new(\n            renderer_requests_tx,\n            (renderer_outcomes_wake, renderer_outcomes_rx),\n            1,",
         ),
         (
             session,
-            "let endpoint = RendererBridgeEndpoint::new(\n            renderer_requests_tx,\n            renderer_outcomes_rx,\n            keld_ipc::channel_table::ECHO.wire_id(),",
-            "let endpoint = RendererBridgeEndpoint::new(\n            renderer_requests_tx,\n            renderer_outcomes_rx,\n            1,",
+            "let endpoint = RendererBridgeEndpoint::new(\n            renderer_requests_tx,\n            (renderer_outcomes_wake, renderer_outcomes_rx),\n            keld_ipc::channel_table::ECHO.wire_id(),",
+            "let endpoint = RendererBridgeEndpoint::new(\n            renderer_requests_tx,\n            (renderer_outcomes_wake, renderer_outcomes_rx),\n            1,",
         ),
         (
             bridge,

@@ -933,6 +933,13 @@ test("multiple host windows keep independent focus facts and stable host-id orde
   });
 });
 
+test("post-preload poisoned Array filter and sort cannot hide authenticated windows", async () => {
+  expect(await sourceRole("window-source-poison.test-role.ts")).toEqual({
+    ids: [3, 7],
+    frozen: true,
+  });
+});
+
 test(
   "standalone source releases replaced and ended snapshot graphs after one collection with codec warmed",
   async () => {

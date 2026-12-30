@@ -32,10 +32,11 @@ Architecture 02 §1 owns the one transport Worker and its self-entry; architectu
 
 **Integrated source contract (D-1):** GH-1287 originally approved four entries. This revision admits three additional framework-internal entries for dialog, menu and runtime preload. The exact mappings and boundaries appear in §4. Independent security review, installed Source and signed native qualification remain open. No release approval is given.
 
+FACT (`.github/workflows/ci.yml:766@c69bb6a7c8a6c4b0430941be8b58b76516a2eab2`):
 Hosted Node selection is now pinned: `.github/workflows/ci.yml` uses
-`actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1` with
+`actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` with
 `node-version: "26.10.0"`, `check-latest: false` and package-manager caching
-disabled before the Bun test lane. Bun (1.4.4) and the compiler (lockfile
+disabled before the Bun test lane. Bun (1.5.0) and the compiler (lockfile
 `typescript` 7.0.2) are also pinned. This corrects the earlier claim that no
 workflow selects Node; it is source evidence of configuration, not a new
 exact-head hosted test receipt.
@@ -51,10 +52,10 @@ does not close installed-graph Source, security, native or final-head CI gates.
 - **Given:** A consumer installs packed API and KIPC tarballs with network unavailable.
 - **When:** The consumer imports both packages and loads the transport Worker.
 - **Then:** The transport comes from the single canonical provider and pinned installed artifact.
-- **Negative control:** Change one boundary input and verify the operation refuses it.
-- **Single fault:** Replace one installed transport byte without changing its pinned digest.
+- **Negative control:** Load a changed transport with the stamp check removed.
+- **Single fault:** Skip the transport stamp comparison in the consumer.
 - **At-risk precondition:** The consumer loads an offline package after source files are unavailable.
-- **Expected RED:** The source stamp check refuses the changed package instead of accepting a second transport.
+- **Expected RED:** The consumer accepts the changed transport and the refusal assertion fails.
 
 ## 4. Design
 

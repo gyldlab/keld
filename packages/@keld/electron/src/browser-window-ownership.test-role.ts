@@ -268,8 +268,11 @@ if (mode === "unknown-create-outcome") {
   );
   const cyclic: { self?: unknown } = {};
   cyclic.self = cyclic;
-  contents.send("isModified", cyclic);
-  assert.match(String(refused[1]?.[1]), /KELD-COMPAT-101/);
+  // Electron would deliver a cycle, so the application must learn that Keld cannot.
+  assert.throws(() => contents.send("isModified", cyclic), /KELD-COMPAT-101/);
+  // Electron only reports a function, so nothing is thrown at the application.
+  contents.send("isModified", () => {});
+  assert.match(String(refused[1]?.[1]), /KELD-COMPAT-100/);
   assert.equal(refused.length, 2);
   assert.throws(
     () => contents.send(undefined as unknown as string),

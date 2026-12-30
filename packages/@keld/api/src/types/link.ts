@@ -18,9 +18,13 @@ export type LifecycleHandler = {
    * `app.whenReady()` waiters must reject here.
    */
   onLinkDead: (err: Error) => void;
+  onOpenFileRequested?: (session: LifecycleLink, path: string) => void;
   /** Scoped Host intent; the captured live session is rechecked by the consumer. */
   onQuitRequested?: (session: LifecycleLink) => void;
+  /** Authenticated raw Ready handoff. This consumer owns original-intent retention before public Ready. */
+  onRawReady?: (session: LifecycleLink) => void;
   onReady: () => void;
+  onReopenRequested?: (session: LifecycleLink) => void;
   /** Host-owned window facts, dispatched only after the mirror applied them. */
   onWindowFact?: (fact: WindowEvent) => void;
 };

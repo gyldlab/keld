@@ -161,8 +161,9 @@ impl PreloadFixture<'_> {
             }
             5 if idle && terminals == (2, Some(1), Some(2)) && released => {
                 let page = self.page.value.take();
-                // Both refused calls got their callbacks back, without a reply.
-                if page != Some(json!({"released": [1, 2], "callbacks": []})) {
+                // Both refused calls got their callbacks back, and their error.
+                let errors = ["blocked-call-error", "blocked-send-error"];
+                if page != Some(json!({"released": [1, 2], "callbacks": errors})) {
                     return Err(failure(format!("the page saw {page:?}")));
                 }
                 self.ending.report = Some(json!({
