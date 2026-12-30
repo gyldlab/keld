@@ -98,7 +98,8 @@ a matching compiler/host pair from an integrated revision.
   kill-on-close Job. Exact Job membership is read back before the first resume.
   On a natural exit, forced restart or shutdown, that generation Job is
   terminated and its active process count must reach zero before a successor
-  starts. Native regression tests additionally pin a reported live descendant
+  starts. A session primary-family Job, bound after spawn for the release
+  witness, nests inside that generation Job. Native regression tests additionally pin a reported live descendant
   and observe its signaled exit after retirement. This is process-family
   cleanup, not LPAC token isolation or installed-app Strict qualification.
   The Windows development Host resolves mutable developer Bun selection to
