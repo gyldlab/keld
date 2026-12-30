@@ -127,6 +127,8 @@ Select the ordinary build, and name the file, when application code outside the 
 
 - another use of `import.meta`, or `module.filename`, `module.id`, `module.path`, `module.paths`, `process.mainModule` or `require.resolve`
 - a CommonJS entry
+- `module.parent`, JSX, a Bun macro or a `@bun-cjs` file
+- an import with a query, a `data:` address, or a `type` that differs from the file
 - a `fork`, or a child process started from `process.execPath`
 - any compiler warning
 - an import that the ordinary runtime resolves to another file
