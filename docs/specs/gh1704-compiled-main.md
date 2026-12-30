@@ -279,7 +279,19 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Run:** `compiled_main` in `crates/keld-host/tests/no_flag/macos/compiled_main.rs` runs `keld build --aot` output with the shipping Host. The compiled case in `packages/@keld/api/src/runtime-packed-startup.test.ts` holds each Host reply against the output of the shipping generator. `compile_tests.rs` in `keld-pack` has the compiler controls.
 - **n:** One run per case. AC-1: 2 builds. AC-2: 2 programs, exchanged before a restart and before a launch. AC-3: Init and the final subscription held, denied and timed out. AC-4: 4 ends of a generation or a session, 17 changed packages. AC-5: 2 forms, moved. AC-6: 1 mapping, 2 versions. AC-7: 1 moved program without its other sources, 1 edited transport.
 - **Environment:** Apple M4, macOS 26.7.3, Bun 1.5.0+9749a871a, debug Host, a small windowless application.
-- **Limits:** FACT: all cases passed, and each control of AC-1 to AC-3 and AC-5 to AC-7 failed for its own reason. The held replies use a test listener, not the Host. Not run here: the document cycle of AC-4, a second Mac, and size, memory or startup.
+- **Limits:** FACT: all cases passed, and each control of AC-1 to AC-3 and AC-5 to AC-7 failed for its own reason. The held replies use a test listener, not the Host. E-12 has the document cycle of AC-4. Not run: a second Mac.
+
+### E-12: Draw.io document cycle and installed size
+
+- **Run:** Package draw.io with the shipping generator and Host, ordinary and compiled. In a real window, open a document through the native panel, change its label, save, cancel a quit, discard a quit, start again and reopen. Read the saved file after each step. Run the compiled application from another folder with a space and a non-ASCII letter in its path.
+- **n:** One complete run per form for draw.io 31.7.0 and 33.0.9.
+- **Environment:** Same as E-11, release Host. The packages come from the trial packer, not from `keld build`.
+- **Limits:** FACT: every step passed in all four applications, and both forms saved identical bytes. All processes ended after each quit. The input tool missed some keys in both forms and typed them again. A run with an unchanged label failed the file check. After an edit and an immediate discard, 33.0.9 kept its own draft file in both forms. Not run: export, the original Electron application.
+
+| Installed bytes | Ordinary | Compiled | Change |
+|---|---|---|---|
+| draw.io 31.7.0 | 247,994,449 | 183,855,848 | 26% smaller |
+| draw.io 33.0.9 | 237,987,988 | 170,697,515 | 28% smaller |
 
 ## 8. Review gates triggered
 
