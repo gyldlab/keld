@@ -270,11 +270,11 @@ FACT (architecture 01, S1 at the pin): the Host/UI owner obtains native facts. C
 | Use default DPI 1, zero rectangles, registry text-scale absence or default light mode on API failure | Rejected. These would manufacture facts from unavailable observations. |
 | Independent per-monitor division for arbitrary mixed-DPI layouts | Deferred. Chromium's logical arrangement must be qualified before claiming multi-display parity. |
 
-INFERRED (proposal scope: §1 non-goals and §5 boundaries): this proposal adds no production compatibility fallback and leaves existing default-deny behavior for unselected Windows unchanged. The fixture has no performance claim and stays outside the shipping process.
+INFERRED (§1 non-goals; §5): this proposal adds no production compatibility fallback and leaves existing default-deny behavior for unselected Windows unchanged. The fixture has no performance claim and stays outside the shipping process.
 
 ### Native acquisition and units
 
-FACT (isolated fixture and [recorded evidence](https://github.com/gyldlab/keld/blob/a1ec4b68fd0ee13bcdb44895986a034a82f7bc72/tools/windows_desktop_facts/EVIDENCE.md#L9-L35); §5 boundaries): the isolated Rust executable is a standalone workspace under
+FACT (`tools/windows_desktop_facts/EVIDENCE.md:9-35`; §5): the isolated Rust executable is a standalone workspace under
 `tools/windows_desktop_facts/native`. It uses the repository's existing dependency
 versions without changing root manifests or lockfiles. It calls Windows APIs through
 documented unsafe boundaries, checks their results and bounds topology races. The raw
@@ -288,7 +288,7 @@ source identity and cleanup.
 5. Read actual WinRT UISettings.TextScaleFactor in Windows PowerShell 5.1. Registry absence is not substituted for this native value.
 6. Read application and system theme registry results, high-contrast state and system colors. A registry failure remains unavailable. The qualified effective-dark projection uses application appearance only when forced colors are absent.
 
-INFERRED (test-only projection design: [historical single-primary evidence](https://github.com/gyldlab/keld/blob/a1ec4b68fd0ee13bcdb44895986a034a82f7bc72/tools/windows_desktop_facts/EVIDENCE.md#L70-L89) and [GH481 approved envelope](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450)): the proposed adapter envelope admits one primary logical display whose physical origin is (0,0).
+INFERRED (§1 GH481 envelope; `tools/windows_desktop_facts/EVIDENCE.md:70-89`): the proposed adapter envelope admits one primary logical display whose physical origin is (0,0).
 The proposed test-only projection refuses mixed-display layouts and forced colors while retaining their raw evidence.
 For qualified input, effective scale is device scale × native text scale. A DIP is a
 device-independent pixel. Logical rectangle edges are floor(left / scale), floor(top /
@@ -296,9 +296,9 @@ scale), ceil(right / scale), ceil(bottom / scale); width/height are differences 
 those enclosing edges. The conversion is tested against the actual oracle and
 negative/fractional deterministic cases.
 
-INFERRED ([recorded fixture containment follow-up](https://github.com/gyldlab/keld/blob/a1ec4b68fd0ee13bcdb44895986a034a82f7bc72/tools/windows_desktop_facts/EVIDENCE.md#L191-L195) and §1 approved envelope): the single-primary rule requires the physical work area to remain within its monitor before identity allocation. It sits inside the approved one-monitor envelope in §1. It is not asserted as a universal Windows guarantee.
+INFERRED (§1 envelope; `tools/windows_desktop_facts/EVIDENCE.md:191-195`): the single-primary rule requires the physical work area to remain within its monitor before identity allocation. It sits inside the approved one-monitor envelope in §1. It is not asserted as a universal Windows guarantee.
 
-INFERRED (proposal-specific handling under the [GH481 approved Windows envelope](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450) and §1 non-goals): native failure, malformed identity, missing/contradicted appearance, nonphysical coordinates, invalid scale, impossible rectangle or unsupported projection must produce unavailable. No synthetic desktop fallback is proposed.
+INFERRED (§1 GH481 envelope and non-goals): native failure, malformed identity, missing/contradicted appearance, nonphysical coordinates, invalid scale, impossible rectangle or unsupported projection must produce unavailable. No synthetic desktop fallback is proposed.
 
 ### Proposed Host-session display IDs
 
@@ -385,15 +385,15 @@ global changes.
 
 ### Migration unit and platforms
 
-INFERRED (proposed migration unit: §2 shared references and [recorded remaining dependency](https://github.com/gyldlab/keld/blob/a1ec4b68fd0ee13bcdb44895986a034a82f7bc72/tools/windows_desktop_facts/EVIDENCE.md#L173-L181)): the portable dependency comprises the existing desktop types/reexports, wire codec and
+INFERRED (§2 shared references; `tools/windows_desktop_facts/EVIDENCE.md:173-181`): the portable dependency comprises the existing desktop types/reexports, wire codec and
 error code, router/pending state, ordered transport application, WindowSource and both
 window-only consumer guards. Selection must be captured once by the Host and carried by
 the canonical preload; native capture, Core requirement and facade selection must
 agree. W4 does not fabricate Mac launch facts or widen selectors by OS string.
 
-INFERRED (integration plan: §5 boundaries, §6 tasks and [#1531](https://github.com/gyldlab/keld/pull/1531)): the shared owner retains the permanent compatibility facade and removes any temporary composition patch after a reviewed integrated commit. Native probe/fixture stays test-only.
+INFERRED (§5, §6; #1531): the shared owner retains the permanent compatibility facade and removes any temporary composition patch after a reviewed integrated commit. Native probe/fixture stays test-only.
 
-UNKNOWN (platform qualification: §5 boundaries and §7 evidence): Mac and Linux production behavior is not exercised by this PR; no production change for those platforms is proposed.
+UNKNOWN (§5 boundaries; §7 evidence): Mac and Linux production behavior is not exercised by this PR; no production change for those platforms is proposed.
 
 ## 5. Boundaries
 
