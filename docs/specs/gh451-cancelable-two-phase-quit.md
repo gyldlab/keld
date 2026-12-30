@@ -33,8 +33,9 @@ separate. GH563 owns the menu adapter.
 - [KEL-96 conditional lifecycle amendment, merged draft #1603](https://github.com/gyldlab/keld/blob/57a2c9c6fac401a29ec50eefba82eef21530334f/docs/specs/kel96-gh451-quit-order-amendment.md). Merging that draft did not adopt its contract.
 - [Current IPC negotiation and receipt-consumption proposal](../engineering/gh451-conditional-quit-ipc-amendment.md). Joint adoption remains pending.
 
-Verified baseline: Current main app.quit returns a Promise and refuses live windows with KELD-COMPAT-012.
-The current facade does not implement the cancelable D2 local preflight or this full transaction.
+Verified historical baseline: app.quit returned a Promise and refused live windows with KELD-COMPAT-012.
+[Current public facade](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/packages/@keld/electron/src/app.ts#L425-L458) supports eligible installed-app window close/veto; this is not full transaction qualification.
+The [GH451 source closeout](https://github.com/gyldlab/keld/issues/451#issuecomment-8164759677) retains full conformance and exact native dirty-window acceptance as open work.
 The public D2 comment approves the scoped preflight contract. It is not proof of landed code or full native, multiwindow or Dock behavior.
 
 All proposed API, schema, ownership and permission changes are future contracts. No runtime boundary changes.
