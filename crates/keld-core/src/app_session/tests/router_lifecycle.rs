@@ -1,6 +1,9 @@
 #[test]
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-#[allow(clippy::too_many_lines)] // one test preserves the full Ready/calls/Quit ordering oracle
+#[allow(
+    clippy::too_many_lines,
+    reason = "one test preserves the full Ready/calls/Quit ordering oracle"
+)]
 fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
     use std::io::Read as _;
     use std::os::unix::net::UnixStream;
@@ -36,6 +39,8 @@ fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
             }
             TestPrimaryOwnerCommand::ArmRecovery(_, _) => panic!("unexpected recovery arm"),
             TestPrimaryOwnerCommand::DenyRecovery => panic!("unexpected recovery denial"),
+            #[cfg(target_os = "macos")]
+            TestPrimaryOwnerCommand::GuardianChanged(_) => panic!("unexpected Guardian change"),
         };
         guardian_prepared_in_thread.store(true, Ordering::Release);
         prepare_reply
@@ -56,6 +61,8 @@ fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
             }
             TestPrimaryOwnerCommand::ArmRecovery(_, _) => panic!("unexpected recovery arm"),
             TestPrimaryOwnerCommand::DenyRecovery => panic!("unexpected recovery denial"),
+            #[cfg(target_os = "macos")]
+            TestPrimaryOwnerCommand::GuardianChanged(_) => panic!("unexpected Guardian change"),
         };
         eof_rx
             .recv_timeout(Duration::from_secs(5))
@@ -76,7 +83,7 @@ fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
     .expect("primary router");
 
     router.handle().signal_ready().expect("Ready");
-    assert_lifecycle_event(&mut client, LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut client, &LifecycleEvent::Ready);
 
     for (correlation, message) in [(41_u32, "first"), (42_u32, "second")] {
         assert_echo_call(&mut client, correlation, message);
@@ -86,7 +93,7 @@ fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
         .handle()
         .signal_last_window_closed()
         .expect("LastWindowClosed");
-    assert_lifecycle_event(&mut client, LifecycleEvent::LastWindowClosed);
+    assert_lifecycle_event(&mut client, &LifecycleEvent::LastWindowClosed);
 
     write_frame(
         &mut client,
@@ -112,12 +119,12 @@ fn one_router_carries_ready_two_echo_calls_and_ordered_quit() {
     let mut byte = [0_u8; 1];
     assert_eq!(client.read(&mut byte).expect("link EOF"), 0);
     eof_tx.send(()).expect("record EOF");
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("UI Quit wake"),
         AppWindowCommand::Quit
-    );
+    ));
     assert!(
         guardian_finished.load(Ordering::Acquire),
         "UI Quit must follow guardian reap acknowledgement"
@@ -180,7 +187,7 @@ fn accepted_quit_with_failed_owner_shutdown_still_ends_the_ui_loop_as_fatal() {
     )
     .expect("primary router");
     router.handle().signal_ready().expect("Ready");
-    assert_lifecycle_event(&mut client, LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut client, &LifecycleEvent::Ready);
 
     write_frame(
         &mut client,
@@ -203,11 +210,13 @@ fn accepted_quit_with_failed_owner_shutdown_still_ends_the_ui_loop_as_fatal() {
     guardian_thread.join().expect("owner fixture joins");
 
     // Kill switch only: the receipt is the condition awaited.
-    assert_eq!(
-        window_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("failed Quit tail must still wake the UI loop"),
-        AppWindowCommand::Fatal,
+    assert!(
+        matches!(
+            window_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("failed Quit tail must still wake the UI loop"),
+            AppWindowCommand::Fatal
+        ),
         "a failed owner shutdown must not report a successful Quit"
     );
     assert!(
@@ -249,7 +258,7 @@ fn retired_generation_eof_cannot_fail_or_replace_the_successor() {
     .expect("generation router");
     let handle = router.handle();
     handle.signal_ready().expect("g1 Ready");
-    assert_lifecycle_event(&mut g1_client, LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut g1_client, &LifecycleEvent::Ready);
 
     handle.retire_generation(1).expect("retire g1");
     handle
@@ -260,8 +269,8 @@ fn retired_generation_eof_cannot_fail_or_replace_the_successor() {
         .set_app_link_deadlines(Some(Duration::from_secs(5)))
         .expect("g2 deadlines");
     handle.install_generation(2, g2_server).expect("install g2");
-    assert_lifecycle_event(&mut g2_client, LifecycleEvent::Ready);
-    assert_lifecycle_event(&mut g2_client, LifecycleEvent::LastWindowClosed);
+    assert_lifecycle_event(&mut g2_client, &LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut g2_client, &LifecycleEvent::LastWindowClosed);
     // A stale Quit returns before it reads; the peerless reader is unused.
     let (mut stale_reader, stale_peer) = UnixStream::pair().expect("stale Quit reader");
     drop(stale_peer);
@@ -309,7 +318,7 @@ fn recovered_generation_orders_window_events_once_across_installation() {
         .expect("router");
         let handle = router.handle();
         handle.signal_ready().expect("initial Ready");
-        assert_lifecycle_event(&mut g1_client, LifecycleEvent::Ready);
+        assert_lifecycle_event(&mut g1_client, &LifecycleEvent::Ready);
         handle.retire_generation(1).expect("retire g1");
         if close_at == "gap" {
             handle.signal_last_window_closed().expect("gap Close");

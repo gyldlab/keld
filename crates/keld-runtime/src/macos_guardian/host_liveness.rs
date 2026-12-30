@@ -10,8 +10,8 @@ use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
 use nix::sys::stat::{SFlag, fstat};
 
 use super::{
-    GENERATION_CONTROL_POLL, SUPERVISED_ORDERLY_ACK, SUPERVISED_ORDERLY_SHUTDOWN,
-    SUPERVISED_QUIT_ACCEPTED, SUPERVISED_QUIT_ACK, Supervisor, lifecycle_error, nix_io_error,
+    SUPERVISED_ORDERLY_ACK, SUPERVISED_ORDERLY_SHUTDOWN, SUPERVISED_QUIT_ACCEPTED,
+    SUPERVISED_QUIT_ACK, Supervisor, lifecycle_error, nix_io_error,
 };
 use crate::RuntimeError;
 
@@ -403,7 +403,16 @@ pub(super) fn await_guarded_primary_liveness(
                 break;
             }
         }
-        match supervisor.recv_event(GENERATION_CONTROL_POLL) {
+        let event = match supervisor.recv_event_or_readable(liveness) {
+            Ok(event) => event,
+            Err(source) => {
+                liveness_result = Err(lifecycle_error("macOS guardian liveness wait", source));
+                host_unavailable.store(true, Ordering::Release);
+                supervisor.shutdown();
+                break;
+            }
+        };
+        match event {
             Some(crate::SupervisorEvent::Stopped) if quit_accepted => {
                 // Supervisor stop does not terminate this persistent guardian.
                 // Core may still own real native retirement before host EOF.
@@ -418,8 +427,7 @@ pub(super) fn await_guarded_primary_liveness(
                 | crate::SupervisorEvent::CrashLoopTripped
                 | crate::SupervisorEvent::Stopped,
             ) => break,
-            None => thread::yield_now(),
-            Some(_) => {}
+            None | Some(_) => {}
         }
     }
 

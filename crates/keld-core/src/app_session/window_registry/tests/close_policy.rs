@@ -427,7 +427,7 @@ fn fill_session_destroy_budget(registry: &mut WindowRegistry, windows: &[WindowR
         }
     }
     assert_eq!(
-        registry.pending_destroy_calls,
+        registry.pending_destroy_calls(),
         MAX_PENDING_DESTROYS_PER_SESSION
     );
     Ok(())
@@ -461,7 +461,7 @@ fn refuse_destroy_at_session_limit(registry: &mut WindowRegistry, target: Window
     assert!(target_entry.adoptable, "refusal cannot consume adoption");
     assert_eq!(target_entry.destroy_calls.len(), 0);
     assert_eq!(
-        registry.pending_destroy_calls,
+        registry.pending_destroy_calls(),
         MAX_PENDING_DESTROYS_PER_SESSION
     );
     Ok(())
@@ -481,7 +481,7 @@ fn release_first_window_and_check_fifo(registry: &mut WindowRegistry) -> TestRes
         );
     }
     assert_eq!(
-        registry.pending_destroy_calls,
+        registry.pending_destroy_calls(),
         MAX_PENDING_DESTROYS_PER_SESSION - MAX_PENDING_DESTROYS_PER_WINDOW
     );
     Ok(())
@@ -503,7 +503,7 @@ fn admit_target_after_release(registry: &mut WindowRegistry, target: WindowRef) 
     );
     assert_eq!(abandoned, 1, "the released slot admits the next Destroy");
     assert_eq!(
-        registry.pending_destroy_calls,
+        registry.pending_destroy_calls(),
         MAX_PENDING_DESTROYS_PER_SESSION - MAX_PENDING_DESTROYS_PER_WINDOW + 1
     );
     Ok(())
@@ -511,7 +511,7 @@ fn admit_target_after_release(registry: &mut WindowRegistry, target: WindowRef) 
 
 fn retire_old_owner_and_check_successor(registry: &mut WindowRegistry) -> TestResult {
     registry.role_lost(owner(1), |_| {});
-    assert_eq!(registry.pending_destroy_calls, 0);
+    assert_eq!(registry.pending_destroy_calls(), 0);
     assert!(!registry.has_pending_call(owner(1), CorrelationId(50_001)));
     for view in 101..=116 {
         assert_eq!(
@@ -519,7 +519,7 @@ fn retire_old_owner_and_check_successor(registry: &mut WindowRegistry) -> TestRe
             Vec::<PendingWindowCall>::new(),
             "late native release cannot deliver or retire a correlation twice"
         );
-        assert_eq!(registry.pending_destroy_calls, 0);
+        assert_eq!(registry.pending_destroy_calls(), 0);
     }
 
     registry.subscribe_successor(owner(2));
@@ -531,7 +531,7 @@ fn retire_old_owner_and_check_successor(registry: &mut WindowRegistry) -> TestRe
             view: WebviewId(200),
         })
     );
-    assert_eq!(registry.pending_destroy_calls, 1);
+    assert_eq!(registry.pending_destroy_calls(), 1);
     let successor_release = registry.native_released(WebviewId(200));
     assert_eq!(
         successor_release.destroy_calls,
@@ -540,7 +540,7 @@ fn retire_old_owner_and_check_successor(registry: &mut WindowRegistry) -> TestRe
             correlation: CorrelationId(60_001),
         }]
     );
-    assert_eq!(registry.pending_destroy_calls, 0);
+    assert_eq!(registry.pending_destroy_calls(), 0);
     Ok(())
 }
 
