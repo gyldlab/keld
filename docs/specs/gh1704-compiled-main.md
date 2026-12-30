@@ -1,6 +1,6 @@
 # Spec: optional compiled main for local macOS packages
 
-- Status: draft
+- Status: approved
 - Tracker: GH-1704
 - Owner: GYLDLAB
 - Updated: 2026-12-30
@@ -169,7 +169,7 @@ The build option belongs to `keld-cli`. Packaging and receipts belong to `keld-p
 
 ### T-1: Qualify build selection and admission without exposing the option
 
-- **Blocked by:** B-3
+- **Blocked by:** none
 
 Implement AC-1, AC-2 and AC-6 with existing fixtures. Keep the user-facing build path unchanged until T-2.
 
@@ -295,7 +295,7 @@ E-9 measures the trial. UNKNOWN: installed benefits of the shipping design. Alte
 
 ### B-3: Approval of the generated entry
 
-- **Status:** open
+- **Status:** closed
 - **Owner:** GYLDLAB maintainer
-- **Impact:** D-1 and D-2 changed after B-1. No implementation may merge before this approval.
-- **Check:** The maintainer approves the exact text of this file.
+- **Impact:** It covers the text at `f3a72238`, which changed D-1 and D-2 and added AC-6 and AC-7 after B-1.
+- **Check:** [Owner approval of f3a72238](https://github.com/gyldlab/keld/pull/1740#issuecomment-8213332382).
