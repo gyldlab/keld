@@ -28,7 +28,7 @@ fn deferred_fifo_waits_for_release_and_a_buffered_destroy_revokes_head_admission
         CreateAdmission::Start(create(1))
     );
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .expect("release");
     for build in [2, 3] {
         assert_eq!(custody.admit(create(build), false), CreateAdmission::Queued);
@@ -78,7 +78,7 @@ fn deferred_fifo_waits_for_release_and_a_buffered_destroy_revokes_head_admission
 
     assert_eq!(custody.post_deferred_wake(false, now, || true), None);
     custody
-        .park(2, 202, Releasing::Destroy(WebviewId(2)), now)
+        .park(2, 202, Vec::new(), Releasing::Destroy(WebviewId(2)), now)
         .expect("buffered destroy");
     assert_eq!(
         custody.take_deferred_wake(false),
@@ -113,7 +113,7 @@ fn a_failed_deferred_post_leaves_the_head_queued_and_supplies_its_own_recheck() 
     let now = Instant::now();
     let mut custody = ManagedCustody::<u8>::default();
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .expect("release");
     assert_eq!(custody.admit(create(23), false), CreateAdmission::Queued);
     assert!(matches!(
@@ -144,7 +144,7 @@ fn terminal_drain_pops_every_request_in_order_and_preserves_the_first_send_failu
     let now = Instant::now();
     let mut custody = ManagedCustody::<u8>::default();
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .expect("release");
     for build in [21, 22, 23] {
         assert_eq!(custody.admit(create(build), false), CreateAdmission::Queued);
@@ -225,7 +225,7 @@ fn first_abnormal_callback_refuses_in_fifo_order_without_completing_native_custo
     let mut custody = ManagedCustody::<u8>::default();
     let now = Instant::now();
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .expect("pending destroy");
     for build in [10, 11] {
         assert_eq!(custody.admit(create(build), false), CreateAdmission::Queued);
@@ -284,7 +284,7 @@ fn latch_refuses_existing_deferred_work_even_if_last_release_already_published()
     let now = Instant::now();
     let mut custody = ManagedCustody::<u8>::default();
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .expect("pending destroy");
     assert_eq!(custody.admit(create(31), false), CreateAdmission::Queued);
     assert!(matches!(

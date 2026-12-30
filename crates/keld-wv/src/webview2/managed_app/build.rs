@@ -4,7 +4,7 @@ use std::time::Instant;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::platform::windows::WindowExtWindows as _;
 
-use super::super::managed_windows::{DeferredCreate, Releasing};
+use super::super::managed_windows::{DeferredCreate, Releasing, child_windows};
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 use super::super::t2_test_observation as observe;
 use super::super::view_build::{BuildFailure, BuildResources, ManagedBuild};
@@ -100,6 +100,7 @@ impl ManagedWindows {
             self.custody.park(
                 window.id(),
                 window.hwnd(),
+                child_windows(window.hwnd()),
                 Releasing::FailedBuild {
                     build: create.build,
                     stage: failure.stage,

@@ -14,7 +14,9 @@ use tao::window::Fullscreen;
 
 use super::activation_observer::ActivationObserver;
 use super::browser_instance::BrowserExitReceipt;
-use super::managed_windows::{CreateAdmission, DeferredCreate, ManagedCustody, Releasing};
+use super::managed_windows::{
+    CreateAdmission, DeferredCreate, ManagedCustody, Releasing, child_windows,
+};
 use super::view_build::NativeBuild;
 use super::{ProfileReleaseFault, ProfileReleaseWait, View, WindowsLoopEvent};
 use crate::engine::{AppWindowCommand, AppWindowEvent};
@@ -99,8 +101,8 @@ impl ManagedWindows {
     }
 
     pub(super) fn expire(&mut self, release: &ProfileReleaseWait, now: Instant) {
-        if self.custody.expire(now, |_, hwnd| {
-            eprintln!("KELD_WV_RELEASING_EXPIRED hwnd={hwnd}");
+        if self.custody.expire(now, |_, hwnd, children| {
+            eprintln!("KELD_WV_RELEASING_EXPIRED hwnd={hwnd} children={children:?}");
         }) != 0
         {
             release.latch_fault(ProfileReleaseFault::ReleasingExpired);
@@ -191,6 +193,7 @@ impl ManagedWindows {
                 self.custody.park(
                     native.window.id(),
                     native.window.hwnd(),
+                    child_windows(native.window.hwnd()),
                     Releasing::Destroy(view),
                     Instant::now(),
                 )?;

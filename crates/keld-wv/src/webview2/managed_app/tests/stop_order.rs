@@ -86,7 +86,13 @@ impl Drop for DropWitness {
 fn pending(builds: &[u64]) -> ManagedCustody<u32> {
     let mut custody = ManagedCustody::default();
     custody
-        .park(7, 77, Releasing::Destroy(WebviewId(9)), Instant::now())
+        .park(
+            7,
+            77,
+            Vec::new(),
+            Releasing::Destroy(WebviewId(9)),
+            Instant::now(),
+        )
         .expect("pure pending key, never read by a native API");
     for build in builds {
         assert!(matches!(
