@@ -348,7 +348,7 @@ Do not change W1 preload, W3 navigation, W4 facts, packaging, or Strict grants h
 
 ### T-3: deliver the synchronous Message consumer
 
-- **Blocked by:** T-2, B-6
+- **Blocked by:** T-2
 - Integrate the existing WorkerLink path and native button mapping.
 - Run the applicable full Message product cases of AC-1, AC-2, and AC-5 through AC-10, including both checkbox transition directions, no-checkbox and invalid-label controls.
   Full product acceptance requires all applicable Open/Save and Message cases.
@@ -472,7 +472,8 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 
 ### B-6: synchronous shared facade admission
 
-- **Status:** open
+- **Status:** closed
+- **Resolution (2026-12-31):** 0monish, #564 author, accepted Windows use of the facade and owns T-3 (#564 comment).
 - **Owner:** #564 and the existing API/WorkerLink owners.
 - **Impact:** no Windows synchronous compatibility result can be claimed. T-3 cannot start.
 - **Check:** FACT: the existing-link facade is on main: `packages/@keld/api/src/app.ts:1081-1094@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
