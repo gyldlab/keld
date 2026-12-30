@@ -1054,6 +1054,8 @@ fn previously_reported_auth_failure_does_not_emit_second_terminal_fatal() -> Fix
     // native ownership invariant fails, then continues draining the worker.
     // Its final Err must not publish a second independent terminal command.
     session.ownership_fault.store(true, Ordering::Release);
+    // Production stops the tail after this store; that wakes the idle worker.
+    session.stop_tail();
     let terminal = fixture.window.recv_timeout(Duration::from_secs(5));
     assert!(
         matches!(terminal, Ok(AppWindowCommand::Fatal)),
