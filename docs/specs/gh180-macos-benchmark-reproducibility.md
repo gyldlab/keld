@@ -30,6 +30,10 @@ schema owner already has v3 block/session corpora and retained-sidecar checks; G
 reason to invent v4. The macOS Keld hello product row remains marked not measured in this pinned public inventory. That is a
 statement about this row, not a census of every unpublished branch or the user's current physical measurements.
 
+30 December reconciliation: [macOS application diagnostics](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/docs/engineering/budget-scoreboard.md#L811-L828)
+now record whole-application measurements on one M4 Mac. These are diagnostic observations, not scored benchmarks.
+[keld-benches #66](https://github.com/gyldlab/keld-benches/issues/66) remains open for registry/census reconciliation.
+
 ## 3. Acceptance criteria (binary, each becomes a test)
 
 ### AC1 — Rebuildable subject
