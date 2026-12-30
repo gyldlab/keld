@@ -1,7 +1,7 @@
 //! Independent native event receipt and bounded observation storage.
 use serde_json::{Value, json};
 use std::cell::RefCell;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::rc::Rc;
@@ -10,7 +10,7 @@ use std::time::Instant;
 pub(crate) type Shared = Rc<RefCell<Trace>>;
 pub(crate) struct Trace {
     start: Instant,
-    writer: BufWriter<File>,
+    writer: BufWriter<Box<dyn Write>>,
     pub(crate) seq: u64,
     pub(crate) events: Vec<Value>,
     pub(crate) messages: Vec<Value>,
@@ -26,9 +26,13 @@ impl Trace {
             .create_new(true)
             .open(path)
             .map_err(|e| format!("create new trace: {e}"))?;
-        Ok(Rc::new(RefCell::new(Self {
+        Ok(Self::with_writer(Box::new(file)))
+    }
+    /// Lets tests drive the same write and flush paths with an in-memory writer.
+    pub(crate) fn with_writer(writer: Box<dyn Write>) -> Shared {
+        Rc::new(RefCell::new(Self {
             start: Instant::now(),
-            writer: BufWriter::new(file),
+            writer: BufWriter::new(writer),
             seq: 0,
             events: Vec::new(),
             messages: Vec::new(),
@@ -36,7 +40,7 @@ impl Trace {
             commit_serial: 0,
             late_injection_done: false,
             failure: None,
-        })))
+        }))
     }
     pub(crate) fn push(&mut self, kind: &str, mut value: Value) -> u64 {
         self.seq += 1;

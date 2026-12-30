@@ -4,7 +4,7 @@ use crate::native::Session;
 use crate::pump::wide;
 use crate::scenarios;
 use crate::trace::{Shared, Trace};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 
@@ -36,7 +36,8 @@ fn reconcile_trace_result(result: &mut Value, failure: Option<&str>) -> bool {
     true
 }
 
-fn persist(mut file: File, state: &Shared, mut result: Value) -> Result<bool, String> {
+/// Flushes the trace last, so its final state decides the persisted status.
+fn finalize(state: &Shared, mut result: Value) -> (Value, bool) {
     state.borrow_mut().flush();
     let trace = state.borrow();
     let successful = reconcile_trace_result(&mut result, trace.failure.as_deref());
@@ -44,6 +45,11 @@ fn persist(mut file: File, state: &Shared, mut result: Value) -> Result<bool, St
     result["traceFailure"] = json!(trace.failure);
     result["nativeEventCount"] = json!(trace.events.len());
     result["specScope"] = scope();
+    (result, successful)
+}
+
+fn persist(mut file: File, state: &Shared, result: Value) -> Result<bool, String> {
+    let (result, successful) = finalize(state, result);
     serde_json::to_writer_pretty(&mut file, &result).map_err(|e| e.to_string())?;
     file.write_all(b"\n").map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
@@ -158,6 +164,45 @@ pub(crate) fn run(config: Config) -> Result<u8, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io;
+
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("disk full"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("disk full"))
+        }
+    }
+
+    fn observed_after_final_flush(writer: Box<dyn Write>) -> (Value, bool) {
+        let state = Trace::with_writer(writer);
+        // Buffered, so the failure first surfaces in the final flush.
+        state
+            .borrow_mut()
+            .push("ProbeFinished", json!({"mechanicsSuccessful": true}));
+        let cleanup = json!({"complete": true});
+        finalize(
+            &state,
+            json!({"status": "OBSERVED", "error": null, "cleanup": cleanup}),
+        )
+    }
+
+    #[test]
+    fn failing_trace_writer_cannot_leave_an_observed_result() {
+        let (result, successful) = observed_after_final_flush(Box::new(FailingWriter));
+        assert!(!successful);
+        assert_eq!(result["status"], "FAILED");
+        assert_eq!(result["traceFailure"], result["error"]);
+        assert!(result["error"].as_str().unwrap().starts_with("trace "));
+        assert_eq!(result["cleanup"], json!({"complete": true}));
+
+        let (result, successful) = observed_after_final_flush(Box::new(io::sink()));
+        assert!(successful);
+        assert_eq!(result["status"], "OBSERVED");
+        assert_eq!(result["traceFailure"], Value::Null);
+    }
 
     #[test]
     fn final_trace_failure_revokes_observed_status() {
