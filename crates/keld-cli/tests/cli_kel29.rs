@@ -729,6 +729,8 @@ fn keld_build_requires_the_explicit_supported_target_before_io() {
         vec!["build", "hello"],
         vec!["build", "--target", "windows-x64"],
         vec!["build", "--target", "macos-arm64", "--sign"],
+        vec!["build", "--target", "windows-x64", "--aot"],
+        vec!["build", "--target", "macos-arm64", "--aot", "--trim"],
     ] {
         let output = keld()
             .args(&args)

@@ -7,17 +7,19 @@
  */
 import { expect, test } from "bun:test";
 import {
+  copyFileSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { freshWin32AppLinkPipe } from "../../kipc/test/app-link-host.ts";
 import {
   COMPAT_CONTROL_CHANNEL,
@@ -108,6 +110,80 @@ function withEntryMainIdentityProbe(source: string): string {
 });`,
     )
   );
+}
+
+/** Reports from inside the child whether the original has started. */
+const ENTRY_OBSERVER = `process.on("message", (message) => {
+  if (message?.kind === "probe-entry-execution") {
+    process.send?.({
+      kind: "entry-execution-observed",
+      entryStarted: globalThis.__keld_test_entry_executed === true,
+      probeObservedAtNs: process.hrtime.bigint().toString(),
+    });
+  }
+});`;
+
+/** Packs the real API and KIPC distributions and installs them in `stage`. */
+function installPackedSdk(stage: string): void {
+  const producer = join(
+    import.meta.dir,
+    "../../kipc/scripts/package-artifacts.ts",
+  );
+  const packed = Bun.spawnSync([process.execPath, producer, stage], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(
+    packed.exitCode,
+    packed.stdout.toString() + packed.stderr.toString(),
+  ).toBe(0);
+  for (const name of ["api", "kipc"]) {
+    const manifest = JSON.parse(
+      readFileSync(join(import.meta.dir, `../../${name}/package.json`), "utf8"),
+    );
+    mkdirSync(join(stage, "node_modules", "@keld", name), {
+      recursive: true,
+    });
+    const extracted = Bun.spawnSync(
+      [
+        "tar",
+        "-xzf",
+        `keld-${name}-${manifest.version}.tgz`,
+        "--strip-components=1",
+        "-C",
+        `node_modules/@keld/${name}`,
+      ],
+      { cwd: stage, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(extracted.exitCode, extracted.stderr.toString()).toBe(0);
+  }
+}
+
+/** The real entry fixture with the readiness and identity probes. */
+function writeProbedEntry(entry: string): void {
+  writeFileSync(
+    entry,
+    readFileSync(
+      join(import.meta.dir, "runtime-preload-entry.fixture.mjs"),
+      "utf8",
+    )
+      .replace('"./app.ts"', '"@keld/api"')
+      .replace(
+        "await app.whenReady();",
+        `import { hasObservedHostReady } from "@keld/api/internal/app";
+process.on("message", message => {
+  if (message?.kind === "probe-ready") {
+  process.send?.({
+    kind: "probe-ready",
+    appReady: app.isReady(),
+    observedHostReady: hasObservedHostReady(),
+  });
+  }
+});
+await app.whenReady();`,
+      ),
+  );
+  writeFileSync(entry, withEntryMainIdentityProbe(readFileSync(entry, "utf8")));
 }
 
 /** An independent raw WorkerLink EVENT oracle, without API Ready mediation. */
@@ -275,6 +351,14 @@ process.send?.({ kind: "listening" });
   }
 }
 
+/** A compiled main (GH-1704) in the place of Bun and its arguments. */
+interface CompiledMain {
+  command: string[];
+  cwd: string;
+  /** Also withhold the Init acknowledgement, for the probe or for ever. */
+  holdInit?: "probe" | "forever";
+}
+
 async function provePackedHandshake(
   stage: string,
   wrapper: string,
@@ -287,6 +371,7 @@ async function provePackedHandshake(
   verifiedOriginalEntry?: string,
   signedPreloadMode = false,
   probeEntryBeforeLastSubscription = false,
+  compiled?: CompiledMain,
 ): Promise<void> {
   if (probeEntryBeforeLastSubscription) {
     expect(signedPreloadMode).toBe(true);
@@ -397,22 +482,10 @@ async function provePackedHandshake(
   // This checks execution *in the child*, rather than when IPC reaches Host.
   const entryProbe = join(stage, "test-entry-execution-observer.mjs");
   if (probeEntryBeforeLastSubscription) {
-    writeFileSync(
-      entryProbe,
-      `process.on("message", (message) => {
-  if (message?.kind === "probe-entry-execution") {
-    process.send?.({
-      kind: "entry-execution-observed",
-      entryStarted: globalThis.__keld_test_entry_executed === true,
-      probeObservedAtNs: process.hrtime.bigint().toString(),
-    });
-  }
-});
-`,
-    );
+    writeFileSync(entryProbe, ENTRY_OBSERVER);
   }
   const child = Bun.spawn(
-    [
+    compiled?.command ?? [
       process.execPath,
       "--no-env-file",
       "--no-install",
@@ -437,7 +510,7 @@ async function provePackedHandshake(
       // Bun receives only its verified main at argv[1], with no user tokens.
     ],
     {
-      ...(inheritCwd ? {} : { cwd: stage }),
+      ...(inheritCwd ? {} : { cwd: compiled?.cwd ?? stage }),
       env: {
         ...process.env,
         KELD_APP_LINK: endpoint + "#" + "72".repeat(32),
@@ -489,6 +562,40 @@ async function provePackedHandshake(
       pendingProbe = undefined;
     }
   }
+  /** The child answers on another path while the Host withholds `reply`. */
+  async function expectEntryNotStarted(reply: string): Promise<void> {
+    // Bun process.hrtime bigint values have process-dependent origins.
+    // Calibrate the child clock to the Host clock through three causally
+    // bounded IPC round trips while the final Host ACK is withheld.
+    // Intersect the offset intervals; an unsupported or drifting clock
+    // must fail instead of returning a false negative.
+    for (let probe = 0; probe < 3; probe++) {
+      const observation = new Promise<Message>((resolve) => {
+        pendingEntryProbe = resolve;
+      });
+      const probeSentAtNs = process.hrtime.bigint();
+      child.send({ kind: "probe-entry-execution" });
+      const observed = await withIoDeadline(observation, 1_500);
+      const probeReceivedAtNs = process.hrtime.bigint();
+      expect(observed.kind).toBe("entry-execution-observed");
+      const observedAtNs = BigInt(observed.probeObservedAtNs ?? "0");
+      const lower = probeSentAtNs - observedAtNs;
+      const upper = probeReceivedAtNs - observedAtNs;
+      if (
+        childToHostOffsetLowerNs === undefined ||
+        lower > childToHostOffsetLowerNs
+      )
+        childToHostOffsetLowerNs = lower;
+      if (
+        childToHostOffsetUpperNs === undefined ||
+        upper < childToHostOffsetUpperNs
+      )
+        childToHostOffsetUpperNs = upper;
+      expect(childToHostOffsetLowerNs <= childToHostOffsetUpperNs!).toBe(true);
+      if (observed.entryStarted !== false)
+        throw new Error(`original executed before ${reply}`);
+    }
+  }
   let socket: Bun.Socket<undefined> | undefined;
   let step = "accept";
   try {
@@ -518,6 +625,19 @@ async function provePackedHandshake(
       flags: 0,
     });
     const captured = decodeRuntimeProcessInit(init.payload);
+    if (compiled?.holdInit !== undefined) {
+      step = "entry-before-init-acknowledgement";
+      await expectEntryNotStarted("Init acknowledgement");
+    }
+    if (compiled?.holdInit === "forever") {
+      // The child ends by its own deadline and never evaluates the original.
+      step = "timed-out-init";
+      expect(await withIoDeadline(child.exited, 20_000)).not.toBe(0);
+      expect(messages.some((value) => value.kind === "entry")).toBe(false);
+      expect(enteredBeforeAuth).toBe(0);
+      expect(connections).toBe(1);
+      return;
+    }
     await writer.writeFrame(
       FrameKind.Reply,
       0,
@@ -554,41 +674,7 @@ async function provePackedHandshake(
         // independent IPC message path while this Host frame is withheld.
         // A missing await in the signed preload exposes true here.
         step = "entry-before-final-subscription-reply";
-        // Bun process.hrtime bigint values have process-dependent origins.
-        // Calibrate the child clock to the Host clock through three causally
-        // bounded IPC round trips while the final Host ACK is withheld.
-        // Intersect the offset intervals; an unsupported or drifting clock
-        // must fail instead of returning a false negative.
-        for (let probe = 0; probe < 3; probe++) {
-          const observation = new Promise<Message>((resolve) => {
-            pendingEntryProbe = resolve;
-          });
-          const probeSentAtNs = process.hrtime.bigint();
-          child.send({ kind: "probe-entry-execution" });
-          const observed = await withIoDeadline(observation, 1_500);
-          const probeReceivedAtNs = process.hrtime.bigint();
-          expect(observed.kind).toBe("entry-execution-observed");
-          const observedAtNs = BigInt(observed.probeObservedAtNs ?? "0");
-          const lower = probeSentAtNs - observedAtNs;
-          const upper = probeReceivedAtNs - observedAtNs;
-          if (
-            childToHostOffsetLowerNs === undefined ||
-            lower > childToHostOffsetLowerNs
-          )
-            childToHostOffsetLowerNs = lower;
-          if (
-            childToHostOffsetUpperNs === undefined ||
-            upper < childToHostOffsetUpperNs
-          )
-            childToHostOffsetUpperNs = upper;
-          expect(childToHostOffsetLowerNs <= childToHostOffsetUpperNs!).toBe(
-            true,
-          );
-          if (observed.entryStarted !== false)
-            throw new Error(
-              "original executed before final subscription reply",
-            );
-        }
+        await expectEntryNotStarted("final subscription reply");
       }
       if (
         probeEntryBeforeLastSubscription &&
@@ -685,6 +771,9 @@ async function provePackedHandshake(
     step = "clean exit";
     child.send({ kind: "finish" });
     expect(await withIoDeadline(child.exited)).toBe(0);
+    // No other thread of the program evaluated the original again.
+    expect(messages).toEqual([]);
+    expect(connections).toBe(1);
   } catch (error) {
     let observed = "unavailable";
     if (step === "ready" && child.exitCode === null) {
@@ -702,7 +791,7 @@ async function provePackedHandshake(
     const stderr = await new Response(child.stderr).text();
     const stdout = await new Response(child.stdout).text();
     throw new Error(
-      `packed app-link mode=${signedPreloadMode ? "sealed-preload-true-main" : verifiedOriginalEntry === undefined ? (singleGraphBootstrap ? "bootstrap" : "preload") : "root-signed-bootstrap"}, preload=${preloadRelative ? "relative" : preloadByAlias ? "export" : "absolute"}, cwd=${inheritCwd ? "inherited" : "stage"}, stage=${step}, host_connections=${connections}, order=${timeline.join(">")}, secondary_first=${second}, child_exit=${exitCode}, observed=${observed}, cause=${String(error)}; child_stdout=${stdout.slice(-1000)}; child_stderr=${stderr.slice(-2500)}`,
+      `packed app-link mode=${compiled ? "compiled" : signedPreloadMode ? "sealed-preload-true-main" : verifiedOriginalEntry === undefined ? (singleGraphBootstrap ? "bootstrap" : "preload") : "root-signed-bootstrap"}, preload=${preloadRelative ? "relative" : preloadByAlias ? "export" : "absolute"}, cwd=${inheritCwd ? "inherited" : "stage"}, stage=${step}, host_connections=${connections}, order=${timeline.join(">")}, secondary_first=${second}, child_exit=${exitCode}, observed=${observed}, cause=${String(error)}; child_stdout=${stdout.slice(-1000)}; child_stderr=${stderr.slice(-2500)}`,
       { cause: error },
     );
   } finally {
@@ -718,42 +807,7 @@ async function provePackedHandshake(
 test("packed SDK resolves, fails closed unbound and authenticates over its stamped link", async () => {
   const stage = mkdtempSync(join(tmpdir(), "krp-packed-startup-"));
   try {
-    const producer = join(
-      import.meta.dir,
-      "../../kipc/scripts/package-artifacts.ts",
-    );
-    const packed = Bun.spawnSync([process.execPath, producer, stage], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(
-      packed.exitCode,
-      packed.stdout.toString() + packed.stderr.toString(),
-    ).toBe(0);
-
-    for (const name of ["api", "kipc"]) {
-      const manifest = JSON.parse(
-        readFileSync(
-          join(import.meta.dir, `../../${name}/package.json`),
-          "utf8",
-        ),
-      );
-      mkdirSync(join(stage, "node_modules", "@keld", name), {
-        recursive: true,
-      });
-      const extracted = Bun.spawnSync(
-        [
-          "tar",
-          "-xzf",
-          `keld-${name}-${manifest.version}.tgz`,
-          "--strip-components=1",
-          "-C",
-          `node_modules/@keld/${name}`,
-        ],
-        { cwd: stage, stdout: "pipe", stderr: "pipe" },
-      );
-      expect(extracted.exitCode, extracted.stderr.toString()).toBe(0);
-    }
+    installPackedSdk(stage);
 
     // Isolate Bun's process-phase module cache without any Host socket or
     // patched release module. A preloaded app object and entry-owned app
@@ -910,32 +964,7 @@ console.log(JSON.stringify([
     // Keep the authenticated positive path as strict as the existing
     // owner-controlled ACK test, but include stage-specific child stderr.
     // This proves whether Windows fails before connection, at Init, or later.
-    writeFileSync(
-      entry,
-      readFileSync(
-        join(import.meta.dir, "runtime-preload-entry.fixture.mjs"),
-        "utf8",
-      )
-        .replace('"./app.ts"', '"@keld/api"')
-        .replace(
-          "await app.whenReady();",
-          `import { hasObservedHostReady } from "@keld/api/internal/app";
-process.on("message", message => {
-  if (message?.kind === "probe-ready") {
-    process.send?.({
-      kind: "probe-ready",
-      appReady: app.isReady(),
-      observedHostReady: hasObservedHostReady(),
-    });
-  }
-});
-await app.whenReady();`,
-        ),
-    );
-    writeFileSync(
-      entry,
-      withEntryMainIdentityProbe(readFileSync(entry, "utf8")),
-    );
+    writeProbedEntry(entry);
     if (process.platform === "win32") {
       // Bun 1.4.4 Windows has a known CLI --preload/main module-cache split.
       // Do NOT treat its dual-phase path as a valid Ready oracle. Instead
@@ -989,69 +1018,9 @@ await app.whenReady();`,
 test("single-graph entry boots the installed API before user code on one Host link", async () => {
   const stage = mkdtempSync(join(tmpdir(), "krp-single-graph-"));
   try {
-    const producer = join(
-      import.meta.dir,
-      "../../kipc/scripts/package-artifacts.ts",
-    );
-    const packed = Bun.spawnSync([process.execPath, producer, stage], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(
-      packed.exitCode,
-      packed.stdout.toString() + packed.stderr.toString(),
-    ).toBe(0);
-    for (const name of ["api", "kipc"]) {
-      const manifest = JSON.parse(
-        readFileSync(
-          join(import.meta.dir, `../../${name}/package.json`),
-          "utf8",
-        ),
-      );
-      mkdirSync(join(stage, "node_modules", "@keld", name), {
-        recursive: true,
-      });
-      const extracted = Bun.spawnSync(
-        [
-          "tar",
-          "-xzf",
-          `keld-${name}-${manifest.version}.tgz`,
-          "--strip-components=1",
-          "-C",
-          `node_modules/@keld/${name}`,
-        ],
-        { cwd: stage, stdout: "pipe", stderr: "pipe" },
-      );
-      expect(extracted.exitCode, extracted.stderr.toString()).toBe(0);
-    }
-
+    installPackedSdk(stage);
     const entry = join(stage, "real-user-entry.mjs");
-    writeFileSync(
-      entry,
-      readFileSync(
-        join(import.meta.dir, "runtime-preload-entry.fixture.mjs"),
-        "utf8",
-      )
-        .replace('"./app.ts"', '"@keld/api"')
-        .replace(
-          "await app.whenReady();",
-          `import { hasObservedHostReady } from "@keld/api/internal/app";
-process.on("message", message => {
-  if (message?.kind === "probe-ready") {
-    process.send?.({
-      kind: "probe-ready",
-      appReady: app.isReady(),
-      observedHostReady: hasObservedHostReady(),
-    });
-  }
-});
-await app.whenReady();`,
-        ),
-    );
-    writeFileSync(
-      entry,
-      withEntryMainIdentityProbe(readFileSync(entry, "utf8")),
-    );
+    writeProbedEntry(entry);
     // Two different files with byte-identical sources must not pass a
     // physical identity oracle merely because they share a volume, content,
     // basename shape or a Windows normalization rule. The signed bootstrap
@@ -1518,3 +1487,151 @@ await bootHostSelectedEntry(() => import("./real-user-entry.mjs"));
     rmSync(stage, { recursive: true, force: true });
   }
 }, 30_000);
+
+// GH-1704 AC-3 and AC-7: the program that the shipping generator compiles, on the
+// Host boundary that a real Host cannot hold. The installed runs are in
+// crates/keld-host/tests/no_flag/macos/compiled_main.rs.
+test.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
+  "a compiled main keeps the original behind the barrier and checks its transport",
+  async () => {
+    const outer = realpathSync(mkdtempSync(join(tmpdir(), "krp-compiled-")));
+    try {
+      const stage = join(outer, "built/app");
+      mkdirSync(stage, { recursive: true });
+      installPackedSdk(stage);
+      const entry = join(stage, "real-user-entry.mjs");
+      writeProbedEntry(entry);
+      const started = "globalThis.__keld_test_entry_executed = true;\n";
+      writeFileSync(entry, started + readFileSync(entry, "utf8"));
+      const facts = [
+        "kipc/src/launch-facts.ts",
+        "electron/src/process-facts.ts",
+        "electron/src/installed-launch-preload.ts",
+      ];
+      for (const file of facts) {
+        const target = join(stage, "keld-launch-facts", file);
+        mkdirSync(dirname(target), { recursive: true });
+        copyFileSync(join(import.meta.dir, "../..", file), target);
+      }
+      // The compiled preload also registers the observer of the held replies.
+      const preload = "test-observed-preload.mjs";
+      writeFileSync(
+        join(stage, preload),
+        `import "./keld-launch-facts/${facts[2]}";\n${ENTRY_OBSERVER}`,
+      );
+      const generator = readFileSync(
+        join(
+          import.meta.dir,
+          "../../../../crates/keld-pack/src/macos/compile_main.mjs",
+        ),
+        "utf8",
+      );
+      const compile = (name: string, source = generator): string => {
+        const script = join(outer, `${name}.mjs`);
+        const out = join(outer, name);
+        writeFileSync(script, source);
+        const request = {
+          entry: "real-user-entry.mjs",
+          generated: [
+            preload,
+            ...facts.map((file) => `keld-launch-facts/${file}`),
+          ],
+          preload,
+          accepted: [],
+          out,
+        };
+        const compiled = Bun.spawnSync(
+          [
+            process.execPath,
+            "--config=/dev/null",
+            "--tsconfig-override=/dev/null",
+            "--no-env-file",
+            "--no-install",
+            "run",
+            script,
+            JSON.stringify(request),
+          ],
+          { cwd: stage, stdout: "pipe", stderr: "pipe" },
+        );
+        expect(
+          compiled.stdout.toString().trim(),
+          compiled.stderr.toString(),
+        ).toBe('{"compiled":true}');
+        return out;
+      };
+      const program = compile("program");
+      // The single fault of AC-3. This original only marks its start, because an
+      // early use of the facade would open the link without the Init call.
+      const app = join(outer, "moved/app");
+      mkdirSync(app, { recursive: true });
+      copyFileSync(entry, join(app, "real-user-entry.mjs"));
+      writeFileSync(entry, started);
+      const original = "await import(${JSON.stringify(`./${entry}`)});";
+      expect(generator.split(original)).toHaveLength(2);
+      const early = compile(
+        "early",
+        generator.replace(
+          original,
+          original.replace("await import(", "import ").replace(");", ";"),
+        ),
+      );
+      // The single fault of AC-7: one byte after the stamp.
+      const transport = join(stage, "node_modules/@keld/kipc/transport.js");
+      const stamped = readFileSync(transport, "utf8");
+      writeFileSync(transport, `${stamped}\n`);
+      const edited = compile("edited");
+
+      // Only the first original stays, at a new place; every other source is gone.
+      rmSync(join(outer, "built"), { recursive: true });
+      const run = (
+        executable: string,
+        holdInit?: CompiledMain["holdInit"],
+        rejectInitAck = false,
+      ) =>
+        provePackedHandshake(
+          outer,
+          "",
+          "",
+          false,
+          false,
+          false,
+          true,
+          rejectInitAck,
+          "",
+          true,
+          true,
+          {
+            command: [
+              executable,
+              `--define=__KELD_HOST_LAUNCH_FACTS__:${JSON.stringify({
+                schema: 6,
+                kind: "local-development",
+                name: "Demo",
+                version: "1.0.0",
+                root: app,
+                resourcesRoot: dirname(app),
+              })}`,
+            ],
+            cwd: app,
+            holdInit,
+          },
+        );
+      await run(program);
+      await run(program, "probe");
+      await run(program, undefined, true);
+      await run(program, "forever");
+      await expect(run(early, "probe")).rejects.toThrow(
+        "original executed before Init acknowledgement",
+      );
+      await expect(run(early)).rejects.toThrow(
+        "original executed before final subscription reply",
+      );
+      const refused = run(edited);
+      await expect(refused).rejects.toThrow("KELD-IPC-005");
+      await expect(refused).rejects.toThrow("host_connections=0");
+    } finally {
+      rmSync(outer, { recursive: true, force: true });
+    }
+  },
+  60_000,
+);

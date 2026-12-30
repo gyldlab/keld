@@ -161,17 +161,17 @@ Emit `CFBundlePackageType=APPL`, correct executable, configured identifier/name,
 minimum system version and optional icon. Escape XML values and validate with `plutil`. Do not advertise
 document types, URL schemes, background modes or entitlements whose consumers are not implemented.
 
-The generated, sealed Info.plist also contains one closed `KELDLocalBundle` dictionary. Its exact fields are
-`schema` (integer `2`), `target` (string `macos-arm64`), and digests of 64 lowercase hexadecimal characters:
-`bunTreeSha256`, `bootSha256`, and `iconSha256` exactly when the bundle has an icon. `bootSha256` and
-`iconSha256` are the SHA-256 of `keld.boot.json` and `app.icns`. `bunTreeSha256` is the SHA-256 over the
-SHA-256 digests of Bun's 4 MiB pieces in file order, so that several cores can check the largest file of the
-bundle together. Pack computes all of them from the files in the bundle it is about to sign, and separately
-compares that Bun with the independently pinned input; the external receipt keeps Bun's plain SHA-256.
-Missing, duplicate, unknown or wrongly typed dictionary fields refuse, and so does schema `1`, which no
-published artifact uses. This small platform-specific record supplies the local-origin discriminator and
-starts the digest chain below; it is not a second boot, permission or application-metadata language. The fixed
-Bun path stays code-owned, not manifest-controlled. No final Host self-hash is stored in the bundle.
+The generated, sealed Info.plist also contains one closed `KELDLocalBundle` dictionary. Its exact fields are `schema`
+(integer `2`), `target` (string `macos-arm64`), and digests of 64 lowercase hexadecimal characters: `bunTreeSha256`,
+`bootSha256`, and `iconSha256` exactly when the bundle has an icon. `bootSha256` and `iconSha256` are the SHA-256 of
+`keld.boot.json` and `app.icns`. `bunTreeSha256` is the SHA-256 over the SHA-256 digests of Bun's 4 MiB pieces in file
+order, so that several cores can check it together. Pack computes all of them from the files in the bundle it is about
+to sign, and separately compares that Bun with the independently pinned input; the external receipt keeps Bun's plain
+SHA-256. A compiled main ([GH-1704 D-2](../gh1704-compiled-main.md)) takes the place of Bun, with `schema` `3` and
+`main` (string `compiled`). Missing, duplicate, unknown or wrongly typed fields refuse, and so does schema `1`. This
+record supplies the local-origin discriminator and starts the digest chain below; it is not a second boot, permission
+or application-metadata language. The fixed Bun path stays code-owned. No final Host self-hash is stored in the
+bundle.
 
 `Info.plist` also contains one closed `LSEnvironment` dictionary: exactly `MACOS_PAGE_ENVIRONMENT`
 ([macOS page memory](../../engineering/macos-page-memory.md)). The Host refuses any other content there, so an
@@ -299,9 +299,9 @@ before packaging; ordinary relative imports and package exports remain supported
 Development launch behavior is unchanged. Real Bun controls cover wildcard and
 exact preload/entry aliases, including removal of the override as a negative control.
 
-The transport remains a separately packaged canonical `kipc-transport.ts` or
-`.js` with the existing release build/stamp requirements. Do not inline it into
-entry code or use `bun build --compile` to bypass that contract.
+The transport remains a separate canonical `kipc-transport.ts` or `.js` with the existing release build/stamp
+requirements. Do not inline it into entry code or use `bun build --compile` to bypass that contract. Only a compiled
+main ([GH-1704 D-2](../gh1704-compiled-main.md)) embeds it, as its own entry point with its name and bytes unchanged.
 
 Cleanup is a capability selected by verified origin: DevStage may delete its exact
 owned nonce under existing rules; LocalDevelopment retires owned processes and
