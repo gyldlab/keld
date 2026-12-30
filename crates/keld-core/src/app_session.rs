@@ -6089,7 +6089,7 @@ impl GuardianOwner {
     }
 
     fn shutdown(mut self) -> Result<(), HostAppError> {
-        let request = self.handle().shutdown_and_wait();
+        let request = self.handle().request_shutdown(true);
         let joined = self.join();
         joined.and(request)
     }
@@ -6306,17 +6306,35 @@ impl GuardianOwnerHandle {
     }
 
     fn shutdown_and_wait(&self) -> Result<(), HostAppError> {
+        self.request_shutdown(false)
+    }
+
+    // Only the final owner who will join the actor can accept a prior
+    // shutdown without a reply. The running router needs an actual receipt.
+    fn request_shutdown(&self, join_follows: bool) -> Result<(), HostAppError> {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         if self
             .command_tx
             .send(GuardianOwnerCommand::Shutdown(reply_tx))
             .is_err()
         {
-            return Ok(());
+            return if join_follows {
+                Ok(())
+            } else {
+                Err(app_detail(
+                    "guardian shutdown",
+                    "guardian owner stopped before accepting shutdown",
+                ))
+            };
         }
         match reply_rx.recv_timeout(GUARDIAN_OWNER_REPLY_DEADLINE) {
-            Ok(Ok(())) | Err(RecvTimeoutError::Disconnected) => Ok(()),
+            Ok(Ok(())) => Ok(()),
             Ok(Err(detail)) => Err(app_detail("guardian shutdown", detail)),
+            Err(RecvTimeoutError::Disconnected) if join_follows => Ok(()),
+            Err(RecvTimeoutError::Disconnected) => Err(app_detail(
+                "guardian shutdown",
+                "guardian owner ended without acknowledging shutdown",
+            )),
             Err(RecvTimeoutError::Timeout) => Err(app_detail(
                 "guardian shutdown",
                 "guardian owner exceeded the shutdown reply deadline",

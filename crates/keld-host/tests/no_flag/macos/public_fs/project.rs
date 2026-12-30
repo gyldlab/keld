@@ -759,7 +759,7 @@ impl PublicFsProject {
             &fs::read(stage.root().join("keld.boot.json")).expect("boot bytes"),
         )
         .expect("boot descriptor");
-        eprintln!("KELD_KEL140_STAGED_BOOT {boot}");
+        eprintln!("KELD_KEL140_STAGED_BOOT descriptor_read=true");
         assert_eq!(
             boot["schema"],
             json!(if self.has_declared_profile() { 3 } else { 1 }),
@@ -799,7 +799,11 @@ fn expected_source_bun_image(stage_root: &Path) -> PathBuf {
         .args(["-e", "process.stdout.write(process.execPath)"])
         .output()
         .expect("independent source Bun executable selection");
-    assert!(output.status.success(), "source Bun selection: {output:?}");
+    assert!(
+        output.status.success(),
+        "source Bun selection: {}",
+        super::output_summary(&output)
+    );
     let image = PathBuf::from(String::from_utf8(output.stdout).expect("source Bun path UTF-8"));
     assert!(image.is_absolute(), "source Bun image must be absolute");
     fs::canonicalize(image).expect("canonical expected source Bun image")

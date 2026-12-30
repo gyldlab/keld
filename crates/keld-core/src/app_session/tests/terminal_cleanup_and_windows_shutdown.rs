@@ -1,5 +1,42 @@
 #[test]
 #[cfg(target_os = "macos")]
+fn guardian_router_requires_shutdown_receipt_unless_actor_join_follows() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    for join_follows in [false, true] {
+        for drop_reply in [false, true] {
+            let (command_tx, command_rx) = mpsc::channel();
+            let owner = GuardianOwnerHandle { command_tx };
+            let worker = if drop_reply {
+                Some(std::thread::spawn(move || {
+                    let GuardianOwnerCommand::Shutdown(reply) = command_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("shutdown request")
+                    else {
+                        panic!("unexpected owner command");
+                    };
+                    drop(reply);
+                }))
+            } else {
+                drop(command_rx);
+                None
+            };
+            let result = if join_follows {
+                owner.request_shutdown(true)
+            } else {
+                owner.shutdown_and_wait()
+            };
+            if let Some(worker) = worker {
+                worker.join().expect("mock owner joins");
+            }
+            assert_eq!(result.is_ok(), join_follows);
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn terminal_tail_failure_wakes_the_ui_fatal_path() {
     use std::os::unix::net::UnixStream;
     use std::sync::mpsc;
