@@ -415,3 +415,59 @@ fn original_document_destroy_reserves_only_the_settled_current_close() -> TestRe
     ));
     Ok(())
 }
+
+#[test]
+fn original_document_destroy_refuses_at_the_session_destroy_budget() -> TestResult {
+    use super::super::{
+        CloseOutcome, MAX_PENDING_DESTROYS_PER_SESSION, MAX_PENDING_DESTROYS_PER_WINDOW,
+    };
+    use keld_ipc::window::CloseVerdict;
+    let mut registry = ready();
+    let view = WebviewId(700);
+    let (_owned, native, window, _) =
+        registry.fixture_original_document(owner(1), view, Some(false), true)?;
+    let generation = native.document().stamp().observed_generation();
+    let per_window = u32::try_from(MAX_PENDING_DESTROYS_PER_WINDOW)?;
+    let windows =
+        u32::try_from(MAX_PENDING_DESTROYS_PER_SESSION / MAX_PENDING_DESTROYS_PER_WINDOW)?;
+    for index in 0..windows {
+        let other = complete(&mut registry, owner(1), 100 + index, 800 + index)?;
+        for offset in 0..per_window {
+            let correlation = 10_000 + index * per_window + offset;
+            registry.destroy(owner(1), other, CorrelationId(correlation), |_| {})?;
+        }
+    }
+    assert_eq!(
+        registry.pending_destroy_calls(),
+        MAX_PENDING_DESTROYS_PER_SESSION
+    );
+    assert!(matches!(
+        registry.native_close(view),
+        CloseOutcome::Requested { close_seq: 1, .. }
+    ));
+    assert_eq!(
+        registry.close_reply(owner(1), window, 1, CloseVerdict::Veto)?,
+        CloseOutcome::Vetoed
+    );
+    let admission = Arc::new(OriginalDocumentDestroyAdmission::new());
+    assert_eq!(
+        registry.reserve_original_document_destroy(
+            owner(1),
+            CorrelationId(20),
+            window,
+            generation,
+            1,
+            Arc::clone(&admission),
+        ),
+        Err(WindowError::PendingDestroySessionCapacity)
+    );
+    let entry = &registry.entries[&window.id.0];
+    assert!(entry.original_destroy.is_none());
+    assert_eq!(phase_name(entry.phase), 'P');
+    assert!(!registry.has_pending_call(owner(1), CorrelationId(20)));
+    assert_eq!(
+        registry.pending_destroy_calls(),
+        MAX_PENDING_DESTROYS_PER_SESSION
+    );
+    Ok(())
+}

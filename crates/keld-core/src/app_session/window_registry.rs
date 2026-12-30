@@ -1594,6 +1594,11 @@ impl WindowRegistry {
         {
             return Err(WindowError::OriginalDocumentCloseRefused);
         }
+        // The scoped call counts toward the same session budget as a generic
+        // Destroy; refuse before the reservation, like `destroy_with_retirement`.
+        if self.pending_destroy_calls() >= MAX_PENDING_DESTROYS_PER_SESSION {
+            return Err(WindowError::PendingDestroySessionCapacity);
+        }
         let entry = self
             .entries
             .get_mut(&window.id.0)
