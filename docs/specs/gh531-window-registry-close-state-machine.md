@@ -1,6 +1,6 @@
 # Spec: first-proof window registry, window wire contract and two-phase close state machine (macOS)
 Status: approved
-Linear: GH-531 (#517) · Owner: @0monish · Updated: 2026-10-07
+Linear: GH-531 (#517) · Owner: @0monish · Updated: 2026-12-30
 
 ## 1. Goal & non-goals
 
@@ -1002,7 +1002,7 @@ test enumerates every pair and asserts its row.
 | P5 | `Open` | `Reply current` | — | impossible: no request pending; classified as `Reply stale` |
 | P6 | `Open` | `Reply stale` | `Open` | `REPLY ReplyStale`, one host diagnostic (T7) |
 | P7 | `Open` | `Setter` | `Open` | `REPLY Accepted`; the fact follows as an `EVENT` (T12) |
-| P8 | `Open` | `Destroy` | `Closing` | `WindowClosing(w)`; teardown command; the `REPLY Destroyed` is deferred to C9 (T8) |
+| P8 | `Open` | `Destroy` | `Closing` | `WindowClosing(w)`; teardown command; the `REPLY Destroyed` is deferred to C9 (T8). At the T11 session budget: ERR 048, unchanged |
 | P9 | `Open` | `Released` | `Open` | one host diagnostic (invariant violation); ignored |
 | P10 | `Open` | `Role loss` | `Open` | no frame; the recovery gap starts; ownership transfers to the recovered successor of the same declared role, with a `Created` replay (criterion 30) (T9) |
 | P11 | `Open` | `Session end` | `Closing` | `WindowClosing(w)`; teardown command; no `CloseRequested` (T10) |
@@ -1018,7 +1018,7 @@ test enumerates every pair and asserts its row.
 | Q6 | `ClosePending(s)` | `Reply current`, `Allow` | `Closing` | `REPLY ReplyApplied`; `WindowClosing(w)`; teardown command (T6) |
 | Q7 | `ClosePending(s)` | `Reply stale` | `ClosePending(s)` | `REPLY ReplyStale`, one host diagnostic (T7) |
 | Q8 | `ClosePending(s)` | `Setter` | `ClosePending(s)` | `REPLY Accepted`; the fact follows as an `EVENT`; `s` stays pending (T12) |
-| Q9 | `ClosePending(s)` | `Destroy` | `Closing` | `s` abandoned; then as the `Open`/`Destroy` row (T8) |
+| Q9 | `ClosePending(s)` | `Destroy` | `Closing` | `s` abandoned; then as the `Open`/`Destroy` row (T8). At the T11 session budget: ERR 048, unchanged |
 | Q10 | `ClosePending(s)` | `Released` | `ClosePending(s)` | one host diagnostic (invariant violation); ignored |
 | Q11 | `ClosePending(s)` | `Role loss` | `Open` | `s` gets the one terminal outcome `Abandoned`; then as the `Open`/`Role loss` row (T9) |
 | Q12 | `ClosePending(s)` | `Session end` | `Closing` | `s` gets the one terminal outcome `Abandoned`; then as the `Open`/`Session end` row (T10) |
@@ -1033,7 +1033,7 @@ test enumerates every pair and asserts its row.
 | C5 | `Closing` | `Reply current` | — | impossible: no request pending in `Closing`; classified as `Reply stale` |
 | C6 | `Closing` | `Reply stale` | `Closing` | `REPLY ReplyStale`, one host diagnostic (T7) |
 | C7 | `Closing` | `Setter` | `Closing` | ERR 038 |
-| C8 | `Closing` | `Destroy` | `Closing` | If fewer than 64 pending Destroy correlations exist for this window, admit one more deferred `REPLY Destroyed`, written at `Released`; at the 64-call Host capacity, refuse this new correlation immediately with correlated nonterminal `ERR KELD-CORE-046`, without appending or changing native state |
+| C8 | `Closing` | `Destroy` | `Closing` | Below both T11 budgets, admit one more deferred `REPLY Destroyed`, written at `Released`; otherwise refuse this correlation with nonterminal ERR 046 (per window, checked first) or ERR 048 (session), without appending or changing native state |
 | C9 | `Closing` | `Released` | `Destroyed` | T11 below |
 | C10 | `Closing` | `Role loss` | `Closing` | nothing; already closing (an earlier `Destroy` reply is not written, because the owner link is retired) |
 | C11 | `Closing` | `Session end` | `Closing` | nothing; already closing |
@@ -1065,16 +1065,16 @@ when a request is pending and the sequence matches, so in every other state it i
 link is live and not retired (after a `Role loss` row nothing is written): `Destroyed`, if a
 `Created` was written for this window; then `LastWindowClosed`, if no live window
 remains and the step is outside a session end; then every **admitted** deferred
-`REPLY Destroyed`, in correlation/admission order. The new bounded Host admission
-budget is **64 outstanding Destroy correlations per window** while `Closing`;
-attempt 65 receives immediate `ERR KELD-CORE-046` on its own correlation (no
-window effects and no reply from `Released`). The fixed number is the
-[accepted per-window admission policy](https://github.com/gyldlab/keld/pull/1181#discussion_r4371478951)
-on PR #1181, distinct from Worker abandonment and Auth quotas. This supersedes
-the original unlimited C8 assumption for a stalled AppKit Release. Acceptance of
-this numeric policy alone establishes neither an application-wide resource/CPU
-budget nor a physical heap/RSS bound, and does not replace cumulative-admission
-or Source-memory qualification.
+`REPLY Destroyed`, in correlation/admission order. The bounded Host admission
+budget is **64 outstanding Destroy correlations per window**; attempt 65 gets
+immediate `ERR KELD-CORE-046` on its own correlation (no effects, no `Released`
+reply), per the [accepted policy](https://github.com/gyldlab/keld/pull/1181#discussion_r4371478951).
+A second budget, **1,024 per session** across all windows, counts a scoped
+original-document Destroy too and, after the per-window check, refuses with `ERR KELD-CORE-048`
+before any state change
+(P8, Q9, C8;
+[GH450 decision](https://github.com/gyldlab/keld/issues/450#issuecomment-6960215226)).
+Neither is a CPU, heap or RSS bound or replaces cumulative or Source-memory qualification.
 *Live* means `Opening`, `Open`, `ClosePending` or `Closing`. An `Opening` window counts
 because its `Create` was admitted before this step, as an Electron constructor returns
 before any later close completes; so the session cannot quit before it opens.

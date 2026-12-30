@@ -120,7 +120,14 @@ const stringify = JSON.stringify;
 const parse = JSON.parse;
 const encoder = new TextEncoder();
 const encodeText = TextEncoder.prototype.encode;
-const isWellFormed = String.prototype.isWellFormed;
+const isWellFormed = (
+  String.prototype as { isWellFormed?: (this: string) => boolean }
+).isWellFormed;
+// WebKit before 16.4 has no native scalar check. Keep the prior round trip there.
+const decoder = isWellFormed
+  ? undefined
+  : new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const decodeText = TextDecoder.prototype.decode;
 function refuse(detail: string): never {
   throw new Error("KELD-COMPAT-103: " + detail);
 }
@@ -161,9 +168,12 @@ function decodeBase64(text: string): Uint8Array {
 function boundedText(value: string): number {
   if (value.length > MAX_LOCAL_TEXT)
     refuse("local crossing string exceeds " + MAX_LOCAL_TEXT + " bytes");
-  if (!apply(isWellFormed, value, []))
+  if (isWellFormed && !apply(isWellFormed, value, []))
     refuse("local crossing contains invalid Unicode scalar data");
-  const bytes = (apply(encodeText, encoder, [value]) as Uint8Array).byteLength;
+  const encoded = apply(encodeText, encoder, [value]) as Uint8Array;
+  if (!isWellFormed && apply(decodeText, decoder, [encoded]) !== value)
+    refuse("local crossing contains invalid Unicode scalar data");
+  const bytes = encoded.byteLength;
   if (bytes > MAX_LOCAL_TEXT)
     refuse("local crossing string exceeds " + MAX_LOCAL_TEXT + " bytes");
   return bytes;

@@ -1841,7 +1841,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
     );
     expect(installer).toBeDefined();
     expect(installer!.uses).toBe(
-      "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
+      "taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037",
     );
     expect((installer!.with as Step).tool).toBe(reviewed);
     expect((installer!.with as Step).fallback).toBe("none");
@@ -1853,6 +1853,7 @@ test("both Nextest installers pin 0.9.149 and reject unpinned or downgraded rele
       "ab49d3c64680143e184118bed66a46419fc15519",
       "fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
       "062d82859d20a0f57c83c675991076a8024f2d02",
+      "8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
     ]) {
       const oldAction = fixture();
       const staleInstaller = oldAction.jobs[jobName]!.steps.find((candidate) =>
@@ -3857,7 +3858,7 @@ test("Mac router installers run exactly when their native contract is selected",
     const matches = f.jobs[job]!.steps.filter(
       (s) =>
         s.uses ===
-        "taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112",
+        "taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037",
     );
     expect(matches.length).toBe(1);
     return matches[0]!;
