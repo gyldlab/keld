@@ -1,5 +1,5 @@
 # Spec: Windows window adapter — Host Ready, BrowserWindow and vetoable Win32 close (W2)
-Status: implementing
+Status: done
 Linear: GH-1188 (parent #1182, program #517) · Owner: GYLDLAB · Updated: 2026-11-05 (r21: AC9's child-set boundary, a user-directed correction after both native timing diagnostics; r20: approved by 0monish and Neelkanth238 at 421b0125, merged as 231a212a; earlier changes live in the sections they name)
 
 **Standing.** This is a Windows amendment to the approved shared contract
@@ -205,7 +205,7 @@ Non-goals (owners in parentheses):
 ## 3. Acceptance criteria (binary, each becomes a test)
 
 Each names its negative control (NC). "Real" means a real Windows 11 desktop session.
-Test names are PROPOSED (§7); none exists today. "Census" is the per-PID top-level
+Test names are PROPOSED (§7); landed names may differ. "Census" is the per-PID top-level
 `EnumWindows` oracle (A15); "witness" is a test-side `GetWindowRect` read (A19).
 
 1. **Zero windows at Ready.** Given a verified schema-2 stage (`keld.boot.json`
@@ -1206,7 +1206,7 @@ none. Channel 5 and its payloads are gh531's; Windows begins answering them.
 
 ## 6. Tasks (each ≈ one PR; ordered; no placeholders — vertical slices only)
 
-- [ ] T1 **Windows Ready without a window, behind a test admission.** D1 with
+- [x] T1 **Windows Ready without a window, behind a test admission.** D1 with
   `Some(false)`, D2's test admission (product builds keep refusing, below), D3, D13,
   D15's staging half; the one sidecar admission owner replacing the Linux, macOS and
   Windows copies (with a symlink/junction negative per platform); PROPOSED
@@ -1231,7 +1231,7 @@ none. Channel 5 and its payloads are gh531's; Windows begins answering them.
   schema-2 project: `stage_dev_boot` stages it on Windows (T1's fixtures stage through it),
   so the refusal comes from the host's `KELD-CORE-034` instead of the CLI's staging error;
   `keld doctor` keeps refusing until T2 (D15). Blocks on: nothing outside this spec.
-- [ ] T2 **Release proof and product facade admission, before any managed window.** D7: the one
+- [x] T2 **Release proof and product facade admission, before any managed window.** D7: the one
   census with its `Observe` policy and rights parameter, the per-generation Bun Jobs and the keld-wv
   release-witness seam lent by keld-host (U14), applied on every `run_app_until_quit` release
   (renderer boots and zero-window facade boots included); A21's `Running` write site; D2's product
@@ -1266,7 +1266,7 @@ none. Channel 5 and its payloads are gh531's; Windows begins answering them.
   keld-runtime Job-FFI unsafe scope into one review. Blocks on: T1 merged (the facade boot that AC18
   (b) and AC22 NC 2 launch, and the run-entry signature U14 extends); U14 is decided inside T2's own
   unsafe and public-API gates.
-- [ ] T3 **BrowserWindow build, veto, release; managed windows enabled.** The engine's
+- [x] T3 **BrowserWindow build, veto, release; managed windows enabled.** The engine's
   managed-window support and with it D1's derived `Some(true)` (AC22 positive control),
   blocked by the native fault gate below; D4–D12, D14, D16's remaining lines, the remaining
   hoisted helpers; D4's one deadline per build; D6's
