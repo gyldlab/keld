@@ -11,11 +11,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use keld_ipc::IpcError;
-use keld_native::dialog::DialogReplyV1;
-use keld_native::dialog::windows_file::{WindowsOpenDialog, WindowsOpenOutcome};
+use keld_native::dialog::windows_file::{
+    HWND, WindowsOpenDialog, WindowsOpenOutcome, owner_accepts_input,
+};
+use keld_native::dialog::{DialogReplyV1, OpenDialogOptions};
 use keld_wv::WvError;
 use keld_wv::webview2::{ModalParent, NativeModalOwner};
 
@@ -41,12 +43,46 @@ enum CleanupCause {
 /// Dismisses the shown dialog. Production holds an `AddRef`ed `IFileDialog`.
 type NativeClose = Rc<dyn Fn() -> Result<(), IpcError>>;
 
+/// A Close can fail, or arrive before the dialog window exists and do nothing,
+/// so `service` repeats it on the loop's existing wait until `Show` returns.
+const CLOSE_RETRY: Duration = Duration::from_millis(50);
+/// After this many refused Closes the loop ends as Fatal, held until `Show`
+/// returns, and no further Close is sent. 40 x 50 ms is two seconds.
+const CLOSE_FAILURES: u32 = 40;
+
+/// The native Open panel. Production is [`WindowsOpenDialog`]; tests use a
+/// stand-in, because the real one needs a COM apartment and a desktop.
+trait OpenPanel {
+    /// Spec D-3: the resolved owner is visible and enabled.
+    fn owner_accepts_input(&self, owner: HWND) -> bool;
+    fn closer(&self) -> NativeClose;
+    fn show(&self, owner: HWND) -> Result<WindowsOpenOutcome, IpcError>;
+}
+
+impl OpenPanel for WindowsOpenDialog {
+    fn owner_accepts_input(&self, owner: HWND) -> bool {
+        owner_accepts_input(owner)
+    }
+
+    fn closer(&self) -> NativeClose {
+        let closer = Self::closer(self);
+        Rc::new(move || closer.close())
+    }
+
+    fn show(&self, owner: HWND) -> Result<WindowsOpenOutcome, IpcError> {
+        Self::show(self, owner)
+    }
+}
+
 struct ActiveModal {
     owner: DialogOwner,
     parent: WebviewId,
     deadline: Instant,
     close: NativeClose,
     cleanup: Option<CleanupCause>,
+    /// Refused Closes since `cleanup` was recorded, and when the next is due.
+    close_failures: u32,
+    retry_at: Option<Instant>,
 }
 
 /// The Windows dialog UI owner. Its COM objects and callbacks stay on the
@@ -70,19 +106,21 @@ fn active_error() -> HostAppError {
     )
 }
 
-/// A selection or genuine user Cancel is a reply. Keld's own `Close(E_ABORT)`
-/// is a dismissal whose cause custody already owns; an `E_ABORT` Keld did not
-/// request, or any native failure, is a failure. Neither becomes a Cancel.
+/// A selection or genuine user Cancel is a reply only while Keld has not
+/// begun a cleanup. Once a cause is recorded, whatever `Show` returns (its
+/// `E_ABORT`, a late `ERROR_CANCELLED`, even a selection) is a dismissal whose
+/// cause custody or retirement owns. An `E_ABORT` Keld did not request, or any
+/// native failure, is a failure. Neither ever becomes a user Cancel.
 fn native_outcome(
     shown: Result<WindowsOpenOutcome, IpcError>,
     cleanup: Option<CleanupCause>,
 ) -> (MacDialogUiOutcome, Option<DialogReplyV1>) {
-    match shown {
-        Ok(WindowsOpenOutcome::Reply(reply)) => (MacDialogUiOutcome::FileResult, Some(reply)),
-        Ok(WindowsOpenOutcome::Cleanup) if cleanup.is_some() => {
-            (MacDialogUiOutcome::Dismissed, None)
+    match (shown, cleanup) {
+        (Ok(_), Some(_)) => (MacDialogUiOutcome::Dismissed, None),
+        (Ok(WindowsOpenOutcome::Reply(reply)), None) => {
+            (MacDialogUiOutcome::FileResult, Some(reply))
         }
-        Ok(WindowsOpenOutcome::Cleanup) | Err(_) => (MacDialogUiOutcome::Failed, None),
+        (Ok(WindowsOpenOutcome::Cleanup), None) | (Err(_), _) => (MacDialogUiOutcome::Failed, None),
     }
 }
 
@@ -105,8 +143,9 @@ impl DialogModalOwner {
             .publish_native_outcome(&self.events, owner, outcome, file_result)
     }
 
-    fn present_work(
+    fn present_work<P: OpenPanel>(
         &self,
+        prepare: impl FnOnce(&OpenDialogOptions) -> Result<P, IpcError>,
         parent: &mut ModalParent<'_>,
         stopping: bool,
         arm: &dyn Fn(),
@@ -135,7 +174,7 @@ impl DialogModalOwner {
             // The Windows host route admits only Open; anything else is a defect.
             return self.finish(owner, MacDialogUiOutcome::Failed, None);
         };
-        let panel = match WindowsOpenDialog::prepare_open(&options) {
+        let panel = match prepare(&options) {
             Ok(panel) => panel,
             Err(error) => {
                 eprintln!(
@@ -163,22 +202,29 @@ impl DialogModalOwner {
                     )
                 })?;
         }
-        // Final admission: a tombstone committed before here wins with no panel.
-        if !self.session.may_present(owner)? {
-            return self.finish(owner, MacDialogUiOutcome::Dismissed, None);
-        }
         // Resolve the registry view to its live HWND now, on this thread, just
         // before Show. A numeric HWND never survives queued work (AC-2).
         let Some(owner_window) = parent(work.parent) else {
             return self.finish(owner, MacDialogUiOutcome::Failed, None);
         };
-        let closer = panel.closer();
+        if !panel.owner_accepts_input(owner_window) {
+            // Spec D-3: a hidden or disabled parent is refused, never shown.
+            self.session.refuse_parent(owner)?;
+            return self.finish(owner, MacDialogUiOutcome::Dismissed, None);
+        }
+        // Final admission, the last step before Show: a tombstone committed
+        // up to here wins with no panel (AC-7).
+        if !self.session.may_present(owner)? {
+            return self.finish(owner, MacDialogUiOutcome::Dismissed, None);
+        }
         *self.active.try_borrow_mut().map_err(|_| active_error())? = Some(ActiveModal {
             owner,
             parent: work.parent,
             deadline: work.deadline,
-            close: Rc::new(move || closer.close()),
+            close: panel.closer(),
             cleanup: None,
+            close_failures: 0,
+            retry_at: None,
         });
         arm();
         let shown = panel.show(owner_window);
@@ -195,37 +241,67 @@ impl DialogModalOwner {
         self.finish(owner, outcome, file_result)
     }
 
+    /// Record why Keld must dismiss the shown dialog, then send `Close` now and
+    /// every [`CLOSE_RETRY`] until `Show` returns. A Close that succeeds may
+    /// still have come too early, so success does not stop the retries;
+    /// [`CLOSE_FAILURES`] refusals end the loop as Fatal.
     fn service_active(
         &self,
         live: &mut dyn FnMut(WebviewId) -> bool,
         stopping: bool,
+        now: Instant,
     ) -> Result<Option<Instant>, HostAppError> {
         let close = {
             let mut slot = self.active.try_borrow_mut().map_err(|_| active_error())?;
-            let Some(active) = slot.as_mut().filter(|active| active.cleanup.is_none()) else {
+            let Some(active) = slot.as_mut() else {
                 return Ok(None);
             };
-            let cause = if stopping {
-                Some(CleanupCause::Stopping)
-            } else if !self.session.may_present(active.owner)? {
-                Some(CleanupCause::Custody)
-            } else if !live(active.parent) {
-                Some(CleanupCause::ParentGone)
-            } else if deadline_elapsed(Instant::now(), active.deadline, None) {
-                self.session.expire(active.owner)?;
-                Some(CleanupCause::Deadline)
-            } else {
-                None
-            };
-            let Some(cause) = cause else {
-                return Ok(Some(active.deadline));
-            };
-            // Record first: a re-entered `service` must not close twice.
-            active.cleanup = Some(cause);
+            if active.cleanup.is_none() {
+                let cause = if stopping {
+                    Some(CleanupCause::Stopping)
+                } else if !self.session.may_present(active.owner)? {
+                    Some(CleanupCause::Custody)
+                } else if !live(active.parent) {
+                    Some(CleanupCause::ParentGone)
+                } else if deadline_elapsed(now, active.deadline, None) {
+                    self.session.expire(active.owner)?;
+                    Some(CleanupCause::Deadline)
+                } else {
+                    None
+                };
+                let Some(cause) = cause else {
+                    return Ok(Some(active.deadline));
+                };
+                // Record before Close: whatever Show returns is now a dismissal.
+                active.cleanup = Some(cause);
+            }
+            if active.close_failures >= CLOSE_FAILURES {
+                return Ok(None); // Already escalated; Fatal is held.
+            }
+            if let Some(due) = active.retry_at.filter(|due| now < *due) {
+                return Ok(Some(due));
+            }
+            active.retry_at = Some(now + CLOSE_RETRY);
             Rc::clone(&active.close)
         };
-        close().map_err(|error| app_detail("native dialog dismissal", error.to_string()))?;
-        Ok(None)
+        // No borrow is held across the native call; it may re-enter `service`.
+        let Err(error) = close() else {
+            return Ok(Some(now + CLOSE_RETRY));
+        };
+        let failures = {
+            let mut slot = self.active.try_borrow_mut().map_err(|_| active_error())?;
+            let Some(active) = slot.as_mut() else {
+                return Ok(None);
+            };
+            active.close_failures += 1;
+            active.close_failures
+        };
+        let error = app_detail("native dialog dismissal", error.to_string());
+        if failures >= CLOSE_FAILURES {
+            return Err(error);
+        }
+        eprintln!("{error}");
+        Ok(Some(now + CLOSE_RETRY))
     }
 }
 
@@ -236,7 +312,7 @@ impl NativeModalOwner for DialogModalOwner {
         stopping: bool,
         arm: &dyn Fn(),
     ) -> Result<(), WvError> {
-        self.present_work(parent, stopping, arm)
+        self.present_work(WindowsOpenDialog::prepare_open, parent, stopping, arm)
             .map_err(|error| loop_error(&error))
     }
 
@@ -245,7 +321,7 @@ impl NativeModalOwner for DialogModalOwner {
         live: &mut dyn FnMut(WebviewId) -> bool,
         stopping: bool,
     ) -> Result<Option<Instant>, WvError> {
-        self.service_active(live, stopping)
+        self.service_active(live, stopping, Instant::now())
             .map_err(|error| loop_error(&error))
     }
 }

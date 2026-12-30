@@ -4,12 +4,16 @@
 //! parent and owns custody. No filesystem handle, grant or second thread.
 
 use keld_ipc::IpcError;
-use windows::Win32::Foundation::{E_ABORT, ERROR_CANCELLED, HWND, S_OK};
+/// The owner window type of [`WindowsOpenDialog::show`].
+pub use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{E_ABORT, ERROR_CANCELLED, S_OK};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::{
     FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
     FileOpenDialog, IFileDialog, IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
 use windows::core::HRESULT;
 
 use super::{
@@ -96,6 +100,22 @@ impl std::fmt::Debug for WindowsOpenDialog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WindowsOpenDialog").finish_non_exhaustive()
     }
+}
+
+/// Whether `owner` may own a modal dialog now: visible and enabled. A hidden
+/// or disabled parent is refused before `Show` (GH-1189 spec D-3). Call it on
+/// the window's UI thread, just before `Show`, with a Host-resolved live HWND.
+#[must_use]
+#[allow(
+    unsafe_code,
+    reason = "GH1189 IsWindowVisible/IsWindowEnabled on the modal owner"
+)]
+pub fn owner_accepts_input(owner: HWND) -> bool {
+    // SAFETY: both functions take the handle by value, only read window state
+    // and retain nothing. An invalid handle reads as FALSE, which refuses.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindowvisible
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindowenabled
+    unsafe { IsWindowVisible(owner).as_bool() && IsWindowEnabled(owner).as_bool() }
 }
 
 /// A second, `AddRef`ed reference to the same dialog, used only to dismiss it
@@ -196,8 +216,7 @@ impl WindowsOpenDialog {
                     canceled: false,
                     file_paths: self.selected_paths()?,
                 };
-                // The shared validator still requires POSIX paths; Windows
-                // drive paths are refused here until GH-1189 T-2 extends it.
+                // The shared validator admits only drive-letter rooted paths.
                 validate_dialog_reply(&reply)?;
                 Ok(WindowsOpenOutcome::Reply(reply))
             }
@@ -238,15 +257,21 @@ impl WindowsOpenDialog {
 )]
 fn file_system_path(item: &IShellItem) -> Result<String, IpcError> {
     // SAFETY: `item` is live on this thread. On success GetDisplayName returns a
-    // NUL-terminated string allocated with CoTaskMemAlloc that the caller owns.
+    // string allocated with CoTaskMemAlloc that the caller owns. windows 0.61.3
+    // maps every non-negative HRESULT (S_FALSE too) to `Ok`, so the pointer may
+    // still be null; it is checked before any read or free.
     // https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishellitem-getdisplayname
     let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
         .map_err(|_| invalid("native Open selection has no file-system path"))?;
-    // SAFETY: `raw` is the valid NUL-terminated allocation above, read once
+    if raw.is_null() {
+        // Nothing was allocated, so there is nothing to free.
+        return Err(invalid("native Open selection has no file-system path"));
+    }
+    // SAFETY: `raw` is the non-null, NUL-terminated allocation above, read once
     // before it is freed below; the slice does not outlive this statement.
     let path = String::from_utf16(unsafe { raw.as_wide() });
-    // SAFETY: frees the GetDisplayName allocation exactly once; `raw` is not
-    // used afterwards.
+    // SAFETY: frees the non-null GetDisplayName allocation exactly once; `raw`
+    // is not used afterwards.
     unsafe { CoTaskMemFree(Some(raw.as_ptr().cast())) };
     // Strict conversion: an unpaired surrogate is refused, never replaced.
     path.map_err(|_| invalid("native Open path is not valid UTF-16"))

@@ -138,8 +138,8 @@ impl CommandGate {
 
 struct ModalBinding {
     owner: Rc<dyn NativeModalOwner>,
-    windows: Weak<RefCell<ManagedWindows>>,
-    wake: EventLoopProxy<WindowsLoopEvent>,
+    parent: Box<dyn Fn(WebviewId) -> Option<HWND>>,
+    wake: Box<dyn Fn()>,
     terminal_intent: Arc<AtomicBool>,
 }
 
@@ -170,25 +170,32 @@ impl ModalEntry {
         let Some(owner) = self.owner.borrow_mut().take() else {
             return Ok(());
         };
-        let binding = ModalBinding {
+        let windows = Rc::downgrade(windows);
+        self.bind(ModalBinding {
             owner,
-            windows: Rc::downgrade(windows),
-            wake,
+            parent: Box::new(move |view| {
+                windows.upgrade().and_then(|windows| {
+                    windows
+                        .try_borrow()
+                        .ok()
+                        .and_then(|windows| windows.hwnd(view))
+                })
+            }),
+            wake: Box::new(move || {
+                // Delivery is a prompt only; Core's custody state is authoritative.
+                let _ = wake.send_event(WindowsLoopEvent::App(AppWindowCommand::MacDialogWake));
+            }),
             terminal_intent,
-        };
+        })
+    }
+
+    fn bind(&self, binding: ModalBinding) -> Result<(), WvError> {
         if self.binding.set(binding).is_err() {
             return Err(WvError::EventLoop(String::from(
                 "native dialog owner is already bound",
             )));
         }
         Ok(())
-    }
-
-    fn wake(binding: &ModalBinding) {
-        // Delivery is a prompt only; Core's custody state is authoritative.
-        let _ = binding
-            .wake
-            .send_event(WindowsLoopEvent::App(AppWindowCommand::MacDialogWake));
     }
 
     /// Outer-hook entry. Tao calls the hook only from its own `run_return`
@@ -198,19 +205,19 @@ impl ModalEntry {
         let Some(binding) = self.binding.get() else {
             return;
         };
-        let Some(windows) = binding.windows.upgrade() else {
-            return;
-        };
-        self.gate.borrow_mut().presenting = true;
+        {
+            let mut gate = self.gate.borrow_mut();
+            // Held commands (a Destroy of the same parent, say) replay first;
+            // their owed wake is already posted.
+            if !gate.held.is_empty() {
+                return;
+            }
+            gate.presenting = true;
+        }
         let result = binding.owner.present(
-            &mut |view| {
-                windows
-                    .try_borrow()
-                    .ok()
-                    .and_then(|windows| windows.hwnd(view))
-            },
+            &mut |view| (binding.parent)(view),
             binding.terminal_intent.load(Ordering::Acquire),
-            &|| Self::wake(binding),
+            &*binding.wake,
         );
         self.next_service.set(None);
         let mut gate = self.gate.borrow_mut();
@@ -222,8 +229,31 @@ impl ModalEntry {
         let replay = !gate.held.is_empty();
         drop(gate);
         if replay {
-            Self::wake(binding);
+            (binding.wake)();
         }
+    }
+
+    /// While a modal is presenting, a loop fault must not destroy its parent
+    /// under `Show`. Hold the terminal command instead (Fatal when the fault
+    /// latched one): `service` dismisses the modal first, and the command runs
+    /// through the ordinary stop owner after `Show` returns. `true` means held.
+    pub(super) fn defer_stop(&self, fatal: bool) -> bool {
+        let Some(binding) = self.binding.get() else {
+            return false;
+        };
+        {
+            let mut gate = self.gate.borrow_mut();
+            if !gate.presenting {
+                return false;
+            }
+            gate.held.push_back(if fatal {
+                AppWindowCommand::Fatal
+            } else {
+                AppWindowCommand::Quit
+            });
+        }
+        (binding.wake)();
+        true
     }
 
     /// Route one handler event. `None` means a modal is presenting and this
@@ -231,7 +261,7 @@ impl ModalEntry {
     pub(super) fn admit<'a>(
         &self,
         event: Event<'a, WindowsLoopEvent>,
-        windows: &ManagedWindows,
+        live: &dyn Fn(WebviewId) -> bool,
         stopping: bool,
     ) -> Option<Event<'a, WindowsLoopEvent>> {
         let Some(binding) = self.binding.get() else {
@@ -244,13 +274,13 @@ impl ModalEntry {
             _ => None,
         };
         if self.gate.borrow().presenting {
-            self.service(binding, windows, stopping);
+            self.service(binding, live, stopping);
         }
         match routed {
             None => Some(event),
             Some((Some(command), more)) => {
                 if more {
-                    Self::wake(binding);
+                    (binding.wake)();
                 }
                 Some(Event::UserEvent(WindowsLoopEvent::App(command)))
             }
@@ -258,16 +288,16 @@ impl ModalEntry {
         }
     }
 
-    fn service(&self, binding: &ModalBinding, windows: &ManagedWindows, stopping: bool) {
+    fn service(&self, binding: &ModalBinding, live: &dyn Fn(WebviewId) -> bool, stopping: bool) {
         let stopping = stopping || self.gate.borrow().holds_terminal();
         let result = binding.owner.service(
-            &mut |view| windows.has_view(view) && !self.gate.borrow().holds_destroy(view),
+            &mut |view| live(view) && !self.gate.borrow().holds_destroy(view),
             stopping,
         );
         match result {
             Ok(next) => self.next_service.set(next),
             Err(error) => {
-                // Close may have failed with Show still on the stack. Fatal runs
+                // Close kept failing with Show still on the stack. Fatal runs
                 // after Show returns, through the ordinary terminal owner.
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 self.next_service.set(None);

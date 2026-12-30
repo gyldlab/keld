@@ -33,6 +33,9 @@ pub(super) enum TerminalKind {
     #[cfg(any(target_os = "macos", windows))]
     NativeFailure,
     Expired,
+    /// The parent was hidden or disabled when the modal would start (spec D-3).
+    #[cfg(windows)]
+    Unsupported,
 }
 
 #[cfg(any(target_os = "macos", windows))]
@@ -149,6 +152,8 @@ impl DialogCustody {
                 }
                 #[cfg(any(target_os = "macos", windows))]
                 Some(TerminalKind::NativeFailure) => CancelResult::AlreadyCompleted,
+                #[cfg(windows)]
+                Some(TerminalKind::Unsupported) => CancelResult::AlreadyCompleted,
             };
         }
         if self.last_completed.is_some_and(|owner| {
@@ -228,6 +233,19 @@ impl DialogCustody {
             return false;
         }
         active.outcome = Some(TerminalKind::NativeFailure);
+        true
+    }
+
+    /// A parent that could not own the modal refuses it before `Show`.
+    #[cfg(windows)]
+    pub(super) fn commit_unsupported(&mut self, owner: DialogOwner) -> bool {
+        let Some(active) = self.active.as_mut().filter(|active| active.owner == owner) else {
+            return false;
+        };
+        if active.outcome.is_some() || active.retired {
+            return false;
+        }
+        active.outcome = Some(TerminalKind::Unsupported);
         true
     }
 

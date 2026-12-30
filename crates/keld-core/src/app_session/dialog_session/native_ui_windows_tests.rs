@@ -1,34 +1,32 @@
-//! Windows modal custody with a counting stand-in for `IFileDialog::Close`.
+//! Windows modal custody with stand-ins for the Open panel and its `Close`.
 //! The real COM dialog and its physical dismissal are a native-run gate.
 
-use super::{ActiveModal, CleanupCause, DialogModalOwner, native_outcome};
-use crate::app_session::dialog_session::DialogWorkOptions;
+use super::{
+    ActiveModal, CLOSE_FAILURES, CLOSE_RETRY, CleanupCause, DialogModalOwner, NativeClose,
+    OpenPanel, native_outcome,
+};
 use crate::app_session::dialog_session::tests::{next_operation_sequence, with_manifest};
+use crate::app_session::dialog_session::{DialogFault, DialogWorkOptions};
 use crate::app_session::{CorrelationId, PrimaryLinkIdentity};
 use keld_ipc::IpcError;
 use keld_ipc::window::{WindowGeneration, WindowId, WindowRef};
-use keld_native::dialog::windows_file::WindowsOpenOutcome;
+use keld_native::dialog::windows_file::{HWND, WindowsOpenOutcome};
 use keld_native::dialog::{DialogReplyV1, OpenDialogOptions, OpenProperty};
-use keld_wv::{MacDialogUiOutcome, WebviewId};
-use std::cell::Cell;
+use keld_wv::{AppWindowEvent, MacDialogUiOutcome, WebviewId};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 const PARENT: WebviewId = WebviewId(4);
 
-/// The session, its wake receiver and the manifest directory stay alive.
-struct Presented {
-    modal: DialogModalOwner,
-    owner: super::DialogOwner,
-    _wake: mpsc::Receiver<keld_wv::AppWindowCommand>,
-    _temp: tempfile::TempDir,
+fn window(value: usize) -> HWND {
+    // A comparison token only. It never reaches a Windows API.
+    HWND(std::ptr::without_provenance_mut(value))
 }
 
-fn presented(closes: &Rc<Cell<u32>>, deadline: Instant) -> Presented {
-    let (session, wake, temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
-    let session = Arc::new(session);
-    let owner = super::DialogOwner {
+fn owner() -> super::DialogOwner {
+    super::DialogOwner {
         identity: PrimaryLinkIdentity::Fixture,
         attempt: 1,
         correlation: CorrelationId(91),
@@ -37,100 +35,304 @@ fn presented(closes: &Rc<Cell<u32>>, deadline: Instant) -> Presented {
             id: WindowId(1),
             incarnation: WindowGeneration(1),
         }),
-    };
-    let options = OpenDialogOptions {
+    }
+}
+
+fn open_file() -> DialogWorkOptions {
+    DialogWorkOptions::Open(OpenDialogOptions {
         default_path: None,
         filters: Vec::new(),
         properties: vec![OpenProperty::OpenFile],
-    };
-    session
-        .reserve_file(owner, DialogWorkOptions::Open(options), PARENT)
-        .expect("one admitted Open");
-    let work = session.take_work().expect("queue").expect("queued Open");
-    assert!(session.claim_presentation(work.owner).expect("claim"));
-    assert!(!session.finish_presentation(work.owner).expect("barrier"));
-    let (events, _received) = mpsc::channel();
-    let modal = DialogModalOwner::new(session, events);
+    })
+}
+
+fn user_cancel() -> WindowsOpenOutcome {
+    WindowsOpenOutcome::Reply(DialogReplyV1::Open {
+        canceled: true,
+        file_paths: Vec::new(),
+    })
+}
+
+fn counting_close(closes: &Rc<Cell<u32>>) -> NativeClose {
     let counter = Rc::clone(closes);
-    *modal.active.borrow_mut() = Some(ActiveModal {
-        owner,
-        parent: PARENT,
-        deadline,
-        close: Rc::new(move || {
-            counter.set(counter.get() + 1);
-            Ok::<(), IpcError>(())
-        }),
-        cleanup: None,
-    });
-    Presented {
-        modal,
-        owner,
+    Rc::new(move || {
+        counter.set(counter.get() + 1);
+        Ok::<(), IpcError>(())
+    })
+}
+
+/// The session, its wake and event receivers and the manifest directory stay alive.
+struct Session {
+    modal: Rc<DialogModalOwner>,
+    events: mpsc::Receiver<AppWindowEvent>,
+    _wake: mpsc::Receiver<keld_wv::AppWindowCommand>,
+    _temp: tempfile::TempDir,
+}
+
+fn session() -> Session {
+    let (session, wake, temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let (events, received) = mpsc::channel();
+    Session {
+        modal: Rc::new(DialogModalOwner::new(Arc::new(session), events)),
+        events: received,
         _wake: wake,
         _temp: temp,
     }
 }
 
+impl Session {
+    fn queue(&self) -> super::DialogOwner {
+        let owner = owner();
+        self.modal
+            .session
+            .reserve_file(owner, open_file(), PARENT)
+            .expect("one admitted Open");
+        owner
+    }
+
+    fn cancel(&self, owner: super::DialogOwner) {
+        self.modal
+            .session
+            .cancel(
+                owner.identity,
+                owner.attempt,
+                owner.nonce,
+                CorrelationId(92),
+            )
+            .expect("caller Cancel commits its tombstone");
+    }
+
+    /// The published UI outcome and the wire terminal Core then writes.
+    fn terminal(&self) -> (MacDialogUiOutcome, Result<DialogReplyV1, DialogFault>) {
+        let Ok(AppWindowEvent::MacDialogFinished {
+            attempt,
+            nonce,
+            outcome,
+        }) = self.events.try_recv()
+        else {
+            panic!("one published native outcome");
+        };
+        let (_, terminal) = self
+            .modal
+            .session
+            .complete(attempt, nonce, outcome)
+            .expect("custody")
+            .expect("the original's terminal");
+        (outcome, terminal)
+    }
+}
+
+/// A work item already taken and shown: `service` is under test.
+fn presented(closes: &Rc<Cell<u32>>, deadline: Instant) -> (Session, super::DialogOwner) {
+    let fixture = session();
+    fixture.queue();
+    let session = &fixture.modal.session;
+    let work = session.take_work().expect("queue").expect("queued Open");
+    assert!(session.claim_presentation(work.owner).expect("claim"));
+    assert!(!session.finish_presentation(work.owner).expect("barrier"));
+    *fixture.modal.active.borrow_mut() = Some(ActiveModal {
+        owner: work.owner,
+        parent: PARENT,
+        deadline,
+        close: counting_close(closes),
+        cleanup: None,
+        close_failures: 0,
+        retry_at: None,
+    });
+    (fixture, work.owner)
+}
+
 fn cleanup_of(modal: &DialogModalOwner) -> Option<CleanupCause> {
     modal
         .active
-        .borrow()
+        .try_borrow()
+        .expect("no borrow is held across Close")
         .as_ref()
         .and_then(|active| active.cleanup)
 }
 
-#[test]
-fn service_closes_a_cancelled_presentation_exactly_once() {
+/// The Open panel stand-in. `during` runs while `show` holds the stack, as
+/// the re-entered loop handler would.
+struct StandIn<'a> {
+    shown: &'a RefCell<Vec<HWND>>,
+    closes: &'a Rc<Cell<u32>>,
+    during: &'a dyn Fn(),
+    accepts: bool,
+    outcome: RefCell<Option<WindowsOpenOutcome>>,
+}
+
+impl OpenPanel for StandIn<'_> {
+    fn owner_accepts_input(&self, _owner: HWND) -> bool {
+        self.accepts
+    }
+
+    fn closer(&self) -> NativeClose {
+        counting_close(self.closes)
+    }
+
+    fn show(&self, owner: HWND) -> Result<WindowsOpenOutcome, IpcError> {
+        self.shown.borrow_mut().push(owner);
+        (self.during)();
+        self.outcome.borrow_mut().take().ok_or(IpcError::Protocol {
+            detail: "shown twice",
+        })
+    }
+}
+
+/// Present the queued Open through the stand-in with `parent` as resolver;
+/// `accepts` is the owner's visible-and-enabled answer.
+fn present(
+    fixture: &Session,
+    parent: &mut dyn FnMut(WebviewId) -> Option<HWND>,
+    accepts: bool,
+    during: &dyn Fn(),
+    outcome: WindowsOpenOutcome,
+) -> (Vec<HWND>, u32) {
+    let shown = RefCell::new(Vec::new());
     let closes = Rc::new(Cell::new(0));
-    let deadline = Instant::now() + Duration::from_secs(600);
-    let fixture = presented(&closes, deadline);
-    let (modal, owner) = (&fixture.modal, fixture.owner);
+    let panel = StandIn {
+        shown: &shown,
+        closes: &closes,
+        during,
+        accepts,
+        outcome: RefCell::new(Some(outcome)),
+    };
+    let arms = Cell::new(0);
+    fixture
+        .modal
+        .present_work(|_| Ok(panel), parent, false, &|| arms.set(arms.get() + 1))
+        .expect("present");
+    assert!(fixture.modal.active.borrow().is_none(), "Show returned");
+    let shown = shown.into_inner();
+    assert_eq!(arms.get(), u32::try_from(shown.len()).expect("count"));
+    (shown, closes.get())
+}
+
+#[test]
+fn service_closes_a_cancelled_presentation_and_retries_on_the_wait() {
+    let closes = Rc::new(Cell::new(0));
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(600);
+    let (fixture, owner) = presented(&closes, deadline);
+    let modal = &fixture.modal;
 
     // A live, uncancelled dialog only asks to be serviced again at its deadline.
     assert_eq!(
-        modal.service_active(&mut |_| true, false).expect("service"),
+        modal
+            .service_active(&mut |_| true, false, now)
+            .expect("service"),
         Some(deadline)
     );
     assert_eq!((closes.get(), cleanup_of(modal)), (0, None));
 
-    modal
-        .session
-        .cancel(
-            owner.identity,
-            owner.attempt,
-            owner.nonce,
-            CorrelationId(92),
-        )
-        .expect("caller Cancel commits its tombstone");
+    fixture.cancel(owner);
     assert_eq!(
-        modal.service_active(&mut |_| true, false).expect("service"),
-        None
+        modal
+            .service_active(&mut |_| true, false, now)
+            .expect("service"),
+        Some(now + CLOSE_RETRY)
     );
     assert_eq!(
         (closes.get(), cleanup_of(modal)),
         (1, Some(CleanupCause::Custody))
     );
-    // Further wakes while Show unwinds never dismiss twice.
+    // Wakes before the retry is due never send a second Close; the cause stays.
+    assert_eq!(
+        modal
+            .service_active(&mut |_| false, true, now + CLOSE_RETRY / 2)
+            .expect("service again"),
+        Some(now + CLOSE_RETRY)
+    );
+    assert_eq!(
+        (closes.get(), cleanup_of(modal)),
+        (1, Some(CleanupCause::Custody))
+    );
+    // An early Close that did nothing is repeated while Show is still running.
     modal
-        .service_active(&mut |_| true, true)
-        .expect("service again");
-    assert_eq!(closes.get(), 1);
+        .service_active(&mut |_| true, false, now + CLOSE_RETRY)
+        .expect("retry");
+    assert_eq!(closes.get(), 2);
 }
 
 #[test]
 fn service_closes_for_a_lost_parent_stop_or_deadline() {
-    let far = Instant::now() + Duration::from_secs(600);
+    let now = Instant::now();
+    let far = now + Duration::from_secs(600);
     for (live, stopping, deadline, cause) in [
         (false, false, far, CleanupCause::ParentGone),
         (true, true, far, CleanupCause::Stopping),
-        (true, false, Instant::now(), CleanupCause::Deadline),
+        (true, false, now, CleanupCause::Deadline),
     ] {
         let closes = Rc::new(Cell::new(0));
-        let fixture = presented(&closes, deadline);
+        let (fixture, _) = presented(&closes, deadline);
         let modal = &fixture.modal;
         modal
-            .service_active(&mut |view| live && view == PARENT, stopping)
+            .service_active(&mut |view| live && view == PARENT, stopping, now)
             .expect("service");
         assert_eq!((closes.get(), cleanup_of(modal)), (1, Some(cause)));
+    }
+}
+
+#[test]
+fn the_cleanup_cause_is_recorded_before_close_runs() {
+    let closes = Rc::new(Cell::new(0));
+    let now = Instant::now();
+    let (fixture, _) = presented(&closes, now + Duration::from_secs(600));
+    let seen = Rc::new(Cell::new(None));
+    let (weak, observed) = (Rc::downgrade(&fixture.modal), Rc::clone(&seen));
+    if let Some(active) = fixture.modal.active.borrow_mut().as_mut() {
+        active.close = Rc::new(move || {
+            let modal = weak.upgrade().expect("modal owner alive");
+            observed.set(Some(cleanup_of(&modal)));
+            Ok(())
+        });
+    }
+    fixture
+        .modal
+        .service_active(&mut |_| false, false, now)
+        .expect("service");
+    assert_eq!(seen.get(), Some(Some(CleanupCause::ParentGone)));
+}
+
+#[test]
+fn a_failed_close_is_retried_and_one_that_always_fails_ends_as_fatal() {
+    let now = Instant::now();
+    let rounds = CLOSE_FAILURES + 5;
+    for always in [false, true] {
+        let closes = Rc::new(Cell::new(0));
+        let (fixture, _) = presented(&closes, now + Duration::from_secs(600));
+        let counter = Rc::clone(&closes);
+        if let Some(active) = fixture.modal.active.borrow_mut().as_mut() {
+            active.close = Rc::new(move || {
+                counter.set(counter.get() + 1);
+                if always || counter.get() == 1 {
+                    Err(IpcError::Protocol { detail: "refused" })
+                } else {
+                    Ok(())
+                }
+            });
+        }
+        let mut at = now;
+        let mut failed = Vec::new();
+        for round in 0..rounds {
+            if fixture
+                .modal
+                .service_active(&mut |_| false, false, at)
+                .is_err()
+            {
+                failed.push(round);
+            }
+            at += CLOSE_RETRY;
+        }
+        if always {
+            // Fatal once, at the bound; then no further Close is sent.
+            assert_eq!(failed, [CLOSE_FAILURES - 1]);
+            assert_eq!(closes.get(), CLOSE_FAILURES);
+        } else {
+            // Close repeats on the wait until Show returns; one refusal is not fatal.
+            assert_eq!(failed, Vec::<u32>::new());
+            assert_eq!(closes.get(), rounds);
+        }
     }
 }
 
@@ -141,13 +343,22 @@ fn keld_close_is_a_dismissal_and_never_a_user_cancel() {
         file_paths: Vec::new(),
     };
     assert_eq!(
-        native_outcome(Ok(WindowsOpenOutcome::Reply(cancel.clone())), None),
+        native_outcome(Ok(user_cancel()), None),
         (MacDialogUiOutcome::FileResult, Some(cancel))
     );
-    assert_eq!(
-        native_outcome(Ok(WindowsOpenOutcome::Cleanup), Some(CleanupCause::Custody)),
-        (MacDialogUiOutcome::Dismissed, None)
-    );
+    for cleanup in [
+        CleanupCause::Stopping,
+        CleanupCause::Custody,
+        CleanupCause::ParentGone,
+        CleanupCause::Deadline,
+    ] {
+        for shown in [user_cancel(), WindowsOpenOutcome::Cleanup] {
+            assert_eq!(
+                native_outcome(Ok(shown), Some(cleanup)),
+                (MacDialogUiOutcome::Dismissed, None)
+            );
+        }
+    }
     assert_eq!(
         native_outcome(Ok(WindowsOpenOutcome::Cleanup), None),
         (MacDialogUiOutcome::Failed, None)
@@ -159,4 +370,124 @@ fn keld_close_is_a_dismissal_and_never_a_user_cancel() {
         ),
         (MacDialogUiOutcome::Failed, None)
     );
+}
+
+#[test]
+fn a_late_user_cancel_after_each_cleanup_cause_keeps_that_cause() {
+    let far = Instant::now() + Duration::from_secs(601);
+    for (cause, terminal) in [
+        (CleanupCause::Stopping, DialogFault::NativeFailure),
+        (CleanupCause::Custody, DialogFault::Cancelled),
+        (CleanupCause::ParentGone, DialogFault::NativeFailure),
+        (CleanupCause::Deadline, DialogFault::Expired),
+    ] {
+        let fixture = session();
+        let owner = fixture.queue();
+        let modal = &fixture.modal;
+        // The loop re-enters `service` under Show; then Show reports Cancel.
+        let during = || {
+            if cause == CleanupCause::Custody {
+                fixture.cancel(owner);
+            }
+            let (live, stopping, now) = match cause {
+                CleanupCause::Stopping => (true, true, Instant::now()),
+                CleanupCause::ParentGone => (false, false, Instant::now()),
+                CleanupCause::Deadline => (true, false, far),
+                CleanupCause::Custody => (true, false, Instant::now()),
+            };
+            modal
+                .service_active(&mut |_| live, stopping, now)
+                .expect("service under Show");
+            assert_eq!(cleanup_of(modal), Some(cause));
+        };
+        let (shown, closes) = present(
+            &fixture,
+            &mut |_| Some(window(1)),
+            true,
+            &during,
+            user_cancel(),
+        );
+        assert_eq!((shown.len(), closes), (1, 1));
+        assert_eq!(
+            fixture.terminal(),
+            (MacDialogUiOutcome::Dismissed, Err(terminal)),
+            "{cause:?}"
+        );
+    }
+}
+
+#[test]
+fn a_hidden_or_disabled_parent_is_refused_with_010_before_show() {
+    let fixture = session();
+    fixture.queue();
+    let (shown, _) = present(
+        &fixture,
+        &mut |_| Some(window(1)),
+        false,
+        &|| {},
+        user_cancel(),
+    );
+    assert_eq!(shown, Vec::<HWND>::new(), "Show never runs");
+    assert_eq!(
+        fixture.terminal(),
+        (MacDialogUiOutcome::Dismissed, Err(DialogFault::Unsupported))
+    );
+}
+
+#[test]
+fn a_cancel_committed_before_show_wins_with_no_panel() {
+    let fixture = session();
+    let owner = fixture.queue();
+    // The resolver is the last code before the final admission check.
+    let (shown, _) = present(
+        &fixture,
+        &mut |_| {
+            fixture.cancel(owner);
+            Some(window(1))
+        },
+        true,
+        &|| {},
+        user_cancel(),
+    );
+    assert_eq!(
+        shown,
+        Vec::<HWND>::new(),
+        "AC-7: a committed tombstone shows nothing"
+    );
+    assert_eq!(
+        fixture.terminal(),
+        (MacDialogUiOutcome::Dismissed, Err(DialogFault::Cancelled))
+    );
+}
+
+#[test]
+fn each_queued_open_resolves_its_own_parent_window() {
+    let fixture = session();
+    let mut resolved = Vec::new();
+    for handle in [1, 2] {
+        fixture.queue();
+        let (shown, _) = present(
+            &fixture,
+            &mut |view| {
+                resolved.push(view);
+                Some(window(handle))
+            },
+            true,
+            &|| {},
+            user_cancel(),
+        );
+        // AC-2: Show gets the HWND read for this work, never a cached one.
+        assert_eq!(shown, [window(handle)]);
+        assert_eq!(
+            fixture.terminal(),
+            (
+                MacDialogUiOutcome::FileResult,
+                Ok(DialogReplyV1::Open {
+                    canceled: true,
+                    file_paths: Vec::new(),
+                })
+            )
+        );
+    }
+    assert_eq!(resolved, [PARENT, PARENT]);
 }

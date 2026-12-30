@@ -4042,7 +4042,8 @@ impl WebView2Engine {
             // it first and hold App commands until it returns (GH-1189 T-1).
             let stopping = exit_requested || terminal_intent_in_loop.load(Ordering::Acquire)
                 || release_in_loop.fault().is_some();
-            let Some(event) = modal_in_loop.admit(event, &managed, stopping) else {
+            let Some(event) = modal_in_loop.admit(event, &|view| managed.has_view(view), stopping)
+            else {
                 modal_in_loop.schedule(control_flow);
                 return;
             };
@@ -4059,14 +4060,14 @@ impl WebView2Engine {
             {
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
 
             // Failure-first release owner remains authoritative. A normal
             // receipt never conceals an abnormal receipt arriving behind it.
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -4083,7 +4084,7 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             // U7 consumes on a later callback through the real staging owner.
@@ -4092,7 +4093,7 @@ impl WebView2Engine {
             managed.consume_deferred_destroyed();
             managed.expire(&release_in_loop, Instant::now());
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -4117,7 +4118,7 @@ impl WebView2Engine {
             let initial_renderer = crate::engine::initial_renderer_pending(facade, exit_requested);
             if navigation_failed.load(Ordering::Acquire) && initial_renderer {
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             *control_flow = ControlFlow::Wait;
@@ -4130,7 +4131,7 @@ impl WebView2Engine {
                         .deadline_elapsed();
                     navigation_timed_out_in_loop.store(true, Ordering::Release);
                     stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                        &release_in_loop, &fatal_in_loop);
+                        &release_in_loop, &fatal_in_loop, &modal_in_loop);
                     exit_requested = true;
                 } else if !exit_requested {
                     *control_flow = ControlFlow::WaitUntil(navigation_deadline);
@@ -4155,7 +4156,7 @@ impl WebView2Engine {
                         fatal_in_loop.store(true, Ordering::Release);
                     }
                     stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                        &release_in_loop, &fatal_in_loop);
+                        &release_in_loop, &fatal_in_loop, &modal_in_loop);
                     // Read the real barrier transition: dequeuing Quit alone
                     // cannot claim that its release barrier was armed.
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -4173,7 +4174,7 @@ impl WebView2Engine {
                     } else {
                         refused_in_loop.store(true, Ordering::Release);
                         stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                            &release_in_loop, &fatal_in_loop);
+                            &release_in_loop, &fatal_in_loop, &modal_in_loop);
                         exit_requested = true;
                         Ok(())
                     }
@@ -4210,7 +4211,7 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             if release_in_loop.abnormal_stop.defer(release_in_loop.fault()) {
@@ -4238,11 +4239,11 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_PAGE_READBACK_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -4282,7 +4283,7 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_DEFERRED_DESTROYED_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
         });
@@ -4349,7 +4350,12 @@ fn stop_app_views(
     stop: Option<&PersistentStopTransition>,
     release: &ProfileReleaseWait,
     fatal: &AtomicBool,
+    modal: &ModalEntry,
 ) {
+    // A native modal's parent must outlive its `Show` (GH-1189 T-1).
+    if modal.defer_stop(fatal.load(Ordering::Acquire)) {
+        return;
+    }
     // Terminal and operation-error callers use this same owner. They must
     // not bypass the abnormal receipt's native-stack boundary.
     if release.abnormal_stop.defer(release.fault()) {
@@ -4374,9 +4380,10 @@ fn poll_app_receipts(
     stop: Option<&PersistentStopTransition>,
     release: &ProfileReleaseWait,
     fatal: &AtomicBool,
+    modal: &ModalEntry,
 ) -> bool {
     release.poll_host_receipts_with(|| {
-        stop_app_views(views, managed, stop, release, fatal);
+        stop_app_views(views, managed, stop, release, fatal, modal);
     })
 }
 

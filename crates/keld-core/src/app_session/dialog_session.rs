@@ -468,6 +468,18 @@ impl DialogSession {
         Ok(())
     }
 
+    /// Commit the D-3 refusal for a hidden or disabled parent before `Show`.
+    /// An earlier Cancel, expiry or retirement keeps its own cause.
+    #[cfg(windows)]
+    fn refuse_parent(&self, owner: DialogOwner) -> Result<(), HostAppError> {
+        self.state
+            .lock()
+            .map_err(|_| app_detail("native dialog parent", "custody lock poisoned"))?
+            .custody
+            .commit_unsupported(owner);
+        Ok(())
+    }
+
     /// The UI owner invokes this only after observing the actual native
     /// callback and physical panel invisibility. Commit the terminal *before*
     /// posting its event to the Core coordinator. Otherwise a later Cancel
@@ -571,6 +583,8 @@ impl DialogSession {
                     }
                     (TerminalKind::Cancelled, _) => Err(DialogFault::Cancelled),
                     (TerminalKind::Expired, _) => Err(DialogFault::Expired),
+                    #[cfg(windows)]
+                    (TerminalKind::Unsupported, _) => Err(DialogFault::Unsupported),
                     (TerminalKind::NativeFailure | TerminalKind::NativeResult, _) => {
                         Err(DialogFault::NativeFailure)
                     }

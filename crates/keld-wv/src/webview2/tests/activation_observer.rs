@@ -1,7 +1,16 @@
 //! Pure sequences through the production observation gate; no native calls.
-use super::{ActivationObserver, CommandGate};
-use crate::WebviewId;
+use super::{
+    ActivationObserver, CommandGate, ModalBinding, ModalEntry, ModalParent, NativeModalOwner,
+    WindowsLoopEvent,
+};
 use crate::engine::AppWindowCommand;
+use crate::{WebviewId, WvError};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+use tao::event::{Event, StartCause};
 use windows::Win32::Foundation::HWND;
 
 fn hwnd(value: usize) -> HWND {
@@ -123,4 +132,191 @@ fn app_commands_wait_for_the_native_modal_and_replay_in_core_order() {
     assert_eq!(gate.route(wake), (Some(create), false));
     assert_eq!(gate.route(wake), (Some(wake), false));
     assert!(!gate.holds_terminal());
+}
+
+const PARENT: WebviewId = WebviewId(7);
+
+/// Records what keld-wv hands Core's modal owner; no native dialog exists.
+#[derive(Default)]
+struct RecordingOwner {
+    presented: RefCell<Vec<Option<HWND>>>,
+    serviced: RefCell<Vec<(bool, bool)>>,
+    fail_present: Cell<bool>,
+    fail_service: Cell<bool>,
+}
+
+fn fixture_error() -> WvError {
+    WvError::EventLoop(String::from("fixture"))
+}
+
+impl NativeModalOwner for RecordingOwner {
+    fn present(
+        &self,
+        parent: &mut ModalParent<'_>,
+        _stopping: bool,
+        arm: &dyn Fn(),
+    ) -> Result<(), WvError> {
+        self.presented.borrow_mut().push(parent(PARENT));
+        arm();
+        if self.fail_present.get() {
+            return Err(fixture_error());
+        }
+        Ok(())
+    }
+
+    fn service(
+        &self,
+        live: &mut dyn FnMut(WebviewId) -> bool,
+        stopping: bool,
+    ) -> Result<Option<Instant>, WvError> {
+        self.serviced.borrow_mut().push((live(PARENT), stopping));
+        if self.fail_service.get() {
+            return Err(fixture_error());
+        }
+        Ok(None)
+    }
+}
+
+struct Bound {
+    entry: ModalEntry,
+    owner: Rc<RecordingOwner>,
+    parent: Rc<Cell<Option<HWND>>>,
+    wakes: Rc<Cell<u32>>,
+}
+
+fn bound() -> Bound {
+    let entry = ModalEntry::default();
+    let owner = Rc::new(RecordingOwner::default());
+    let parent = Rc::new(Cell::new(Some(hwnd(1))));
+    let wakes = Rc::new(Cell::new(0));
+    let (resolve, woken) = (Rc::clone(&parent), Rc::clone(&wakes));
+    let dyn_owner: Rc<dyn NativeModalOwner> = Rc::<RecordingOwner>::clone(&owner);
+    entry
+        .bind(ModalBinding {
+            owner: dyn_owner,
+            parent: Box::new(move |view| {
+                assert_eq!(view, PARENT);
+                resolve.get()
+            }),
+            wake: Box::new(move || woken.set(woken.get() + 1)),
+            terminal_intent: Arc::new(AtomicBool::new(false)),
+        })
+        .expect("one binding");
+    Bound {
+        entry,
+        owner,
+        parent,
+        wakes,
+    }
+}
+
+fn app(command: AppWindowCommand) -> Event<'static, WindowsLoopEvent> {
+    Event::UserEvent(WindowsLoopEvent::App(command))
+}
+
+#[test]
+fn modal_entry_waits_for_held_commands_and_resolves_the_parent_each_time() {
+    let Bound {
+        entry,
+        owner,
+        parent,
+        wakes,
+    } = bound();
+    let destroy = AppWindowCommand::DestroyWindow { view: PARENT };
+    entry.gate.borrow_mut().held.push_back(destroy);
+
+    // A held Destroy of the parent replays before any new dialog opens.
+    entry.enter();
+    assert_eq!(*owner.presented.borrow(), []);
+    assert!(matches!(
+        entry.admit(app(AppWindowCommand::MacDialogWake), &|_| true, false),
+        Some(Event::UserEvent(WindowsLoopEvent::App(command))) if command == destroy
+    ));
+
+    // Each presentation reads the parent when it starts; nothing is cached.
+    entry.enter();
+    parent.set(Some(hwnd(2)));
+    entry.enter();
+    assert_eq!(*owner.presented.borrow(), [Some(hwnd(1)), Some(hwnd(2))]);
+    assert_eq!(wakes.get(), 2, "one arm wake per presentation");
+    assert!(!entry.gate.borrow().presenting);
+
+    // A failed presentation ends the loop as Fatal once Show is off the stack.
+    owner.fail_present.set(true);
+    entry.enter();
+    assert_eq!(
+        entry.gate.borrow().held.iter().copied().collect::<Vec<_>>(),
+        [AppWindowCommand::Fatal]
+    );
+    assert_eq!(wakes.get(), 4, "arm plus the replay wake");
+}
+
+#[test]
+fn modal_entry_services_holds_and_defers_stops_while_presenting() {
+    let Bound {
+        entry,
+        owner,
+        wakes,
+        ..
+    } = bound();
+    assert!(!entry.defer_stop(true), "no modal: the stop runs now");
+
+    entry.gate.borrow_mut().presenting = true;
+    let tick = Event::NewEvents(StartCause::Poll);
+    assert!(
+        entry.admit(tick, &|_| true, false).is_some(),
+        "non-App events pass"
+    );
+    assert!(
+        entry
+            .admit(
+                app(AppWindowCommand::DestroyWindow { view: PARENT }),
+                &|_| true,
+                false
+            )
+            .is_none()
+    );
+    assert!(
+        entry
+            .admit(app(AppWindowCommand::MacDialogWake), &|_| true, false)
+            .is_none()
+    );
+    // A loop fault under Show holds its terminal command instead of stopping.
+    assert!(entry.defer_stop(true));
+    assert!(
+        entry
+            .admit(app(AppWindowCommand::MacDialogWake), &|_| false, false)
+            .is_none()
+    );
+    assert_eq!(
+        *owner.serviced.borrow(),
+        [(true, false), (false, false), (false, false), (false, true)],
+        "a held Destroy reads as a lost parent and a held Fatal as stopping"
+    );
+    assert_eq!(wakes.get(), 1, "the deferred stop wakes service");
+
+    owner.fail_service.set(true);
+    assert!(
+        entry
+            .admit(app(AppWindowCommand::MacDialogWake), &|_| true, false)
+            .is_none()
+    );
+    entry.gate.borrow_mut().presenting = false;
+    let replay = |entry: &ModalEntry| match entry.admit(
+        app(AppWindowCommand::MacDialogWake),
+        &|_| true,
+        false,
+    ) {
+        Some(Event::UserEvent(WindowsLoopEvent::App(command))) => command,
+        _ => AppWindowCommand::MacDialogWake,
+    };
+    assert_eq!(
+        [replay(&entry), replay(&entry), replay(&entry)],
+        [
+            AppWindowCommand::DestroyWindow { view: PARENT },
+            AppWindowCommand::Fatal,
+            AppWindowCommand::Fatal,
+        ],
+        "held commands replay in order after Show returns"
+    );
 }
