@@ -26,20 +26,28 @@ an automatic semantic-review disposition.
   named-pipe policy, Job lifecycle/native test, LSA observation, updater
   locator/stage/writer native tests, signed-installed acceptance helpers and
   Rust/Just build-cache tooling. A changed blob is *not* automatically reviewed.
-- Exact-blob supported semantic dispositions: **five justified no-change**
-  paths and **one conditional risk**. **339 candidates await independent
-  semantic review; 340 remain not closed** (339 pending plus the conditional
-  risk). There is no claim that every Windows file is already reviewed.
+- Exact-blob supported semantic dispositions after the additional **19 October**
+  independent read-only source reviews: **eight justified no-change** paths and
+  **three conditional risks**. **334 candidates await independent semantic
+  review; 337 remain not closed** (334 pending plus three conditional risks).
+  Exactly five historical Git blobs were newly reviewed in two bounded
+  source-review waves; this does not establish shipping privilege closure or
+  whole-program completion.
 
-## Review evidence and one bounded open finding
+## Exact source-review evidence and three bounded conditional risks
 
-Six attestations from the earlier [#824 per-file review receipt](https://github.com/gyldlab/keld/issues/824#issuecomment-6248828406)
-carry exact source blob OIDs, reviewer link, owner and independent falsifier in
-`windows-2026-10-18-reviewed-blobs.csv`. The other 339 entries are not silently
-promoted. Two runtime owners (`windows_job.rs`, `windows_lpac.rs`) and four
-updater owners (`windows_baseline.rs`, `windows_baseline/claimant.rs`,
-`windows_baseline/helper.rs`, `windows_extraction.rs`) are the only six
-reconciled claims.
+The original **six** attestations from the earlier
+[#824 per-file review receipt](https://github.com/gyldlab/keld/issues/824#issuecomment-6248828406)
+remain byte-identical. Two independently authored **19 October** source reviews
+add exactly **five** historical Git-blob dispositions: [three retained-token,
+process-peer and LPAC fixture owners](https://github.com/gyldlab/keld/issues/824#issuecomment-6259406772)
+and [two installed executable locator/lexical grammar owners](https://github.com/gyldlab/keld/issues/824#issuecomment-6259722511).
+All eleven exact-source rows carry Git blob IDs, public reviewer citations,
+responsible owners and separately falsifiable negative controls in
+`windows-2026-10-18-reviewed-blobs.csv`. The remaining **334** paths stay
+pending. In particular the historical `windows_authenticode.rs` source and
+all four previously encountered changed-since-#937 source files have **not**
+been automatically promoted or silently treated as reviewed.
 
 `crates/keld-runtime/src/windows_lpac.rs` at blob
 `63e2df931b576bddf7daf4464f897b7e0077f023`, lines 257–336:
@@ -51,6 +59,56 @@ independent falsifier uses two test-owned directories, swaps one pathname
 between the ACL read and write, and observes the unrelated object's DACL.
 A production correction belongs to a separate scoped owner only if native
 reproduction and a real shipping caller warrant it.
+
+`crates/keld-guard/src/windows_machine/initiating_token.rs`, exact blob
+`4d121eff33e67eaed21fde9f65f7f29bba3b313b`, lines 51–63 and
+89–249, has no proven unsafe rights-expansion in its isolated token owner:
+it rejects elevated/non-Medium token facts, opens from an exact host-process
+HANDLE, duplicates narrowly scoped token handles, and aborts if reverting
+thread impersonation fails. However its public initiating-token admission
+and duplication APIs are only called in that module's own `#[cfg(test)]`
+selectors at this pinned source. The Machine-UAC S11 signed helper bootstrap
+and positive elevated/ordinary-user installed acceptance remain **unwired
+and unproven**. This is a conditional **integration risk, not an observed
+shipping exploit or a justification to bypass the existing default-deny gate**.
+
+`crates/keld-runtime/src/windows_job/process_peer.rs` (blob
+`7531c6d93f911406ea5d4e4a057ae03d91f2b373`) retains the exact
+OS process HANDLE for connected pipe PID/session/image/creation-time
+observation and finite waits; callers must independently authenticate the
+executable and lifecycle challenge. `crates/keld-update/src/windows_extraction/lpac_probe.rs`
+(blob `2061a82e6581ca70a721c518649811908f7d61b1`) is test-only and
+probes real LPAC stage mutation denial against positive RolePrivate writes.
+Neither source-only review establishes signed-installed production acceptance.
+The new reviewer **inspected** these native selector contracts but did not
+claim that those tests were rerun in this docs-only review.
+
+`crates/keld-update/src/windows_baseline/locate.rs`, exact historical blob
+`50a7567625ffcfd8eb5438c89e1c2dfaf52cacb7`, checks the located
+installation's protected record, signer/app claims, pinned ancestor
+volume/file IDs and selected image's exact opened-file identity
+(lines 64–94, 124–155, 162–218, 234–337 and 340–399). Its shipping
+`keld-core/src/app_session.rs:2892–2945` caller reuses one Authenticode-
+verified image handle and reads the embedded expectation through that
+handle. The source-only review found no intra-locator substitution bypass.
+However the caller begins with the pathname returned by `current_exe()`
+before it opens the image by name. The harder S9d **kernel-mapped running-image
+identity versus subsequently opened verified file** guarantee has not been
+established by this source code or the available native selected-file
+identity tests. The conditional disposition is a **missing installed-process
+acceptance dependency, not a demonstrated active exploit or an authorization
+to bypass the read-only selection gate**.
+
+`crates/keld-update/src/windows_baseline/locate/layout.rs`, historical
+blob `660e2e6ac42461ddd562be311730c030432d1459`, is a pure authority-free
+lexical selector: lines 17–45 reject nonlocal drives, UNC, parent/dot and
+non-UTF-8 components, while lines 46–81 enforce the closed executable choice,
+case-exact versions/tree names, strict SemVer and non-provenance update root.
+Its two source-authored native negative selectors live at lines 91–124. This
+row is reviewed **no-change**, not evidence of signed-installed tree identity.
+The Authenticode DER output-buffer bounds and original Windows Server 2025
+navigation issue remain separately pending; neither is implied reviewed by
+this additional locator pass.
 
 ## Existing integration evidence, not new claims
 
@@ -92,6 +150,10 @@ current Windows runtime or release acceptance. Evidence must cite one specific
 public review comment (`#issuecomment-N`); the offline check cannot prove the
 comment's content covers the blob, which stays the reviewer's attestation.
 
+The separately prepared CSV row-width validation correction recorded on
+[#942](https://github.com/gyldlab/keld/pull/942) is not present in this
+archive-only transfer. The verifier itself is unchanged; its review hold remains.
+
 ## Still blocking whole-program closeout
 
 Full A–F authored-path and module-responsibility coverage in #824; all
@@ -102,3 +164,31 @@ Machine-UAC/AppContainer and true host/Job cleanup acceptance; macOS Guardian
 detached descendants and Linux containment; cross-platform GUI acceptance.
 No architecture PR or integration witness may be merged, squashed, retargeted,
 or auto-merged without explicit owner approval.
+
+## Errata — 9 November 2026 base reconciliation
+
+The updated base corrects the candidate census to 345 paths using the existing
+fixed generator. The nine exact-blob review attestations are unchanged (evidence
+SHA-256 `1da8d0769b408a37c801cb77ad581b6badb2c97dd1e6e418e70e5cfe836f72e7`).
+The regenerated v2 summary therefore records 336 pending, seven no-change and
+two conditional-risk paths: 338 remain not closed. This census correction adds
+no semantic review or native acceptance. Historical prior revisions remain in
+Git ancestry; the corrected ledger manifest SHA-256 is
+`3ad34777f9709cdda4e3203e6c5dd2a1251e82d89a7aae0523afdf3346b18d91`.
+
+## Errata — 9 November 2026 locator-review continuation
+
+The preceding nine-attestation erratum records the parent #1000 reconciliation.
+This continuation retains all eleven attestations already present in #1001,
+with unchanged evidence SHA-256 `044f96d2d4a346676d11bb70952986c1883f6b0d86c57bc41c8f01275184776b`.
+At the same fixed 345-path census, eight no-change and three conditional-risk
+paths leave 334 pending and 337 not closed. The regenerated v2 ledger manifest
+SHA-256 is `7467edc4919368cd35b63310d933a9f586790522e66747d5c73a67511c2b73bd`.
+No new review, privilege closure or native acceptance is asserted by this merge.
+
+### Erratum — exact prose object identity
+
+The census prose edit accidentally altered numeric characters inside an object
+identifier. The initiating-token blob is `4d121eff33e67eaed21fde9f65f7f29bba3b313b`,
+matching the unchanged review CSV and Git object. This restores the original
+identifier; it does not change the source evidence or review disposition.
