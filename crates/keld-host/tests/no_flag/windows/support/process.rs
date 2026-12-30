@@ -6,7 +6,7 @@ pub(crate) mod lineage;
 use std::io::Read;
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -241,6 +241,8 @@ pub(crate) const PIPE_DRAIN_KILL_SWITCH: Duration = Duration::from_secs(10);
 pub(crate) struct PipeText {
     read: Arc<Mutex<PipeRead>>,
     ended: Receiver<()>,
+    /// Set only by [`read_pipe_when_drained`]: releases its reader thread.
+    drain_requested: Option<Sender<()>>,
 }
 
 #[derive(Default)]
@@ -251,13 +253,33 @@ struct PipeRead {
 }
 
 /// Reads `pipe` to its end on its own thread.
-pub(crate) fn read_pipe_on_thread(mut pipe: impl Read + Send + 'static) -> PipeText {
+pub(crate) fn read_pipe_on_thread(pipe: impl Read + Send + 'static) -> PipeText {
+    read_pipe_after(pipe, None)
+}
+
+/// Like [`read_pipe_on_thread`], but the reader copies nothing until
+/// [`pipe_text_by`] starts a drain with time left. If none starts within
+/// [`PIPE_DRAIN_KILL_SWITCH`], the reader drops the pipe unread. This models
+/// output that lands only after a failure is observed.
+pub(crate) fn read_pipe_when_drained(pipe: impl Read + Send + 'static) -> PipeText {
+    let (requested, gate) = mpsc::channel();
+    let mut text = read_pipe_after(pipe, Some(gate));
+    text.drain_requested = Some(requested);
+    text
+}
+
+fn read_pipe_after(mut pipe: impl Read + Send + 'static, gate: Option<Receiver<()>>) -> PipeText {
     let read = Arc::new(Mutex::new(PipeRead::default()));
     let (ended_tx, ended) = mpsc::channel();
     let shared = Arc::clone(&read);
     thread::spawn(move || {
+        // A gated reader that is never drained copies nothing: it drops the pipe.
+        let drained = gate.is_none_or(|gate| gate.recv_timeout(PIPE_DRAIN_KILL_SWITCH).is_ok());
         let mut chunk = [0_u8; 4096];
         let failure = loop {
+            if !drained {
+                break Some("never drained before its kill switch".to_owned());
+            }
             match pipe.read(&mut chunk) {
                 Ok(0) => break None,
                 Ok(count) => shared
@@ -275,7 +297,11 @@ pub(crate) fn read_pipe_on_thread(mut pipe: impl Read + Send + 'static) -> PipeT
         drop(state);
         let _ = ended_tx.send(());
     });
-    PipeText { read, ended }
+    PipeText {
+        read,
+        ended,
+        drain_requested: None,
+    }
 }
 
 /// Finds one complete line in the existing capture, preserving all bytes for
@@ -315,6 +341,14 @@ pub(crate) fn pipe_line_after(
 /// far followed by a marker; the reader thread stays blocked on the pipe and ends
 /// when the last write end closes.
 pub(crate) fn pipe_text_by(pipe: &PipeText, deadline: Instant) -> String {
+    // A zero-time snapshot must not release a gated reader it cannot wait for.
+    if let Some(requested) = pipe
+        .drain_requested
+        .as_ref()
+        .filter(|_| deadline > Instant::now())
+    {
+        let _ = requested.send(());
+    }
     let _ = pipe
         .ended
         .recv_timeout(deadline.saturating_duration_since(Instant::now()));
@@ -358,9 +392,20 @@ pub(crate) fn wait_process_gone(pid: u32, deadline: Instant) {
 /// first it can no longer delegate, so this fails at once with its status and
 /// output instead of waiting out `deadline` blind.
 pub(crate) fn wait_for_child_process(parent: &mut Child, name: &str, deadline: Instant) -> u32 {
+    wait_for_child_process_reporting(parent, None, name, deadline)
+}
+
+/// [`wait_for_child_process`] for a caller that already drains `parent`'s
+/// pipes from spawn: an early exit reports `captured` instead.
+pub(crate) fn wait_for_child_process_reporting(
+    parent: &mut Child,
+    captured: Option<(&PipeText, &PipeText)>,
+    name: &str,
+    deadline: Instant,
+) -> u32 {
     let parent_pid = parent.id();
     loop {
-        assert_delegating_parent_live(parent, name);
+        assert_delegating_parent_live(parent, captured, name);
         let script = format!(
             "$p=Get-CimInstance Win32_Process -Filter \"ParentProcessId={parent_pid}\" | Where-Object {{$_.Name -eq '{name}' -and $_.CommandLine -notmatch 'keld-windows-dev-stage-cleanup'}} | Select-Object -First 1 -ExpandProperty ProcessId; if ($p) {{$p}}"
         );
@@ -400,9 +445,19 @@ pub(crate) fn wait_for_child_process(parent: &mut Child, name: &str, deadline: I
 /// The pid of `parent`'s Windows dev-stage cleanup sentinel, once it appears; fails
 /// at once with `parent`'s status and output if `parent` exits first.
 pub(crate) fn wait_for_cleanup_sentinel(parent: &mut Child, deadline: Instant) -> u32 {
+    wait_for_cleanup_sentinel_reporting(parent, None, deadline)
+}
+
+/// [`wait_for_cleanup_sentinel`] for a caller that already drains `parent`'s
+/// pipes from spawn: an early exit reports `captured` instead.
+pub(crate) fn wait_for_cleanup_sentinel_reporting(
+    parent: &mut Child,
+    captured: Option<(&PipeText, &PipeText)>,
+    deadline: Instant,
+) -> u32 {
     let parent_pid = parent.id();
     loop {
-        assert_delegating_parent_live(parent, "cleanup sentinel");
+        assert_delegating_parent_live(parent, captured, "cleanup sentinel");
         let script = format!(
             "$p=Get-CimInstance Win32_Process -Filter \"ParentProcessId={parent_pid}\" | Where-Object {{$_.CommandLine -match 'keld-windows-dev-stage-cleanup-v1'}} | Select-Object -First 1 -ExpandProperty ProcessId; if ($p) {{$p}}"
         );
@@ -427,12 +482,19 @@ pub(crate) fn wait_for_cleanup_sentinel(parent: &mut Child, deadline: Instant) -
 
 /// Fails with `parent`'s exit status and captured output if it has exited before
 /// `delegate` was observed under it.
-fn assert_delegating_parent_live(parent: &mut Child, delegate: &str) {
+fn assert_delegating_parent_live(
+    parent: &mut Child,
+    captured: Option<(&PipeText, &PipeText)>,
+    delegate: &str,
+) {
     if let Some(status) = parent.try_wait().expect("observe delegating parent") {
+        let output = match captured {
+            Some((stdout, stderr)) => drained_output(stdout, stderr),
+            None => exited_child_output(parent),
+        };
         panic!(
-            "parent {} exited before `{delegate}` was observed under it: {status}\n{}",
+            "parent {} exited before `{delegate}` was observed under it: {status}\n{output}",
             parent.id(),
-            exited_child_output(parent)
         );
     }
 }
@@ -444,10 +506,15 @@ fn assert_delegating_parent_live(parent: &mut Child, delegate: &str) {
 pub(crate) fn exited_child_output(child: &mut Child) -> String {
     let stdout = read_pipe_on_thread(child.stdout.take().expect("captured exited child stdout"));
     let stderr = read_pipe_on_thread(child.stderr.take().expect("captured exited child stderr"));
+    drained_output(&stdout, &stderr)
+}
+
+/// Both captures, each drained under one shared [`PIPE_DRAIN_KILL_SWITCH`].
+pub(crate) fn drained_output(stdout: &PipeText, stderr: &PipeText) -> String {
     let drained = Instant::now() + PIPE_DRAIN_KILL_SWITCH;
     format!(
         "stdout:\n{}\nstderr:\n{}",
-        pipe_text_by(&stdout, drained),
-        pipe_text_by(&stderr, drained)
+        pipe_text_by(stdout, drained),
+        pipe_text_by(stderr, drained)
     )
 }
