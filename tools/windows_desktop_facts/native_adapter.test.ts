@@ -2,11 +2,11 @@
 import { expect, test } from "bun:test";
 import {
   enclosingDip,
-  nativeFacts,
-  nativeIdentity,
-  NativeDisplayIds,
   loadShared,
   type NativeDisplay,
+  NativeDisplayIds,
+  nativeFacts,
+  nativeIdentity,
   type NativeSample,
   type TextScale,
 } from "./native_adapter.ts";

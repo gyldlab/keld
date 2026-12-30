@@ -4,15 +4,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "bun:test";
 import {
+  loadShared,
+  NativeDisplayIds,
   nativeFacts,
   nativeIdentity,
-  NativeDisplayIds,
-  loadShared,
 } from "./native_adapter.ts";
 
 const evidence = process.env.W4_NATIVE_EVIDENCE;
 const enabled = Boolean(evidence);
-function read(name: string): any {
+/** Unvalidated receipt JSON; each test asserts the fields it reads. */
+function read(name: string): ReturnType<typeof JSON.parse> {
   assert.ok(evidence, "select fresh native evidence explicitly");
   return JSON.parse(readFileSync(join(evidence, name), "utf8"));
 }
