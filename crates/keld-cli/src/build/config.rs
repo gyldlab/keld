@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use keld_core::{LiteralConfigValue, literal_config_from_ts};
 
 use super::BuildError;
+#[cfg(target_os = "macos")]
+use keld_pack::MacosAcceptedWarning;
 
 /// Values captured once from the application's shared authoring source.
 #[derive(Debug)]
@@ -67,6 +69,9 @@ pub(super) struct LocalBuildConfig {
     pub(super) bun: ExecutablePin,
     #[cfg(target_os = "macos")]
     pub(super) graph_source: Option<GraphSourceConfig>,
+    /// Checked warnings of a compiled main, one exact package version each.
+    #[cfg(target_os = "macos")]
+    pub(super) accepted_compiler_warnings: Vec<MacosAcceptedWarning>,
     pub(super) out_dir: PathBuf,
 }
 
@@ -218,6 +223,50 @@ fn parse_graph_source(source: &mut Fields) -> Result<Option<GraphSourceConfig>, 
         provider_trees,
         preload: PreloadPin { path, sha256 },
     }))
+}
+
+/// The authoring text of one accepted warning, such as `TS100064 fflate@0.8.2`.
+#[cfg(target_os = "macos")]
+pub(super) fn warning_text(warning: &MacosAcceptedWarning) -> String {
+    format!("{} {}@{}", warning.code, warning.package, warning.version)
+}
+
+#[cfg(target_os = "macos")]
+fn parse_accepted_warnings(source: &mut Fields) -> Result<Vec<MacosAcceptedWarning>, BuildError> {
+    const FIELD: &str = "acceptedCompilerWarnings";
+    if !source.contains_key(FIELD) {
+        return Ok(Vec::new());
+    }
+    let phase = "keld.build.ts";
+    let mut accepted = Vec::new();
+    for text in required_string_array(source, FIELD, phase)? {
+        let warning = text.split_once(' ').and_then(|(code, package)| {
+            let (package, version) = package.rsplit_once('@')?;
+            let digits = code.strip_prefix("TS")?;
+            (!digits.is_empty()
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+                && !package.is_empty()
+                && !version.is_empty()
+                && !text.chars().any(char::is_control))
+            .then(|| MacosAcceptedWarning {
+                code: code.to_owned(),
+                package: package.to_owned(),
+                version: version.to_owned(),
+            })
+        });
+        match warning {
+            Some(warning) if !accepted.contains(&warning) => accepted.push(warning),
+            _ => {
+                return Err(invalid(
+                    phase,
+                    format!(
+                        "each '{FIELD}' entry must be a different 'TS<code> <package>@<exact version>'"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(accepted)
 }
 
 /// Reads only supported application root fields, without evaluating TypeScript.
@@ -390,6 +439,8 @@ pub(super) fn parse_build(source: &str) -> Result<LocalBuildConfig, BuildError> 
     let bun = parse_executable_pin(&mut root, "bun")?;
     #[cfg(target_os = "macos")]
     let graph_source = parse_graph_source(&mut root)?;
+    #[cfg(target_os = "macos")]
+    let accepted_compiler_warnings = parse_accepted_warnings(&mut root)?;
     let out_dir = PathBuf::from(required_text(&mut root, "outDir", phase)?);
     closed(&root, phase)?;
     Ok(LocalBuildConfig {
@@ -401,6 +452,8 @@ pub(super) fn parse_build(source: &str) -> Result<LocalBuildConfig, BuildError> 
         bun,
         #[cfg(target_os = "macos")]
         graph_source,
+        #[cfg(target_os = "macos")]
+        accepted_compiler_warnings,
         out_dir,
     })
 }
@@ -491,6 +544,41 @@ mod tests {
             build().replace("bun:{path:", "bun:{path:process.env.BUN,ignored:"),
         ] {
             assert!(parse_build(&source).is_err(), "accepted {source}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_accepted_warning_names_a_code_a_package_and_its_exact_version() {
+        let with = |entries: &str| {
+            build().replace(
+                "outDir:",
+                &format!("acceptedCompilerWarnings:[{entries}],outDir:"),
+            )
+        };
+        let parsed = parse_build(&with("'TS100096 fflate@0.8.2','TS100064 @scope/a@1.0.0'"))
+            .expect("two accepted warnings");
+        assert_eq!(
+            parsed
+                .accepted_compiler_warnings
+                .iter()
+                .map(|warning| [&*warning.code, &warning.package, &warning.version])
+                .collect::<Vec<_>>(),
+            [
+                ["TS100096", "fflate", "0.8.2"],
+                ["TS100064", "@scope/a", "1.0.0"]
+            ]
+        );
+        for refused in [
+            "'fflate@0.8.2'",
+            "'TS fflate@0.8.2'",
+            "'TS100096 fflate'",
+            "'TS100096 fflate@'",
+            "'TS100096 @scope/a'",
+            "'TS100096 a@1','TS100096 a@1'",
+        ] {
+            let error = parse_build(&with(refused)).expect_err(refused).to_string();
+            assert!(error.contains("acceptedCompilerWarnings"), "{error}");
         }
     }
 

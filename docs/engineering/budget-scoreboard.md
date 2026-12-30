@@ -27,7 +27,7 @@ the current **initial** evidence says:
 | KELD vs Electron main-process RSS, Windows direct-COM session | **19,552 KB vs 89,140 KB** | KELD's native host process used about **78% less RSS**; Electron's main process used about **4.6× as much**. This does **not** mean lower total application RSS; Electron's smaller process tree won total RSS in the broader Windows measurements. |
 | KELD vs Tauri host executable, Windows | **484,864 B vs 8,634,880 B** | KELD's current direct-COM host is about **94.4% smaller by bytes**; Tauri's recorded host executable is about **17.8× as large**. This is not an installer comparison. |
 | First paint, Windows direct-COM host-only `keld-host --hello` diagnostic | KELD **469 ms**, Tauri **479 ms**, Electron **275 ms** | Host-only diagnostic; the full product-boot arm remains unmeasured. KELD and Tauri were close; the 10 ms margin is too small against run noise for a directional speed claim. Electron led this session. |
-| KELD vs Electron, whole draw.io on macOS | Installed **238 MB vs 365 MB**; idle wake-ups **2.6/s vs 3.9/s**; memory after 90 s **346 MiB vs 287 MiB** | KELD is smaller and quieter. **Electron uses less memory** once the app has settled. Diagnostic: see [macOS applications](#macos-applications-2026-12-30-diagnostic). |
+| KELD vs Electron, whole draw.io on macOS | Installed **238 MB vs 365 MB**, or **171 MB** for the compiled trial; official Electron download **155.1 MB** vs **54.0 MB** for the compiled trial; idle wake-ups **2.6/s vs 3.9/s**; memory after 90 s **346 MiB vs 287 MiB** | KELD is smaller and quieter. **Electron uses less memory** once the app has settled. A trial packer made the draw.io packages, not `keld build`. Diagnostic: see [macOS applications](#macos-applications-2026-12-30-diagnostic). |
 
 These rows are intentionally **metric-specific**. They show where the current
 architecture is already lean, while preserving the places where KELD does not
@@ -819,8 +819,13 @@ Every run and the scripts are in
 - **Keld:** `093c80e21423c6d410303c5c59aff888b8f1651b`, Bun 1.5.0+9749a871a, ad hoc signature.
 - **Electron:** the official draw.io 33.0.9 (Electron 45.8.2) and 31.7.0 (44.5.1). The small app
   is one page and one main file, the same on both frameworks, on Electron 45.8.2.
-- **Compiled:** a hand-built trial of [GH-1704](https://github.com/gyldlab/keld/issues/1704). `keld build`
-  cannot make it yet, so it is not a product number.
+- **Compiled:** a hand-built trial of [GH-1704](https://github.com/gyldlab/keld/issues/1704), made before
+  `keld build --aot`. [The specification](../specs/gh1704-compiled-main.md), E-13, has draw.io
+  numbers with the compiler step of that option, still packed by the trial packer.
+- **Released command:** `keld build` at `3f910bffbc9612f17a86d3e60468a427fccfd262` packaged Keld's
+  minimal test app: disk image 50,502,020 bytes, with `--aot` 22,219,212; installed 142,963,312 and
+  68,509,700. [Steps and script](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553).
+  This is a different small app from the one in the tables below.
 - **Launch:** ordinary `open`, or in the background with `open -g`. Window visibility was not checked.
 - Sizes are in MB (10^6 bytes), memory in MiB (2^20 bytes). Cells are medians, with the range in brackets.
 
@@ -888,7 +893,8 @@ cached, which helps Keld and not Electron.
 | | Keld compiled | 309 (301 to 351) | 398 (386 to 490) | 399 (366 to 424) |
 
 The last visible change of 33.0.9 comes later on Keld: 2468 (2425 to 2549) against 1506 (1068 to
-3837). The test app has an ad hoc signature, so macOS keeps no page storage for it, and
+3837). It has two values on both stacks, about 660 to 1000 ms apart, so compare it only within one session.
+The Keld build of 28 December had 2501 in this session. The test app has an ad hoc signature, so macOS keeps no page storage for it, and
 draw.io shows its first-run notice at every start. A signed app is not measured.
 
 ### Size

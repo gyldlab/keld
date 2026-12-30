@@ -16,6 +16,9 @@
 
 #[path = "no_flag/macos/boot_admission.rs"]
 mod boot_admission;
+#[cfg(target_arch = "aarch64")]
+#[path = "no_flag/macos/compiled_main.rs"]
+mod compiled_main;
 #[path = "no_flag/macos/descriptor_attribution.rs"]
 mod descriptor_attribution;
 #[path = "no_flag/macos/descriptor_liveness.rs"]
