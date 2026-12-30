@@ -14,6 +14,9 @@ pub mod macos_file;
 /// The Host owns Guard, parent identity, correlation, and callback retirement.
 #[cfg(target_os = "macos")]
 pub mod macos_message;
+/// GH-1189 T-1 Windows Common Item Open dialog; Core keeps it test-gated.
+#[cfg(windows)]
+pub mod windows_file;
 
 use std::collections::HashSet;
 use std::fmt;

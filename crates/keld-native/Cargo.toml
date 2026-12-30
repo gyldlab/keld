@@ -27,6 +27,11 @@ sha2 = { workspace = true }
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# GH-1189 T-1: Common Item Open dialog COM (IFileOpenDialog, CoCreateInstance,
+# CoTaskMemFree). A subset of keld-wv's existing features on the same pin.
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true }
 
