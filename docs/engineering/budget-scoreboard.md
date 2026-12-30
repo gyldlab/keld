@@ -27,6 +27,7 @@ the current **initial** evidence says:
 | KELD vs Electron main-process RSS, Windows direct-COM session | **19,552 KB vs 89,140 KB** | KELD's native host process used about **78% less RSS**; Electron's main process used about **4.6× as much**. This does **not** mean lower total application RSS; Electron's smaller process tree won total RSS in the broader Windows measurements. |
 | KELD vs Tauri host executable, Windows | **484,864 B vs 8,634,880 B** | KELD's current direct-COM host is about **94.4% smaller by bytes**; Tauri's recorded host executable is about **17.8× as large**. This is not an installer comparison. |
 | First paint, Windows direct-COM host-only `keld-host --hello` diagnostic | KELD **469 ms**, Tauri **479 ms**, Electron **275 ms** | Host-only diagnostic; the full product-boot arm remains unmeasured. KELD and Tauri were close; the 10 ms margin is too small against run noise for a directional speed claim. Electron led this session. |
+| KELD vs Electron, whole draw.io on macOS | Installed **238 MB vs 365 MB**; idle wake-ups **2.6/s vs 3.9/s**; memory after 90 s **346 MB vs 287 MB** | KELD is smaller and quieter. **Electron uses less memory** once the app has settled. Diagnostic: see [macOS applications](#macos-applications-2026-12-30-diagnostic). |
 
 These rows are intentionally **metric-specific**. They show where the current
 architecture is already lean, while preserving the places where KELD does not
@@ -486,8 +487,6 @@ Electron `.app` 288,448,512 B are **other lanes**.
 
 | Item | Why |
 |---|---|
-| Keld `.app` / DMG | `keld-pack` has no authoring code |
-| Bun lane in installer | Not packed; this-Mac `bun` 1.3.14 = 63,096,576 B extracted; gzip-9 = 23,548,666; zstd-19 = 16,838,595 |
 | Electrobun complete RSS @ `0308d55` | Launcher 72,032 KB only; Bun child + WebKit GPU/WebContent not enumerated |
 | Committed untraced macOS `--publish` JSON | Last untraced median 342.911 ms is a Keld-scoreboard/Linear record; not a file in keld-benches after AC4 |
 | First-paint measurement evidence | Windows **469 ms** (JSON @ `686d1ab`). macOS last recorded untraced proxy **342.911 ms**; traced beacon **352.211 ms** is not that score. Construction ~149 ms vs traced beacon ~352 ms is residual WebKit, not a `keld-wv` build target. Do not use gyldlab/keld#10 `PageLoadEvent::Finished`. Linux has a live backend and an Xvfb/`xdotool` attachment smoke after the `default_vbox` fix, but no first-paint measurement. No ≤ 300 ms pass/fail label until the gate exists. |
@@ -807,3 +806,98 @@ What the rewrite *did* measurably change:
 | Keld ships SmartScreen-disabled (inherited wry default) | **Fixed.** No browser args, verified on the live process. The one-session 469 ms ON vs 453 ms OFF comparison is inconclusive and does not establish a startup cost. |
 | Smallest Windows binary of the measured stacks | **Strengthened** — 484,864 B vs Tauri 8,634,880 B (17.8x) and the Electron ~120 MB class. |
 | Historical relation to the ≤ 300 ms target | Direct COM **469 ms**, wry baseline **467 ms**. Measurement only; no current pass/fail label. The floor is Chromium process boot inside controller creation. Supported levers per Microsoft: early env creation (already done, 3–6 ms), hidden-webview prewarm + `put_ParentWindow` reparent (a memory-for-latency trade that fits real apps with init work, not the hello bench). Tracked on KEL-62. |
+
+## macOS applications (2026-12-30, diagnostic)
+
+Whole applications, all their processes, on one machine. Not a scored benchmark:
+[`gyldlab/keld-benches`](https://github.com/gyldlab/keld-benches) owns those.
+Every run and the scripts are in
+[#1632](https://github.com/gyldlab/keld/issues/1632#issuecomment-8212098559).
+
+- **Machine:** Apple M4, 16 GB, macOS 26.7.3. Other programs were running (load 2 to 13).
+- **Keld:** `093c80e21423c6d410303c5c59aff888b8f1651b`, Bun 1.5.0+9749a871a, ad hoc signature.
+- **Electron:** the official draw.io 33.0.9 (Electron 45.8.2) and 31.7.0 (44.5.1). The small app
+  is one page and one main file, the same on both frameworks, on Electron 45.8.2.
+- **Compiled:** a hand-built trial of [GH-1704](https://github.com/gyldlab/keld/issues/1704). `keld build`
+  cannot make it yet, so it is not a product number.
+- MB is 10^6 bytes for sizes and 2^20 bytes for memory. Cells are medians, with the range in brackets.
+
+### Memory
+
+Physical footprint in MB, window visible, 3 runs with a fresh profile.
+
+| Application | Stack | 20 s | 45 s | 90 s |
+|---|---|---|---|---|
+| draw.io 33.0.9 | Electron | 390 (386 to 396) | 293 (292 to 301) | **287** (285 to 295) |
+| | Keld | 375 (364 to 379) | 350 (347 to 366) | 346 (335 to 347) |
+| | Keld, second set | 376 (356 to 380) | 350 (339 to 350) | 344 (339 to 350) |
+| | Keld compiled | 358 (355 to 359) | 330 (328 to 331) | 330 (320 to 331) |
+| draw.io 31.7.0 | Electron | 333 (331 to 334) | 264 (262 to 273) | **259** (255 to 266) |
+| | Keld | 325 (315 to 348) | 323 (314 to 325) | 323 (309 to 325) |
+| | Keld compiled | 293 (284 to 299) | 292 (292 to 298) | 291 (286 to 298) |
+| Small app | Electron | 82 (81 to 84) | 82 (81 to 84) | 78 (78 to 80) |
+| | Keld | 83 (80 to 87) | 80 (79 to 81) | 81 (76 to 83) |
+| | Keld compiled | 71 (69 to 75) | 71 (67 to 75) | **71** (67 to 73) |
+
+With the window hidden (2 runs), the gap is smaller. At 90 s Electron and Keld used 307 and 333 MB for
+33.0.9, 282 and 309 MB for 31.7.0, and 78 and 78 MB for the small app.
+
+Keld of 28 December used 365 (347 to 377) MB for 33.0.9 and 427 (416 to 436) MB for 31.7.0 at 90 s.
+
+### Idle work
+
+From 50 s to 90 s after start. Bun is still settling before that. The CPU numbers are too
+noisy at 3 runs to compare the stacks, so they are only in the raw data.
+
+| Application | Stack | Wake-ups per second, visible | Hidden (2 runs) |
+|---|---|---|---|
+| draw.io 33.0.9 | Electron | 3.9 (3.8 to 4.2) | 6.3 (3.9 to 8.7) |
+| | Keld | 2.6 (1.9 to 3.3) | 2.5 (2.5 to 2.6) |
+| | Keld, 28 December | 242 (229 to 249) | 211 (211 to 212) |
+| draw.io 31.7.0 | Electron | 3.6 (3.2 to 3.8) | 3.3 (3.3 to 3.4) |
+| | Keld | 2.4 (1.8 to 5.1) | 2.3 (2.3 to 2.4) |
+| Small app | Electron | 3.1 (3.1 to 6.2) | 3.2 (2.8 to 3.5) |
+| | Keld | 1.5 (1.1 to 2.9) | 1.3 (0.9 to 1.8) |
+
+### Start
+
+Milliseconds from launch, 8 alternating runs. "First content" is the first window image that
+is not one colour. "App files not cached" removes only the application's own files from
+memory. macOS keeps its WebKit cached, which helps Keld and not Electron.
+
+| Application | Stack | Window | First content | First content, app files not cached |
+|---|---|---|---|---|
+| draw.io 33.0.9 | Electron | 755 (414 to 2166) | 1336 (861 to 2678) | 1538 (1499 to 2038) |
+| | Keld | 629 (575 to 684) | 1362 (1300 to 1444) | 1444 (1357 to 1466) |
+| | Keld compiled | 627 (572 to 808) | 1336 (1281 to 1574) | 1328 (1260 to 1515) |
+| draw.io 31.7.0 | Electron | 810 (769 to 965) | 936 (878 to 1114) | 1072 (1017 to 1146) |
+| | Keld | 649 (412 to 794) | 785 (547 to 1007) | 805 (752 to 964) |
+| | Keld compiled | 496 (361 to 614) | 627 (488 to 729) | 719 (634 to 791) |
+| Small app | Electron | 692 (669 to 889) | 784 (756 to 1018) | 998 (885 to 1006) |
+| | Keld | 306 (288 to 351) | 451 (399 to 462) | 465 (435 to 497) |
+| | Keld compiled | 309 (301 to 351) | 398 (386 to 490) | 399 (366 to 424) |
+
+The last visible change of 33.0.9 comes later on Keld: 2468 (2425 to 2549) against 1506 (1068 to
+3837). The test app has an ad hoc signature, so macOS keeps no page storage for it, and
+draw.io shows its first-run notice at every start. A signed app is not measured.
+
+### Size
+
+Sizes in MB. All disk images here use Keld's own format (`ULMO`), to compare the same compression.
+draw.io's own 33.0.9 download is 155 MB.
+
+| Application | Installed: Electron | Keld | Keld compiled | Disk image: Electron | Keld | Keld compiled |
+|---|---|---|---|---|---|---|
+| draw.io 33.0.9 | 365 | 238 | 171 | 122 | 80 | 54 |
+| draw.io 31.7.0 | 390 | 248 | 184 | 123 | 90 | 64 |
+| Small app | 264 | 143 | 68 | 91 | 51 | 22 |
+
+### What these rows support
+
+| Claim | Verdict |
+|---|---|
+| Keld apps are smaller | Yes, in every row. |
+| Keld is quieter when idle | Yes by the medians. The visible ranges of 31.7.0 overlap. |
+| Keld starts sooner | Yes for the small app, and for both draw.io versions when the app files are not cached. With cached files the ranges overlap, and 33.0.9 shows no difference. |
+| Keld uses less memory than Electron | **No** for draw.io after 45 s: Electron uses 57 to 64 MB less with the window visible, 7 to 28 MB less when hidden. The small app is equal within the spread. |
+| A compiled main saves memory | Yes in this trial: 8 to 32 MB after 90 s. draw.io still stays above Electron. |
