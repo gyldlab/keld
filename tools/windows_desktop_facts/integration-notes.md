@@ -42,7 +42,13 @@ The following is an exact dependency map, not authorization to edit these files 
 | `packages/@keld/api/src/window-close-receipts.ts`, `packages/@keld/electron/src/browser-window.ts` | Compose both S1 fixes for windowless desktop events before dereferencing `fact.window`. A codec/mirror-only test cannot prove these real consumers safe. Coordinate BrowserWindow changes with the W2 lead. |
 | `packages/@keld/api/src/app.ts`, canonical preload/transport producer, `screen.ts`, `native-theme.ts` | Preserve S1's single public-Ready/mirror source and refusal surface. The current `nativeFacadeBootSelected && hostLaunchFacts !== undefined` selector is approved only for macOS development, because only that Host emits the qualifying launch record. Windows activation under the approved envelope needs one immutable Host-owned selection, carried through the canonical preload by #1531. Do not synthesize macOS launch facts, read mutable app environment, or widen the selector by OS string. |
 
-The W4 fixture's unavailable control exposed the missing `KELD-CORE-049` catalog entry in main. This draft copies only that already approved S1 entry verbatim under its [narrow claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855); all nine error-registry tests then passed. The original macOS S1 scope remains in the row. The required rebuilt `just llms` output adds exactly the same seven lines to `llms-full.txt`; the index stays byte-identical, all six generator tests pass, and `llms-check` passes. The actual portable Core error producer and Windows selection remain part of the owner composition above.
+Historical W4 evidence: the unavailable control exposed the then-missing `KELD-CORE-049` catalog entry.
+Under the [narrow claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855), the approved
+S1 entry was copied verbatim without widening its macOS scope; nine error-registry tests passed. The
+historical `just llms` rebuild added seven lines to `llms-full.txt`; the index was byte-identical,
+six generator tests and `llms-check` passed. Both files already exist in the main baseline
+(`2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`) and are unchanged by this PR. The actual portable Core error
+producer and Windows selection remain part of the owner composition above.
 
 ### The post-Init update dependency is separate
 
