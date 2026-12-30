@@ -118,9 +118,9 @@ pub(super) fn completion(
 /// Drop queued completions before recording an unresolved-request fallback.
 /// A queued controller then latches its more specific unidentifiable-controller
 /// fault first. The original pump/deadline error is returned unchanged.
-pub(super) fn finish_wait<T>(
+pub(super) fn finish_wait<T, Queued>(
     result: Result<T, WvError>,
-    receiver: Receiver<T>,
+    receiver: Receiver<Queued>,
     unresolved: impl FnOnce(),
 ) -> Result<T, WvError> {
     match result {
