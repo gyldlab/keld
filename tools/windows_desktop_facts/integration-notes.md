@@ -73,13 +73,13 @@ Proposed bounds and lifetime:
 
 1. The current feasibility adapter admits exactly one logical display. More than one display is captured as raw native evidence but yields unavailable for the shared logical projection until mixed-DPI layout is independently qualified.
 2. At most 32 unique native target tuples per logical identity. Larger or malformed sets yield unavailable.
-3. At most 32 distinct canonical identities for the entire Host session. IDs are allocated once as checked nonzero u32 values, starting at 1, after complete fact validation. Every accepted tuple maps to its own retained ID.
+3. At most 32 distinct canonical identities for the entire Host session. IDs are allocated once as checked nonzero u32 values, starting at 1, after complete fact validation. Each distinct canonical target set maps to its own retained ID; the clone-target tuples inside one set share that ID.
 4. Retain removed identities; do not evict or reuse IDs. Returning identities, reordered native records, a new primary role, and Bun recovery reuse the same map. Host restart may create a new map and different IDs.
 5. The 33rd distinct identity yields an unavailable observation without partially changing the map. A later return to a retained identity can again resolve its existing ID; this does not revive a retired role or an expired Ready waiter.
 6. Forced-colors/high-contrast observations currently yield unavailable for the effective-dark projection until the appearance policy is separately qualified. The native probe still records those facts.
 7. Preserve the shared bounds: no zero ID, exactly one valid primary, at most 32 active displays in the shared codec, checked positive rectangles, finite positive scale, and a complete encoded event no larger than 32 KiB. The stricter one-display feasibility projection is stated separately.
 
-A session allocation number is an opaque reference to a verified native tuple. It is not the index of the current enumeration, an Electron display ID, a truncated pointer, or a constant singleton display. Since the observed machine can have one display, actual live evidence may naturally show ID 1. Contract controls must prove that a different complete tuple receives a different ID and that the original tuple keeps its ID after reorder/removal/recovery.
+A session allocation number is an opaque reference to a verified canonical native target set. It is not the index of the current enumeration, an Electron display ID, a truncated pointer, or a constant singleton display. Since the observed machine can have one display, actual live evidence may naturally show ID 1. Contract controls must prove that a different canonical target set receives a different ID and that the original set keeps its ID after reorder/removal/recovery.
 
 ### Alternative evaluated: keyed deterministic u32 hash
 

@@ -73,6 +73,20 @@ Explicit non-goals:
 | [GH446 Ready approval](https://github.com/gyldlab/keld/issues/446#issuecomment-6371650353) | Facade Ready requires raw Ready, applied replay and accepted correlated Subscribe. |
 | [GH481 Windows envelope](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450) | Approved one-monitor, one-target, light-only, text-scale-1 Windows scope and post-Init refresh by the reviewed scale/theme events. |
 | [GH446 caller deadline](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320) | Approved 30-second absolute caller deadline: 10 seconds to loop entry, 15 seconds Init, 5 seconds replay. |
+| [GH481 Windows proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913) | Approved bounded Windows proposal, including replacement resampling (§5). |
+
+### External citations
+
+FACT: each external decision cited in this spec, with a verbatim quote. All were retrieved on 2026-12-30.
+
+- [GH481 S1 approval](https://github.com/gyldlab/keld/issues/481#issuecomment-6556306946): "Checked nonzero u64 epochs never wrap."
+- [GH481 follow-up](https://github.com/gyldlab/keld/issues/481#issuecomment-6557264649): "select the bounded macOS development path using the existing immutable Host launch facts and facade selection"
+- [GH446 Ready approval](https://github.com/gyldlab/keld/issues/446#issuecomment-6371650353): "Ready is the first application-lifecycle EVENT; an accepted Subscribe REPLY may precede it."
+- [GH481 Windows proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913): "retiring A clears eligible cached desktop facts; B must acquire fresh facts."
+- [GH481 Windows envelope](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450): "The scope requires exactly one connected monitor, one available active target and primary bounds at origin"
+- [GH446 caller deadline](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320): "Decision: approve a 30-second absolute caller deadline, with a 10 + 15 + 5 second decomposition."
+- [GH1186 catalog-key claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855): "Extend exact edit ownership only to" the `KELD-CORE-049` catalog key.
+- [GH1186 generated-corpus claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646939854): "Extend the same bounded W4 expected paths only to the generated `llms-full.txt` consequence"
 
 Inspected source bases are main `df99602ef10abd2cd6f3b5c633ba6d1cffee97bc`, immutable S1 `e09b520eaee1e4bd69bd0bde2137ec52f0fed18a`, and tested W2 PR1403 `fe9a4ab8d69823c8ead58281ab1715a811a75835`. Earlier PR1397/PR1400 applicability checks are historical. Current-head equivalence is recorded below and never implies complete integration or compilation.
 
@@ -86,9 +100,9 @@ wholesale.
 ## 3. Acceptance criteria
 
 AC-1 through AC-8 correspond to historical feasibility cells F1 through F8. They record
-the original broader experiment and its 5-second fixture. AC-9 through AC-13 apply
+the original broader experiment and its 5-second fixture. AC-9 through AC-14 apply
 to the approved envelope in §1.
-AC-9 through AC-13 correspond to production gates P1 through P5. This draft
+AC-9 through AC-14 correspond to production gates P1 through P6. This draft
 cannot authorize those gates. A test plan is not a result. Executed counts,
 failures, and hashes stay in the evidence report and PR.
 
@@ -229,6 +243,16 @@ failures, and hashes stay in the evidence report and PR.
   - **At-risk precondition:** The integrated consumer receives a valid desktop event with no window.
     The other consumer retains its original behavior.
   - **Expected RED:** The affected consumer fails the windowless event assertion.
+
+### AC-14: Reacquire desktop facts for a replacement primary (P6)
+- **Given:** A selected primary applied desktop facts, then retired. Core retains the Host-session epoch and display-ID history.
+- **When:** A replacement primary sends Subscribe before its fresh acquisition completes, and again after it completes. Repeat with a failed acquisition and with facts equal to the retired snapshot.
+- **Then:** Subscribe stays pending until the fresh sample, then replays desktop, windows, Subscribed in one batch.
+  A failed acquisition gives correlated `KELD-CORE-049` with zero replay. Equal facts still advance the epoch.
+- **Negative control:**
+  - **Single fault:** Complete the replacement Subscribe from the retired role's cached snapshot.
+  - **At-risk precondition:** The retired role's facts are still cached when the replacement subscribes.
+  - **Expected RED:** The replay-before-acquisition, zero-replay or epoch-advance assertion fails.
 
 ## 4. Design
 
@@ -374,8 +398,7 @@ The shared owner retains the permanent compatibility facade and removes any temp
 Implement the authorized executable proposal only in:
 
 - `docs/specs/gh1186-windows-desktop-facts.md`.
-- `docs/engineering/keld-error-codes.md`, only the exact already approved S1 `KELD-CORE-049` entry, under the [narrow catalog-key claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855). Its original macOS S1 classification and error meaning are unchanged; registration is not Windows activation.
-- `llms-full.txt`, regenerated from that catalog entry with the current repository generator under the [generated-corpus claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646939854). The only generated delta is the same seven-line entry; `llms.txt` is unchanged.
+- `docs/engineering/keld-error-codes.md` and `llms-full.txt`: no longer changed by this PR. Main now carries the approved `KELD-CORE-049` entry that the [catalog-key claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855) and [generated-corpus claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646939854) once covered.
 - `tools/windows_desktop_facts/`: standalone native probe, native-to-existing-schema adapter, real-client test Host/roles, immutable shared-input manifest/export helper, the measured-results report (`EVIDENCE.md`), and the integration notes. Raw run receipts are not committed; they stay in history at commit `99642ad3f`.
 - Owned session evidence under the common Git closeout directory.
 
@@ -396,7 +419,7 @@ Do not edit the lead's worktree or product `crates/keld-wv/src/webview2/mod.rs`,
 ### T-3: Compose and qualify the first-Init seam
 - **Blocked by:** T-2
 - The #1531 owner composes the reviewed first-Init seam and the Windows router, coordinator, and consumer gates (Q-6).
-- Prove AC-9, AC-10, AC-12, and AC-13 on the current approved baseline. Preserve the W2 release semantics.
+- Prove AC-9, AC-10, AC-12, AC-13, and AC-14 on the current approved baseline. Preserve the W2 release semantics.
 
 ### T-4: Qualify later native observations
 - **Blocked by:** T-3
