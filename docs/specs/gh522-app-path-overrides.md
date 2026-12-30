@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-522
 - Owner: 0monish (tracker)
-- Updated: 2026-11-06
+- Updated: 2026-12-30
 - Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
 
 ## 1. Goal & non-goals
@@ -18,7 +18,11 @@ Support Zettlr's synchronous main-process data-directory and log-directory sette
 - INFERRED: This source path lacks a missing-directory refusal. Keep the explicit #522 refusal. Measure the exact Electron binary separately before claiming behavioral parity.
 - FACT: [Electron log API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md#L604-L611) requires an absolute explicit path and defines per-platform defaults. [macOS source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_app_mac.mm#L20-L27) uses bundle name.
 - FACT: [Windows/Linux source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_app.cc#L886-L913) appends logs to current userData. [Zettlr v4.9.0](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/main.ts#L56-L73) calls both setters in order.
-- FACT: `packages/@keld/electron/src/app-surface.test.ts:103` records getPath's absence on pinned main. #452 owns authenticated session facts and synchronous getters. `docs/specs/kel135-persistent-profile-identity.md:31` assigns persistent profile selection to the Host.
+- FACT: `packages/@keld/electron/src/app-surface.test.ts:103` records getPath's absence on the historical Pin above. #452 owns authenticated session facts and synchronous getters. `docs/specs/kel135-persistent-profile-identity.md:31` assigns persistent profile selection to the Host.
+- FACT: Current main exposes synchronous `getPath` at `packages/@keld/electron/src/app.ts:555@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. It reads captured appData, userData and documents; other unprovided paths, including logs and sessionData, retain typed refusal at `packages/@keld/electron/src/app-session-facts.ts:159@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+- FACT: The Host captures native paths for macOS at `crates/keld-core/src/app_session/launch_facts.rs:430@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`; the installed original-app schema adds them at line 499, while the schema-six local bundle leaves them absent at line 478.
+- FACT: Source tests cover captured values and partial absence at `packages/@keld/electron/src/launch-facts.test.ts:54@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+- FACT: The current facade does not expose setPath or setAppLogsPath. Reuse the existing bounded getter and its typed absence; remaining facts, synchronous setter authority and native qualification stay open.
 
 ## 3. Acceptance criteria
 
@@ -112,12 +116,12 @@ The existing Electron app facade owns synchronous overrides. #452 owns authentic
 ### T-2: Add ordinary path overrides behind qualified facts
 
 - **Blocked by:** T-1, B-1
-- Implement AC-1, AC-2 and AC-5 using the authorized synchronous path. Validate first and publish the bounded override only after success.
+- Retain the existing synchronous getter and the captured-path/typed-absence tests. Implement AC-1, AC-2 and AC-5 using the authorized synchronous path. Validate first and publish the bounded override only after success.
 
 ### T-3: Add profile invariance and log behavior
 
 - **Blocked by:** T-2
-- Run AC-3 and AC-4 with independent physical effects. Exercise Zettlr's two-call sequence. Publish only the verified platform/profile cells.
+- Retain the existing Host profile owner. Complete the scoped sessionData diagnostic and logs behavior, then run AC-3 and AC-4 with independent physical effects. Exercise Zettlr's two-call sequence. Publish only the verified platform/profile cells.
 
 ## 7. Test plan & evidence
 
