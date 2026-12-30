@@ -281,17 +281,28 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Environment:** Apple M4, macOS 26.7.3, Bun 1.5.0+9749a871a, debug Host, a small windowless application.
 - **Limits:** FACT: all cases passed, and each control of AC-1 to AC-3 and AC-5 to AC-7 failed for its own reason. The held replies use a test listener, not the Host. E-12 has the document cycle of AC-4. Not run: a second Mac.
 
-### E-12: Draw.io document cycle and installed size
+### E-12: Draw.io document cycle
 
 - **Run:** Package draw.io with the shipping generator and Host, ordinary and compiled. In a real window, open a document through the native panel, change its label, save, cancel a quit, discard a quit, start again and reopen. Read the saved file after each step. Run the compiled application from another folder with a space and a non-ASCII letter in its path.
 - **n:** One complete run per form for draw.io 31.7.0 and 33.0.9.
 - **Environment:** Same as E-11, release Host. The packages come from the trial packer, not from `keld build`.
 - **Limits:** FACT: every step passed in all four applications, and both forms saved identical bytes. All processes ended after each quit. A run with an unchanged label failed the file check. After an edit and an immediate discard, 33.0.9 kept its own draft file in both forms. Not run: export, the original Electron application, the no-op write that AC-4 names.
 
-| Installed bytes | Ordinary | Compiled | Change |
-|---|---|---|---|
-| draw.io 31.7.0 | 247,994,449 | 183,855,848 | 26% smaller |
-| draw.io 33.0.9 | 237,987,988 | 170,697,515 | 28% smaller |
+### E-13: Size, start and memory of the shipping form
+
+- **Run:** Package draw.io as in E-12, with the generator at `8df12b02`. Start both forms in turns from a warm cache. For memory, start one application at a time in the background and read the footprint after 90 s.
+- **n:** 12 starts per form. Memory: 2 or 3 runs per form. One build per size.
+- **Environment:** Same as E-12. Other programs were running. [Raw data](https://github.com/gyldlab/keld/issues/1632#issuecomment-8218394553).
+- **Limits:** FACT: 31.7.0 showed content sooner in all 12 pairs, 33.0.9 in 7 of 12, so a start gain for 33.0.9 is not proven. The Bun process used 20 to 24 MiB less in every run. Totals of 33.0.9 vary by 40 MiB with the state of its page. Not measured: the compiled form against Electron in one session.
+
+| Median, ordinary to compiled | draw.io 31.7.0 | draw.io 33.0.9 |
+|---|---|---|
+| Installed bytes | 247,994,449 to 183,855,848 (25.9% less) | 237,987,988 to 170,713,931 (28.3% less) |
+| Disk image bytes | 89,778,175 to 64,437,560 (28.2% less) | 80,258,115 to 54,014,097 (32.7% less) |
+| Official Electron arm64 disk image | 158,751,286 (compiled: 59.4% less) | 155,134,111 (compiled: 65.2% less) |
+| Window, ms | 666 to 571 | 654 to 589 |
+| First content, ms | 796 to 692 | 1372 to 1282 |
+| Bun process, MiB | 40 to 17 | 36 to 16 |
 
 ## 8. Review gates triggered
 
@@ -299,7 +310,7 @@ Public API: one proposed AOT build mode, an optional trim modifier and the accep
 
 ## 9. Perf impact
 
-E-9 measures the trial and E-12 the installed size of the shipping design. UNKNOWN: its startup and memory. Alternate ordinary, compiled and trimmed builds using identical input, architecture and signing conditions. Separate first launch from warm starts. Report median and spread, DMG and installed bytes, and total process footprint. No claim from E-2 transfers to the app.
+E-9 measures the trial and E-13 the shipping design. For trim, alternate ordinary, compiled and trimmed builds using identical input, architecture and signing conditions. Separate first launch from warm starts. Report median and spread, DMG and installed bytes, and total process footprint. No claim from E-2 transfers to the app.
 
 ## 10. Open questions, blockers & unknowns
 
