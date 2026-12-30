@@ -113,13 +113,16 @@ pub(super) fn assert_page_outcomes(
         .find(|report| report["phase"] == "page-ready")
         .expect("listener ready");
     let result = reports.last().expect("page result");
-    assert_eq!(result["phase"], "page-result", "{result}");
+    assert!(result["phase"] == "page-result", "expected page result");
     assert_eq!(
         result["trusted"], true,
         "synthetic DOM input is not acceptance"
     );
     for key in ["documentNonce", "javascriptToken", "initial"] {
-        assert_eq!(before[key], result[key]);
+        assert!(
+            before[key] == result[key],
+            "renderer continuity mismatch for {key}"
+        );
     }
     assert_eq!(
         result["requests"].as_array().expect("request census").len(),
