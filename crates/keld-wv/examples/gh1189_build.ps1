@@ -45,8 +45,14 @@ $head = (& git -C $repo rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -ne $ReviewedCommit) { throw 'Reviewed HEAD mismatch before build' }
 $tree = (& git -C $repo rev-parse 'HEAD^{tree}').Trim()
 if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[a-f0-9]{40}$') { throw 'Cannot attest committed source tree' }
-$dirty = @(& git -C $repo status --porcelain=v1 --untracked-files=all)
-if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Unreviewed dirty checkout; build refused' }
+function Assert-CleanCheckout([string]$refusal) {
+    $dirty = @(& git -C $repo status --porcelain=v1 --untracked-files=all)
+    if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw $refusal }
+    # status omits edits hidden by assume-unchanged (lowercase tag) or skip-worktree (S).
+    $flagged = @(& git -C $repo ls-files -v | Where-Object { $_ -cnotmatch '^H ' })
+    if ($LASTEXITCODE -ne 0 -or $flagged.Count -ne 0) { throw $refusal }
+}
+Assert-CleanCheckout 'Unreviewed dirty checkout; build refused'
 
 # The scoped native builder must not inherit unreviewed Cargo output locations,
 # compiler overrides, wrapper binaries or injected build flags.
@@ -167,148 +173,151 @@ function Assert-ReviewedRustTools {
         active_toolchain = $active
     }
 }
-$rustToolPins = Assert-ReviewedRustTools
-$rootInputs = [ordered]@{
-    cargo_toml_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'Cargo.toml') -Algorithm SHA256).Hash
-    cargo_lock_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'Cargo.lock') -Algorithm SHA256).Hash
-    rust_toolchain_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'rust-toolchain.toml') -Algorithm SHA256).Hash
-}
-$manifestPath = Join-Path $repo 'Cargo.toml'
-Assert-NoReparsePath $manifestPath
-Assert-NoReparsePath (Join-Path $repo 'Cargo.lock')
-Assert-NoReparsePath (Join-Path $repo 'rust-toolchain.toml')
-$metadata = & cargo metadata --manifest-path $manifestPath --locked --no-deps --format-version 1 | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata preflight failed' }
-$expectedWorkspace = [IO.Path]::GetFullPath($repo).TrimEnd('\')
-$actualWorkspace = [IO.Path]::GetFullPath([string]$metadata.workspace_root).TrimEnd('\')
-$expectedTarget = [IO.Path]::GetFullPath((Join-Path $repo 'target')).TrimEnd('\')
-$actualTarget = [IO.Path]::GetFullPath([string]$metadata.target_directory).TrimEnd('\')
-if (-not [string]::Equals($actualWorkspace, $expectedWorkspace, [StringComparison]::OrdinalIgnoreCase) -or
-    -not [string]::Equals($actualTarget, $expectedTarget, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'Configured Cargo target is not task-owned; build refused BEFORE compilation'
-}
-Assert-NoReparsePath $actualTarget
-# Cargo may also write host build-script and dependency artifacts outside the
-# two example EXE paths. Disallow ALL existing target-local reparse entries
-# before compilation, not just the known binary and receipt destinations.
-function Assert-NoTargetAliases {
-    if (-not (Test-Path -LiteralPath $actualTarget -PathType Container)) { return }
-    $pending = New-Object 'System.Collections.Generic.Stack[string]'
-    $pending.Push($actualTarget)
-    $count = 0
-    while ($pending.Count -gt 0) {
-        $directory = $pending.Pop()
-        foreach ($item in @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop)) {
-            $count++
-            if ($count -gt 100000) { throw 'Too many target entries for safe ownership scan' }
-            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-                throw "Cargo output subtree contains a reparse-point alias: $($item.FullName)"
-            }
-            if ($item.PSIsContainer) { $pending.Push($item.FullName) }
-        }
-    }
-}
-Assert-NoTargetAliases
-$binDir = Join-Path $actualTarget 'x86_64-pc-windows-msvc/debug/examples'
-Assert-NoReparsePath $binDir
-$probeDir = Join-Path $actualTarget 'gh1189'
-Assert-NoReparsePath $probeDir
-$cargoVersion = (& cargo --version) -join [Environment]::NewLine
-if ($LASTEXITCODE -ne 0) { throw 'Cargo version query failed' }
-$rustcVersion = (& rustc -vV) -join [Environment]::NewLine
-if ($LASTEXITCODE -ne 0) { throw 'Rust compiler version query failed' }
-
-# The default PowerShell PATH can select Git's link.exe and omit the Windows SDK mt.exe.
-# Load a detected Visual Studio x64 developer environment in this process only.
-$programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
-if ([string]::IsNullOrWhiteSpace($programFilesX86)) { throw 'ProgramFiles(x86) is unavailable' }
-$vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio/Installer/vswhere.exe'
-if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Visual Studio discovery tool unavailable' }
-$install = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
-if ($LASTEXITCODE -ne 0 -or $install.Count -ne 1 -or [string]::IsNullOrWhiteSpace($install[0])) {
-    throw 'Cannot identify exactly one supported Visual Studio installation'
-}
-$vsRoot = (Resolve-Path -LiteralPath $install[0]).Path
-$vcvars = Join-Path $vsRoot 'VC/Auxiliary/Build/vcvars64.bat'
-if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'MSVC x64 environment script missing' }
-$cmdLine = 'call "' + $vcvars + '" >nul && set'
-$environment = @(& $env:ComSpec /d /s /c $cmdLine)
-if ($LASTEXITCODE -ne 0) { throw 'MSVC environment setup failed' }
-foreach ($entry in $environment) {
-    $separator = $entry.IndexOf('=')
-    if ($separator -gt 0) {
-        [Environment]::SetEnvironmentVariable(
-            $entry.Substring(0, $separator), $entry.Substring($separator + 1), 'Process')
-    }
-}
-$link = (Get-Command link.exe -ErrorAction Stop).Source
-$msvcPrefix = $vsRoot.TrimEnd('\') + '\'
-if (-not $link.StartsWith($msvcPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-    throw "MSVC linker was not selected: $link"
-}
-$mt = (Get-Command mt.exe -ErrorAction Stop).Source
-$kitPrefix = (Join-Path $programFilesX86 'Windows Kits/10/bin').TrimEnd('\') + '\'
-if (-not $mt.StartsWith($kitPrefix, [StringComparison]::OrdinalIgnoreCase) -or
-    -not $mt.EndsWith('\x64\mt.exe', [StringComparison]::OrdinalIgnoreCase)) {
-    throw "Windows SDK x64 manifest tool was not selected: $mt"
-}
-if ($manifest.Length -ge 260) { throw 'Manifest input path exceeds linker limit' }
-Assert-ReviewedInputs
-if ($Preflight) {
-    Write-Output "BUILD PREFLIGHT PASS, NOT COMPILED: reviewed_commit=$ReviewedCommit"
-    Write-Output "BUILD PREFLIGHT PASS: owned_target=$actualTarget"
-    Write-Output "BUILD PREFLIGHT PASS: cargo=$cargoVersion; rustc=$($rustcVersion.Split([Environment]::NewLine)[0])"
-    return
-}
-
-# Recheck review inputs and ownership directly before the first compiler.
-Assert-NoReparsePath $binDir
-Assert-NoReparsePath $probeDir
-$fixture = Join-Path $binDir 'gh1189_taskdialog_fixture.exe'
-$observer = Join-Path $binDir 'gh1189_winevent_observer.exe'
-Assert-NoReparsePath $fixture
-Assert-NoReparsePath $observer
-$buildId = [guid]::NewGuid().ToString('N')
-$buildDir = Join-Path $probeDir ('builds\' + $buildId)
-Assert-NoReparsePath $buildDir
-$expectedRootSha = ($rootInputs | ConvertTo-Json -Compress)
-function Assert-ReviewedSnapshot {
-    Assert-ReviewedInputs
-    if ((& git -C $repo rev-parse HEAD).Trim() -ne $ReviewedCommit) {
-        throw 'Reviewed HEAD changed during build'
-    }
-    if (@(& git -C $repo status --porcelain=v1 --untracked-files=all).Count -ne 0) {
-        throw 'Checkout changed during build'
-    }
-    Assert-NoBuildOverrides
-    Assert-NoExternalCargoConfig
-    $currentTools = Assert-ReviewedRustTools
-    if (($currentTools | ConvertTo-Json -Compress) -ne ($rustToolPins | ConvertTo-Json -Compress)) {
-        throw 'Effective Rust compiler/Cargo identity changed during build'
-    }
-    $currentRoot = [ordered]@{
+# Cargo and rustup read config and toolchain overrides from the current
+# directory, not from --manifest-path. Run every Rust tool from the repository.
+Push-Location -LiteralPath $repo
+try {
+    $rustToolPins = Assert-ReviewedRustTools
+    $cargo = $rustToolPins.cargo_shim_path
+    $rustc = $rustToolPins.rustc_shim_path
+    $rootInputs = [ordered]@{
         cargo_toml_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'Cargo.toml') -Algorithm SHA256).Hash
         cargo_lock_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'Cargo.lock') -Algorithm SHA256).Hash
         rust_toolchain_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'rust-toolchain.toml') -Algorithm SHA256).Hash
     }
-    if (($currentRoot | ConvertTo-Json -Compress) -ne $expectedRootSha) {
-        throw 'Reviewed root Cargo/lock/toolchain inputs changed during build'
+    $manifestPath = Join-Path $repo 'Cargo.toml'
+    Assert-NoReparsePath $manifestPath
+    Assert-NoReparsePath (Join-Path $repo 'Cargo.lock')
+    Assert-NoReparsePath (Join-Path $repo 'rust-toolchain.toml')
+    $metadata = & $cargo metadata --manifest-path $manifestPath --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'Cargo metadata preflight failed' }
+    $expectedWorkspace = [IO.Path]::GetFullPath($repo).TrimEnd('\')
+    $actualWorkspace = [IO.Path]::GetFullPath([string]$metadata.workspace_root).TrimEnd('\')
+    $expectedTarget = [IO.Path]::GetFullPath((Join-Path $repo 'target')).TrimEnd('\')
+    $actualTarget = [IO.Path]::GetFullPath([string]$metadata.target_directory).TrimEnd('\')
+    if (-not [string]::Equals($actualWorkspace, $expectedWorkspace, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($actualTarget, $expectedTarget, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Configured Cargo target is not task-owned; build refused BEFORE compilation'
     }
-}
-Assert-ReviewedSnapshot
-Assert-NoTargetAliases
-Push-Location $repo
-try {
+    Assert-NoReparsePath $actualTarget
+    # Cargo may also write host build-script and dependency artifacts outside the
+    # two example EXE paths. Disallow ALL existing target-local reparse entries
+    # before compilation, not just the known binary and receipt destinations.
+    function Assert-NoTargetAliases {
+        if (-not (Test-Path -LiteralPath $actualTarget -PathType Container)) { return }
+        $pending = New-Object 'System.Collections.Generic.Stack[string]'
+        $pending.Push($actualTarget)
+        $count = 0
+        while ($pending.Count -gt 0) {
+            $directory = $pending.Pop()
+            foreach ($item in @(Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop)) {
+                $count++
+                if ($count -gt 100000) { throw 'Too many target entries for safe ownership scan' }
+                if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw "Cargo output subtree contains a reparse-point alias: $($item.FullName)"
+                }
+                if ($item.PSIsContainer) { $pending.Push($item.FullName) }
+            }
+        }
+    }
+    Assert-NoTargetAliases
+    $binDir = Join-Path $actualTarget 'x86_64-pc-windows-msvc/debug/examples'
+    Assert-NoReparsePath $binDir
+    $probeDir = Join-Path $actualTarget 'gh1189'
+    Assert-NoReparsePath $probeDir
+    $cargoVersion = (& $cargo --version) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) { throw 'Cargo version query failed' }
+    $rustcVersion = (& $rustc -vV) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) { throw 'Rust compiler version query failed' }
+
+    # The default PowerShell PATH can select Git's link.exe and omit the Windows SDK mt.exe.
+    # Load a detected Visual Studio x64 developer environment in this process only.
+    $programFilesX86 = [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    if ([string]::IsNullOrWhiteSpace($programFilesX86)) { throw 'ProgramFiles(x86) is unavailable' }
+    $vswhere = Join-Path $programFilesX86 'Microsoft Visual Studio/Installer/vswhere.exe'
+    if (-not (Test-Path -LiteralPath $vswhere -PathType Leaf)) { throw 'Visual Studio discovery tool unavailable' }
+    $install = @(& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+    if ($LASTEXITCODE -ne 0 -or $install.Count -ne 1 -or [string]::IsNullOrWhiteSpace($install[0])) {
+        throw 'Cannot identify exactly one supported Visual Studio installation'
+    }
+    $vsRoot = (Resolve-Path -LiteralPath $install[0]).Path
+    $vcvars = Join-Path $vsRoot 'VC/Auxiliary/Build/vcvars64.bat'
+    if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'MSVC x64 environment script missing' }
+    $cmdLine = 'call "' + $vcvars + '" >nul && set'
+    $environment = @(& $env:ComSpec /d /s /c $cmdLine)
+    if ($LASTEXITCODE -ne 0) { throw 'MSVC environment setup failed' }
+    foreach ($entry in $environment) {
+        $separator = $entry.IndexOf('=')
+        if ($separator -gt 0) {
+            [Environment]::SetEnvironmentVariable(
+                $entry.Substring(0, $separator), $entry.Substring($separator + 1), 'Process')
+        }
+    }
+    $link = (Get-Command link.exe -ErrorAction Stop).Source
+    $msvcPrefix = $vsRoot.TrimEnd('\') + '\'
+    if (-not $link.StartsWith($msvcPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "MSVC linker was not selected: $link"
+    }
+    $mt = (Get-Command mt.exe -ErrorAction Stop).Source
+    $kitPrefix = (Join-Path $programFilesX86 'Windows Kits/10/bin').TrimEnd('\') + '\'
+    if (-not $mt.StartsWith($kitPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+        -not $mt.EndsWith('\x64\mt.exe', [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Windows SDK x64 manifest tool was not selected: $mt"
+    }
+    if ($manifest.Length -ge 260) { throw 'Manifest input path exceeds linker limit' }
+    Assert-ReviewedInputs
+    if ($Preflight) {
+        Write-Output "BUILD PREFLIGHT PASS, NOT COMPILED: reviewed_commit=$ReviewedCommit"
+        Write-Output "BUILD PREFLIGHT PASS: owned_target=$actualTarget"
+        Write-Output "BUILD PREFLIGHT PASS: cargo=$cargoVersion; rustc=$($rustcVersion.Split([Environment]::NewLine)[0])"
+        return
+    }
+
+    # Recheck review inputs and ownership directly before the first compiler.
+    Assert-NoReparsePath $binDir
+    Assert-NoReparsePath $probeDir
+    $fixture = Join-Path $binDir 'gh1189_taskdialog_fixture.exe'
+    $observer = Join-Path $binDir 'gh1189_winevent_observer.exe'
+    Assert-NoReparsePath $fixture
+    Assert-NoReparsePath $observer
+    $buildId = [guid]::NewGuid().ToString('N')
+    $buildDir = Join-Path $probeDir ('builds\' + $buildId)
+    Assert-NoReparsePath $buildDir
+    $expectedRootSha = ($rootInputs | ConvertTo-Json -Compress)
+    function Assert-ReviewedSnapshot {
+        Assert-ReviewedInputs
+        $currentHead = (& git -C $repo rev-parse HEAD) -join ''
+        if ($LASTEXITCODE -ne 0 -or $currentHead.Trim() -ne $ReviewedCommit) {
+            throw 'Reviewed HEAD changed during build'
+        }
+        Assert-CleanCheckout 'Checkout changed during build'
+        Assert-NoBuildOverrides
+        Assert-NoExternalCargoConfig
+        $currentTools = Assert-ReviewedRustTools
+        if (($currentTools | ConvertTo-Json -Compress) -ne ($rustToolPins | ConvertTo-Json -Compress)) {
+            throw 'Effective Rust compiler/Cargo identity changed during build'
+        }
+        $currentRoot = [ordered]@{
+            cargo_toml_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'Cargo.toml') -Algorithm SHA256).Hash
+            cargo_lock_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'Cargo.lock') -Algorithm SHA256).Hash
+            rust_toolchain_sha256 = (Get-FileHash -LiteralPath (Join-Path $repo 'rust-toolchain.toml') -Algorithm SHA256).Hash
+        }
+        if (($currentRoot | ConvertTo-Json -Compress) -ne $expectedRootSha) {
+            throw 'Reviewed root Cargo/lock/toolchain inputs changed during build'
+        }
+    }
+    Assert-ReviewedSnapshot
+    Assert-NoTargetAliases
     # Cargo does not track /MANIFESTINPUT bytes. Remove the old output so Cargo relinks it.
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Force }
     if (Test-Path -LiteralPath $fixture) { throw 'Stale fixture executable could not be removed' }
-    & cargo rustc --manifest-path $manifestPath -p keld-wv --locked --target $target --example gh1189_taskdialog_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
+    & $cargo rustc --manifest-path $manifestPath -p keld-wv --locked --target $target --example gh1189_taskdialog_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
     if ($LASTEXITCODE -ne 0) { throw 'TaskDialog fixture build failed' }
-    & cargo build --manifest-path $manifestPath -p keld-wv --locked --target $target --example gh1189_winevent_observer
+    & $cargo build --manifest-path $manifestPath -p keld-wv --locked --target $target --example gh1189_winevent_observer
     if ($LASTEXITCODE -ne 0) { throw 'WinEvent observer build failed' }
     Assert-ReviewedSnapshot
     Assert-NoTargetAliases
-    $postMetadata = & cargo metadata --manifest-path $manifestPath --locked --no-deps --format-version 1 | ConvertFrom-Json
+    $postMetadata = & $cargo metadata --manifest-path $manifestPath --locked --no-deps --format-version 1 | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0 -or
         -not [string]::Equals([IO.Path]::GetFullPath([string]$postMetadata.target_directory).TrimEnd('\'), $actualTarget,
             [StringComparison]::OrdinalIgnoreCase)) {

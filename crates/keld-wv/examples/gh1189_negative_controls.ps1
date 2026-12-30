@@ -14,7 +14,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $cases = @(
     @{ Name = 'trailing-byte'; Reason = 'extra phase bytes' },
-    @{ Name = 'owned-decoy'; Reason = 'unexpected UI-thread SHOW; possible decoy' },
+    @{ Name = 'owned-decoy'; Reason = 'unexpected SHOW; possible decoy' },
     @{ Name = 'suppress-dismissal'; Reason = 'cleanup observation timeout' },
     @{ Name = 'hold-parent'; Reason = 'parent destruction fence timeout' }
 )
@@ -41,9 +41,21 @@ $head = (& git -C $repo rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -ne $ReviewedCommit) { throw 'Reviewed commit mismatch' }
 $dirty = @(& git -C $repo status --porcelain=v1)
 if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'Native controls require a clean reviewed worktree' }
+# status omits edits hidden by assume-unchanged (lowercase tag) or skip-worktree (S).
+$flagged = @(& git -C $repo ls-files -v | Where-Object { $_ -cnotmatch '^H ' })
+if ($LASTEXITCODE -ne 0 -or $flagged.Count -ne 0) { throw 'Native controls require a clean reviewed worktree' }
 $workspaceManifest = Join-Path $repo 'Cargo.toml'
-$metadata = & cargo metadata --manifest-path $workspaceManifest --locked --no-deps --format-version 1 | ConvertFrom-Json
-if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve isolated Cargo target' }
+# Cargo and rustup read config and toolchain overrides from the current
+# directory, not from --manifest-path. Query them from the repository.
+Push-Location -LiteralPath $repo
+try {
+    $metadata = & cargo metadata --manifest-path $workspaceManifest --locked --no-deps --format-version 1 | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve isolated Cargo target' }
+    $cargoVersion = (& cargo --version) -join [Environment]::NewLine
+    $rustcVersion = (& rustc -vV) -join [Environment]::NewLine
+} finally {
+    Pop-Location
+}
 $expectedWorkspace = [IO.Path]::GetFullPath($repo).TrimEnd('\')
 $actualWorkspace = [IO.Path]::GetFullPath([string]$metadata.workspace_root).TrimEnd('\')
 $expectedTarget = [IO.Path]::GetFullPath((Join-Path $repo 'target')).TrimEnd('\')
@@ -91,7 +103,8 @@ foreach ($item in @(@{Path=$fixture;Hash=$FixtureSha256}, @{Path=$observer;Hash=
 if ([string]::IsNullOrWhiteSpace($BuildReceiptPath)) {
     throw 'An exact reviewed build receipt is mandatory before native execution'
 }
-$receiptPath = [IO.Path]::GetFullPath($BuildReceiptPath)
+# Resolve a relative path from PowerShell's location, not the .NET process directory.
+$receiptPath = [IO.Path]::GetFullPath($PSCmdlet.GetUnresolvedProviderPathFromPSPath($BuildReceiptPath))
 $ownedBuildPrefix = [IO.Path]::GetFullPath((Join-Path $actualTarget 'gh1189\builds')).TrimEnd('\') + '\'
 if (-not $receiptPath.StartsWith($ownedBuildPrefix, [StringComparison]::OrdinalIgnoreCase) -or
     [IO.Path]::GetFileName($receiptPath) -ne 'receipt.json') {
@@ -99,7 +112,10 @@ if (-not $receiptPath.StartsWith($ownedBuildPrefix, [StringComparison]::OrdinalI
 }
 Assert-NoReparsePath $receiptPath
 if (-not (Test-Path -LiteralPath $receiptPath -PathType Leaf)) { throw 'Build receipt missing' }
-$buildReceipt = Get-Content -LiteralPath $receiptPath -Raw -ErrorAction Stop | ConvertFrom-Json
+# Validate and hash one read, so the recorded digest names the receipt that passed.
+$receiptBytes = [IO.File]::ReadAllBytes($receiptPath)
+$buildReceipt = [Text.Encoding]::UTF8.GetString($receiptBytes) | ConvertFrom-Json
+$buildReceiptSha256 = (Get-FileHash -InputStream ([IO.MemoryStream]::new($receiptBytes)) -Algorithm SHA256).Hash
 $gitTree = (& git -C $repo rev-parse 'HEAD^{tree}').Trim()
 if ($LASTEXITCODE -ne 0 -or $buildReceipt.status -ne 'BUILT_NOT_RUN_PROVENANCE' -or
     $buildReceipt.reviewed_commit -ne $ReviewedCommit -or
@@ -158,8 +174,8 @@ foreach ($item in @($buildReceipt.pinned_inputs)) {
 }
 if ($seenPins.Count -ne $expectedSourcePins.Count) { throw 'Incomplete reviewed source set' }
 if ($buildReceipt.build_script_sha256 -ne (Get-FileHash -LiteralPath (Join-Path $here 'gh1189_build.ps1') -Algorithm SHA256).Hash -or
-    $buildReceipt.cargo_version -ne ((& cargo --version) -join [Environment]::NewLine) -or
-    $buildReceipt.rustc_version -ne ((& rustc -vV) -join [Environment]::NewLine)) {
+    $buildReceipt.cargo_version -ne $cargoVersion -or
+    $buildReceipt.rustc_version -ne $rustcVersion) {
     throw 'Build provenance script/toolchain mismatch'
 }
 foreach ($tool in @(
@@ -181,7 +197,6 @@ Assert-NoReparsePath $manifestProbe
 if ((Get-FileHash -LiteralPath $manifestProbe -Algorithm SHA256).Hash -ne $buildReceipt.manifest_resource1_sha256) {
     throw 'Embedded manifest extraction digest does not match the pinned build receipt'
 }
-$buildReceiptSha256 = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash
 
 # Never reuse a prior PASS receipt. Every invocation gets a new exclusive
 # attempt directory and an immutable start manifest in this worktree's target.
@@ -330,6 +345,20 @@ function Hold-ExactObserverOnFailure($process, [string]$label, $psi, [string]$re
     throw "BLOCKED: $reason; exact observer exited/reaped with $exitValue; handoff=$handoff receipt_error=$receiptError (never acceptance)"
 }
 
+function Assert-CaseOutcome([string]$label, [string]$expected, $record) {
+    # Credit only the case's exact final observer reason. The generic observation
+    # deadline, the runner's own timeout and rescue lines never match one.
+    if ($expected) {
+        if ($record.Exit -ne 1 -or -not $record.Stderr.Contains('GH1189 observer FAIL: ' + $expected + ';')) {
+            throw "Negative control had no intended semantic rejection: $label (exit $($record.Exit))"
+        }
+    } else {
+        if ($record.Exit -ne 0 -or -not $record.Stdout.Contains('GH1189 observer candidate observed show, destroy, zero census, child exit')) {
+            throw "Healthy native witness failed: $label (exit $($record.Exit))"
+        }
+    }
+}
+
 function Invoke-ObservedCase([string]$label, [string]$fault, [string]$expected) {
     # Revalidate the exact executable paths and digests just before launch,
     # not only at suite start. Never follow a nested target junction.
@@ -410,15 +439,7 @@ function Invoke-ObservedCase([string]$label, [string]$fault, [string]$expected) 
     if (-not $identity.Success) { throw "Missing child identity receipt: $label" }
     $key = $identity.Groups[1].Value + '/' + $identity.Groups[2].Value
     if (-not $seen.Add($key)) { throw "Reused child identity: $label" }
-    if ($expected) {
-        if ($record.Exit -ne 1 -or -not $record.Stderr.Contains('GH1189 observer FAIL: ' + $expected)) {
-            throw "Negative control had no intended semantic rejection: $label (exit $($record.Exit))"
-        }
-    } else {
-        if ($record.Exit -ne 0 -or -not $record.Stdout.Contains('GH1189 observer candidate observed show, destroy, zero census, child exit')) {
-            throw "Healthy native witness failed: $label (exit $($record.Exit))"
-        }
-    }
+    Assert-CaseOutcome $label $expected $record
     # The observer's Child handle owns rescue. Never repair or kill a foreign PID.
     $survivors = @(Get-CimInstance Win32_Process -Filter "Name = 'gh1189_taskdialog_fixture.exe'")
     if ($survivors.Count -ne 0) { throw "Child still live after $label; no recovery/acceptance credit" }

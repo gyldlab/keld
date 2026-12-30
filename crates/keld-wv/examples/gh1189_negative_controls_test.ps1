@@ -42,12 +42,48 @@ $guard = $ast.Find({
 }, $true)
 $begin = Find-Assignment 'attemptId'
 $caseList = Find-Assignment 'cases'
-if (-not $nativeCase -or -not $guard -or -not $begin -or -not $caseList) { throw 'Artifact test seam missing' }
+$classifier = $ast.Find({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Assert-CaseOutcome'
+}, $true)
+if (-not $nativeCase -or -not $guard -or -not $begin -or -not $caseList -or -not $classifier) { throw 'Artifact test seam missing' }
 $writers = @($nativeCase.Body.EndBlock.Statements | Where-Object { $_.Extent.Text -match '^Write-CaseTextOnce\b' })
 if ($writers.Count -ne 2) { throw 'Expected both real case-log writers' }
 $script:caseWriters = [scriptblock]::Create(($writers | ForEach-Object { $_.Extent.Text }) -join [Environment]::NewLine)
 . ([scriptblock]::Create($guard.Extent.Text))
 . ([scriptblock]::Create($caseList.Extent.Text))
+. ([scriptblock]::Create($classifier.Extent.Text))
+
+# Each expected reason must be an exact observer failure literal, so a renamed
+# observer diagnostic cannot leave a control that never matches.
+$observerSource = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'gh1189_winevent_observer.rs'))
+foreach ($case in $cases) {
+    if (-not $observerSource.Contains('Err("' + $case.Reason + '")')) { throw "Observer has no failure reason: $($case.Reason)" }
+}
+# Behavioral classifier oracle: only the exact reason with exit 1 earns RED
+# credit; a generic deadline, rescue-only output or wrong exit earns none.
+function Test-Outcome([string]$expected, [int]$exit, [string]$stdout, [string]$stderr) {
+    try {
+        Assert-CaseOutcome 'synthetic' $expected ([pscustomobject]@{ Exit = $exit; Stdout = $stdout; Stderr = $stderr })
+        return $true
+    } catch { return $false }
+}
+$healthy = 'GH1189 observer candidate observed show, destroy, zero census, child exit'
+$rescue = 'GH1189 FAIL rescue=reaped pid=1 status=exit code: 1'
+foreach ($case in $cases) {
+    $match = "$rescue`nGH1189 observer FAIL: $($case.Reason); see separate rescue evidence"
+    if (-not (Test-Outcome $case.Reason 1 '' $match)) { throw "Exact rejection not credited: $($case.Name)" }
+    if (Test-Outcome $case.Reason 0 '' $match) { throw "Exit 0 credited as rejection: $($case.Name)" }
+    if (Test-Outcome $case.Reason 1 '' "$rescue`nGH1189 observer FAIL: observation deadline; see separate rescue evidence") {
+        throw "Generic deadline credited: $($case.Name)"
+    }
+    if (Test-Outcome $case.Reason 1 '' $rescue) { throw "Rescue-only output credited: $($case.Name)" }
+}
+if (Test-Outcome 'cleanup observation timeout' 1 '' 'GH1189 observer FAIL: cleanup observation timeout extended; see') {
+    throw 'Reason prefix credited'
+}
+if (-not (Test-Outcome '' 0 $healthy '')) { throw 'Healthy witness not credited' }
+if ((Test-Outcome '' 1 $healthy '') -or (Test-Outcome '' 0 '' '')) { throw 'Failed healthy witness credited' }
 $stub = @'
 function Invoke-ObservedCase([string]$label, [string]$fault, [string]$expected) {
     if ($label -eq 'healthy-initial') {
@@ -71,7 +107,8 @@ $relative = $nativeCase.Extent.StartOffset - $offset
 $programText = $programText.Remove($relative, $nativeCase.Extent.Text.Length).Insert($relative, $stub)
 if ($programText.Contains('New-Object System.Diagnostics.Process')) { throw 'Native launcher survived test seam' }
 $program = [scriptblock]::Create($programText)
-New-Item -ItemType Directory -Path $EvidenceDirectory -ErrorAction Stop | Out-Null
+# .NET file APIs resolve relative paths from the process directory, so use the full path.
+$EvidenceDirectory = (New-Item -ItemType Directory -Path $EvidenceDirectory -ErrorAction Stop).FullName
 $actualTarget = Join-Path $EvidenceDirectory 'target'
 $fixture = Join-Path $EvidenceDirectory 'fixture.txt'
 $observer = Join-Path $EvidenceDirectory 'observer.txt'
