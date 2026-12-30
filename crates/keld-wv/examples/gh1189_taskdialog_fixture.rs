@@ -1,10 +1,16 @@
-// GH-1189 TEST-ONLY REVIEW DRAFT. Do not build/run before independent exact-target/FFI approval.
+//! GH-1189 test-only Windows `TaskDialog` fixture. Not product code.
+//! Do not build/run before independent exact-target/FFI approval.
 #![deny(unsafe_op_in_unsafe_fn)]
+#![allow(
+    clippy::expect_used,
+    clippy::too_many_lines,
+    reason = "one-use test fixture binary; reviewed as one linear native sequence"
+)]
 #[cfg(target_os = "windows")]
 mod native {
     //! REVIEW CANDIDATE ONLY. Not authorized to build/run or integrate.
     //! Revised single-process candidate. Exactly one invocation per dedicated process.
-    //! One Tao thread, one TaskDialog, controller signal via an atomic. No WebView2.
+    //! One Tao thread, one `TaskDialog`, controller signal via an atomic. No `WebView2`.
 
     use std::cell::{Cell, RefCell};
     use std::io::{Read, Write};
@@ -20,12 +26,65 @@ mod native {
     use tao::platform::run_return::EventLoopExtRunReturn;
     use tao::platform::windows::{EventLoopBuilderExtWindows, WindowExtWindows};
     use tao::window::WindowBuilder;
+    use windows::Win32::Foundation::HINSTANCE;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
-    use windows::Win32::UI::Controls::{
-        TASKDIALOG_NOTIFICATIONS, TASKDIALOGCONFIG, TDCBF_CANCEL_BUTTON, TDF_CALLBACK_TIMER,
-        TDM_CLICK_BUTTON, TDN_CREATED, TDN_DESTROYED, TDN_TIMER, TaskDialogIndirect,
-    };
+    use windows::core::{BOOL, PCWSTR};
+
+    // Local comctl32 declarations keep the shipping `windows` feature set unchanged.
+    // Layout and values match windows 0.61 `Win32::UI::Controls` and commctrl.h,
+    // which declares TaskDialogConfig under pshpack1 on every architecture.
+    const TDN_CREATED: i32 = 0;
+    const TDN_TIMER: i32 = 4;
+    const TDN_DESTROYED: i32 = 5;
+    const TDM_CLICK_BUTTON: u32 = 0x0400 + 102;
+    const TDF_CALLBACK_TIMER: i32 = 0x0800;
+    const TDCBF_CANCEL_BUTTON: i32 = 0x0008;
+    type TaskDialogCallback =
+        Option<unsafe extern "system" fn(HWND, i32, WPARAM, LPARAM, isize) -> HRESULT>;
+    #[repr(C, packed(1))]
+    struct TaskDialogConfig {
+        cb_size: u32,
+        hwnd_parent: HWND,
+        h_instance: HINSTANCE,
+        dw_flags: i32,
+        dw_common_buttons: i32,
+        psz_window_title: PCWSTR,
+        psz_main_icon: PCWSTR,
+        psz_main_instruction: PCWSTR,
+        psz_content: PCWSTR,
+        c_buttons: u32,
+        p_buttons: *const core::ffi::c_void,
+        n_default_button: i32,
+        c_radio_buttons: u32,
+        p_radio_buttons: *const core::ffi::c_void,
+        n_default_radio_button: i32,
+        psz_verification_text: PCWSTR,
+        psz_expanded_information: PCWSTR,
+        psz_expanded_control_text: PCWSTR,
+        psz_collapsed_control_text: PCWSTR,
+        psz_footer_icon: PCWSTR,
+        psz_footer: PCWSTR,
+        pf_callback: TaskDialogCallback,
+        lp_callback_data: isize,
+        cx_width: u32,
+    }
+    // sizeof(TASKDIALOGCONFIG) is 160 on x64 with commctrl.h pshpack1.
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(std::mem::size_of::<TaskDialogConfig>() == 160);
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn TaskDialogIndirect(
+            ptaskconfig: *const TaskDialogConfig,
+            pnbutton: *mut i32,
+            pnradiobutton: *mut i32,
+            pfverificationflagchecked: *mut BOOL,
+        ) -> HRESULT;
+    }
     use windows::Win32::UI::WindowsAndMessaging::{IDCANCEL, IsWindowVisible, SendMessageW};
     use windows::core::{HRESULT, w};
 
@@ -74,19 +133,22 @@ mod native {
         }
     }
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     unsafe extern "system" fn dialog_callback(
         hwnd: HWND,
-        notification: TASKDIALOG_NOTIFICATIONS,
+        notification: i32,
         elapsed: WPARAM,
         _unused: LPARAM,
         context: isize,
     ) -> HRESULT {
-        // SAFETY: the fixture passes a pointer to its process-lifetime State; it retains
-        // that allocation without reclaiming it for the life of this single-use process.
-        // This shared reference is used only for atomic operations and try_send; it
-        // is not retained across the reentrant SendMessageW below.
         let do_click = std::panic::catch_unwind(|| {
+            // SAFETY: the fixture passes a pointer to its process-lifetime State; it retains
+            // that allocation without reclaiming it for the life of this single-use process.
+            // This shared reference is used only for atomic operations and try_send; it
+            // is not retained across the reentrant SendMessageW below.
             let state = unsafe { &*(context as *const State) };
             if notification == TDN_CREATED {
                 state.created.fetch_add(1, Ordering::SeqCst);
@@ -137,7 +199,7 @@ mod native {
                 unsafe {
                     SendMessageW(
                         hwnd,
-                        TDM_CLICK_BUTTON.0 as u32,
+                        TDM_CLICK_BUTTON,
                         Some(WPARAM(IDCANCEL.0 as usize)),
                         Some(LPARAM(0)),
                     );
@@ -154,7 +216,10 @@ mod native {
         HRESULT(0)
     }
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     pub(super) fn run() {
         // The observer must first install its process-filtered hook, then write R.
         let mut ready = [0_u8; 1];
@@ -198,21 +263,18 @@ mod native {
             let mut output = std::io::stdout().lock();
             let mut ok = true;
             for _ in 0..3 {
-                match trace_rx.recv_timeout(Duration::from_secs(15)) {
-                    Ok(frame) => {
-                        if output
-                            .write_all(&frame)
-                            .and_then(|_| output.flush())
-                            .is_err()
-                        {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    Err(_) => {
+                if let Ok(frame) = trace_rx.recv_timeout(Duration::from_secs(15)) {
+                    if output
+                        .write_all(&frame)
+                        .and_then(|()| output.flush())
+                        .is_err()
+                    {
                         ok = false;
                         break;
                     }
+                } else {
+                    ok = false;
+                    break;
                 }
             }
             let _ = trace_done_tx.try_send(ok);
@@ -238,7 +300,7 @@ mod native {
             ui_hwnd: AtomicUsize::new(0),
             parent_hwnd: AtomicUsize::new(0),
         }));
-        let state_ptr = (state as *const State) as isize;
+        let state_ptr = std::ptr::from_ref::<State>(state) as isize;
         let pending = Rc::new(Cell::new(false));
         let hook_pending = Rc::clone(&pending);
         let parent = Rc::new(Cell::new(0_isize));
@@ -252,22 +314,45 @@ mod native {
             if !hook_pending.replace(false) {
                 return false;
             }
-            let config = TASKDIALOGCONFIG {
-                cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
-                hwndParent: HWND(hook_parent.get() as *mut _),
-                dwFlags: TDF_CALLBACK_TIMER,
-                dwCommonButtons: TDCBF_CANCEL_BUTTON,
-                pszWindowTitle: w!("Keld GH1189 test-only fixture"),
-                pszMainInstruction: w!("Test-owned modal cancellation"),
-                pfCallback: Some(dialog_callback),
-                lpCallbackData: state_ptr,
-                ..Default::default()
+            let config = TaskDialogConfig {
+                cb_size: u32::try_from(std::mem::size_of::<TaskDialogConfig>())
+                    .expect("TASKDIALOGCONFIG size fits u32"),
+                hwnd_parent: HWND(hook_parent.get() as *mut _),
+                dw_flags: TDF_CALLBACK_TIMER,
+                dw_common_buttons: TDCBF_CANCEL_BUTTON,
+                psz_window_title: w!("Keld GH1189 test-only fixture"),
+                psz_main_instruction: w!("Test-owned modal cancellation"),
+                pf_callback: Some(dialog_callback),
+                lp_callback_data: state_ptr,
+                h_instance: HINSTANCE::default(),
+                psz_main_icon: PCWSTR::null(),
+                psz_content: PCWSTR::null(),
+                c_buttons: 0,
+                p_buttons: std::ptr::null(),
+                n_default_button: 0,
+                c_radio_buttons: 0,
+                p_radio_buttons: std::ptr::null(),
+                n_default_radio_button: 0,
+                psz_verification_text: PCWSTR::null(),
+                psz_expanded_information: PCWSTR::null(),
+                psz_expanded_control_text: PCWSTR::null(),
+                psz_collapsed_control_text: PCWSTR::null(),
+                psz_footer_icon: PCWSTR::null(),
+                psz_footer: PCWSTR::null(),
+                cx_width: 0,
             };
             let mut button = 0;
             // SAFETY: the parent is the fixture-owned live Tao window on this UI
             // thread; config, strings, state and button remain valid through return.
             // There is no RefCell or mutable State borrow across this native call.
-            let outcome = unsafe { TaskDialogIndirect(&config, Some(&mut button), None, None) };
+            let outcome = unsafe {
+                TaskDialogIndirect(
+                    &raw const config,
+                    &raw mut button,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
             // SAFETY: state_ptr denotes the process-lifetime State retained above.
             let state = unsafe { &*(state_ptr as *const State) };
             state.record(
@@ -290,7 +375,7 @@ mod native {
         parent.set(window.hwnd());
         state
             .parent_hwnd
-            .store(window.hwnd() as usize, Ordering::SeqCst);
+            .store(window.hwnd().cast_unsigned(), Ordering::SeqCst);
         *proxy.borrow_mut() = Some(event_loop.create_proxy());
         let event_proxy = event_loop.create_proxy();
         control_proxy_tx
@@ -316,11 +401,9 @@ mod native {
                     // Tao posts destruction; keep its event loop alive to dispatch it.
                     drop(owned_window.take());
                 }
-                Event::UserEvent(Wake::Ack) => {
-                    if owned_window.is_none() {
-                        acknowledged = true;
-                        *flow = ControlFlow::Exit;
-                    }
+                Event::UserEvent(Wake::Ack) if owned_window.is_none() => {
+                    acknowledged = true;
+                    *flow = ControlFlow::Exit;
                 }
                 _ => {}
             }

@@ -1,7 +1,11 @@
 //! Real-Linux KEL-96/T4 no-flag host acceptance.
 
 #![cfg(target_os = "linux")]
-#![allow(clippy::expect_used, clippy::panic)] // process and filesystem observations are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "process and filesystem observations are assertion oracles"
+)]
 
 #[path = "no_flag/linux/dev_lifecycle.rs"]
 mod dev_lifecycle;

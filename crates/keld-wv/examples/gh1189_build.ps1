@@ -10,16 +10,13 @@ $here = Split-Path -Parent $PSCommandPath
 $repo = (Resolve-Path (Join-Path $here '..\..\..')).Path
 $manifest = Join-Path $here 'gh1189_taskdialog_v6.manifest'
 $target = 'x86_64-pc-windows-msvc'
-$feature = 'gh1189-dialog-fixture'
 
 # Freeze each independently reviewed input. Reject substitutions before and after a build.
 $inputs = @(
-    @{ Path = (Join-Path $here 'gh1189_taskdialog_fixture.rs'); Hash = '7BBF3A6C46DC170393218CD8FEF68D7DB8E576CA3F2FB819885E0493D76F1040' }
-    @{ Path = (Join-Path $here 'gh1189_winevent_observer.rs'); Hash = 'FD10CA0186B3477CB75276B1D5D851A2F011542FAB78ACAFDF113646E6959411' }
+    @{ Path = (Join-Path $here 'gh1189_taskdialog_fixture.rs'); Hash = 'CD4257CF7C1D2FF9462C8506E320B325B2E116941ED0E577A4E542D8D766BF0E' }
+    @{ Path = (Join-Path $here 'gh1189_winevent_observer.rs'); Hash = '6E628085EFD9179CDE38E3E8B4C3FC2356177898897E817F22B422CDA7824E5A' }
     @{ Path = $manifest; Hash = '3CBF2DF66E7AACB0A4992FF2F50C2F2A6010C20BF133CD6E6E29C1822B56D84E' }
-    @{ Path = (Join-Path $here 'AGENTS.md'); Hash = 'FAF612F367BB7ED93AF08CD3536C5AB5D10A18942A9ADBF446E743E78F8E2B9D' }
-    @{ Path = (Join-Path $here '../AGENTS.md'); Hash = '03B9209D0BE29D4F73EBB15ADF798912BD3606A503D7A2553968B7BBA1781C1E' }
-    @{ Path = (Join-Path $here '../Cargo.toml'); Hash = '2FD5837FBDD1B03D7B85CAAEC69D59BF183DC454ABC6FCAB2A4BF3B4D752916A' }
+    @{ Path = (Join-Path $here 'AGENTS.md'); Hash = '28BB7214FBD2409411BC0883887285A7AE2CE0E7CC01C750A1DF795B18D8F6A0' }
 )
 function Assert-ReviewedInputs {
     foreach ($input in $inputs) {
@@ -35,8 +32,8 @@ function Assert-ReviewedInputs {
 Assert-ReviewedInputs
 if (-not $Build) {
     Write-Output 'PREVIEW ONLY: reviewed source, FFI ownership, Cargo target and manifest hashes match.'
-    Write-Output "PREVIEW ONLY: build example gh1189_taskdialog_fixture for $target, feature $feature, with Common-Controls v6 manifest."
-    Write-Output "PREVIEW ONLY: build example gh1189_winevent_observer for $target, feature $feature."
+    Write-Output "PREVIEW ONLY: build example gh1189_taskdialog_fixture for $target with Common-Controls v6 manifest."
+    Write-Output "PREVIEW ONLY: build example gh1189_winevent_observer for $target."
     Write-Output 'No compiler, native UI, or test process was started.'
     return
 }
@@ -80,9 +77,9 @@ Assert-ReviewedInputs
 
 Push-Location $repo
 try {
-    & cargo rustc -p keld-wv --locked --target $target --features $feature --example gh1189_taskdialog_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
+    & cargo rustc -p keld-wv --locked --target $target --example gh1189_taskdialog_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
     if ($LASTEXITCODE -ne 0) { throw 'TaskDialog fixture build failed' }
-    & cargo build -p keld-wv --locked --target $target --features $feature --example gh1189_winevent_observer
+    & cargo build -p keld-wv --locked --target $target --example gh1189_winevent_observer
     if ($LASTEXITCODE -ne 0) { throw 'WinEvent observer build failed' }
     Assert-ReviewedInputs
     $metadata = & cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json

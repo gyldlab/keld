@@ -4,7 +4,7 @@ This file adds rules to `../AGENTS.md`. These rules apply only to `gh1189_taskdi
 
 Follow the root `AGENTS.md` requirement-word rules. Use uppercase BCP 14 words as defined by RFC 2119 and RFC 8174.
 
-- The build MUST use the `gh1189-dialog-fixture` Cargo feature. Production targets MUST NOT import these examples.
+- Cargo discovers these examples with the crate's existing `windows` features. Each Win32 function that those features do not expose MUST have a local declaration that matches the Windows SDK header. Production targets MUST NOT import these examples.
 - An independent reviewer MUST approve the exact source, manifest, Cargo features, unsafe calls, and process custody before an operator builds or runs a fixture.
 - Each unsafe callback MUST use the Windows system ABI. Each unsafe operation MUST have a local `// SAFETY:` proof. The source MUST deny `unsafe_op_in_unsafe_fn`. It MUST NOT add a module-wide unsafe grant.
 - The fixture MAY call `TaskDialogIndirect`, `SendMessageW` for its own dialog, `GetCurrentThreadId`, and `IsWindowVisible`. It MAY retain the fixture-owned `State` pointer until its one-use process exits. It MUST NOT free the state while a callback can use it.

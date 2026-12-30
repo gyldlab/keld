@@ -1,5 +1,11 @@
-// GH-1189 TEST-ONLY REVIEW DRAFT. Do not build/run before independent exact-target/FFI approval.
+//! GH-1189 test-only `WinEvent` observer for the `TaskDialog` fixture. Not product code.
+//! Do not build/run before independent exact-target/FFI approval.
 #![deny(unsafe_op_in_unsafe_fn)]
+#![allow(
+    clippy::expect_used,
+    clippy::too_many_lines,
+    reason = "one-use test fixture binary; reviewed as one linear native sequence"
+)]
 #[cfg(target_os = "windows")]
 mod native {
     //! REVIEW CANDIDATE ONLY. Never build/run without independent unsafe review,
@@ -14,11 +20,36 @@ mod native {
         mpsc::{self, SyncSender},
     };
     use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Foundation::{
         FILETIME, HANDLE, HWND, LPARAM, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::System::Threading::{GetProcessTimes, WaitForSingleObject};
-    use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+
+    // Local user32 declarations keep the shipping `windows` feature set unchanged.
+    // Signatures match windows 0.61 `Win32::UI::Accessibility` and winuser.h.
+    #[repr(transparent)]
+    #[derive(Clone, Copy)]
+    struct WinEventHook(*mut core::ffi::c_void);
+    type WinEventProc =
+        Option<unsafe extern "system" fn(WinEventHook, u32, HWND, i32, i32, u32, u32)>;
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetWinEventHook(
+            eventmin: u32,
+            eventmax: u32,
+            hmodwineventproc: HMODULE,
+            pfnwineventproc: WinEventProc,
+            idprocess: u32,
+            idthread: u32,
+            dwflags: u32,
+        ) -> WinEventHook;
+        fn UnhookWinEvent(hwineventhook: WinEventHook) -> BOOL;
+    }
     use windows::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_SHOW,
         EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible, MSG,
@@ -36,10 +67,15 @@ mod native {
     }
     thread_local! { static SENDER: RefCell<Option<SyncSender<Notice>>> = const { RefCell::new(None) }; }
     static CALLBACK_FAULT: AtomicBool = AtomicBool::new(false);
+    /// Fixture phase order: dialog created, destroyed, modal returned.
+    const EXPECTED: [u8; 3] = *b"DXM";
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     unsafe extern "system" fn on_event(
-        _hook: HWINEVENTHOOK,
+        _hook: WinEventHook,
         kind: u32,
         hwnd: HWND,
         object: i32,
@@ -78,7 +114,10 @@ mod native {
         }
     }
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     fn start_time(handle: HANDLE) -> Result<u64, &'static str> {
         let (mut created, mut exited, mut kernel, mut user) = (
             FILETIME::default(),
@@ -87,19 +126,33 @@ mod native {
             FILETIME::default(),
         );
         // SAFETY: borrowed live Child process handle; all outputs are valid locals.
-        unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) }
-            .map_err(|_| "GetProcessTimes failed")?;
-        Ok(((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64)
+        unsafe {
+            GetProcessTimes(
+                handle,
+                &raw mut created,
+                &raw mut exited,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        }
+        .map_err(|_| "GetProcessTimes failed")?;
+        Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
     }
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     fn pid_tid(hwnd: HWND) -> (u32, u32) {
         let mut pid = 0;
         // SAFETY: query only; pid points to a live local.
-        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        let tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
         (pid, tid)
     }
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     fn matches_dialog(hwnd: HWND, pid: u32, thread: u32, parent: usize) -> bool {
         if pid_tid(hwnd) != (pid, thread) {
             return false;
@@ -119,7 +172,10 @@ mod native {
         parent: usize,
         matches: u32,
     }
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     unsafe extern "system" fn enum_window(hwnd: HWND, data: LPARAM) -> BOOL {
         let result = std::panic::catch_unwind(|| {
             // SAFETY: EnumWindows invokes synchronously while census owns this local.
@@ -133,7 +189,10 @@ mod native {
         }
         BOOL(1)
     }
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     fn census(pid: u32, thread: u32, parent: usize) -> Result<u32, &'static str> {
         let mut c = Census {
             pid,
@@ -142,12 +201,15 @@ mod native {
             matches: 0,
         };
         // SAFETY: callback and context remain valid for this synchronous call.
-        unsafe { EnumWindows(Some(enum_window), LPARAM((&mut c as *mut Census) as isize)) }
+        unsafe { EnumWindows(Some(enum_window), LPARAM((&raw mut c) as isize)) }
             .map_err(|_| "EnumWindows failed")?;
         Ok(c.matches)
     }
     // A bounded batch prevents an always-ready queue from hiding the deadline.
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     fn pump_once(deadline: Instant) -> Result<(), &'static str> {
         let mut msg = MSG::default();
         for _ in 0..32 {
@@ -155,13 +217,13 @@ mod native {
                 return Err("observation deadline");
             }
             // SAFETY: MSG is local and the queue belongs to this observer thread.
-            if !unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() } {
+            if !unsafe { PeekMessageW(&raw mut msg, None, 0, 0, PM_REMOVE).as_bool() } {
                 break;
             }
             // SAFETY: MSG was produced from this thread's queue.
             unsafe {
-                let _ = TranslateMessage(&msg);
-                let _ = DispatchMessageW(&msg);
+                let _ = TranslateMessage(&raw const msg);
+                let _ = DispatchMessageW(&raw const msg);
             }
         }
         let left = deadline
@@ -177,8 +239,17 @@ mod native {
         Ok(())
     }
 
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     fn observe(child: &mut Child, deadline: Instant) -> Result<(), &'static str> {
+        enum PhaseRead {
+            Frame([u8; 57], Instant),
+            Eof,
+            Extra,
+            Error,
+        }
         let pid = child.id();
         let process = HANDLE(child.as_raw_handle());
         let started = start_time(process)?;
@@ -187,12 +258,6 @@ mod native {
         getrandom::fill(&mut nonce).map_err(|_| "nonce unavailable")?;
         let generation: u64 = 1; // One dialog generation per fresh child process.
         let mut output = child.stdout.take().ok_or("child stdout unavailable")?;
-        enum PhaseRead {
-            Frame([u8; 57], Instant),
-            Eof,
-            Extra,
-            Error,
-        }
         let (phase_tx, phase_rx) = mpsc::sync_channel::<PhaseRead>(4);
         let _phase_reader = std::thread::spawn(move || {
             for _ in 0..3 {
@@ -227,7 +292,7 @@ mod native {
             SetWinEventHook(
                 EVENT_OBJECT_CREATE,
                 EVENT_OBJECT_SHOW,
-                None,
+                HMODULE::default(),
                 Some(on_event),
                 pid,
                 0,
@@ -246,7 +311,6 @@ mod native {
         input.write_all(&generation.to_le_bytes()).map_err(|_| "generation write failed")?;
         input.flush().map_err(|_| "readiness flush failed")?;
         let mut phases = 0_usize;
-        const EXPECTED: [u8; 3] = [b'D', b'X', b'M'];
         let mut binding: Option<(usize, usize, u32)> = None; // dialog, parent, UI thread
         let mut pending = Vec::<Notice>::with_capacity(128);
         let mut creates = 0_u32;
@@ -347,23 +411,21 @@ mod native {
                 }
             }
             if CALLBACK_FAULT.load(Ordering::SeqCst) { return Err("callback overflow or fault"); }
-            if let Some(sent) = cancel_at {
-                if sent.elapsed() > cleanup_bound && (destroy_at.is_none() || return_at.is_none()) {
+            if let Some(sent) = cancel_at
+                && sent.elapsed() > cleanup_bound && (destroy_at.is_none() || return_at.is_none()) {
                     return Err("cleanup observation timeout");
                 }
-            }
             if parent_fence && phases == EXPECTED.len() && !ack_sent {
                 if destroy_at.is_none() || return_at.is_none() { return Err("missing terminal observation"); }
                 input.write_all(b"A").map_err(|_| "fence acknowledgement write failed")?;
                 input.flush().map_err(|_| "fence acknowledgement flush failed")?;
                 ack_sent = true;
             }
-            if !exited {
-                if let Some(status) = child.try_wait().map_err(|_| "child wait failed")? {
+            if !exited
+                && let Some(status) = child.try_wait().map_err(|_| "child wait failed")? {
                     if !ack_sent || !status.success() { return Err("premature or unsuccessful fixture exit"); }
                     exited = true;
                 }
-            }
             if exited && stream_eof && ack_sent && parent_fence && phases == EXPECTED.len()
                 && creates == 1 && shows == 1 && destroys == 1 {
                 let Some((_, parent, thread)) = binding else { return Err("identity missing"); };
@@ -388,7 +450,10 @@ mod native {
     }
     // Rescue acts only on the original Child handle; no PID is reopened and no
     // HWND is acted on. Rescue results are always separate from fixture outcome.
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "GH-1189 test-only Win32 FFI; scope in examples/AGENTS.md"
+    )]
     fn rescue_and_hold_until_reaped(child: &mut Child) {
         let pid = child.id();
         match child.try_wait() {
@@ -428,7 +493,7 @@ mod native {
         );
         match child.wait() {
             Ok(status) => {
-                eprintln!("GH1189 FAIL rescue=eventually_reaped pid={pid} status={status}")
+                eprintln!("GH1189 FAIL rescue=eventually_reaped pid={pid} status={status}");
             }
             Err(e) => {
                 eprintln!(
