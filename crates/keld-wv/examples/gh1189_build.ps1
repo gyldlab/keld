@@ -308,9 +308,14 @@ try {
     }
     Assert-ReviewedSnapshot
     Assert-NoTargetAliases
-    # Cargo does not track /MANIFESTINPUT bytes. Remove the old output so Cargo relinks it.
-    if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Force }
-    if (Test-Path -LiteralPath $fixture) { throw 'Stale fixture executable could not be removed' }
+    # A fresh fingerprint can keep altered cached example bytes, and deleting the
+    # public EXE restores the cached copy. Cargo does not track /MANIFESTINPUT
+    # bytes either. Clean the package so both receipts attest a real compile.
+    & $cargo clean --manifest-path $manifestPath -p keld-wv --locked --target $target
+    if ($LASTEXITCODE -ne 0) { throw 'Cargo clean of keld-wv build outputs failed' }
+    foreach ($exe in @($fixture, $observer)) {
+        if (Test-Path -LiteralPath $exe) { throw "Stale executable survived cargo clean: $exe" }
+    }
     & $cargo rustc --manifest-path $manifestPath -p keld-wv --locked --target $target --example gh1189_taskdialog_fixture -- -C 'link-arg=/MANIFEST:EMBED' -C "link-arg=/MANIFESTINPUT:$manifest"
     if ($LASTEXITCODE -ne 0) { throw 'TaskDialog fixture build failed' }
     & $cargo build --manifest-path $manifestPath -p keld-wv --locked --target $target --example gh1189_winevent_observer
