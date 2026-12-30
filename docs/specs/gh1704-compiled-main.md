@@ -1,6 +1,6 @@
 # Spec: optional compiled main for local macOS packages
 
-- Status: approved
+- Status: draft
 - Tracker: GH-1704
 - Owner: GYLDLAB
 - Updated: 2026-12-30
@@ -68,7 +68,7 @@ Reuse the build-selection fixture for the three D-1 modes. A trim-only invocatio
 - **When:** Build with the option, then move and launch the package.
 - **Then:** The compiled entry must still run its startup branch. Require truthful entry identity, resources, executable path and argument shape per GH-1404 §4.5. If this contract cannot hold, select the ordinary package at build time.
 - **Negative control:**
-  - **Single fault:** Route the fixture through a wrapper that dynamically imports the entry instead of preserving its entry identity.
+  - **Single fault:** Build the same generated entry without the D-1 replacements.
   - **At-risk precondition:** The ordinary control reaches startup with `import.meta.main` true. The dependency records facts before startup.
   - **Expected RED:** A reported compiled success with a false entry flag, synthetic module path or wrong argument shape fails the paired fixture.
 
@@ -94,15 +94,32 @@ Proposal: keep one AOT mode with an optional trim modifier. Keep the explicit ta
 
 Use the existing packager and its ordinary resource roots. Preserve module-relative paths after relocation.
 
-Preserve the truthful installed entry contract (AC-5). If the compiler cannot preserve the observed entry identity or invocation facts, select the ordinary build. Do not add general emulation or change the ordinary contract.
+Preserve the truthful installed entry contract (AC-5). The builder replaces only these names, per file, with the pinned Bun parser:
 
-Do not copy the prototype's text rewriting or enable runtime imports from arbitrary disk paths. Do not treat a compiler warning, a successful exit or a passing trim report as proof of graph completeness.
+- `import.meta.main`, `.url`, `.dir`, `.dirname`, `.path`, `.filename` and `.file`
+- `__dirname`, `__filename` and `require.main`
+
+The values come from the installed application root at launch, so a moved application stays correct. Never match text. Do not change the ordinary contract.
+
+Select the ordinary build, and name the file, when application code outside the sealed Keld modules has one of these:
+
+- another use of `import.meta`, `module.filename`, `module.id`, `module.path` or `process.mainModule`
+- a CommonJS entry
+- a compiler message that it cannot follow an import, a `require` or a Worker (`TS100064`, `TS100096`, `TS100082`)
+
+A developer may accept such a compiler message for one named package in `keld.build.ts`. The build receipt lists each accepted package. An unlisted message still selects the ordinary build.
+
+Do not enable runtime imports from arbitrary disk paths. A clean compiler run does not prove that the graph is complete.
 
 ### D-2: Bind the output separately from its compiler
 
 Proposal: extend the existing signed package metadata with a versioned compiled variant. Bind the variant to the expected bytes at the installed supervised executable path and the existing boot/resource identities. Keep exact input Bun provenance and final app-specific executable identity distinct in the build receipt. The receipt never grants authority.
 
-Reuse the existing entry barrier, one app instance, process role, permission policy, teardown and generation checks. Complete authenticated Init and required subscriptions before Bun evaluates the original as its genuine main. If the entry contract cannot hold, select the ordinary package at build time. Never select a loader from mutable arguments or environment.
+Reuse the existing entry barrier, one app instance, process role, permission policy, teardown and generation checks.
+
+A generated entry completes authenticated Init and the required subscriptions. It then loads the original with one literal dynamic import. Its static imports are sealed Keld modules only. The original need not be Bun's internal main, but it MUST observe the AC-5 values.
+
+If the entry contract cannot hold, select the ordinary package at build time. Never select a loader from mutable arguments or environment.
 
 ### D-3: Leave trimming off until it earns its place
 
@@ -120,7 +137,7 @@ The build option belongs to `keld-cli`. Packaging and receipts belong to `keld-p
 
 ### T-1: Qualify build selection and admission without exposing the option
 
-- **Blocked by:** B-1, B-2
+- **Blocked by:** B-3
 
 Implement AC-1 and AC-2 with existing fixtures. Keep the user-facing build path unchanged until T-2.
 
@@ -168,8 +185,9 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Run:** Compare ordinary Bun with AOT preload, embedded preload arguments, the inspector variant, in-place compilation, and the combination. Move the executable or source directory before the second launch; report entry identity, arguments, inode and resource access.
 - **n:** One controlled ordinary fixture and the listed compiler variants, with a simulated delayed preload and earliest dependency marker.
 - **Environment:** Linux x86_64, Bun 1.5.0+9749a871a.
-- **Limits:** FACT: ordinary control preserved physical entry and resources after relocation. Standard AOT rejected preload flags. Inspector allowed the preload but used virtual entry paths and zero synthetic inode. In-place plus inspector used the original build path after relocation and failed resource access. These are compiler controls, not the actual native Keld barrier or macOS acceptance.
-- **Disposition:** No current public Bun mode tested meets both AC-3 and AC-5. Do not alter the installed entry contract or expose an always-fallback flag.
+- **Limits:** FACT: ordinary control preserved physical entry and resources after relocation. Standard AOT rejected preload flags. Inspector allowed the preload but used virtual entry paths and zero synthetic inode. In-place plus inspector used the original build path after relocation and failed resource access. These are compiler controls, not the actual native Keld barrier or
+  macOS acceptance.
+- **Disposition:** No public Bun mode alone meets both AC-3 and AC-5. E-7 tests a generated entry with the D-1 replacements.
 
 ### E-6: Trim late-use negative control
 
@@ -177,6 +195,21 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **n:** Two executable variants, early branch and runtime-supplied `Bun.color` call. Six positive/negative report-classifier cases.
 - **Environment:** Same Bun revision and Linux architecture as E-5.
 - **Limits:** FACT: both variants built and their early branch passed. The untrimmed late branch returned the expected color; the trimmed branch exited with ERR_FEATURE_REMOVED. Sizes were 76,586,064/34,875,472 bytes. A compiler report named opaque code; this is not installed macOS or product-size evidence.
+
+### E-7: Generated entry on the real macOS Host
+
+- **Run:** Compile the installed small application and draw.io 31.7.0 and 33.0.9 with the D-1 replacements. Put the result in place of the bundled Bun file, reseal and start each one. Host and Guardian are unchanged at `093c80e21423c6d410303c5c59aff888b8f1651b`.
+- **n:** One functional run per case, on the ordinary and the compiled form.
+- **Environment:** Apple M4, macOS 26.7.3, Bun 1.5.0+9749a871a.
+- **Limits:** FACT: all three applications drew their page. In the small application, the main flag, an existing entry path, a nonzero inode, two arguments and the file name of `execPath` equalled the ordinary form. After `SIGKILL` of the main process, each form came back once with a new process, and its dependency ran before its entry. The compiled program of another
+  application was refused: "the opened Bun bytes differ from the sealed bunTreeSha256". Not run: the held-acknowledgement control of AC-3, native addons, dialogs, export and the document cycle of AC-4.
+
+### E-8: What a compiled program cannot load
+
+- **Run:** One entry with an eval Worker, a file Worker, `createRequire`, an import from a computed path and `new Function`, run ordinary and compiled.
+- **n:** Six cases, both forms.
+- **Environment:** Same as E-7.
+- **Limits:** FACT: the ordinary form passed all six. Compiled, the eval Worker and `new Function` passed. The other four failed, and the compiler named the file and line of each one. draw.io has two such messages. One is Keld's own transport. The other is `createRequire('/')` in `fflate`, which needs the acceptance in D-1.
 
 ## 8. Review gates triggered
 
@@ -192,12 +225,19 @@ UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled
 
 - **Status:** closed
 - **Owner:** GYLDLAB maintainer
-- **Impact:** The design is approved. B-2 still blocks T-1.
+- **Impact:** It covers the text at `e936ce5d`. B-3 covers the later changes.
 - **Check:** [Six-lane review and owner approval of e936ce5d](https://github.com/gyldlab/keld/pull/1740#issuecomment-8200353179).
 
 ### B-2: Compiler entry eligibility
 
-- **Status:** open
+- **Status:** closed
 - **Owner:** GYLDLAB runtime and packaging owners
-- **Impact:** No exposed AOT or trim flag until a relocatable compiled main can meet the entry and admission contract. Linux compiler controls currently fail the entry contract.
-- **Check:** Reproduce E-5 on the pinned macOS arm64 compiler. Prove a supported compiled executable meets the genuine entry, relocated resources and pre-entry authentication conditions. If no supported mode does, retain ordinary packaging and wait for an eligible compiler.
+- **Impact:** A relocatable compiled main meets the entry contract with a generated entry. AC-3 and AC-5 still gate exposure.
+- **Check:** E-7 and E-8 on the pinned macOS arm64 compiler.
+
+### B-3: Approval of the generated entry
+
+- **Status:** open
+- **Owner:** GYLDLAB maintainer
+- **Impact:** D-1 and D-2 changed after B-1. No implementation may merge before this approval.
+- **Check:** The maintainer approves the exact text of this file.
