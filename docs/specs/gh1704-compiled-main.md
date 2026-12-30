@@ -133,6 +133,8 @@ Select the ordinary build, and name the file, when application code outside the 
 
 A developer may accept one warning in `keld.build.ts`. The entry names the code, the package and its exact version. An entry that matches nothing fails the build. The build receipt lists each accepted warning.
 
+The build does not see a program path that reaches the start call through a function, an object or another file. Such a child exits with `KELD-IPC-029`, and T-2 tests the child processes of the application. The build does not see `module` under another name either, as in `const { filename } = module`.
+
 Do not enable runtime imports from arbitrary disk paths. A clean compiler run does not prove that the graph is complete.
 
 ### D-2: Bind the output separately from its compiler
