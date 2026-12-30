@@ -1,5 +1,6 @@
-//! GH-1189 T-1: the test-gated Windows Open route through the real Electron
-//! facade, Core custody and `IFileOpenDialog`, with independent Win32 witnesses.
+//! GH-1189 T-1/T-2: the test-gated Windows Open and Save routes through the
+//! real Electron facade, Core custody and the Common Item Dialog, with
+//! independent Win32 witnesses.
 //! Operator receipt only: run on the designated device with `--ignored
 //! --test-threads=1` and the facade Host features.
 
@@ -15,10 +16,11 @@ use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, FindWindowExW, GW_OWNER, GetDlgItem, GetWindow, IDCANCEL, IDOK, IsWindow,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, WM_SETTEXT,
+    BM_CLICK, EnumChildWindows, FindWindowExW, GW_OWNER, GetClassNameW, GetDlgItem, GetParent,
+    GetWindow, IDCANCEL, IDOK, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetForegroundWindow, WM_SETTEXT,
 };
 
 /// Tao's class for a Keld window.
@@ -193,6 +195,44 @@ fn enter_file_name(dialog: isize, path: &Path) {
     send(edit, WM_SETTEXT, text.as_ptr() as isize);
 }
 
+fn class_of(hwnd: HWND) -> String {
+    let mut class = [0_u16; 256];
+    // SAFETY: a read-only query; the local buffer outlives the call.
+    let copied = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), 256) };
+    String::from_utf16_lossy(&class[..usize::try_from(copied).unwrap_or(0)])
+}
+
+unsafe extern "system" fn visit_save_name(hwnd: HWND, state: LPARAM) -> i32 {
+    // SAFETY: `save_file_name_edit` passes one exclusive slot, valid through
+    // this synchronous enumeration; the callback is not retained.
+    let found = unsafe { &mut *(state as *mut Vec<isize>) };
+    // SAFETY: read-only queries of the child passed by EnumChildWindows.
+    let (visible, parent) = unsafe { (IsWindowVisible(hwnd) != 0, GetParent(hwnd)) };
+    if visible && class_of(hwnd) == "Edit" && class_of(parent) == "ComboBox" {
+        found.push(hwnd as isize);
+    }
+    1
+}
+
+/// The Save dialog's file name box: its one visible `Edit` hosted by a
+/// `ComboBox` (the type list has no edit; the address edit is hidden).
+fn save_file_name_edit(dialog: isize) -> HWND {
+    let mut found = Vec::<isize>::new();
+    // SAFETY: the callback borrows only this stack slot for this call; the
+    // parent is the live, non-null dialog just observed.
+    unsafe {
+        EnumChildWindows(
+            dialog as HWND,
+            Some(visit_save_name),
+            &raw mut found as LPARAM,
+        )
+    };
+    let [edit] = found.as_slice() else {
+        panic!("expected one Save file name edit, found {found:?}");
+    };
+    *edit as HWND
+}
+
 /// Grant `app.system: ["dialog"]` in the staged policy and pin its digest in
 /// the staged descriptor. Windows staging writes the all-deny `{}`; the Host
 /// still verifies this digest and the real Guard still evaluates the grant.
@@ -313,6 +353,58 @@ fn select(run: &mut FacadeRun, id: u64, parent: isize, path: &Path, token: &str)
         "KELD_GH1189_T1_SELECTED token={token} gone_ms={} {value}",
         elapsed.as_millis()
     );
+}
+
+/// Spec T-2: Save without and with filter groups.
+fn save(run: &mut FacadeRun, id: u64, parent: isize, token: &str, filtered: bool) -> isize {
+    let mode = if filtered { "filtered" } else { "plain" };
+    run.send(&format!("SAVE {id} {token} {mode}"));
+    assert_eq!(run.read("SAVE_SENT")["token"], token);
+    let dialog = wait_dialog(run, parent);
+    println!("KELD_GH1189_T2_VISIBLE token={token} dialog={dialog} owner={parent}");
+    dialog
+}
+
+fn save_settled(run: &mut FacadeRun, token: &str) -> (String, Value) {
+    let (kind, value) = run.next();
+    assert!(
+        kind == "SAVE_RESULT" || kind == "SAVE_ERROR",
+        "unexpected record {kind} {value}"
+    );
+    assert_eq!(value["token"], token);
+    (kind, value)
+}
+
+/// Type `path` into a Save dialog and accept it. Returns the settled record.
+fn save_as(
+    run: &mut FacadeRun,
+    id: u64,
+    parent: isize,
+    path: &Path,
+    token: &str,
+    filtered: bool,
+) -> (String, Value) {
+    let dialog = save(run, id, parent, token, filtered);
+    let text = path
+        .to_str()
+        .expect("UTF-8 sentinel path")
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<u16>>();
+    send(
+        save_file_name_edit(dialog),
+        WM_SETTEXT,
+        text.as_ptr() as isize,
+    );
+    press(dialog, IDOK);
+    let (elapsed, _) = wait_gone(run, dialog, parent, Instant::now());
+    let settled = save_settled(run, token);
+    println!(
+        "KELD_GH1189_T2_SAVED token={token} gone_ms={} {}",
+        elapsed.as_millis(),
+        settled.1
+    );
+    settled
 }
 
 /// Quit with the descendants retained at the start of the run. A second
@@ -551,5 +643,62 @@ fn windows_t1_browser_exit_while_modal_closes_the_dialog_first() {
     // retained descendants were asserted signaled by `finish`.
     assert!(!status.success(), "an abnormal browser exit is fatal");
     assert!(trace.contains("KELD-WV-009"), "{trace}");
+    dialogs.close();
+}
+
+/// T-2: a typed Save location is returned and never created; then a Cancel.
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_save_returns_a_location_without_creating_it_then_cancel() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let target = dialogs.file("new-output.xml");
+    let (kind, value) = save_as(&mut run, id, parent, &target, "save", false);
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    assert_eq!(value["canceled"], false);
+    assert_eq!(value["filePath"], target.to_str().expect("UTF-8 sentinel"));
+    assert!(!target.exists(), "Save must not create the file");
+
+    let dialog = save(&mut run, id, parent, "save-cancel", false);
+    press(dialog, IDCANCEL);
+    let (_, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
+    assert!(parent_live);
+    let (kind, value) = save_settled(&mut run, "save-cancel");
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    assert_eq!(value["canceled"], true);
+    assert_eq!(value["filePath"], "");
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-2: the selected group (the first, XML) alone admits a location, never a
+/// union of every group; a Text location under it fails typed, not as a reply.
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_save_admits_only_the_selected_filter_group() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let xml = dialogs.file("grouped.xml");
+    let (kind, value) = save_as(&mut run, id, parent, &xml, "group-xml", true);
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    assert_eq!(value["filePath"], xml.to_str().expect("UTF-8 sentinel"));
+
+    let text = dialogs.file("grouped.txt");
+    let (kind, value) = save_as(&mut run, id, parent, &text, "group-txt", true);
+    assert_eq!(
+        kind, "SAVE_ERROR",
+        "a path outside the group was replied: {value}"
+    );
+    assert!(
+        !xml.exists() && !text.exists(),
+        "Save must not create files"
+    );
+    super::destroy(&mut run, id);
+    quit(run);
     dialogs.close();
 }

@@ -312,7 +312,7 @@ try {
     lastWindowAction,
   });
   for await (const command of createInterface({ input: control })) {
-    const [verb, first, second] = command.split(" ");
+    const [verb, first, second, mode] = command.split(" ");
     if (["CREATE", "CREATE_CHECKED", "CREATE_X", "CREATE_Y"].includes(verb)) {
       if (verb === "CREATE_CHECKED")
         report("CREATE_ATTEMPT", { pid: process.pid });
@@ -512,6 +512,29 @@ try {
             filePaths: result.filePaths,
           }),
         (error) => report("OPEN_ERROR", { token, code: code(error) }),
+      );
+    } else if (verb === "SAVE") {
+      // GH-1189 T-2: the real async Save facade. `filtered` installs two
+      // groups; the dialog starts on the first (XML).
+      const value = item(first);
+      const token = second;
+      const filters =
+        mode === "filtered"
+          ? [
+              { name: "XML", extensions: ["xml"] },
+              { name: "Text", extensions: ["txt"] },
+            ]
+          : [];
+      const pending = dialog.showSaveDialog(value.win, { filters });
+      report("SAVE_SENT", { id: value.ref.id, token });
+      void pending.then(
+        (result) =>
+          report("SAVE_RESULT", {
+            token,
+            canceled: result.canceled,
+            filePath: result.filePath,
+          }),
+        (error) => report("SAVE_ERROR", { token, code: code(error) }),
       );
     } else if (verb === "CRASH") {
       await new Promise<void>((resolve, reject) =>

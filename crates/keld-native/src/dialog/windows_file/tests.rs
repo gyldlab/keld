@@ -1,25 +1,42 @@
 //! Pure Windows Open mapping; the real COM dialog is a native-run gate.
 
-use super::{HWND, ShowStatus, dismiss, map_show_hresult, open_flags, supports};
+use super::{
+    FileKind, HWND, ShowStatus, check_reply, dismiss, filter_pattern, hint_parts, map_show_hresult,
+    open_flags, path_in_group, save_flags, selected_group, supports_hint, supports_open,
+    supports_save,
+};
+use crate::dialog::SaveDialogOptions;
+use crate::dialog::file_filter::MacFileFilterModel;
 use crate::dialog::{DialogReplyV1, FileDialogFilter, OpenDialogOptions, OpenProperty};
 use std::cell::Cell;
+use std::path::Path;
 use windows::Win32::Foundation::{E_ABORT, E_FAIL, ERROR_CANCELLED, S_OK};
 use windows::Win32::UI::Shell::{
-    FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS,
+    FILEOPENDIALOGOPTIONS, FOS_ALLOWMULTISELECT, FOS_CREATEPROMPT, FOS_FORCEFILESYSTEM,
+    FOS_NOTESTFILECREATE, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS,
 };
 
 #[test]
 fn user_cancel_is_an_empty_reply_and_close_abort_is_cleanup_only() {
     assert_eq!(
-        map_show_hresult(ERROR_CANCELLED.to_hresult()),
+        map_show_hresult(ERROR_CANCELLED.to_hresult(), FileKind::Open),
         ShowStatus::Reply(DialogReplyV1::Open {
             canceled: true,
             file_paths: Vec::new(),
         })
     );
-    assert_eq!(map_show_hresult(E_ABORT), ShowStatus::Cleanup);
-    assert_eq!(map_show_hresult(S_OK), ShowStatus::Accepted);
-    assert_eq!(map_show_hresult(E_FAIL), ShowStatus::Failed(E_FAIL));
+    assert_eq!(
+        map_show_hresult(ERROR_CANCELLED.to_hresult(), FileKind::Save),
+        ShowStatus::Reply(DialogReplyV1::Save {
+            canceled: true,
+            file_path: String::new(),
+        })
+    );
+    for kind in [FileKind::Open, FileKind::Save] {
+        assert_eq!(map_show_hresult(E_ABORT, kind), ShowStatus::Cleanup);
+        assert_eq!(map_show_hresult(S_OK, kind), ShowStatus::Accepted);
+        assert_eq!(map_show_hresult(E_FAIL, kind), ShowStatus::Failed(E_FAIL));
+    }
 }
 
 #[test]
@@ -42,27 +59,127 @@ fn combined_file_and_directory_flags_show_the_directory_picker() {
     assert!(!open_flags(none, &[OpenProperty::OpenFile]).contains(FOS_ALLOWMULTISELECT));
 }
 
+fn group(name: &str, extensions: &[&str]) -> FileDialogFilter {
+    FileDialogFilter {
+        name: name.to_owned(),
+        extensions: extensions.iter().map(|ext| (*ext).to_owned()).collect(),
+    }
+}
+
 #[test]
-fn filters_and_path_hints_are_refused_until_their_oracle_exists() {
+fn path_hints_must_be_drive_rooted_and_filters_are_admitted() {
     let plain = OpenDialogOptions {
         default_path: None,
-        filters: Vec::new(),
+        filters: vec![group("Diagrams", &["drawio"])],
         properties: vec![OpenProperty::OpenFile],
     };
-    assert!(supports(&plain));
-    let hinted = OpenDialogOptions {
-        default_path: Some(String::from("C:\\fixture")),
-        ..plain.clone()
+    assert!(supports_open(&plain));
+    for hint in ["C:\\fixture", "C:\\fixture\\name.drawio", "z:\\"] {
+        assert!(supports_hint(Some(&hint.to_owned())), "{hint}");
+    }
+    for hint in [
+        "name.drawio",
+        "fixture\\name.drawio",
+        "C:name.drawio",
+        "\\\\srv\\share\\x",
+        "\\\\?\\C:\\x",
+        "\\\\.\\pipe\\x",
+        "C:\\a\\..\\b",
+    ] {
+        assert!(!supports_hint(Some(&hint.to_owned())), "{hint}");
+    }
+    let save = SaveDialogOptions {
+        default_path: Some("\\\\srv\\share\\x.xml".to_owned()),
+        filters: Vec::new(),
+        security_scoped_bookmarks: false,
     };
-    assert!(!supports(&hinted));
-    let filtered = OpenDialogOptions {
-        filters: vec![FileDialogFilter {
-            name: String::from("Diagrams"),
-            extensions: vec![String::from("drawio")],
-        }],
-        ..plain
+    assert!(!supports_save(&save));
+    assert!(supports_save(&SaveDialogOptions {
+        default_path: Some("C:\\out\\x.xml".to_owned()),
+        ..save
+    }));
+}
+
+#[test]
+fn hints_split_like_electron_and_patterns_keep_each_group() {
+    let file = Path::new("C:\\out\\diagram.drawio");
+    assert_eq!(
+        hint_parts(file, false),
+        (Some(Path::new("C:\\out")), Some("diagram.drawio"))
+    );
+    let folder = Path::new("C:\\out");
+    assert_eq!(hint_parts(folder, true), (Some(folder), None));
+    assert_eq!(
+        filter_pattern(&group("XML", &["xml", "svg"])),
+        "*.xml;*.svg"
+    );
+    assert_eq!(filter_pattern(&group("All Files", &["*"])), "*.*");
+}
+
+#[test]
+fn filter_index_selects_one_group() {
+    let model = MacFileFilterModel::new(&[group("XML", &["xml"]), group("SVG", &["svg"])])
+        .expect("two groups");
+    let svg_group = selected_group(2);
+    assert_eq!(svg_group, Some(1));
+    assert_eq!(selected_group(0), None, "a 1-based index of 0 is no group");
+    // Only the selected group admits a path: never a union of every filter.
+    assert!(path_in_group(
+        &model,
+        svg_group,
+        "C:\\d\\a.svg",
+        false,
+        true
+    ));
+    assert!(!path_in_group(
+        &model,
+        svg_group,
+        "C:\\d\\a.xml",
+        false,
+        true
+    ));
+    assert!(path_in_group(
+        &model,
+        selected_group(1),
+        "C:\\d\\a.xml",
+        false,
+        true
+    ));
+    assert!(!path_in_group(
+        &model,
+        selected_group(3),
+        "C:\\d\\a.xml",
+        false,
+        true
+    ));
+}
+
+#[test]
+fn save_never_creates_the_file() {
+    // FileSaveDialog defaults include an overwrite prompt; Keld adds no
+    // create prompt and turns off the dialog's own test-file creation.
+    let flags = save_flags(FOS_OVERWRITEPROMPT);
+    assert!(flags.contains(FOS_NOTESTFILECREATE));
+    assert!(flags.contains(FOS_FORCEFILESYSTEM));
+    assert!(!flags.contains(FOS_CREATEPROMPT));
+}
+
+#[test]
+fn save_reply_paths_pass_the_shared_validator_and_the_selected_group() {
+    let model = MacFileFilterModel::new(&[group("XML", &["xml"])]).expect("one group");
+    let save = |path: &str| DialogReplyV1::Save {
+        canceled: false,
+        file_path: path.to_owned(),
     };
-    assert!(!supports(&filtered));
+    assert!(check_reply(&model, Some(0), false, save("C:\\out\\x.xml")).is_ok());
+    for path in ["x.xml", "\\\\srv\\share\\x.xml", "C:x.xml", "/tmp/x.xml"] {
+        assert!(
+            check_reply(&model, Some(0), false, save(path)).is_err(),
+            "{path}"
+        );
+    }
+    // A valid location outside the selected group is refused too.
+    assert!(check_reply(&model, Some(0), false, save("C:\\out\\x.svg")).is_err());
 }
 
 #[test]
