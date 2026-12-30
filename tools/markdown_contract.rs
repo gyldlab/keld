@@ -12,7 +12,15 @@ pub(crate) fn fence_marker(line: &str) -> Option<(u8, usize, bool)> {
         return None;
     }
     let width = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    (width >= 3).then(|| (marker, width, trimmed[width..].trim().is_empty()))
+    let tail = &trimmed[width..];
+    // A backtick in the info string makes the line inline code, not a fence.
+    (width >= 3 && !(marker == b'`' && tail.contains('`'))).then(|| {
+        (
+            marker,
+            width,
+            tail.trim_matches([' ', '\t', '\r']).is_empty(),
+        )
+    })
 }
 
 /// Removes struck-through text because it is not binding visible prose.
@@ -32,42 +40,49 @@ pub(crate) fn without_struck_text(line: &str) -> String {
     visible
 }
 
-/// Removes inline-code spans because code-shaped text is not an executable Markdown link.
-pub(crate) fn without_inline_code(line: &str) -> String {
-    fn exact_run(input: &str, marker: u8, width: usize) -> Option<usize> {
-        let bytes = input.as_bytes();
-        let mut index = 0;
-        while index < bytes.len() {
-            if bytes[index] != marker {
-                index += 1;
-                continue;
-            }
-            let start = index;
-            while index < bytes.len() && bytes[index] == marker {
-                index += 1;
-            }
-            if index - start == width {
-                return Some(start);
-            }
-        }
-        None
+/// One inline-code span: `start..end` holds its delimiters, `content` the code text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CodeSpan {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) content: std::ops::Range<usize>,
+}
+
+/// The code span a backtick run at `at` opens, or the end of a run with no partner. A
+/// closing run has the opening width. One space each side is padding, unless the code is
+/// only spaces.
+pub(crate) fn code_span_at(line: &str, at: usize) -> Result<CodeSpan, usize> {
+    fn run_width(bytes: &[u8], at: usize) -> usize {
+        bytes[at..].iter().take_while(|byte| **byte == b'`').count()
     }
 
-    let mut visible = String::with_capacity(line.len());
-    let mut remainder = line;
-    while let Some(start) = remainder.find('`') {
-        visible.push_str(&remainder[..start]);
-        let opening = &remainder[start..];
-        let width = opening.bytes().take_while(|byte| *byte == b'`').count();
-        let code = &opening[width..];
-        let Some(end) = exact_run(code, b'`', width) else {
-            visible.push_str(opening);
-            return visible;
+    let bytes = line.as_bytes();
+    let width = run_width(bytes, at);
+    let body = at + width;
+    let mut scan = body;
+    let closing = loop {
+        let Some(offset) = bytes[scan..].iter().position(|byte| *byte == b'`') else {
+            return Err(body);
         };
-        remainder = &code[end + width..];
-    }
-    visible.push_str(remainder);
-    visible
+        let run = scan + offset;
+        let found = run_width(bytes, run);
+        if found == width {
+            break run;
+        }
+        scan = run + found;
+    };
+    let text = &line[body..closing];
+    let padded =
+        text.len() > 2 && text.starts_with(' ') && text.ends_with(' ') && !text.trim().is_empty();
+    Ok(CodeSpan {
+        start: at,
+        end: closing + width,
+        content: if padded {
+            body + 1..closing - 1
+        } else {
+            body..closing
+        },
+    })
 }
 
 #[cfg(test)]
@@ -81,6 +96,13 @@ mod tests {
         assert_eq!(fence_marker("```rust"), Some((b'`', 3, false)));
         assert_eq!(fence_marker("````not-a-close"), Some((b'`', 4, false)));
         assert_eq!(fence_marker("````  "), Some((b'`', 4, true)));
+        assert_eq!(fence_marker("```a```"), None, "one line of inline code");
+        assert_eq!(fence_marker("~~~ a`b"), Some((b'~', 3, false)));
+        assert_eq!(
+            fence_marker("```\u{a0}"),
+            Some((b'`', 3, false)),
+            "a no-break space is text"
+        );
     }
 
     #[test]
@@ -93,20 +115,15 @@ mod tests {
     }
 
     #[test]
-    fn inline_code_requires_an_equal_width_closing_run() {
-        assert_eq!(without_inline_code("before `gone` after"), "before  after");
-        assert_eq!(
-            without_inline_code("before ``gone`` after"),
-            "before  after"
-        );
-        assert_eq!(without_inline_code("before `visible"), "before `visible");
-        assert_eq!(
-            without_inline_code("before `not-closed-by-two`` after"),
-            "before `not-closed-by-two`` after"
-        );
-        assert_eq!(
-            without_inline_code("before ``not-closed-by-one` after"),
-            "before ``not-closed-by-one` after"
-        );
+    fn code_spans_need_an_equal_width_close_and_drop_padding() {
+        let content = |line: &'static str| code_span_at(line, 0).map(|span| &line[span.content]);
+        assert_eq!(content("`a` after"), Ok("a"));
+        assert_eq!(content("``b`` after"), Ok("b"));
+        assert_eq!(content("`visible"), Err(1));
+        assert_eq!(content("`not-closed-by-two`` after"), Err(1));
+        assert_eq!(content("``not-closed-by-one` after"), Err(2));
+        assert_eq!(content("`` a`b ``"), Ok("a`b"));
+        assert_eq!(content("`  `"), Ok("  "));
+        assert_eq!(content("` a`"), Ok(" a"));
     }
 }
