@@ -48,7 +48,7 @@ Reuse the build-selection fixture for the three D-1 modes. A trim-only invocatio
 - **When:** Host grants the authenticated Init acknowledgement and required subscriptions finish.
 - **Then:** The sentinel appears once in that generation, after the barrier. Normal cold start and supervised restart both satisfy this order.
 - **Negative control:**
-  - **Single fault:** Hold the Init acknowledgement at its existing boundary. Repeat with Init released and the final required subscription reply held. Reuse the held-reply probe in `packages/@keld/api/src/runtime-packed-startup.test.ts:626` against the actual compiled executable.
+  - **Single fault:** Make the generated entry's import of the original static. Observe with the Init acknowledgement held at its existing boundary. Repeat with Init released and the final required subscription reply held. Reuse the held-reply probe in `packages/@keld/api/src/runtime-packed-startup.test.ts:626` against the actual compiled executable.
   - **At-risk precondition:** The child reached the selected handshake or subscription boundary. The same signed app writes the sentinel after release.
   - **Expected RED:** Any sentinel before either release fails the test. Release yields exactly one sentinel. Denial or timeout must end the attempt without evaluating user code.
 
@@ -71,6 +71,16 @@ Reuse the build-selection fixture for the three D-1 modes. A trim-only invocatio
   - **Single fault:** Build the same generated entry without the D-1 replacements.
   - **At-risk precondition:** The ordinary control reaches startup with `import.meta.main` true. The dependency records facts before startup.
   - **Expected RED:** A reported compiled success with a false entry flag, synthetic module path or wrong argument shape fails the paired fixture.
+
+### AC-6: Refuse a build input that the ordinary package does not have
+
+- **Given:** A supported application passes AC-3, and `keld.build.ts` accepts one warning.
+- **When:** A parent folder of the staged graph gets a `tsconfig.json` that maps a sealed Keld import to a user file.
+- **Then:** The mapping has no effect, and the sentinel of AC-3 stays behind the barrier. An accepted warning whose package version changed fails the build.
+- **Negative control:**
+  - **Single fault:** Let the compiler read that `tsconfig.json`.
+  - **At-risk precondition:** The mapped user file writes the sentinel when it is evaluated.
+  - **Expected RED:** The sentinel appears before the barrier, and the fixture fails.
 
 ## 4. Design
 
@@ -101,13 +111,17 @@ Preserve the truthful installed entry contract (AC-5). The builder replaces only
 
 The values come from the installed application root at launch, so a moved application stays correct. Never match text. Do not change the ordinary contract.
 
+Compile only from the admitted graph, and resolve each import as the ordinary runtime does. Disable `tsconfig.json`, `bunfig.toml` and `.env` input, at build and at launch. Remove `bun-ignore` comments before compilation. Keep the run-time value of `NODE_ENV` and every side-effect import. Fail the build if a sealed Keld import resolves outside its sealed module.
+
 Select the ordinary build, and name the file, when application code outside the sealed Keld modules has one of these:
 
-- another use of `import.meta`, `module.filename`, `module.id`, `module.path` or `process.mainModule`
+- another use of `import.meta`, or `module.filename`, `module.id`, `module.path`, `module.paths`, `process.mainModule` or `require.resolve`
 - a CommonJS entry
-- a compiler message that it cannot follow an import, a `require` or a Worker (`TS100064`, `TS100096`, `TS100082`)
+- a `fork`, or a child process started from `process.execPath`
+- any compiler warning
+- an import that the ordinary runtime resolves to another file
 
-A developer may accept such a compiler message for one named package in `keld.build.ts`. The build receipt lists each accepted package. An unlisted message still selects the ordinary build.
+A developer may accept one warning in `keld.build.ts`. The entry names the code, the package and its exact version. An entry that matches nothing fails the build. The build receipt lists each accepted warning.
 
 Do not enable runtime imports from arbitrary disk paths. A clean compiler run does not prove that the graph is complete.
 
@@ -117,7 +131,9 @@ Proposal: extend the existing signed package metadata with a versioned compiled 
 
 Reuse the existing entry barrier, one app instance, process role, permission policy, teardown and generation checks.
 
-A generated entry completes authenticated Init and the required subscriptions. It then loads the original with one literal dynamic import. Its static imports are sealed Keld modules only. The original need not be Bun's internal main, but it MUST observe the AC-5 values.
+The generated entry reads only the Guardian's closed launch-facts argument and validates it with the existing codec. It then sets `process.argv` and `Bun.main` to the ordinary values.
+
+The generated entry completes authenticated Init and the required subscriptions. It then loads the original with one literal dynamic import. Its static imports are sealed Keld modules only. The original need not be Bun's internal main, but it MUST observe the AC-5 values.
 
 If the entry contract cannot hold, select the ordinary package at build time. Never select a loader from mutable arguments or environment.
 
@@ -139,7 +155,7 @@ The build option belongs to `keld-cli`. Packaging and receipts belong to `keld-p
 
 - **Blocked by:** B-3
 
-Implement AC-1 and AC-2 with existing fixtures. Keep the user-facing build path unchanged until T-2.
+Implement AC-1, AC-2 and AC-6 with existing fixtures. Keep the user-facing build path unchanged until T-2.
 
 ### T-2: Qualify installed behavior before exposing the option
 
@@ -209,11 +225,12 @@ Require untrimmed AOT to improve a named installed size, startup, or memory metr
 - **Run:** One entry with an eval Worker, a file Worker, `createRequire`, an import from a computed path and `new Function`, run ordinary and compiled.
 - **n:** Six cases, both forms.
 - **Environment:** Same as E-7.
-- **Limits:** FACT: the ordinary form passed all six. Compiled, the eval Worker and `new Function` passed. The other four failed, and the compiler named the file and line of each one. draw.io has two such messages. One is Keld's own transport. The other is `createRequire('/')` in `fflate`, which needs the acceptance in D-1.
+- **Limits:** FACT: the ordinary form passed all six. Compiled, the eval Worker and `new Function` passed. The other four failed, and the compiler named the file and line of each one. This is not general: `fork` of a run-time path fails without a message. draw.io has two such messages. One is Keld's own transport. The other is `createRequire('/')` in `fflate`, which needs the
+  acceptance in D-1.
 
 ## 8. Review gates triggered
 
-Public API: one proposed AOT build mode and optional trim modifier. Permission model: review admission and pre-entry ordering. Private launch protocol: review any closed variant encoding before implementation. No new dependency or unsafe operation proposed.
+Public API: one proposed AOT build mode, an optional trim modifier and the accepted-warning entry in `keld.build.ts`. Permission model: review admission and pre-entry ordering. Private launch protocol: review any closed variant encoding before implementation. No new dependency or unsafe operation proposed.
 
 ## 9. Perf impact
 
@@ -232,7 +249,7 @@ UNKNOWN: installed benefits of the shipping design. Alternate ordinary, compiled
 
 - **Status:** closed
 - **Owner:** GYLDLAB runtime and packaging owners
-- **Impact:** A relocatable compiled main meets the entry contract with a generated entry. AC-3 and AC-5 still gate exposure.
+- **Impact:** A relocatable compiled main is feasible with a generated entry. AC-3, AC-5 and AC-6 still gate exposure.
 - **Check:** E-7 and E-8 on the pinned macOS arm64 compiler.
 
 ### B-3: Approval of the generated entry
