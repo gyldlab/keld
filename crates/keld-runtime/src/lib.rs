@@ -18,10 +18,13 @@ use std::sync::atomic::AtomicU8;
 #[cfg(windows)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+use macos_wake::{Wake, WakingSender};
 
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle as _;
@@ -32,6 +35,8 @@ use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 pub mod linux_strict;
 #[cfg(target_os = "macos")]
 pub mod macos_guardian;
+#[cfg(target_os = "macos")]
+mod macos_wake;
 #[cfg(any(unix, windows))]
 pub mod primary;
 #[cfg(unix)]
@@ -46,7 +51,8 @@ pub mod windows_job;
 pub mod windows_lpac;
 
 /// How often the supervisor thread polls a running child for exit, and the
-/// granularity at which `shutdown()` is observed.
+/// granularity at which `shutdown()` is observed. On macOS the kernel reports both;
+/// there the supervisor polls only during role admission and a started child exit.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Base delay before the first restart after a crash; doubles per
@@ -629,6 +635,12 @@ pub(crate) enum RevocationCause {
 
 /// Host-owned authority that is invalidated with one prepared child attempt.
 pub(crate) trait GenerationLease: Send + 'static {
+    /// Binds the retained process before `Spawned`, admission, or capture publication.
+    /// An error uses this supervisor's existing revoke/kill/reap path.
+    fn bind_child(&mut self, _child: &Child) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     /// Records that the prepared child became observable to the supervisor.
     fn child_spawned(&mut self, _pid: u32, _attempt: u32) -> Result<(), RuntimeError> {
         Ok(())
@@ -637,6 +649,12 @@ pub(crate) trait GenerationLease: Send + 'static {
     /// Checks nonblocking lease-side state while the child is still running.
     fn poll(&mut self) -> Result<(), RuntimeError> {
         Ok(())
+    }
+
+    /// Whether [`Self::poll`] still has a result to wait for.
+    #[cfg(target_os = "macos")]
+    fn needs_poll(&self) -> bool {
+        false
     }
 
     #[cfg(test)]
@@ -746,6 +764,28 @@ fn shutdown_was_accepted(state: &AtomicBool) -> bool {
     state.load(Ordering::Acquire)
 }
 
+/// Returns the supervisor thread after its first child started, or joins it.
+fn await_startup(
+    thread: JoinHandle<()>,
+    startup_rx: &Receiver<Result<(), RuntimeError>>,
+) -> Result<JoinHandle<()>, RuntimeError> {
+    let error = match startup_rx.recv() {
+        Ok(Ok(())) => return Ok(thread),
+        Ok(Err(error)) => error,
+        Err(_) => RuntimeError::Lifecycle {
+            phase: "supervisor startup",
+            source: std::io::Error::other("supervisor worker ended before startup result"),
+        },
+    };
+    let _ = thread.join();
+    Err(error)
+}
+
+#[cfg(target_os = "macos")]
+type EventSender = WakingSender<SupervisorEvent>;
+#[cfg(not(target_os = "macos"))]
+type EventSender = mpsc::Sender<SupervisorEvent>;
+
 /// Supervises one Bun (or other) child process: spawns it, captures its
 /// stdout/stderr, and restarts it on crash (non-zero exit) up to a
 /// [`RestartPolicy`] before giving up with a typed [`RuntimeError::CrashLoop`].
@@ -769,6 +809,12 @@ pub struct Supervisor {
     shutdown: Arc<AtomicBool>,
     #[cfg(any(target_os = "linux", windows))]
     restart_attempt: Arc<AtomicU32>,
+    /// Wakes the supervisor thread.
+    #[cfg(target_os = "macos")]
+    wake: Arc<Wake>,
+    /// Wakes the thread that receives events.
+    #[cfg(target_os = "macos")]
+    events_wake: Arc<Wake>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -992,6 +1038,18 @@ impl Supervisor {
         P: ChildPreparer,
     {
         let (events_tx, events_rx) = mpsc::channel();
+        #[cfg(target_os = "macos")]
+        let (wake, events_wake) = Wake::new()
+            .and_then(|wake| Ok((wake, Wake::new()?)))
+            .map_err(|source| RuntimeError::Lifecycle {
+                phase: "supervisor wake",
+                source,
+            })?;
+        #[cfg(target_os = "macos")]
+        let events_tx = WakingSender {
+            sender: events_tx,
+            wake: Arc::clone(&events_wake),
+        };
         let (preparer_tx, preparer_rx) = mpsc::sync_channel::<P>(0);
         let (startup_tx, startup_rx) = mpsc::sync_channel::<Result<(), RuntimeError>>(0);
         let output = Arc::new(Mutex::new(capture));
@@ -1012,6 +1070,8 @@ impl Supervisor {
             let accepted_shutdown = Arc::clone(&accepted_shutdown);
             let shutdown = Arc::clone(&shutdown);
             let restart_attempt = Arc::clone(&restart_attempt);
+            #[cfg(target_os = "macos")]
+            let wake = Arc::clone(&wake);
             thread::Builder::new()
                 .name("keld-runtime-supervisor".to_owned())
                 .spawn(move || {
@@ -1045,6 +1105,8 @@ impl Supervisor {
                         &accepted_shutdown,
                         &shutdown,
                         &restart_attempt,
+                        #[cfg(target_os = "macos")]
+                        &wake,
                     );
                 })
                 .map_err(RuntimeError::Spawn)?
@@ -1056,20 +1118,7 @@ impl Supervisor {
                 phase: "supervisor startup handoff",
                 source: std::io::Error::other("supervisor worker exited before preparation"),
             })?;
-        match startup_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                return Err(error);
-            }
-            Err(_) => {
-                let _ = thread.join();
-                return Err(RuntimeError::Lifecycle {
-                    phase: "supervisor startup",
-                    source: std::io::Error::other("supervisor worker ended before startup result"),
-                });
-            }
-        }
+        let thread = await_startup(thread, &startup_rx)?;
 
         Ok(Self {
             events_rx,
@@ -1083,6 +1132,10 @@ impl Supervisor {
             shutdown,
             #[cfg(any(target_os = "linux", windows))]
             restart_attempt,
+            #[cfg(target_os = "macos")]
+            wake,
+            #[cfg(target_os = "macos")]
+            events_wake,
             thread: Some(thread),
         })
     }
@@ -1091,6 +1144,21 @@ impl Supervisor {
     #[must_use]
     pub fn recv_event(&self, timeout: Duration) -> Option<SupervisorEvent> {
         self.events_rx.recv_timeout(timeout).ok()
+    }
+
+    /// Blocks until the next lifecycle event, or until `reader` has data or its end
+    /// of file. `None` tells the caller to read.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn recv_event_or_readable(
+        &self,
+        reader: &impl std::os::fd::AsFd,
+    ) -> std::io::Result<Option<SupervisorEvent>> {
+        if let Ok(event) = self.events_rx.try_recv() {
+            return Ok(Some(event));
+        }
+        self.events_wake.watch_readable(reader)?;
+        self.events_wake.wait(None)?;
+        Ok(self.events_rx.try_recv().ok())
     }
 
     /// Blocks until supervision reaches a terminal state:
@@ -1263,6 +1331,8 @@ impl Supervisor {
     /// (or drop the `Supervisor`) to join it.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        self.wake.notify();
     }
 
     /// Requests host-owned revoke/kill/reap/restart of the named child attempt.
@@ -1325,14 +1395,20 @@ fn cleanup_error_by_priority(
     revocation_error.or(capture_error).or(primary_error)
 }
 
-#[allow(clippy::too_many_arguments)] // internal worker; grouping into a struct would not reduce coupling
-#[allow(clippy::too_many_lines)] // one lifecycle state machine keeps lease/child ownership transitions contiguous
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal worker; grouping into a struct would not reduce coupling"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one lifecycle state machine keeps lease/child ownership transitions contiguous"
+)]
 fn supervise<P>(
     policy: RestartPolicy,
     mut preparer: P,
     mut child: Child,
     mut lease: P::Lease,
-    events_tx: &Sender<SupervisorEvent>,
+    events_tx: &EventSender,
     output: &Arc<Mutex<CaptureState>>,
     current_pid: &Arc<Mutex<Option<u32>>>,
     crash_loop_error: &Arc<Mutex<Option<RuntimeError>>>,
@@ -1341,6 +1417,7 @@ fn supervise<P>(
     accepted_shutdown: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
     restart_attempt: &Arc<AtomicU32>,
+    #[cfg(target_os = "macos")] wake: &Wake,
 ) where
     P: ChildPreparer,
 {
@@ -1348,7 +1425,10 @@ fn supervise<P>(
     let mut attempt: u32 = 1;
     loop {
         let pid = child.id();
-        if let Err(error) = lease.child_spawned(pid, attempt) {
+        if let Err(error) = lease
+            .bind_child(&child)
+            .and_then(|()| lease.child_spawned(pid, attempt))
+        {
             let terminal =
                 match lease.revoke_with_child(RevocationCause::AdmissionFailed, &mut child) {
                     Ok(()) => error,
@@ -1394,40 +1474,44 @@ fn supervise<P>(
                 return;
             }
         };
-        let wait =
-            match wait_or_shutdown(&mut child, &mut lease, shutdown, restart_attempt, attempt) {
-                Ok(wait) => wait,
-                Err(error) => {
-                    let primary_error = RuntimeError::Lifecycle {
-                        phase: "child wait",
-                        source: error,
-                    };
-                    #[cfg(test)]
-                    let injected_capture_error = lease.injected_capture_retirement_failure();
-                    #[cfg(not(test))]
-                    let injected_capture_error = None;
-                    let revocation_error = lease
-                        .revoke_with_child(RevocationCause::WaitFailed, &mut child)
-                        .err();
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let capture_error = capture_finish_error(
-                        finish_capture_threads_after_direct_child(capture_threads),
-                    )
-                    .or(injected_capture_error);
-                    let terminal = cleanup_error_by_priority(
-                        Some(primary_error),
-                        revocation_error,
-                        capture_error,
-                    );
-                    *current_pid.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                    *terminal_error
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = terminal;
-                    let _ = events_tx.send(SupervisorEvent::Failed { attempt });
-                    return;
-                }
-            };
+        let wait = match wait_or_shutdown(
+            &mut child,
+            &mut lease,
+            shutdown,
+            restart_attempt,
+            attempt,
+            #[cfg(target_os = "macos")]
+            wake,
+        ) {
+            Ok(wait) => wait,
+            Err(error) => {
+                let primary_error = RuntimeError::Lifecycle {
+                    phase: "child wait",
+                    source: error,
+                };
+                #[cfg(test)]
+                let injected_capture_error = lease.injected_capture_retirement_failure();
+                #[cfg(not(test))]
+                let injected_capture_error = None;
+                let revocation_error = lease
+                    .revoke_with_child(RevocationCause::WaitFailed, &mut child)
+                    .err();
+                let _ = child.kill();
+                let _ = child.wait();
+                let capture_error = capture_finish_error(
+                    finish_capture_threads_after_direct_child(capture_threads),
+                )
+                .or(injected_capture_error);
+                let terminal =
+                    cleanup_error_by_priority(Some(primary_error), revocation_error, capture_error);
+                *current_pid.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                *terminal_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = terminal;
+                let _ = events_tx.send(SupervisorEvent::Failed { attempt });
+                return;
+            }
+        };
         if let WaitResult::LeaseFailed(error) = wait {
             #[cfg(test)]
             let injected_capture_error = lease.injected_capture_retirement_failure();
@@ -1761,7 +1845,10 @@ struct CaptureStartError {
     threads: CaptureThreads,
 }
 
-#[allow(clippy::too_many_lines)] // one transaction must return every partial thread/handle/budget when the second capture spawn fails
+#[allow(
+    clippy::too_many_lines,
+    reason = "one transaction must return every partial thread/handle/budget when the second capture spawn fails"
+)]
 fn start_capture_threads(
     child: &mut Child,
     output: &Arc<Mutex<CaptureState>>,
@@ -2081,7 +2168,7 @@ impl Drop for CaptureHandleRetirement {
     }
 }
 
-/// Polls `child` for exit, honoring `shutdown`. Returns `true` if it killed
+/// Waits for `child` to exit, honoring `shutdown`. Returns `true` if it killed
 /// the child because `shutdown` was requested (caller must not treat this as
 /// a crash), `false` if the child exited on its own.
 enum WaitResult {
@@ -2097,10 +2184,13 @@ fn wait_or_shutdown<L>(
     shutdown: &Arc<AtomicBool>,
     restart_attempt: &Arc<AtomicU32>,
     attempt: u32,
+    #[cfg(target_os = "macos")] wake: &Wake,
 ) -> Result<WaitResult, std::io::Error>
 where
     L: GenerationLease,
 {
+    #[cfg(target_os = "macos")]
+    let mut exit_watched = wake.watch_exit(child.id())?;
     loop {
         match child.try_wait() {
             Ok(None) => {
@@ -2131,6 +2221,20 @@ where
                 if let Err(error) = lease.poll() {
                     return Ok(WaitResult::LeaseFailed(error));
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    // No signal tells that a status is ready after the exit report, or
+                    // that the lease has its result, so only these two states poll.
+                    let poll = !exit_watched || lease.needs_poll();
+                    if wake.wait(poll.then_some(POLL_INTERVAL))? == Some(child.id()) {
+                        exit_watched = false;
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "supervisor poll: every pass rechecks child exit, stop and restart"
+                )]
                 thread::sleep(POLL_INTERVAL);
             }
             Ok(Some(status)) => return Ok(WaitResult::Exited(status)),
@@ -2166,6 +2270,10 @@ fn wait_for_self_termination(child: &mut Child) -> Option<std::process::ExitStat
                 if Instant::now() >= deadline {
                     return None;
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 thread::sleep(POLL_INTERVAL);
             }
             Err(_) => return None,
@@ -2424,7 +2532,10 @@ fn spawn_capture_thread(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only availability query on a live borrowed pipe handle
+#[allow(
+    unsafe_code,
+    reason = "read-only availability query on a live borrowed pipe handle"
+)]
 fn peek_pipe_available_handle(handle: usize) -> std::io::Result<u32> {
     let handle = std::ptr::with_exposed_provenance_mut(handle);
     let mut available = 0_u32;
@@ -2468,6 +2579,10 @@ fn wait_backoff_or_stop(
         let Some(remaining) = delay.checked_sub(elapsed) else {
             return stop_was_requested(shutdown, accepted_shutdown);
         };
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "backoff wait: every pass rechecks stop and the remaining delay"
+        )]
         thread::sleep(remaining.min(POLL_INTERVAL));
     }
 }
@@ -2619,6 +2734,60 @@ mod tests {
                 .expect("child exited")
                 .stdout_len
                 >= 10
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    struct PollCountPreparer(Arc<AtomicU32>);
+
+    #[cfg(target_os = "macos")]
+    impl GenerationLease for PollCountPreparer {
+        fn poll(&mut self) -> Result<(), RuntimeError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn revoke(self, _cause: RevocationCause) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl ChildPreparer for PollCountPreparer {
+        type Lease = Self;
+
+        fn prepare(&mut self, _attempt: u32) -> Result<PreparedChild<Self>, RuntimeError> {
+            let mut command = Command::new("/bin/sleep");
+            command.arg("60");
+            Ok(PreparedChild {
+                command: PreparedCommand::Direct(command),
+                lease: Self(Arc::clone(&self.0)),
+            })
+        }
+    }
+
+    /// GH-1710: each pass of the supervisor polls the lease once.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_idle_supervisor_does_not_wake() {
+        let passes = Arc::new(AtomicU32::new(0));
+        let supervisor = Supervisor::start_prepared(
+            RestartPolicy::default(),
+            PollCountPreparer(Arc::clone(&passes)),
+        )
+        .expect("spawn idle child");
+        assert!(matches!(
+            supervisor.recv_event(Duration::from_secs(10)),
+            Some(SupervisorEvent::Started { .. })
+        ));
+        assert_eq!(supervisor.recv_event(Duration::from_millis(500)), None);
+        let idle = passes.load(Ordering::SeqCst);
+        let began = Instant::now();
+        drop(supervisor);
+        assert!(idle <= 1, "the idle supervisor made {idle} passes");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "shutdown was lost"
         );
     }
 
@@ -3661,7 +3830,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // test-only observation of an exact fixture PID
+    #[allow(unsafe_code, reason = "test-only observation of an exact fixture PID")]
     fn open_observed_process(pid: u32, description: &str) -> ObservedTestProcess {
         // SAFETY: the PID came from this test's live fixture. A non-null result
         // is one fresh owning handle, converted exactly once below.
@@ -3679,7 +3848,10 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // read-only wait on a live test-owned process handle
+    #[allow(
+        unsafe_code,
+        reason = "read-only wait on a live test-owned process handle"
+    )]
     fn process_wait_result(process: &ObservedTestProcess, timeout_ms: u32) -> u32 {
         // SAFETY: the borrowed raw handle remains live for this call.
         unsafe { WaitForSingleObject(process.handle.as_raw_handle().cast(), timeout_ms) }
@@ -3919,7 +4091,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     impl ObservedUnixProcess {
-        #[allow(unsafe_code)] // test-only EVFILT_PROC registration contains no borrowed file descriptor
+        #[allow(
+            unsafe_code,
+            reason = "test-only EVFILT_PROC registration contains no borrowed file descriptor"
+        )]
         fn new(pid: u32) -> std::io::Result<Self> {
             let raw_pid = i32::try_from(pid)
                 .map_err(|_| std::io::Error::other("descendant PID exceeds i32"))?;
@@ -3949,7 +4124,10 @@ mod tests {
             Ok(Self { queue })
         }
 
-        #[allow(unsafe_code)] // test-only wait on the owned kqueue registered in `new`
+        #[allow(
+            unsafe_code,
+            reason = "test-only wait on the owned kqueue registered in `new`"
+        )]
         fn wait_for_exit(&self) -> std::io::Result<()> {
             let mut event_storage =
                 [std::mem::MaybeUninit::<rustix::event::kqueue::Event>::uninit()];
