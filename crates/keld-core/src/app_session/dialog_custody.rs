@@ -35,11 +35,21 @@ pub(super) enum TerminalKind {
     Expired,
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Presentation {
+    Queued,
+    Beginning,
+    Returned,
+}
+
 #[derive(Clone, Copy)]
 struct Active {
     owner: DialogOwner,
     outcome: Option<TerminalKind>,
     terminal_taken: bool,
+    #[cfg(target_os = "macos")]
+    presentation: Presentation,
     quiesced: bool,
     retired: bool,
 }
@@ -66,6 +76,7 @@ impl DialogCustody {
     pub(super) fn active_owner(&self) -> Option<DialogOwner> {
         self.active.map(|active| active.owner)
     }
+    /// The original CALL this generation still awaits, until its one terminal.
     #[cfg(target_os = "macos")]
     pub(super) fn original_pending_for(
         &self,
@@ -81,6 +92,24 @@ impl DialogCustody {
             })
             .map(|active| active.owner.correlation)
     }
+    #[cfg(target_os = "macos")]
+    pub(super) fn claim_retirement_original_for(
+        &mut self,
+        identity: PrimaryLinkIdentity,
+        attempt: u32,
+    ) -> Option<CorrelationId> {
+        let active = self.active.as_mut().filter(|active| {
+            !active.retired
+                && !active.terminal_taken
+                && active.owner.identity == identity
+                && active.owner.attempt == attempt
+        })?;
+        active.retired = true;
+        let correlation = active.owner.correlation;
+        self.release_if_drained();
+        Some(correlation)
+    }
+
     pub(super) fn reserve(&mut self, owner: DialogOwner) -> Result<(), ReserveError> {
         if self.active.is_some() {
             return Err(ReserveError::Busy);
@@ -89,6 +118,8 @@ impl DialogCustody {
             owner,
             outcome: None,
             terminal_taken: false,
+            #[cfg(target_os = "macos")]
+            presentation: Presentation::Queued,
             quiesced: false,
             retired: false,
         });
@@ -133,6 +164,47 @@ impl DialogCustody {
         self.active.is_some_and(|active| {
             active.owner == owner && active.outcome.is_none() && !active.retired
         })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn claim_presentation(&mut self, owner: DialogOwner) -> bool {
+        if !self.may_present(owner) {
+            return false;
+        }
+        let Some(active) = self
+            .active
+            .as_mut()
+            .filter(|active| active.presentation == Presentation::Queued)
+        else {
+            return false;
+        };
+        active.presentation = Presentation::Beginning;
+        true
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn presentation_beginning(&self, owner: DialogOwner) -> bool {
+        self.active.is_some_and(|active| {
+            active.owner == owner && active.presentation == Presentation::Beginning
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn presentation_returned(&self, owner: DialogOwner) -> bool {
+        self.active.is_some_and(|active| {
+            active.owner == owner && active.presentation == Presentation::Returned
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn finish_presentation(&mut self, owner: DialogOwner) -> bool {
+        let Some(active) = self.active.as_mut().filter(|active| {
+            active.owner == owner && active.presentation == Presentation::Beginning
+        }) else {
+            return false;
+        };
+        active.presentation = Presentation::Returned;
+        true
     }
 
     pub(super) fn commit_native_result(&mut self, owner: DialogOwner) -> bool {
@@ -204,9 +276,12 @@ impl DialogCustody {
         else {
             return false;
         };
+        // The main loop asks on every turn while it stops. One wake is enough, and a
+        // second one would only cause the next turn.
+        let first = !active.retired;
         active.retired = true;
         self.release_if_drained();
-        true
+        first
     }
 
     pub(super) fn quiesced(&mut self, owner: DialogOwner) -> Result<(), ReserveError> {

@@ -9,8 +9,9 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 pub enum WindowCspProfile {
     /// Admitted local editor resources; no inline script/style or remote origin.
     OriginalEditorOffline,
-    /// Explicit empty-stylesheet creation; later CSSOM rules remain ordinary
-    /// script-controlled CSS, while all resource destinations stay restricted.
+    /// Explicit empty-stylesheet creation and style attributes, which draw.io needs to
+    /// place every label. A nonempty `<style>` element stays refused, and all resource
+    /// destinations stay restricted.
     OriginalEditorOfflineEmptyStyle,
 }
 
@@ -30,7 +31,7 @@ impl WindowCspProfile {
                 "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self'; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
             }
             Self::OriginalEditorOfflineEmptyStyle => {
-                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
+                "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; img-src 'self' data:; style-src 'self' 'sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU='; style-src-attr 'unsafe-inline'; font-src 'self' data:; media-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'none'"
             }
         }
     }

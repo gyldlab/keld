@@ -1,6 +1,6 @@
 {
   "schema": "keld.ci-inputs/v2",
-  "owner": "tools/ci_inputs.py (invoked only by tools/ci_changes.sh); stateless schema v2, GH-1275",
+  "owner": "tools/ci_inputs.py; stateless schema v2, GH-1275",
   "known_inputs": [
     "AGENTS.md",
     "CLAUDE.md",
@@ -52,10 +52,10 @@
         "clippy.toml",
         ".cargo/*",
         ".config/nextest.toml",
-        "crates/*",
         "crates/keld-compat/fixtures/lifecycle-corpus/report.md",
         ".gitattributes"
       ],
+      "test_inputs": ["crates/*"],
       "documentation_inputs": [
         "llms-full.txt",
         "docs/onboarding/README.md",
@@ -73,7 +73,15 @@
         "docs/engineering/budget-scoreboard.md",
         "docs/engineering/compat-scoreboard.md"
       ],
-      "contract": "Rust external reads include the CLI recursive tools registry scan, the CLI GH-508 channel-id and capability-literal scan of every crate source tree, the generated docs_search corpus and its reviewed source inventory, security docs assertions, and crate-local reports. The native public_fs/project.rs composition reader consumes the public API index through the existing bundle owner and is registered before its feature source lands. Reader-source drift invalidates this recorded scope. Agents still run full format, clippy and workspace tests before completion; ordinary invocation routing selects these gates only when relevant. documentation_inputs are read only as text by keld-cli: docs_search embeds llms-full.txt behind keld_cli::mcp, which no reverse dependent calls (keld-host tests use keld_cli::boot, create and dev only), and the registry and doctor tests are keld-cli's own. A diff whose only matching paths are documentation_inputs therefore selects keld-cli without Cargo reverse dependents (#624). A reverse dependent that starts reading one of these documents, or calling keld_cli::mcp, must move that document into inputs in the same change.",
+      "contract": "Rust external reads include the CLI recursive tools registry scan, the CLI GH-508 channel-id and capability-literal scan of every crate source tree, the generated docs_search corpus and its reviewed source inventory, security docs assertions, and crate-local reports. The native public_fs/project.rs composition reader consumes the public API index through the existing bundle owner and is registered before its feature source lands. The CLI integration tests scan crates/* as test data. Cargo owns compiled dependencies separately. Reader-source drift invalidates this recorded scope. Agents still run full format, clippy and workspace tests before completion; ordinary invocation routing selects these gates only when relevant. For the CLI, documentation_inputs are text. docs_search embeds llms-full.txt behind keld_cli::mcp, which no reverse dependent calls (keld-host tests use keld_cli::boot, create and dev only), and the registry and doctor tests are keld-cli's own. A diff whose only matching paths are documentation_inputs therefore selects keld-cli without Cargo reverse dependents (#624). Other packages may independently read the same document. A reverse dependent that starts reading one of these documents, or calling keld_cli::mcp, must move that document into inputs in the same change.",
+      "reader_set": "rust-readers"
+    },
+    {
+      "owner": "Unverified Core handover source readers",
+      "outputs": ["input_all"],
+      "inputs": ["crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"],
+      "preserve_independent_scans": true,
+      "contract": "Always run the entire workspace because an unregistered runtime reader can read this file without a Cargo dependency edge. Only a verified PR editing this existing regular source alone can preserve independent workspace fixture, Mermaid and JavaScript/Actions CodeQL decisions.",
       "reader_set": "rust-readers"
     },
     {
@@ -84,6 +92,7 @@
       ],
       "inputs": [
         "bunfig.toml",
+        "docs/engineering/keld-error-codes.md",
         "crates/keld-ipc/tests/fixtures/*",
         "crates/keld-cli/templates/*",
         "crates/*.ts",
@@ -93,6 +102,13 @@
         "crates/keld-ipc/src/echo.rs",
         "crates/keld-ipc/src/lifecycle.rs",
         "crates/keld-ipc/src/channel_table.rs",
+        "crates/keld-ipc/src/window.rs",
+        "crates/keld-ipc/src/compat_control.rs",
+        "crates/keld-native/src/menu.rs",
+        "crates/keld-native/src/dialog.rs",
+        "crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js",
+        "crates/keld-wv/tests/fixtures/drawio-original-preload.json",
+        "crates/keld-compat/fixtures/doc-snapshots/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md",
         "crates/keld-core/src/app_session/window_registry.rs",
         "crates/keld-native/src/fs.rs",
         "crates/keld-native/src/auth/mod.rs",
@@ -100,59 +116,10 @@
         "crates/keld-wv/src/wkwebview/macos_bridge.rs",
         ".[gG][iI][tT][iI][gG][nN][oO][rR][eE]",
         "*/.[gG][iI][tT][iI][gG][nN][oO][rR][eE]",
-        ".[oO][xX][fF][mM][tT][rR][cC].[jJ][sS][oO][nN]",
-        "*/.[oO][xX][fF][mM][tT][rR][cC].[jJ][sS][oO][nN]",
-        ".[oO][xX][fF][mM][tT][rR][cC].[jJ][sS][oO][nN][cC]",
-        "*/.[oO][xX][fF][mM][tT][rR][cC].[jJ][sS][oO][nN][cC]",
-        "[oO][xX][fF][mM][tT].[cC][oO][nN][fF][iI][gG].[tT][sS]",
-        "*/[oO][xX][fF][mM][tT].[cC][oO][nN][fF][iI][gG].[tT][sS]",
-        "[oO][xX][fF][mM][tT].[cC][oO][nN][fF][iI][gG].[mM][tT][sS]",
-        "*/[oO][xX][fF][mM][tT].[cC][oO][nN][fF][iI][gG].[mM][tT][sS]",
         "[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]",
-        "*/[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]",
-        "[pP][aA][cC][kK][aA][gG][eE].[yY][aA][mM][lL]",
-        "*/[pP][aA][cC][kK][aA][gG][eE].[yY][aA][mM][lL]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS][oO][nN]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS][oO][nN]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[yY][mM][lL]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[yY][mM][lL]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[yY][aA][mM][lL]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[yY][aA][mM][lL]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS][oO][nN]5",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS][oO][nN]5",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[jJ][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[jJ][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[tT][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[tT][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[tT][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[tT][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[mM][jJ][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[mM][jJ][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[mM][jJ][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[mM][jJ][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[mM][tT][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[mM][tT][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[mM][tT][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[mM][tT][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[cC][jJ][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[cC][jJ][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[cC][jJ][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[cC][jJ][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[cC][tT][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[cC][tT][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[cC][tT][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[cC][tT][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[tT][oO][mM][lL]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[tT][oO][mM][lL]",
-        ".[eE][dD][iI][tT][oO][rR][cC][oO][nN][fF][iI][gG]",
-        "*/.[eE][dD][iI][tT][oO][rR][cC][oO][nN][fF][iI][gG]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][iI][gG][nN][oO][rR][eE]"
+        "*/[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]"
       ],
-      "contract": "Bun reads IPC constants and CLI templates, generates and drift-checks the channel-table region from crates/keld-ipc/src/channel_table.rs, scans production TypeScript and the macOS bridge's injected scripts for channel-id literals, echo declaration ownership scans every production .ts under crates and packages, and transport tests census every public-tree filename ending receiver-semantics-v0.tsv. The bounded native FS generator/check reads crates/keld-native/src/fs.rs, and its semantic tests read crates/keld-native/tests/fixtures/fs-payload-v0.tsv. The bounded native auth generator/check and its semantic tests read crates/keld-native/src/auth/mod.rs. Source-reader drift invalidates exclusions. Native formatter configuration and ignore inputs also control destination-aware stdin normalization used by codegen and generated freshness tests.",
+      "contract": "Bun tests read the Rust code-generation inputs, the pinned Electron app documentation, the generated preload bundle and its Draw.io fixture. The electron-updater provenance test reads the error-code registry to verify its refusal code and crate owner. Bun reads IPC constants and CLI templates, generates and drift-checks the channel-table region from crates/keld-ipc/src/channel_table.rs, scans production TypeScript and the macOS bridge's injected scripts for channel-id literals, echo declaration ownership scans every production .ts under crates and packages, and transport tests census every public-tree filename ending receiver-semantics-v0.tsv. The bounded native FS generator/check reads crates/keld-native/src/fs.rs, and its semantic tests read crates/keld-native/tests/fixtures/fs-payload-v0.tsv. The bounded native auth generator/check and its semantic tests read crates/keld-native/src/auth/mod.rs. Source-reader drift invalidates exclusions. Ignore inputs also control destination-aware stdin normalization used by codegen and generated freshness tests.",
       "reader_set": "bun-readers"
     },
     {
@@ -164,38 +131,19 @@
         "crates/*",
         "AGENTS.md",
         "*/AGENTS.md",
-        ".agents/*"
+        ".agents/*",
+        "docs/agents/workflow.md"
       ],
       "contract": "",
       "reader_set": "policy-readers"
     },
     {
-      "owner": "Atomic protocol",
+      "owner": "Workspace self-tests",
       "outputs": [
-        "local_atomic-protocol"
+        "local_work-test"
       ],
-      "inputs": [
-        "AGENTS.md",
-        ".agents/*",
-        ".github/*",
-        "docs/agents/*",
-        "docs/onboarding/*",
-        "CONTRIBUTING.md"
-      ],
+      "inputs": [],
       "contract": "",
-      "reader_set": "policy-readers"
-    },
-    {
-      "owner": "Instruction and workspace self-tests",
-      "outputs": [
-        "local_agent-context-test"
-      ],
-      "inputs": [
-        ".codex/*",
-        ".agents/*",
-        "docs/agents/*"
-      ],
-      "contract": "The live agent-context and workspace checks remain unconditional because local task records are not Git diff inputs.",
       "reader_set": "policy-readers"
     },
     {
@@ -290,6 +238,32 @@
       "reader_set": "policy-readers"
     },
     {
+      "owner": "Spec structure gate and self-tests",
+      "outputs": [
+        "local_spec-structure-test",
+        "local_spec-structure"
+      ],
+      "inputs": [
+        "docs/*",
+        ".agents/*",
+        "*.[lL][iI][tT][cC][oO][fF][fF][eE][eE]",
+        "*.[lL][iI][vV][eE][mM][dD]",
+        "*.[mM][aA][rR][kK][dD][oO][wW][nN]",
+        "*.[mM][dD]",
+        "*.[mM][dD][oO][wW][nN]",
+        "*.[mM][dD][wW][nN]",
+        "*.[mM][dD][xX]",
+        "*.[mM][kK][dD]",
+        "*.[mM][kK][dD][nN]",
+        "*.[mM][kK][dD][oO][wW][nN]",
+        "*.[rR][oO][nN][nN]",
+        "*.[sS][cC][dD]",
+        "*.[wW][oO][rR][kK][bB][oO][oO][kK]"
+      ],
+      "contract": "Self-tests use fixtures. The live gate reads docs/specs, the template, every tracked file with an extension in MARKDOWN_EXTENSIONS of tools/markdown_paths.rs, in any case, relative link targets and Git history. A link target outside these inputs is a LINK-CODE failure, so a change that skips this gate cannot stale a spec link.",
+      "reader_set": "policy-readers"
+    },
+    {
       "owner": "Product status and self-tests",
       "outputs": [
         "local_product-status-test",
@@ -376,6 +350,7 @@
       ],
       "inputs": [
         "tools/mermaid*",
+        "tools/markdown_paths.rs",
         "tools/markdown_contract.rs",
         "tools/repo_path_contract.rs",
         "tools/justfile_contract.rs",
@@ -405,61 +380,17 @@
         "bunfig.toml",
         "crates/keld-ipc/src/echo.rs",
         "crates/keld-ipc/src/channel_table.rs",
+        "crates/keld-ipc/src/lifecycle.rs",
+        "crates/keld-ipc/src/window.rs",
+        "crates/keld-ipc/src/compat_control.rs",
+        "crates/keld-native/src/menu.rs",
+        "crates/keld-native/src/dialog.rs",
         "crates/keld-native/src/fs.rs",
         "crates/keld-native/src/auth/mod.rs",
-        ".[oO][xX][fF][mM][tT][rR][cC].[jJ][sS][oO][nN]",
-        "*/.[oO][xX][fF][mM][tT][rR][cC].[jJ][sS][oO][nN]",
-        ".[oO][xX][fF][mM][tT][rR][cC].[jJ][sS][oO][nN][cC]",
-        "*/.[oO][xX][fF][mM][tT][rR][cC].[jJ][sS][oO][nN][cC]",
-        "[oO][xX][fF][mM][tT].[cC][oO][nN][fF][iI][gG].[tT][sS]",
-        "*/[oO][xX][fF][mM][tT].[cC][oO][nN][fF][iI][gG].[tT][sS]",
-        "[oO][xX][fF][mM][tT].[cC][oO][nN][fF][iI][gG].[mM][tT][sS]",
-        "*/[oO][xX][fF][mM][tT].[cC][oO][nN][fF][iI][gG].[mM][tT][sS]",
         "[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]",
-        "*/[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]",
-        "[pP][aA][cC][kK][aA][gG][eE].[yY][aA][mM][lL]",
-        "*/[pP][aA][cC][kK][aA][gG][eE].[yY][aA][mM][lL]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS][oO][nN]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS][oO][nN]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[yY][mM][lL]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[yY][mM][lL]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[yY][aA][mM][lL]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[yY][aA][mM][lL]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS][oO][nN]5",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS][oO][nN]5",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[jJ][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[jJ][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[jJ][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[tT][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[tT][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[tT][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[tT][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[mM][jJ][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[mM][jJ][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[mM][jJ][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[mM][jJ][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[mM][tT][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[mM][tT][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[mM][tT][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[mM][tT][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[cC][jJ][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[cC][jJ][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[cC][jJ][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[cC][jJ][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[cC][tT][sS]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[cC][tT][sS]",
-        "[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[cC][tT][sS]",
-        "*/[pP][rR][eE][tT][tT][iI][eE][rR].[cC][oO][nN][fF][iI][gG].[cC][tT][sS]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[tT][oO][mM][lL]",
-        "*/.[pP][rR][eE][tT][tT][iI][eE][rR][rR][cC].[tT][oO][mM][lL]",
-        ".[eE][dD][iI][tT][oO][rR][cC][oO][nN][fF][iI][gG]",
-        "*/.[eE][dD][iI][tT][oO][rR][cC][oO][nN][fF][iI][gG]",
-        ".[pP][rR][eE][tT][tT][iI][eE][rR][iI][gG][nN][oO][rR][eE]"
+        "*/[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]"
       ],
-      "contract": "Direct native Bun JS/TS globs use root bunfig.toml and native ignores, including nonignored untracked files locally. The existing echo generator explicitly checks freshness/stamps. Its exact Rust enum/channel inputs select the same gate; hosted hygiene is additively routed by ci_changes.sh. Exact Bun 1.4.4 config basenames use ASCII case classes for Windows discovery; ancestor configs apply recursively, while .prettierignore is cwd-only. This same consumer selects hosted hygiene through input_hygiene.",
+      "contract": "Direct native Bun JS/TS globs use root bunfig.toml and native ignores, including nonignored untracked files locally. The existing echo generator explicitly checks freshness/stamps. Its Rust binding and channel sources select the same gate; hosted hygiene is additively routed by ci_changes.sh. The commands switch off every other formatter config, so only the root .gitignore can hide a source from them; its name uses ASCII case classes for Windows. This same consumer selects hosted hygiene through input_hygiene.",
       "reader_set": "policy-readers"
     }
   ],
@@ -474,18 +405,32 @@
         "crates/keld-compat/tests/lifecycle_corpus.rs",
         "crates/keld-compat/tests/lifecycle_evidence_report.rs",
         "crates/keld-compat/tests/electron_lifecycle.rs",
+        "crates/keld-compat/tests/session_web_request.rs",
+        "crates/keld-compat/tests/corpus_registry/*",
+        "crates/keld-core/src/app_session/tests/accepted_primary_identity.rs",
+        "crates/keld-core/src/app_session/tests/native_deadline_e2e.rs",
+        "crates/keld-core/src/app_session/tests/public_fs_ring_e2e.rs",
         "crates/keld-core/src/app_session/tests/worker_link_e2e.rs",
+        "crates/keld-core/src/app_session/tests/fixtures/accepted_primary_identity_role.ts",
+        "crates/keld-core/src/app_session/tests/fixtures/public_fs_deadline_role.ts",
+        "crates/keld-core/src/app_session/tests/fixtures/public_fs_role.ts",
+        "crates/keld-core/src/echo_link/ac9_macos_tests.rs",
         "crates/keld-compat/tests/support/corpus_manifest.rs",
         "crates/keld-compat/tests/support/corpus_admission.rs",
         "crates/keld-compat/tests/support/corpus_census.rs",
         "crates/keld-compat/tests/support/corpus_citation.rs",
+        "crates/keld-guard/tests/documented_manifest.rs",
         "crates/keld-ipc/tests/worker_link.rs",
         "crates/keld-runtime/src/unix_role_fixture.rs",
         "crates/keld-runtime/tests/linux_strict_boundary.rs",
         "crates/keld-runtime/tests/windows_lpac_app_link.rs",
         "crates/keld-runtime/tests/windows_primary_generation.rs",
+        "crates/keld-runtime/src/macos_guardian/tests/generation_host/clear_authority.rs",
         "crates/keld-host/tests/no_flag/linux/support/project.rs",
+        "crates/keld-host/tests/no_flag_linux.rs",
+        "crates/keld-host/tests/no_flag_windows.rs",
         "crates/keld-host/tests/no_flag/windows/support/product.rs",
+        "crates/keld-host/tests/no_flag/windows/support/facade_fixture.rs",
         "crates/keld-host/tests/no_flag/macos/support/product.rs",
         "crates/keld-host/tests/no_flag/macos/renderer_bridge.rs",
         "crates/keld-host/tests/no_flag_macos.rs",
@@ -506,11 +451,13 @@
         "crates/keld-cli/tests/channel_id_feature.rs",
         "crates/keld-cli/tests/support/rust_source_scan.rs",
         "tools/llms_docs.rs",
+        "crates/keld-host/tests/no_flag/macos/public_fs/actual_auth_app.rs",
         "crates/keld-host/tests/no_flag/macos/public_fs/project.rs",
         "crates/keld-host/tests/no_flag/macos/public_fs.rs",
         "crates/keld-core/src/app_session/window_router/authenticated_tests.rs",
         "crates/keld-core/src/app_session/window_router/fixtures/authenticated_window_role.ts",
-        "crates/keld-host/tests/no_flag/macos/multifile_staging/fixture.rs"
+        "crates/keld-host/tests/no_flag/macos/multifile_staging/fixture.rs",
+        "crates/keld-core/src/app_session/tests/windows_signature_and_lease.rs"
       ]
     },
     "bun-readers": {
@@ -559,7 +506,6 @@
     }
   },
   "live_inputs": {
-    "agent-context": "Ignored/local workspace task and resource records are read by tools/workspace.py check; malformed records can fail with identical tracked bytes.",
     "audit-docs": "Publication ancestry, historical report bytes and Git object availability are read by docs/audits/verify.py; missing/replaced history can fail with identical tracked bytes.",
     "product-status-check": "The ledger names evidence commits whose object availability and ancestry are validated; that live Git state is not represented by changed source paths.",
     "deny": "cargo deny check consumes the mutable advisory database as well as the lockfile; a new advisory can change its result with identical tracked bytes."
@@ -568,7 +514,7 @@
     "patterns": [
       "crates/*"
     ],
-    "contract": "Broad census compares path membership against the comparison base: a crate path that the base did not track, or that the change removes, selects every lane. Existing crate-content edits select Rust through the crates/* input edge. A new cross-tree read in an existing source must register that reader and its input edge in the same change; a change that touches a registered reader runs every consumer behind it. Nothing is recorded between changes (GH-1275)."
+    "contract": "Broad census compares path membership against the comparison base: a crate path that the base did not track, or that the change removes, selects every lane. A verified PR with at least one added regular Rust source and otherwise only existing regular Rust source edits in owned crates may also edit existing regular documentation inputs of the registry consumer. With no reader drift, this may preserve the independent workspace, Mermaid and JavaScript/Actions CodeQL dispositions. All Rust and Bun readers, platforms, GUI and other checks remain selected. Unknown, deleted, symlink, mixed reader/addition and other inputs retain the broad fallback. Existing crate-content edits select Rust through the crates/* input edge. A new cross-tree read in an existing source must register that reader and its input edge in the same change; a change that touches a registered reader runs every consumer behind it. Nothing is recorded between changes (GH-1275)."
   },
   "rust_package_inputs": {
     "keld-runtime": [
@@ -578,7 +524,8 @@
     "keld-host": [
       "crates/keld-cli/templates/*",
       "packages/@keld/api/*",
-      "packages/@keld/kipc/src/transport.ts"
+      "packages/@keld/electron/src/*",
+      "packages/@keld/kipc/src/*"
     ],
     "keld-compat": [
       "packages/@keld/electron/*",
@@ -596,9 +543,131 @@
     ]
   },
   "rust_package_documentation_inputs": {
+    "keld-guard": [
+      "docs/architecture/03-security.md"
+    ],
     "keld-update": [
       "docs/specs/kel53-full-package-activation.md"
     ]
   },
-  "rust_package_documentation_contract": "Each listed document is read only as text by its package's own #[cfg(test)] code (keld-update: include_str! in src/records/tests.rs), so no reverse dependent compiles or reads it. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion."
+  "rust_package_documentation_contract": "Guard embeds the security guide in tests/documented_manifest.rs and Update embeds the activation spec in src/records/tests.rs. These test-only reads do not change the libraries consumed by Cargo dependents. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion.",
+  "integration_tests": {
+    "keld-core": ["profile_identity"],
+    "keld-guard": ["acl", "manifest_parser", "verified_manifest"],
+    "keld-ipc": ["echo_link", "guard_allow_allocation", "guard_dispatch", "raw_bytes"],
+    "keld-native": ["fs_session", "retained_fs"],
+    "keld-runtime": ["window_bound_contract"],
+    "keld-wv": ["wv_link"]
+  },
+  "reuse_review": {
+    "commit": "33de7e287a33df9b918f337e0293c58fc11b1770",
+    "inputs": [
+      "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", ".config",
+      "crates/keld-guard", "crates/keld-ipc/src", "crates/keld-ipc/Cargo.toml",
+      "crates/keld-ipc/build.rs"
+    ]
+  },
+  "reusable_tests": ["echo", "keld-ipc-raw_bytes"],
+  "test_targets": {
+    "update": {
+      "path": "crates/keld-update/src/windows_extraction/lpac_probe.rs",
+      "package": "keld-update",
+      "target": {
+        "kind": "lib",
+        "name": "keld_update"
+      },
+      "platforms": ["windows-latest"],
+      "inventory": {
+        "windows-latest": "d16a187217834347ec7a5a6d00be3455cbc9577a52d4d556c2031b3f4a07d6ac"
+      },
+      "ignored": [
+        "windows_baseline::tests::role::real_lpac_cannot_mutate_committed_baseline",
+        "windows_extraction::tests::lpac_stage_mutation_child"
+      ],
+      "cases": [
+        "windows_baseline::tests::per_user::real_lpac_role_cannot_mutate_per_user_baseline_or_updater_state",
+        "windows_extraction::tests::real_lpac_role_cannot_mutate_released_protected_stage"
+      ]
+    },
+    "runtime": {
+      "path": "crates/keld-runtime/tests/macos_host_death_guardian/witness.rs",
+      "package": "keld-runtime",
+      "target": {
+        "kind": "test",
+        "name": "macos_host_death_guardian"
+      },
+      "platforms": ["macos-latest"],
+      "inventory": {
+        "macos-latest": "e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84"
+      },
+      "cases": [
+        "app_link_eof_witness_detects_a_leaked_server_descriptor",
+        "guardian_death_is_fatal_to_the_live_host_and_leaves_no_group",
+        "guardian_reaps_the_enrolled_group_after_host_sigkill_and_allows_relaunch",
+        "macos_host_death_guardian_role",
+        "witness::tests::already_queued_eof_peer_cannot_bypass_expired_accept_deadline",
+        "witness::tests::fragmented_eof_witness_cannot_renew_original_deadline",
+        "witness::tests::native_eof_witness_requires_exact_utf8_newline_and_bounded_length",
+        "witness::tests::nonblocking_eof_witness_waits_for_observed_eof_and_preserves_release",
+        "witness::tests::oversized_unterminated_eof_witness_is_rejected_before_peer_closes",
+        "witness::tests::timely_native_accept_cannot_cross_original_deadline_before_storage"
+      ]
+    },
+    "echo": {
+      "path": "crates/keld-ipc/tests/echo_unicode.rs",
+      "package": "keld-ipc",
+      "target": {
+        "kind": "test",
+        "name": "echo_unicode"
+      },
+      "cases": [
+        "echo_preserves_unicode_scalars_and_exact_postcard_bytes",
+        "echo_rejects_non_scalar_and_malformed_utf8"
+      ]
+    }
+  },
+  "registry_tests": [
+    {
+      "package": "keld-cli",
+      "whole": true,
+      "target": {
+        "kind": "test",
+        "name": "error_registry"
+      },
+      "inventory": {
+        "ubuntu-latest": "9b560f1ad682104b37c039203d2f057cb819b5bfddc1177370d2db8b00f3a531",
+        "macos-latest": "5ec5721f78624fa092207eec6ce3803494e6add2ec6ee0a585a3b77cb53be3ae",
+        "windows-latest": "0caad6cff44c6272d920ee910eb10cbb438961bb363e0bb2c315be0c34c57f7a"
+      },
+      "cases": [
+        "api_emitter_is_scanned_without_a_rust_shadow",
+        "electron_emitter_is_scanned_without_a_rust_shadow",
+        "scanned_source_codes_match_registry"
+      ]
+    },
+    {
+      "package": "keld-cli",
+      "whole": true,
+      "target": {
+        "kind": "test",
+        "name": "channel_table_scan"
+      },
+      "inventory": {
+        "ubuntu-latest": "fc3d5829fcc35987dc72243300fa65f64b8c8d03bf4709ef8e063f012740639b",
+        "macos-latest": "aaade64979f15dc02743e529c6e956bf666a2e5893572ca0aa3c3c9a8c3c97e8",
+        "windows-latest": "4679f43dfefe08f4937200623d6ab37e8d960776d2d89ff3f3347e0d10c44e5e"
+      },
+      "cases": [
+        "production_rust_has_no_hand_written_channel_id_outside_the_table",
+        "scan_input_is_crate_sources_and_fuzz_targets_never_tests_directories",
+        "named_criterion_six_controls_fail_on_real_sources",
+        "live_test_only_literals_are_real_matches_and_stay_excluded",
+        "scanned_capability_names_are_read_from_keld_guard_exports",
+        "production_rust_has_no_capability_literal_outside_keld_guard",
+        "criterion_fifteen_controls_fail_on_real_sources",
+        "only_the_table_constructs_channel_entries",
+        "bridge_admitted_id_is_never_a_positional_literal"
+      ]
+    }
+  ]
 }

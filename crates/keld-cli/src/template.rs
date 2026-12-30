@@ -34,8 +34,18 @@ pub fn restamp_transport(source: &str) -> String {
         Some(rest) => rest.split_once('\n').map_or("", |(_, body)| body),
         None => source,
     };
-    let digest = Sha256::digest(unstamped.as_bytes());
-    format!("{TRANSPORT_STAMP_PREFIX}{digest:x}\n{unstamped}")
+    let digest = hex(&Sha256::digest(unstamped.as_bytes()));
+    format!("{TRANSPORT_STAMP_PREFIX}{digest}\n{unstamped}")
+}
+
+/// Lowercase hexadecimal digits of `bytes`.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        // Writing to a String cannot fail.
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 /// Render an actual retained canonical transport through the same create owner.
@@ -233,8 +243,8 @@ mod tests {
         assert_eq!(
             line,
             format!(
-                "{TRANSPORT_STAMP_PREFIX}{:x}",
-                Sha256::digest(body.as_bytes())
+                "{TRANSPORT_STAMP_PREFIX}{}",
+                super::hex(&Sha256::digest(body.as_bytes()))
             ),
             "created transport must be stamped over its own bytes"
         );

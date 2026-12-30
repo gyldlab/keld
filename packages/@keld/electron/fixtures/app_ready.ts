@@ -54,7 +54,7 @@ process.on("unhandledRejection", (reason) => {
 
 // Unawaited first call shares the in-flight failing connect with the await
 // below. Must not surface as unhandledRejection.
-app.whenReady();
+void app.whenReady();
 
 const firstErr = await app.whenReady().then(
   () => null,

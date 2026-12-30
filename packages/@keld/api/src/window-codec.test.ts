@@ -17,14 +17,16 @@ import {
   encodeWindowRequest,
   encodeWindowResponse,
   encodeWindowState,
-  type CloseVerdict,
-  type Rect,
-  type WindowEvent,
-  type WindowRef,
-  type WindowRequest,
-  type WindowResponse,
-  type WindowState,
 } from "./window-codec.ts";
+import type {
+  CloseVerdict,
+  Rect,
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+  WindowState,
+} from "./types/wire.ts";
 
 const vectors = new Map<string, { family: string; bytes: Uint8Array }>();
 for (const line of readFileSync(
@@ -266,6 +268,7 @@ replay<WindowRequest>(
         variant: "DestroyOriginalDocument",
         window: WINDOW,
         document_generation: 5,
+        close_seq: 300n,
       },
     ],
   ],

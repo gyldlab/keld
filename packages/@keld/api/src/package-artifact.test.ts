@@ -59,8 +59,10 @@ test("real packed SDK installs offline with one API app identity", async () => {
         ),
       ]),
     );
+    const producerCwd = resolve(import.meta.dir, "../../../..");
+    const reproducerCwd = resolve(import.meta.dir, "..");
     const build = Bun.spawnSync(["bun", producer, scratch], {
-      cwd: resolve(import.meta.dir, "../../../.."),
+      cwd: producerCwd,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -68,7 +70,7 @@ test("real packed SDK installs offline with one API app identity", async () => {
     const second = join(scratch, "second");
     mkdirSync(second);
     const rebuild = Bun.spawnSync(["bun", producer, second], {
-      cwd: resolve(import.meta.dir, ".."),
+      cwd: reproducerCwd,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -120,6 +122,42 @@ test("real packed SDK installs offline with one API app identity", async () => {
       ),
     );
     expect(manifest.dependencies["@keld/kipc"]).toBe(source.kipc.version);
+    // Closed GH-1287 integrated source contract: exactly seven exports.
+    // An additional path or a missing installed JS/declaration mapping fails.
+    const candidateApiExports = {
+      ".": "./src/index.ts",
+      "./internal/app": "./src/app.ts",
+      "./internal/dialog-codec": "./src/dialog.generated.ts",
+      "./internal/menu-codec": "./src/menu.generated.ts",
+      "./internal/link": "./src/link.ts",
+      "./internal/window-codec": "./src/window-codec.ts",
+      "./runtime-preload": "./src/runtime-preload.ts",
+    };
+    const expectedInstalledExports = {
+      ".": { types: "./index.d.ts", default: "./index.js" },
+      "./internal/app": { types: "./app.d.ts", default: "./app.js" },
+      "./internal/dialog-codec": {
+        types: "./dialog.generated.d.ts",
+        default: "./dialog.generated.js",
+      },
+      "./internal/menu-codec": {
+        types: "./menu.generated.d.ts",
+        default: "./menu.generated.js",
+      },
+      "./internal/link": { types: "./link.d.ts", default: "./link.js" },
+      "./internal/window-codec": {
+        types: "./window-codec.d.ts",
+        default: "./window-codec.js",
+      },
+      "./runtime-preload": {
+        types: "./runtime-preload.d.ts",
+        default: "./runtime-preload.js",
+      },
+    };
+    expect(source.api.exports).toEqual(candidateApiExports);
+    expect(manifest.exports).toEqual(expectedInstalledExports);
+    expect(Object.keys(manifest.exports).length).toBe(7);
+
     for (const name of ["api", "kipc"]) {
       const installed = JSON.parse(
         readFileSync(
@@ -163,7 +201,7 @@ import {encodeEndpointArguments,decodeEndpointArguments} from "@keld/kipc/endpoi
 import {encodeCompatControlRequest} from "@keld/kipc/compat-control";
 assert.deepEqual(decodeRuntimeProcessInit(encodeRuntimeProcessInit(snapshotRuntimeProcessFacts({bun:"test"}))).versions.bun,"test");
 assert.deepEqual(decodeEndpointArguments(encodeEndpointArguments(["value"])),["value"]);
-assert.deepEqual([...encodeCompatControlRequest({variant:"ReleaseConsumed",webview:1,navigation:1,message:1,disposition:{variant:"Consumed"}})],[2,1,1,1,0]);
+assert.deepEqual([...encodeCompatControlRequest({variant:"ReleaseConsumed",webview:1,navigation:1,message:1,disposition:{variant:"Consumed"}})],[1,1,1,1,0]);
 assert.equal(api.app, app);
 assert.equal(api.app, createRequire(import.meta.url)("@keld/api").app);
 assert.deepEqual(Array.from(encodeDialogRequest({variant: "Cancel", nonce: 1n})), [1, 1]);
@@ -191,6 +229,33 @@ console.log(JSON.stringify({
   ],
 }));`,
     );
+    // The failure must come from API's own dependency, not the test importing KIPC.
+    const apiOnlySource = `import {strict as assert} from "node:assert";
+import {app} from "@keld/api";
+assert.ok(app);
+console.log("api-only-ok");`;
+    const apiOnlyProbe = join(consumer, "api-only.mjs");
+    writeFileSync(apiOnlyProbe, apiOnlySource);
+    const checkApiOnly = (cwd: string, kipcPresent: boolean) => {
+      for (const runtime of ["bun", "node"]) {
+        const result = Bun.spawnSync([runtime, "api-only.mjs"], {
+          cwd,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const stdout = new TextDecoder().decode(result.stdout);
+        const stderr = new TextDecoder().decode(result.stderr);
+        if (kipcPresent) {
+          expect(result.exitCode, `${runtime}: ${stderr}`).toBe(0);
+          expect(stdout.trim()).toBe("api-only-ok");
+        } else {
+          expect(result.exitCode, `${runtime}: ${stdout} ${stderr}`).toBe(1);
+          expect(stdout).not.toContain("api-only-ok");
+          expect(stderr).toContain("@keld/kipc");
+        }
+      }
+    };
+    checkApiOnly(consumer, true);
     const runtimes: Record<string, string> = {};
     const runtimeIdentityFiles: Record<string, unknown> = {};
     for (const runtime of ["bun", "node"]) {
@@ -210,27 +275,31 @@ console.log(JSON.stringify({
       runtimes[runtime] = result.version;
       runtimeIdentityFiles[runtime] = result.identityFiles;
     }
-    // Keep each emitted codec file while removing only its own declared export.
-    // A source reach-through must not make either exact installed import succeed.
+    // Keep each emitted module while removing only its package export.
+    // A source reach-through must never make an unexported path importable.
     const apiManifestPath = join(
       consumer,
       "node_modules/@keld/api/package.json",
     );
     const originalApiManifest = readFileSync(apiManifestPath, "utf8");
-    for (const codec of ["dialog-codec", "menu-codec"]) {
+    for (const [exportKey, label] of [
+      ["./internal/dialog-codec", "dialog-codec"],
+      ["./internal/menu-codec", "menu-codec"],
+      ["./runtime-preload", "runtime-preload"],
+    ] as const) {
       try {
-        const withoutCodec = JSON.parse(originalApiManifest);
-        delete withoutCodec.exports["./internal/" + codec];
-        writeFileSync(apiManifestPath, JSON.stringify(withoutCodec));
+        const withoutExport = JSON.parse(originalApiManifest);
+        delete withoutExport.exports[exportKey];
+        writeFileSync(apiManifestPath, JSON.stringify(withoutExport));
         for (const runtime of ["bun", "node"]) {
-          const missingCodec = Bun.spawnSync([runtime, probe], {
+          const missingExport = Bun.spawnSync([runtime, probe], {
             cwd: consumer,
             stdout: "pipe",
             stderr: "pipe",
           });
-          expect(missingCodec.exitCode).not.toBe(0);
-          expect(new TextDecoder().decode(missingCodec.stderr)).toContain(
-            codec,
+          expect(missingExport.exitCode).not.toBe(0);
+          expect(new TextDecoder().decode(missingExport.stderr)).toContain(
+            label,
           );
         }
       } finally {
@@ -242,7 +311,8 @@ console.log(JSON.stringify({
       "SDK_INSTALLED_PRE_CASES " +
         JSON.stringify({
           sdkPackageArtifacts: packageHashes,
-          producerCwd: process.cwd(),
+          producerCwd,
+          reproducerCwd,
           runtimes,
           bunRevision: Bun.revision,
           platform: process.platform,
@@ -338,24 +408,15 @@ console.log(JSON.stringify({
       new TextDecoder().decode(negativeInstall.stderr),
     ).toBe(0);
     expect(existsSync(join(negative, "node_modules/@keld/kipc"))).toBe(false);
-    writeFileSync(join(negative, "probe.mjs"), readFileSync(probe));
-    for (const runtime of ["bun", "node"]) {
-      const negativeImport = Bun.spawnSync([runtime, "probe.mjs"], {
-        cwd: negative,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(negativeImport.exitCode).not.toBe(0);
-      expect(new TextDecoder().decode(negativeImport.stderr)).toContain(
-        "@keld/kipc",
-      );
-    }
+    writeFileSync(join(negative, "api-only.mjs"), apiOnlySource);
+    checkApiOnly(negative, false);
     writeFileSync(
       join(consumer, "consumer.ts"),
       `import { app, isCallError } from "@keld/api";
 import { app as internalApp } from "@keld/api/internal/app";
 import { encodeDialogRequest, type DialogReplyV1 } from "@keld/api/internal/dialog-codec";
 import { encodeMenuRequest, type MenuRequestV1 } from "@keld/api/internal/menu-codec";
+import "@keld/api/runtime-preload";
 import type { LifecycleLink } from "@keld/api/internal/link";
 import type { WindowRef } from "@keld/api/internal/window-codec";
 void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; const menu: MenuRequestV1 = {nodes:[]}; void menu; let link: LifecycleLink; let ref: WindowRef; let reply: DialogReplyV1; void [link!, ref!, reply!];`,
@@ -396,8 +457,10 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
     for (const name of [
       "window-source.test.ts",
       "window-source-release.test-role.ts",
+      "window-source-history-release.test-role.ts",
       "window-source-semantic-release.test-role.ts",
       "window-source-diagnostic-release.test-role.ts",
+      "window-source-poison.test-role.ts",
       "link-quit-release.test.ts",
       "link-quit-release.test-role.ts",
       "link-last-window.test.ts",
@@ -408,6 +471,7 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
       for (const module of [
         "window-source",
         "window-codec",
+        "compat-source",
         "link",
         "mirror",
       ]) {
@@ -434,7 +498,7 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
         name === "link-last-window.test-role.ts"
       ) {
         const moduleMock = [
-          'mock.module("@keld/kipc", () => ({',
+          'await mock.module("@keld/kipc", () => ({',
           "  ...transport,",
           "  WorkerLink: { open: async () => worker },",
           "}));",
@@ -541,6 +605,12 @@ void [app, internalApp, isCallError, encodeDialogRequest, encodeMenuRequest]; co
       "freeze",
       "get",
       "iterator",
+      "compat-record-custody",
+      "navigation-iterator-NavigationCommitted",
+      "navigation-iterator-NavigationFinished",
+      "navigation-iterator-DocumentRecovered",
+      "document-own",
+      "document-receipt",
       "integer",
       "bigint",
       "byteLength",
@@ -680,20 +750,17 @@ WorkerLink.open({ link: process.env.KELD_APP_LINK, receive: { eventChannels: [3]
     writeFileSync(transport, original);
     const installedKipc = join(consumer, "node_modules/@keld/kipc");
     renameSync(installedKipc, `${installedKipc}-removed`);
-    for (const runtime of ["bun", "node"]) {
-      const missing = Bun.spawnSync([runtime, probe], {
-        cwd: consumer,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      expect(missing.exitCode).not.toBe(0);
-      expect(new TextDecoder().decode(missing.stderr)).toContain("@keld/kipc");
+    try {
+      checkApiOnly(consumer, false);
+    } finally {
+      renameSync(`${installedKipc}-removed`, installedKipc);
     }
-    renameSync(`${installedKipc}-removed`, installedKipc);
+    checkApiOnly(consumer, true);
     console.log(
       JSON.stringify({
         sdkPackageArtifacts: packageHashes,
-        producerCwd: process.cwd(),
+        producerCwd,
+        reproducerCwd,
         runtimes,
       }),
     );

@@ -11,11 +11,11 @@ use nix::errno::Errno;
 use nix::sys::signal::kill;
 use nix::unistd::{Pid, getpgid};
 
+use super::super::super::parse_app_link;
 use super::super::super::process_group::{
     GroupIdentity, TestGroupSignalHookOwner, TestGroupSignalPoint, install_test_group_signal_hook,
     observe_group_identity, terminate_attested_group,
 };
-use super::super::super::{handshake_client, parse_app_link};
 use super::super::test_support::{NativeChildOwner, verified_real_bun};
 use super::{
     CONTROL_CLEAR, CONTROL_CLEARED, CONTROL_PREPARE, CONTROL_PREPARED, CONTROL_REGISTERED,
@@ -24,8 +24,8 @@ use super::{
     guardian_exchange, lock_recovery, start_generation_host_fixture_with_setup,
 };
 
-struct NativeBunGroup {
-    leader: NativeChildOwner,
+pub(super) struct NativeBunGroup {
+    pub(super) leader: NativeChildOwner,
     original_birth: Option<GroupIdentity>,
 }
 
@@ -60,16 +60,45 @@ fn await_bun_descendant(marker: &std::path::Path) -> i32 {
     }
 }
 
-fn start_real_bun_group(marker: &std::path::Path) -> NativeBunGroup {
+pub(super) fn start_real_bun_group(
+    fixture_dir: &std::path::Path,
+    marker: Option<&std::path::Path>,
+) -> NativeBunGroup {
     let bun = verified_real_bun();
     let script = r#"
-const { spawn } = require("node:child_process");
-const { writeFileSync } = require("node:fs");
-const child = spawn("/bin/sleep", ["30"], { stdio: "ignore" });
-if (!child.pid) process.exit(72);
-writeFileSync(process.env.KELD_CLEAR_TEST_DESCENDANT, String(child.pid));
-setInterval(() => {}, 1000);
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const marker = process.env.KELD_CLEAR_TEST_DESCENDANT;
+const child = marker === undefined
+  ? undefined
+  : spawn("/bin/sleep", ["30"], { stdio: "ignore" });
+if (marker !== undefined) {
+  if (!child?.pid) process.exit(72);
+  writeFileSync(marker, String(child.pid));
+}
+
+let link;
+try {
+  const appLink = await new Response(Bun.stdin.stream()).text();
+  const { WorkerLink } = await import("./kipc-transport.ts");
+  link = await WorkerLink.open({
+    link: appLink,
+    receive: { eventChannels: [], callReceivers: [] },
+  });
+} catch {
+  console.error("registered Bun fixture could not open its app link");
+  process.exit(75);
+}
+setInterval(() => void link, 1000);
 "#;
+    let entry = fixture_dir.join("app-role.ts");
+    std::fs::write(&entry, script).expect("stage the Bun fixture entry");
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/@keld/kipc/src/transport.ts"),
+        fixture_dir.join("kipc-transport.ts"),
+    )
+    .expect("stage the unchanged canonical KIPC transport");
     // The test's native rescue must own this group BEFORE any Bun child can
     // fork its same-group descendant. An initial /bin/sh becomes the same PID
     // after exec and does not change the original kernel group birth.
@@ -81,12 +110,16 @@ setInterval(() => {}, 1000);
             "keld-clear-preexec-gate",
         ])
         .arg(&bun)
-        .args(["-e", script])
-        .env("KELD_CLEAR_TEST_DESCENDANT", marker)
+        .arg(&entry)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
+    if let Some(marker) = marker {
+        command.env("KELD_CLEAR_TEST_DESCENDANT", marker);
+    } else {
+        command.env_remove("KELD_CLEAR_TEST_DESCENDANT");
+    }
     let leader = NativeChildOwner::new(
         command
             .spawn()
@@ -107,8 +140,42 @@ setInterval(() => {}, 1000);
         .expect("sole test-owned Bun pre-exec gate")
         .write_all(b"R\n")
         .expect("release Bun only after group birth is retained");
-    group.leader.stdin.take();
+    // Keep the pipe only until the registered Bun receives its own app link.
     group
+}
+
+fn reap_bun_before_deadline(leader: &mut NativeChildOwner) -> std::process::ExitStatus {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = leader.try_wait().expect("inspect exact Bun exit") {
+            return status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "exact Bun did not exit before the CLEAR test deadline"
+        );
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "bounded poll: every pass checks an explicit deadline"
+        )]
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+pub(super) fn provide_fixture_app_link(owned: &mut NativeBunGroup, app_link: &str) {
+    assert!(
+        parse_app_link(app_link).is_ok(),
+        "authenticated link contents"
+    );
+    let mut app_stdin = owned
+        .leader
+        .stdin
+        .take()
+        .expect("sole input pipe for the registered Bun");
+    app_stdin
+        .write_all(app_link.as_bytes())
+        .expect("give the app link only to the registered Bun");
+    drop(app_stdin);
 }
 
 fn descendant_gone(pid: i32) {
@@ -224,7 +291,7 @@ fn clear_reap_fence(
 fn exercise_clear_absence_witness(reap_before_ack: bool) {
     let root = tempfile::tempdir().expect("owned native Bun/CLEAR test root");
     let marker = root.path().join("descendant.pid");
-    let mut owned = start_real_bun_group(&marker);
+    let mut owned = start_real_bun_group(root.path(), Some(&marker));
     let group_pid = owned.leader.id();
     let (group, descendant) = assert_live_bun_group(&mut owned, group_pid, &marker);
 
@@ -249,15 +316,15 @@ fn exercise_clear_absence_witness(reap_before_ack: bool) {
         &GenerationControlRecord::new(CONTROL_PREPARE, 1),
         CONTROL_PREPARED,
     );
-    let app_link = String::from_utf8(prepared.payload).expect("actual host-minted link");
+    let app_link = String::from_utf8(prepared.payload)
+        .unwrap_or_else(|_| panic!("actual host-minted link must be UTF-8"));
     guardian_exchange(
         &mut guardian,
         &GenerationControlRecord::new(CONTROL_SPAWNED, 1).with_pid(group_pid),
         CONTROL_REGISTERED,
     );
-    let (endpoint, token) = parse_app_link(&app_link).expect("authenticated link contents");
-    let mut app = UnixStream::connect(endpoint).expect("connect real generation app link");
-    handshake_client(&mut app, &token).expect("authenticate actual generation before revoke");
+    provide_fixture_app_link(&mut owned, &app_link);
+    drop(app_link);
     let bound = await_bound_generation(
         &updates_rx,
         "receive actual bounded generation authentication",
@@ -294,10 +361,7 @@ fn exercise_clear_absence_witness(reap_before_ack: bool) {
         // SIGKILL may be delivered, but this real OS parent deliberately retains
         // the direct child's zombie. Only actual disappearance may mint proof.
         let _error = assert_unreaped_clear_refusal(&mut guardian, host_worker, &updates_rx);
-        let _ = owned
-            .leader
-            .wait()
-            .expect("test parent now reaps its exact Bun");
+        let _ = reap_bun_before_deadline(&mut owned.leader);
         descendant_gone(descendant);
         return;
     }
@@ -305,7 +369,7 @@ fn exercise_clear_absence_witness(reap_before_ack: bool) {
     // This early-CLEAR adversary instead waits while Host's fail-safe kills,
     // then reaps before releasing the test fence at the actual signal boundary.
     // The production absence check is intentionally not a wait for a live leader.
-    let leader_status = owned.leader.wait().expect("host cleared native Bun group");
+    let leader_status = reap_bun_before_deadline(&mut owned.leader);
     descendant_gone(descendant);
     reaped_tx
         .send(())
@@ -325,7 +389,6 @@ fn exercise_clear_absence_witness(reap_before_ack: bool) {
     assert_native_absence(&drained, original_principal, group, leader_status, &current);
     lock_recovery(&recovery).deny();
     drop(bound);
-    drop(app);
     drop(guardian);
     // This is a negative control; terminating authenticated control mid-run
     // may be an unattributed EOF. Do not count a failed worker as a clean exit.

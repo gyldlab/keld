@@ -9,7 +9,11 @@
 //! recorded in the T1 artifact. Consumers must not copy the semantic table;
 //! they load this file (spec §3 criterion 10).
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles against corpus rows
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles against corpus rows"
+)]
 
 use std::io::Cursor;
 use std::time::{Duration, Instant};
@@ -405,7 +409,9 @@ fn corpus_digest_is_printed_and_disk_matches_embedded() {
         CORPUS.as_bytes(),
         "on-disk fixture must match the embedded corpus"
     );
-    let digest = format!("{:x}", Sha256::digest(&disk));
+    let digest = Sha256::digest(&disk)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     println!("receiver-semantics-v0.tsv sha256={digest}");
     assert_eq!(
         digest, CORPUS_SHA256,

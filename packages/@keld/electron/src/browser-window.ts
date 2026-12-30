@@ -5,16 +5,17 @@
  */
 import { EventEmitter } from "node:events";
 import {
-  app as hostApp,
   captureOriginalWindowRecoveryDocument,
   flushAppliedLastWindowClosedAfterDestroy,
   getDispatchedPendingWindowCloses,
+  getWindowPageUrl,
   getWindowSnapshot,
   getWindowSnapshots,
+  app as hostApp,
   invokeWindow,
   invokeWindowBlocking,
-  sendCurrentWindowEvent,
   onWindowFactApplied,
+  sendCurrentWindowEvent,
 } from "@keld/api/internal/app";
 import type {
   Rect,
@@ -31,85 +32,26 @@ import {
   stateMapGet,
   stateMapHas,
   stateMapSet,
+  stateOwnData,
   stateWeakMap,
   stateWeakMapGet,
   stateWeakMapSet,
 } from "@keld/kipc";
-import { emitNativeAppEvent, joinOriginalQuitBeforeClose } from "./app.ts";
+import {
+  cancelQuitAfterClose,
+  emitNativeAppEvent,
+  joinOriginalQuitBeforeClose,
+} from "./app.ts";
+import {
+  reportNativeCallbackError,
+  settleUnsentMessage,
+} from "./callback-error.ts";
 import { encodeEndpointArguments } from "@keld/kipc/endpoint-value-codec";
-
-/** Known draw.io preferences; other fields are reported, never made authoritative. */
-export interface WebPreferences {
-  preload?: string;
-  additionalArguments?: readonly string[];
-  webviewTag?: boolean;
-  contextIsolation?: boolean;
-  nodeIntegration?: boolean;
-  nodeIntegrationInWorker?: boolean;
-  nodeIntegrationInSubFrames?: boolean;
-  webSecurity?: boolean;
-  allowRunningInsecureContent?: boolean;
-  disableBlinkFeatures?: string;
-  spellcheck?: boolean;
-  readonly [unknownField: string]: unknown;
-}
-
-export interface BrowserWindowOptions {
-  width?: number;
-  height?: number;
-  x?: number;
-  y?: number;
-  backgroundColor?: string;
-  icon?: string;
-  webPreferences?: WebPreferences;
-  readonly [unknownField: string]: unknown;
-}
-
-/** A cancellable Host close request; consumers may veto, never forge its state. */
-export interface CloseEvent {
-  preventDefault(): void;
-  readonly defaultPrevented: boolean;
-}
-
-/** The approved first-window event vocabulary (GH531 §4.f). */
-export interface BrowserWindowEventMap {
-  close: [event: CloseEvent];
-  closed: [];
-  move: [];
-  maximize: [];
-  unmaximize: [];
-  resize: [];
-  focus: [];
-  blur: [];
-  "enter-full-screen": [];
-  "leave-full-screen": [];
-}
-
-/** The single Host-created content view's first-window events. */
-export interface WebContentsEventMap {
-  destroyed: [];
-  "did-finish-load": [];
-}
-
-/** Public content lifetime surface; the Host alone owns native release. */
-export interface WebContents {
-  send(channel: string, ...args: unknown[]): void;
-  /** Last actual native committed URL; empty before the first committed document. */
-  getURL(): string;
-  isDestroyed(): boolean;
-  on<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-  once<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-  off<K extends keyof WebContentsEventMap>(
-    event: K,
-    listener: (...args: WebContentsEventMap[K]) => void,
-  ): this;
-}
+import type {
+  BrowserWindowEventMap,
+  BrowserWindowOptions,
+  WebContents,
+} from "./types/browser-window.ts";
 
 /** Strict public listener signatures over the existing runtime EventEmitter. */
 export interface BrowserWindow {
@@ -134,16 +76,6 @@ function diagnostic(message: string): Error {
   return new Error(
     `KELD-COMPAT-010: ${message}. Use the Keld isolated webview defaults.`,
   );
-}
-
-function reportNativeCallbackError(message: string, error: unknown): void {
-  // Application code can replace even console.error. A failed diagnostic may
-  // never stop a Host close verdict or crash the deferred Destroy lifecycle.
-  try {
-    console.error(message, error);
-  } catch {
-    // Logging has no native authority.
-  }
 }
 
 function checkOptions(options: BrowserWindowOptions): void {
@@ -178,26 +110,65 @@ function checkOptions(options: BrowserWindowOptions): void {
   }
 }
 
+const WINDOW_OPTIONS = [
+  "width",
+  "height",
+  "x",
+  "y",
+  "backgroundColor",
+  "icon",
+] as const;
+const WEB_PREFERENCES = [
+  "preload",
+  "webviewTag",
+  "contextIsolation",
+  "nodeIntegration",
+  "nodeIntegrationInWorker",
+  "nodeIntegrationInSubFrames",
+  "webSecurity",
+  "allowRunningInsecureContent",
+  "disableBlinkFeatures",
+  "spellcheck",
+  "sandbox",
+] as const;
+
+/** Names the application set that no known list holds. Values are not read, and
+ * an object that refuses to list its names only loses this advice. */
+function unsupportedNames(
+  source: object,
+  known: readonly string[],
+  prefix = "",
+): string[] {
+  try {
+    return Object.entries(Object.getOwnPropertyDescriptors(source))
+      .filter(
+        ([name, { enumerable, get, value }]) =>
+          enumerable && (get || value !== undefined) && !known.includes(name),
+      )
+      .map(([name]) => prefix + name);
+  } catch {
+    return [];
+  }
+}
+
 /** Capture every used getter before Create; validation never rereads app objects. */
-function captureWindowOptions(
-  source: BrowserWindowOptions,
-): BrowserWindowOptions {
+function captureWindowOptions(source: BrowserWindowOptions): {
+  options: BrowserWindowOptions;
+  unsupported: string[];
+} {
   if (source === null || typeof source !== "object" || Array.isArray(source))
     throw diagnostic("BrowserWindow options must be an object");
   const captured: Record<string, unknown> = {};
-  for (const name of [
-    "width",
-    "height",
-    "x",
-    "y",
-    "backgroundColor",
-    "icon",
-  ] as const)
+  for (const name of WINDOW_OPTIONS)
     stateDefineProperty(captured, name, {
       __proto__: null,
       value: source[name],
       enumerable: true,
     } as PropertyDescriptor);
+  const unsupported = unsupportedNames(source, [
+    ...WINDOW_OPTIONS,
+    "webPreferences",
+  ]);
   const original = source.webPreferences;
   if (original !== undefined) {
     if (
@@ -207,24 +178,23 @@ function captureWindowOptions(
     )
       throw diagnostic("webPreferences must be an object");
     const prefs: Record<string, unknown> = {};
-    for (const name of [
-      "preload",
-      "webviewTag",
-      "contextIsolation",
-      "nodeIntegration",
-      "nodeIntegrationInWorker",
-      "nodeIntegrationInSubFrames",
-      "webSecurity",
-      "allowRunningInsecureContent",
-      "disableBlinkFeatures",
-      "spellcheck",
-    ] as const) {
+    for (const name of WEB_PREFERENCES) {
       stateDefineProperty(prefs, name, {
         __proto__: null,
         value: original[name],
         enumerable: true,
       } as PropertyDescriptor);
     }
+    unsupported.push(
+      ...unsupportedNames(
+        original,
+        [...WEB_PREFERENCES, "additionalArguments"],
+        "webPreferences.",
+      ),
+    );
+    // A page never gets Node, so `sandbox: true` is what the window already does.
+    if (prefs.sandbox !== undefined && prefs.sandbox !== true)
+      unsupported.push("webPreferences.sandbox");
     const args = original.additionalArguments;
     if (args !== undefined) {
       if (!Array.isArray(args))
@@ -266,10 +236,13 @@ function captureWindowOptions(
       enumerable: true,
     } as PropertyDescriptor);
   }
-  return captured as BrowserWindowOptions;
+  return { options: captured as BrowserWindowOptions, unsupported };
 }
 
-function ignoredOptionDiagnostics(options: BrowserWindowOptions): void {
+function ignoredOptionDiagnostics(
+  options: BrowserWindowOptions,
+  unsupported: readonly string[],
+): void {
   // Warnings are advisory only. Application code can replace console.warn
   // with a throwing function; it must never invalidate a committed native
   // Create or strand a live window without returning its constructor value.
@@ -294,6 +267,10 @@ function ignoredOptionDiagnostics(options: BrowserWindowOptions): void {
       );
     }
   }
+  if (unsupported.length !== 0)
+    warn(
+      `KELD window: these options are not supported and have no effect: ${unsupported.join(", ")}`,
+    );
 }
 
 /** The first-proof content lifetime; loading and preload APIs are not faked. */
@@ -323,25 +300,32 @@ class BrowserWindowWebContents extends EventEmitter {
   send(channel: string, ...args: unknown[]): void {
     if (this.#destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
-    const payload = encodeEndpointArguments(args);
-    // Capture the Host-selected document before yielding. Never substitute a
-    // window id for a native webview id or retry an unknown native effect.
-    const delivery = sendCurrentWindowEvent(
-      this.#windowRef(),
-      channel,
-      payload,
-    );
-    void delivery.catch((error: unknown) =>
-      reportNativeCallbackError("KELD webContents.send failed:", error),
-    );
+    if (typeof channel !== "string")
+      throw new TypeError("Missing required channel argument");
+    const failed = (error: unknown): void =>
+      reportNativeCallbackError("KELD webContents.send failed:", error);
+    try {
+      // Capture the Host-selected document before yielding. Never substitute a
+      // window id for a native webview id or retry an unknown native effect.
+      void sendCurrentWindowEvent(
+        this.#windowRef(),
+        channel,
+        encodeEndpointArguments(args),
+      ).catch(failed);
+    } catch (error) {
+      settleUnsentMessage(error, args, failed);
+    }
   }
   getURL(): string {
     if (this.#destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
-    const snapshot = getWindowSnapshot(this.#windowRef());
+    const ref = this.#windowRef();
+    const snapshot = getWindowSnapshot(ref);
     if (!snapshot || snapshot.host_destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
-    return snapshot.document?.native_url ?? "";
+    const document = stateOwnData(snapshot, "document");
+    if (!document) return "";
+    return getWindowPageUrl(ref, document.generation) ?? document.native_url;
   }
 
   /** Only the module-private Host release capability can flip this bit. */
@@ -374,9 +358,14 @@ function releaseContentsAfterHostDestroyed(
 export let readDialogParentRef: (candidate: unknown) => WindowRef;
 /** Internal exact Host pair lookup; absent from the public Electron entry. */
 export let findIpcSenderContents: (ref: WindowRef) => WebContents | undefined;
+/** Capture the window owner's close attempt as the original event is delivered. */
+export let captureOriginalIpcWindowCloseSeq: (
+  window: WindowRef,
+) => bigint | undefined;
 /** Internal exact authenticated Veto receipt; absent from the public Electron entry. */
 export let awaitOriginalIpcWindowCloseVeto: (
   window: WindowRef,
+  closeSeq: bigint,
   current: () => boolean,
 ) => Promise<void>;
 /** Internal conditional native teardown; its selector comes from the retained original event. */
@@ -425,40 +414,45 @@ export class BrowserWindow extends EventEmitter {
       const snapshot = getWindowSnapshot(ref);
       return snapshot && !snapshot.host_destroyed ? owner.#contents : undefined;
     };
-    awaitOriginalIpcWindowCloseVeto = async (ref, current): Promise<void> => {
+    captureOriginalIpcWindowCloseSeq = (ref) => {
+      const owner = stateMapGet(windows, ref.id);
+      return owner &&
+        owner.#ref.incarnation === ref.incarnation &&
+        !owner.#destroyed
+        ? owner.#lastCloseSeq
+        : undefined;
+    };
+    awaitOriginalIpcWindowCloseVeto = async (
+      ref,
+      closeSeq,
+      current,
+    ): Promise<void> => {
       const owner = stateMapGet(windows, ref.id);
       if (
         !owner ||
-        owner.#ref.incarnation !== ref.incarnation ||
-        owner.#destroyed ||
+        captureOriginalIpcWindowCloseSeq(ref) !== closeSeq ||
         !current()
       )
         throw linkError(
           "KELD-CORE-054",
-          "original close has no current owning window",
+          "original close attempt is no longer current",
         );
-      for (;;) {
-        if (!current() || owner.#destroyed)
-          throw linkError(
-            "KELD-CORE-054",
-            "original document retired before close Veto settlement",
-          );
-        const receipt = owner.#lastVetoApplied;
-        if (!receipt)
-          throw linkError(
-            "KELD-CORE-054",
-            "original close has no authenticated Veto request",
-          );
-        await receipt.applied;
-        if (!current() || owner.#destroyed)
-          throw linkError(
-            "KELD-CORE-054",
-            "original document retired during close Veto settlement",
-          );
-        if (owner.#lastVetoApplied === receipt) return;
-        // A different actual close attempt arrived while waiting. Await its
-        // own correlated reply; do not resend or retry a failed operation.
-      }
+      const receipt = owner.#lastVetoApplied;
+      if (!receipt || receipt.closeSeq !== closeSeq)
+        throw linkError(
+          "KELD-CORE-054",
+          "original close attempt has no matching authenticated Veto request",
+        );
+      await receipt.applied;
+      if (
+        !current() ||
+        captureOriginalIpcWindowCloseSeq(ref) !== closeSeq ||
+        owner.#lastVetoApplied !== receipt
+      )
+        throw linkError(
+          "KELD-CORE-054",
+          "original close attempt retired during Veto settlement",
+        );
     };
     destroyOriginalIpcWindowDocument = async (
       request,
@@ -476,8 +470,11 @@ export class BrowserWindow extends EventEmitter {
           "KELD-CORE-054",
           "original teardown has no current owning window",
         );
-      await awaitOriginalIpcWindowCloseVeto(ref, current);
-      if (!current())
+      await awaitOriginalIpcWindowCloseVeto(ref, request.close_seq, current);
+      if (
+        !current() ||
+        captureOriginalIpcWindowCloseSeq(ref) !== request.close_seq
+      )
         throw linkError(
           "KELD-CORE-054",
           "original document retired before conditional native teardown",
@@ -564,12 +561,13 @@ export class BrowserWindow extends EventEmitter {
       if (replayed !== undefined) {
         ref = replayed;
       } else {
-        options = captureWindowOptions(options);
+        const captured = captureWindowOptions(options);
+        options = captured.options;
         checkOptions(options);
         // Read *all* caller-controlled diagnostic getters before the irreversible
         // authenticated Host Create. A hostile getter cannot throw after the
         // Host returned Created and strand an unreturned native window.
-        ignoredOptionDiagnostics(options);
+        ignoredOptionDiagnostics(options, captured.unsupported);
         const geometry = {
           width: options.width ?? 800,
           height: options.height ?? 600,
@@ -796,10 +794,11 @@ export class BrowserWindow extends EventEmitter {
     const current = getWindowSnapshot(ref);
     if (this.#destroyed || !current || current.host_destroyed)
       throw new Error("KELD-COMPAT-011: Object has been destroyed");
+    const document = stateOwnData(current, "document");
     if (
       response.variant !== "Loaded" ||
-      !current.document?.current ||
-      !current.document.finished
+      !document?.current ||
+      !document.finished
     )
       throw diagnostic(
         "native LoadUrl settled without its current Finished fact",
@@ -927,6 +926,7 @@ export class BrowserWindow extends EventEmitter {
   #nativeClose(close_seq: bigint): void {
     if (this.#destroyed || this.#lastCloseSeq === close_seq) return;
     this.#lastCloseSeq = close_seq;
+    this.#lastVetoApplied = undefined;
     // The existing dispatch owner validated the actual Host pair/sequence.
     // Complete a qualified original handoff before a user listener can
     // synchronously destroy and enter the real last-window policy.
@@ -953,6 +953,7 @@ export class BrowserWindow extends EventEmitter {
         error,
       );
     }
+    if (prevented) cancelQuitAfterClose();
     // The application may synchronously call win.destroy() from its `close`
     // callback. Native Released then wins and retires the pending sequence;
     // no delayed Allow/Veto for a physically destroyed Host window is legal.
@@ -1156,12 +1157,15 @@ export class BrowserWindow extends EventEmitter {
           return;
         switch (fact.variant) {
           case "NavigationFinished": {
-            const current = getWindowSnapshot(window.#ref);
+            const document = stateOwnData(
+              getWindowSnapshot(window.#ref),
+              "document",
+            );
             if (
               !window.#destroyed &&
-              current?.document?.current &&
-              current.document.generation === fact.document_generation &&
-              current.document.finished
+              document?.current &&
+              document.generation === fact.document_generation &&
+              document.finished
             ) {
               try {
                 window.#contents.emit("did-finish-load");

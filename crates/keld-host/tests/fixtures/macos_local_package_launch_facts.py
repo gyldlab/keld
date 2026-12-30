@@ -55,6 +55,10 @@ READY = "GH1404_NATIVE_FACTS_READY "
 BROKER = "GH1404_NATIVE_BROKER_CONTROLS "
 WITNESS_LIMIT = 64 * 1024
 LOG_LIMIT = 2 * 1024 * 1024
+# The Host forward_untrusted_guardian_output() splits Bun output at this
+# UTF-8 byte limit and prefixes only continuations of these plain markers.
+HOST_LOG_CHUNK_BYTES = 384
+BUN_STDOUT_CONTINUATION = "[bun stdout] "
 DECOYS = {
     "KELD_APP_ROOT": "/not-the-installed-application",
     "KELD_RESOURCES_PATH": "/not-the-installed-resources",
@@ -143,29 +147,18 @@ def stage_fixture(args: argparse.Namespace, evidence: smoke.Evidence, witness: P
     return project, output
 
 
-def witness_snapshot(directory: Path) -> dict[str, tuple[int, int, int, int]]:
-    entries = list(directory.iterdir())
-    smoke.require(len(entries) <= 32, "unexpectedly large Ready witness directory")
-    result = {}
-    for path in entries:
-        metadata = path.lstat()
-        smoke.require(stat.S_ISREG(metadata.st_mode), f"non-file Ready witness: {path}")
-        result[path.name] = (metadata.st_dev, metadata.st_ino, metadata.st_mtime_ns, metadata.st_size)
-    return result
-
-
 def wait_ready(evidence: smoke.Evidence, directory: Path, nonce: str,
                bun: smoke.ProcessFact, before: dict[str, tuple[int, int, int, int]]) -> dict[str, object]:
     path = directory / f"{bun.pid}.json"
     deadline = time.monotonic() + smoke.PROCESS_TIMEOUT
     while time.monotonic() < deadline:
         smoke.require(smoke.current_exact_role(bun), "Bun retired before its actual Ready witness")
-        snapshot = witness_snapshot(directory)
+        snapshot = smoke.ready_snapshot(directory)
         identity = snapshot.get(path.name)
         if identity is not None and identity != before.get(path.name):
             smoke.require(identity[3] <= WITNESS_LIMIT, "Ready witness exceeds 64 KiB")
             value = json.loads(path.read_text(encoding="utf-8"))
-            smoke.require(witness_snapshot(directory).get(path.name) == identity,
+            smoke.require(smoke.ready_snapshot(directory).get(path.name) == identity,
                           "Ready witness changed while read")
             smoke.require(set(value) == {"nonce", "pid", "ppid", "ready", "facts"},
                           "Ready witness has an unexpected record shape")
@@ -215,7 +208,7 @@ def verify_facts(app: Path, roles: list[smoke.ProcessFact], witness: dict[str, o
                   "launch record immutability or unchanged Bun argv was not proved")
 
 
-def bounded_logs(paths: tuple[Path, Path]) -> str:
+def bounded_logs(paths: tuple[Path, ...]) -> str:
     pieces = []
     for path in paths:
         smoke.require(path.stat().st_size <= LOG_LIMIT, f"application evidence log exceeds bound: {path}")
@@ -224,9 +217,41 @@ def bounded_logs(paths: tuple[Path, Path]) -> str:
 
 
 def one_record(output: str, prefix: str) -> object:
-    rows = [line[len(prefix):] for line in output.splitlines() if line.startswith(prefix)]
-    smoke.require(len(rows) == 1, f"expected exactly one {prefix.strip()} record")
-    return json.loads(rows[0])
+    lines = output.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.startswith(prefix)]
+    smoke.require(len(starts) == 1, f"expected exactly one {prefix.strip()} record")
+    start = starts[0]
+    first = lines[start]
+    payload = first[len(prefix):]
+    previous_size = len(first.encode("utf-8"))
+    smoke.require(previous_size <= HOST_LOG_CHUNK_BYTES,
+                  f"oversized unframed {prefix.strip()} record")
+    try:
+        # A complete short record needs no continuation, even when followed
+        # by an unrelated stdout diagnostic with the same framing prefix.
+        return json.loads(payload)
+    except json.JSONDecodeError:
+        pass
+
+    parts = [payload]
+    total = previous_size
+    for index in range(start + 1, len(lines)):
+        line = lines[index]
+        if not line.startswith(BUN_STDOUT_CONTINUATION):
+            break
+        fragment = line[len(BUN_STDOUT_CONTINUATION):]
+        # Rust ends each nonfinal fragment as close to 384 bytes as a valid
+        # UTF-8 character boundary permits. Refuse to join output across a
+        # short fragment, a different stream tag or an intervening log line.
+        if not fragment or previous_size + len(fragment[0].encode("utf-8")) <= HOST_LOG_CHUNK_BYTES:
+            break
+        previous_size = len(fragment.encode("utf-8"))
+        total += previous_size
+        smoke.require(previous_size <= HOST_LOG_CHUNK_BYTES and total <= WITNESS_LIMIT,
+                      f"oversized framed {prefix.strip()} record")
+        parts.append(fragment)
+
+    return json.loads("".join(parts))
 
 
 def launch_facts(evidence: smoke.Evidence, app: Path, census: Path, witness_dir: Path,
@@ -236,7 +261,7 @@ def launch_facts(evidence: smoke.Evidence, app: Path, census: Path, witness_dir:
     for path in logs:
         with path.open("xb"):
             pass
-    before = witness_snapshot(witness_dir)
+    before = smoke.ready_snapshot(witness_dir)
     allowed = evidence.root / "broker-allowed/sentinel.txt"
     denied = evidence.root / "broker-denied/sentinel.txt"
     smoke.require(denied.read_bytes() == b"GH1404_DENIED_SENTINEL\n", "outside sentinel changed before launch")
@@ -257,9 +282,16 @@ def launch_facts(evidence: smoke.Evidence, app: Path, census: Path, witness_dir:
         smoke.require(all(smoke.current_exact_role(role) for role in roles), "observed process family changed before Quit")
         evidence.record(step=phase + "-facts-and-window", app=str(app), window_ids=windows,
                         roles=[asdict(role) for role in roles], decoys=DECOYS)
-        native_reply = smoke.request_native_quit(evidence, app, host_fact, phase)
-        smoke.wait_roles_gone(host, bun, roles, evidence, phase)
+        exit_observer = smoke.NativeExitStatus(host_fact)
+        try:
+            native_reply = smoke.request_native_quit(evidence, app, host_fact, phase)
+            smoke.wait_roles_gone(host, bun, roles, evidence, phase)
+            host_exit = exit_observer.wait()
+        finally:
+            exit_observer.close()
         output = bounded_logs(logs)
+        smoke.require_clean_host_exit(host_exit, bounded_logs((logs[1],)))
+        evidence.record(step=phase + "-kernel-host-success", **host_exit)
         smoke.require(one_record(output, FIRST) == witness["facts"]["early"], "final early log differs from live witness")
         smoke.require(one_record(output, BEFORE_READY) == witness["facts"], "final fact log differs from live witness")
         ready = one_record(output, READY)
@@ -278,7 +310,8 @@ def launch_facts(evidence: smoke.Evidence, app: Path, census: Path, witness_dir:
         return {"phase": phase, "app": str(app), "window_ids": windows,
                 "roles": [asdict(role) for role in roles], "witness": witness,
                 "application_quit_reply": True, "unsignaled_retirement": True,
-                "broker_allowed_and_denied_verified": True, "native_quit": native_reply}
+                "broker_allowed_and_denied_verified": True, "native_quit": native_reply,
+                "host_exit": host_exit}
     finally:
         observer.close()
 
@@ -317,7 +350,7 @@ def bootstrap_controls(evidence: smoke.Evidence, app: Path, install_root: Path,
                              "--timestamp=none", "--identifier", smoke.APP_ID, str(copied)], timeout=60)
             evidence.command(name + "-valid-outer-signature", ["/usr/bin/codesign", "--verify",
                              "--deep", "--strict", "--verbose=2", str(copied)], timeout=60)
-            before = witness_snapshot(witness_dir)
+            before = smoke.ready_snapshot(witness_dir)
             refusal = security.refusal(evidence, copied, name, empty_path)
             stem = f"{evidence.count:03d}-{name}-launch"
             output = bounded_logs((evidence.root / "logs" / (stem + ".stdout"),
@@ -326,7 +359,7 @@ def bootstrap_controls(evidence: smoke.Evidence, app: Path, install_root: Path,
                           f"{name}: refusal did not reach the exact generated-owner check")
             smoke.require(FIRST not in output and BEFORE_READY not in output and READY not in output,
                           f"{name}: application dependency or Ready effect occurred")
-            smoke.require(witness_snapshot(witness_dir) == before, f"{name}: a new Ready witness appeared")
+            smoke.require(smoke.ready_snapshot(witness_dir) == before, f"{name}: a new Ready witness appeared")
             row = {**refusal, "generated_path": relative, "mutation": mutation,
                    "original_sha256": original_hash, "changed_sha256": changed_hash,
                    "outer_signature_valid": True, "same_size_comment_tamper": mutation == "tamper",

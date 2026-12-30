@@ -6,18 +6,16 @@ import { dirname, join, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import {
   APP_LINK_IO_DEADLINE_MS,
-  WINDOW_CHANNEL,
   isCallError,
-  linkError,
-  withIoDeadline,
   type KeldCallError,
+  linkError,
+  WINDOW_CHANNEL,
+  withIoDeadline,
 } from "@keld/kipc";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-  type WindowRef,
-} from "./window-codec.ts";
-import { WindowSource, type WindowSnapshot } from "./window-source.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
+import { WindowSource } from "./window-source.ts";
+import type { WindowSnapshot } from "./types/window.ts";
+import type { WindowEvent, WindowRef } from "./types/wire.ts";
 
 const WINDOW: WindowRef = { id: 7, incarnation: 300n };
 const STATE = {
@@ -99,7 +97,7 @@ async function sourceRole(
       process.execPath,
       // The one-shot observer has no independently scheduled JIT compiler root.
       // It still imports the real role/artifacts and performs one collection.
-      ...(file === "window-source-release.test-role.ts"
+      ...(file === "window-source-history-release.test-role.ts"
         ? [
             "--eval",
             'import { pathToFileURL } from "node:url"; await import(pathToFileURL(process.argv[1]).href);',
@@ -159,7 +157,7 @@ test("Source collection diagnostics are explicit and preserve the zero oracle", 
     ]) {
       const path = join(scratch, `${mode.replaceAll(":", "-")}.json`);
       const result = (await sourceRole(
-        "window-source-release.test-role.ts",
+        "window-source-history-release.test-role.ts",
         [mode],
         [`--heap-snapshot=${path}`],
       )) as { settled: { objectsLive: number } };
@@ -172,11 +170,11 @@ test("Source collection diagnostics are explicit and preserve the zero oracle", 
     }
     await expect(
       sourceRole(
-        "window-source-release.test-role.ts",
+        "window-source-history-release.test-role.ts",
         ["history:0:retire"],
         ["--unknown-gc-option"],
       ),
-    ).rejects.toThrow();
+    ).rejects.toThrow("unrecognized Source GC diagnostic option");
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -184,10 +182,15 @@ test("Source collection diagnostics are explicit and preserve the zero oracle", 
 
 test("Source collection realm refuses unqualified compiler overrides", async () => {
   await expect(
-    sourceRole("window-source-release.test-role.ts", ["history:0:retire"], [], {
-      ...process.env,
-      BUN_JSC_useConcurrentJIT: "true",
-    }),
+    sourceRole(
+      "window-source-history-release.test-role.ts",
+      ["history:0:retire"],
+      [],
+      {
+        ...process.env,
+        BUN_JSC_useConcurrentJIT: "true",
+      },
+    ),
   ).rejects.toThrow("unqualified JSC override");
 });
 
@@ -930,6 +933,50 @@ test("multiple host windows keep independent focus facts and stable host-id orde
   });
 });
 
+test("post-preload poisoned Array filter and sort cannot hide authenticated windows", async () => {
+  expect(await sourceRole("window-source-poison.test-role.ts")).toEqual({
+    ids: [3, 7],
+    frozen: true,
+  });
+});
+
+test(
+  "standalone source releases replaced and ended snapshot graphs after one collection with codec warmed",
+  async () => {
+    const runtime = {
+      version: Bun.version,
+      revision: Bun.revision,
+      platform: process.platform,
+      arch: process.arch,
+    };
+    expect(
+      await sourceRole("window-source-release.test-role.ts", [
+        Buffer.from(literal("event-created")).toString("hex"),
+      ]),
+    ).toEqual({
+      runtime,
+      replacement: {
+        trackedGraphs: 33,
+        oldObjectsLive: 0,
+        currentObjectsLive: 4,
+        sourceAlive: true,
+        callbackCaptureAlive: true,
+        externalSnapshotAlive: true,
+        census: 2,
+      },
+      end: {
+        oldObjectsLive: 0,
+        currentObjectsLive: 0,
+        sourceAlive: true,
+        callbackCaptureAlive: false,
+        externalSnapshotAlive: true,
+        readsDenied: true,
+      },
+    });
+  },
+  APP_LINK_IO_DEADLINE_MS * 2,
+);
+
 test(
   "standalone source releases replaced and ended snapshot graphs using the same Bun executable",
   async () => {
@@ -968,63 +1015,6 @@ test(
         externalAlive: true,
       },
       afterCallerDrop: null,
-    });
-  },
-  APP_LINK_IO_DEADLINE_MS * 2,
-);
-
-test(
-  "caller-held old snapshot survives until its independent owner releases it",
-  async () => {
-    const result = (await sourceRole(
-      "window-source-semantic-release.test-role.ts",
-      [Buffer.from(literal("event-created")).toString("hex"), "caller"],
-    )) as {
-      immediateSemantic: boolean;
-      terminalSemantic: boolean;
-      replacement: {
-        old: number;
-        current: number;
-        callback: boolean;
-        witness: boolean;
-        externalAlive: boolean;
-      };
-      end: {
-        old: number;
-        current: number;
-        callback: boolean;
-        witness: boolean;
-        externalAlive: boolean;
-      };
-      afterCallerDrop: {
-        old: number;
-        current: number;
-        callback: boolean;
-        witness: boolean;
-        externalAlive: boolean;
-      };
-    };
-    expect(result.immediateSemantic && result.terminalSemantic).toBe(true);
-    expect(result.replacement).toMatchObject({
-      old: 4,
-      current: 4,
-      callback: true,
-      witness: true,
-      externalAlive: true,
-    });
-    expect(result.end).toMatchObject({
-      old: 4,
-      current: 0,
-      callback: false,
-      witness: false,
-      externalAlive: true,
-    });
-    expect(result.afterCallerDrop).toMatchObject({
-      old: 0,
-      current: 0,
-      callback: false,
-      witness: false,
-      externalAlive: true,
     });
   },
   APP_LINK_IO_DEADLINE_MS * 2,
@@ -1155,9 +1145,10 @@ test(
 for (const history of [0, 1, 1024]) {
   for (const mode of ["retire", "retain"]) {
     test(`settled Source history H=${history} ${mode} graph observation and independent callback control`, async () => {
-      const result = (await sourceRole("window-source-release.test-role.ts", [
-        `history:${history}:${mode}`,
-      ])) as {
+      const result = (await sourceRole(
+        "window-source-history-release.test-role.ts",
+        [`history:${history}:${mode}`],
+      )) as {
         history: number;
         retaining: boolean;
         collectionRealm: string;

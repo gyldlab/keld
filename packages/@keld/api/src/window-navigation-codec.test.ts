@@ -1,12 +1,12 @@
 /** Independent appended postcard literals; no native identity/operation is created. */
 import { expect, test } from "bun:test";
 import {
-  encodeWindowRequest,
+  decodeWindowEvent,
   decodeWindowRequest,
-  encodeWindowResponse,
   decodeWindowResponse,
   encodeWindowEvent,
-  decodeWindowEvent,
+  encodeWindowRequest,
+  encodeWindowResponse,
 } from "./window-codec.ts";
 
 test("append-only LoadUrl7 Loaded9 and native navigation events8/9", () => {

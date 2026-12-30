@@ -903,6 +903,112 @@ fn recovered_native_window_survives_late_package_pre_ready_quit() {
     assert_late_package_boot_mode(true, true);
 }
 
+/// Sends the Quit that the Dock, scripts, logout and shutdown all send, and checks
+/// the reply. macOS abandons a logout or shutdown when an app answers "canceled"
+/// (-128), so accepting the request must not say that, even if a window objects.
+fn request_system_quit(pid: u32) {
+    let script = format!(
+        "ObjC.import('Foundation'); \
+         const target = $.NSAppleEventDescriptor.descriptorWithProcessIdentifier({pid}); \
+         const quit = $.NSAppleEventDescriptor\
+           .appleEventWithEventClassEventIDTargetDescriptorReturnIDTransactionID(\
+             0x61657674, 0x71756974, target, -1, 0); \
+         const failure = Ref(); \
+         const reply = quit.sendEventWithOptionsTimeoutError(3, 10, failure); \
+         const code = reply.isNil() ? reply : reply.paramDescriptorForKeyword(0x6572726e); \
+         reply.isNil() ? 'no reply' : 'reply ' + (code.isNil() ? 0 : code.int32Value);"
+    );
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", &script])
+        .output()
+        .expect("system Quit request");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "reply 0",
+        "{output:?}"
+    );
+}
+
+const SYSTEM_QUIT_ROLE: &str = r#"
+import { createConnection } from "node:net";
+import { createInterface } from "node:readline";
+const control = createConnection({ path: process.env.KELD_T1B_CONTROL! });
+await new Promise<void>((resolve, reject) => { control.once("connect", resolve); control.once("error", reject); });
+const report = (message: string) => control.write(`${message}\n`);
+const { app, BrowserWindow } = await import("./packages/@keld/electron/src/index.ts");
+app.on("window-all-closed", () => report("ALL_CLOSED"));
+await app.whenReady();
+let unsaved = true;
+for (const name of ["first", "second"]) {
+  const win = new BrowserWindow({ width: 320, height: 240 });
+  win.on("close", (event) => {
+    if (name === "second" && unsaved) { event.preventDefault(); report("KEPT second"); }
+    else report(`CLOSED ${name}`);
+  });
+}
+report(`OPEN ${process.pid}`);
+for await (const command of createInterface({ input: control })) {
+  if (command === "SAVED") { unsaved = false; report("SAVED"); }
+}
+"#;
+
+// An ordinary app has no Quit menu route of its own, so the operating system's
+// Quit must reach its windows, respect a refusal, and end the app at the last one.
+#[test]
+fn a_system_quit_asks_every_window_and_ends_an_app_without_windows() {
+    let fixture = ProductFixture::new("system-quit");
+    let staged = stage_role(&fixture, SYSTEM_QUIT_ROLE, false);
+    let listener_path = fixture.root.path().join("quit.sock");
+    let listener = UnixListener::bind(&listener_path).expect("Quit control");
+    listener.set_nonblocking(true).expect("bounded accept");
+    let child = Command::new(staged.host())
+        .process_group(0)
+        .current_dir(staged.root())
+        .env("KELD_T1B_CONTROL", &listener_path)
+        .env("KELD_DEV_LEASE", "stdin-v1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("shipping Host");
+    let mut cleanup = ShippingLaunchCleanup::new(child);
+    let host = cleanup.cli.as_mut().expect("live Host");
+    let host_pid = host.id();
+    let _lease = host.stdin.take().expect("retain dev lease");
+    let stream = accept_before(&listener, Instant::now() + EVENT_DEADLINE);
+    stream
+        .set_read_timeout(Some(EVENT_DEADLINE))
+        .expect("bounded read");
+    let mut reader = BufReader::new(stream.try_clone().expect("control clone"));
+    let mut writer = stream;
+    let open = read_control_line(&mut reader);
+    let bun_pid = parse_pid(open.strip_prefix("OPEN "), &open);
+    cleanup.record_authenticated_groups(process_group(host_pid), process_group(bun_pid));
+    assert_eq!(visible_app_windows(host_pid).len(), 2, "two real windows");
+
+    request_system_quit(host_pid);
+    let mut answers = [
+        read_control_line(&mut reader),
+        read_control_line(&mut reader),
+    ];
+    answers.sort();
+    assert_eq!(answers, ["CLOSED first", "KEPT second"]);
+    writer.write_all(b"SAVED\n").expect("allow the last close");
+    assert_eq!(read_control_line(&mut reader), "SAVED");
+
+    request_system_quit(host_pid);
+    assert_eq!(read_control_line(&mut reader), "CLOSED second");
+    assert_eq!(read_control_line(&mut reader), "ALL_CLOSED");
+    await_visible_native_close(host_pid);
+
+    // The app chose to stay without windows; a further Quit must still end it.
+    request_system_quit(host_pid);
+    let output = wait_child_output(cleanup.release(), EVENT_DEADLINE);
+    assert!(output.status.success(), "system Quit failed: {output:?}");
+    await_process_gone(bun_pid);
+}
+
 const LATE_PACKAGE_BOOT_MODE_ROLE: &str = r#"
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
@@ -975,15 +1081,19 @@ fn stage_late_package(
     fixture: &ProductFixture,
     with_sidecar: bool,
 ) -> keld_cli::boot::DevBootStage {
+    stage_role(fixture, LATE_PACKAGE_BOOT_MODE_ROLE, with_sidecar)
+}
+
+fn stage_role(
+    fixture: &ProductFixture,
+    role: &str,
+    with_sidecar: bool,
+) -> keld_cli::boot::DevBootStage {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
         .expect("workspace root");
-    fs::write(
-        fixture.project.join("src/main.ts"),
-        LATE_PACKAGE_BOOT_MODE_ROLE,
-    )
-    .expect("ordinary unbundled entry");
+    fs::write(fixture.project.join("src/main.ts"), role).expect("ordinary unbundled entry");
     if with_sidecar {
         fs::copy(
             repo.join("packages/@keld/kipc/src/transport.ts"),

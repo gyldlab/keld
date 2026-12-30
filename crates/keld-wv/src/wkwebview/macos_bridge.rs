@@ -7,13 +7,17 @@
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, ProtocolObject};
 use objc2::{DeclaredClass, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{MainThreadMarker, NSObjectProtocol, NSProcessInfo, NSString};
+use objc2_foundation::{
+    MainThreadMarker, NSDictionary, NSNumber, NSObjectProtocol, NSProcessInfo, NSString,
+};
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
@@ -25,8 +29,8 @@ use crate::WebviewId;
 use crate::error::WvError;
 use crate::wv_link::{AppPageCall, AppWvLinkEnvelope, decode_app_wv_link};
 use crate::wv_link::{
-    WvConsumerDisposition, WvLinkEnvelope, WvLinkMode, WvLinkRejectReason, decode_wv_link,
-    decode_wv_link_for_mode,
+    WvConsumerDisposition, WvDispatchCertainty, WvLinkEnvelope, WvLinkRejectReason,
+    decode_compat_wv_link, decode_wv_link,
 };
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -386,6 +390,8 @@ pub enum RendererBridgeOperation {
     Send {
         /// Exact literal channel.
         channel: String,
+        /// Native original invocation which owns the preflight reservation.
+        invocation_id: u32,
     },
     /// Original app-world consumer completed an addressed event.
     Consumed {
@@ -401,6 +407,15 @@ pub enum RendererBridgeOperation {
         /// True only when `WebKit` reported no evaluation error.
         completed: bool,
     },
+    /// The addressed document is gone. This is the only receipt still owed for
+    /// the event: no consumer result can follow, and no evaluation is running.
+    EventRetired {
+        /// Whether the document could already have seen the event.
+        certainty: WvDispatchCertainty,
+    },
+    /// Core's own wake for its dispatcher: the DATA lane became free while a
+    /// preflight waited for it. Never minted from a page or native callback.
+    LaneReleased,
 }
 
 /// Native-only observation of the existing authenticated role's stop witness.
@@ -447,6 +462,63 @@ pub struct RendererBridgeRequest {
 }
 
 impl RendererBridgeRequest {
+    /// Wake the existing dispatcher; carries no document, payload or authority.
+    #[must_use]
+    pub const fn lane_released() -> Self {
+        Self {
+            webview: WebviewId(0),
+            navigation: 0,
+            request: 0,
+            channel: 0,
+            payload: Vec::new(),
+            operation: RendererBridgeOperation::LaneReleased,
+            document_lease: None,
+            native_facts: None,
+            role_witness: None,
+        }
+    }
+    /// Receipt for an event that never reached a document. The UI thread sends
+    /// it instead of evaluating, so it carries the stamp Core addressed and no
+    /// lease: there is no living native binding to name.
+    #[must_use]
+    pub(super) const fn event_not_dispatched(
+        webview: WebviewId,
+        navigation: u64,
+        request: u32,
+    ) -> Self {
+        Self {
+            webview,
+            navigation,
+            request,
+            channel: 0,
+            payload: Vec::new(),
+            operation: RendererBridgeOperation::EventRetired {
+                certainty: WvDispatchCertainty::NotDispatched,
+            },
+            document_lease: None,
+            native_facts: None,
+            role_witness: None,
+        }
+    }
+    /// Model one admitted native request for Core component tests.
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    pub(super) fn fixture(
+        lease: super::MacNativeDocumentLease,
+        sequence: u32,
+        operation: RendererBridgeOperation,
+        role: RendererRoleWitness,
+        url: super::MacNavigationUrl,
+        origin: super::MacNavigationUrl,
+    ) -> Self {
+        let mut request = request_for_lease(lease, sequence, operation, Vec::new());
+        request.role_witness = Some(role);
+        request.native_facts = Some(NativeMessageFacts {
+            url,
+            native_origin: (None, None, 0),
+            serialized_origin: Some(origin),
+        });
+        request
+    }
     /// Select operation before using the legacy numeric accessors.
     #[must_use]
     pub const fn operation(&self) -> &RendererBridgeOperation {
@@ -473,13 +545,6 @@ impl RendererBridgeRequest {
         self.native_facts
             .as_ref()
             .and_then(NativeMessageFacts::origin)
-    }
-    /// Actual same-message native origin tuple; serialization is separately qualified.
-    #[must_use]
-    pub fn native_origin_tuple(&self) -> Option<(&str, &str, i64)> {
-        self.native_facts
-            .as_ref()
-            .map(NativeMessageFacts::native_origin_tuple)
     }
 
     /// Returns the host-minted `WebView` identity that admitted this request.
@@ -604,6 +669,25 @@ pub enum RendererBridgeOutcome {
 }
 
 impl RendererBridgeOutcome {
+    /// What Core is still owed when nothing can receive this outcome. Only an
+    /// event holds a Core charge until the native side answers.
+    #[must_use]
+    pub const fn receipt_when_undelivered(&self) -> Option<RendererBridgeRequest> {
+        match self {
+            Self::Event {
+                webview,
+                navigation,
+                request,
+                ..
+            } => Some(RendererBridgeRequest::event_not_dispatched(
+                *webview,
+                *navigation,
+                *request,
+            )),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub(super) const fn webview(&self) -> Option<WebviewId> {
         match self {
@@ -646,11 +730,17 @@ impl RendererBridgeOutcome {
     }
 }
 
+/// The outcome receiver, and a sender that wakes its reader when the UI loop ends.
+pub(super) type RendererOutcomeChannel = (
+    Sender<RendererBridgeOutcome>,
+    Receiver<RendererBridgeOutcome>,
+);
+
 /// Core-facing bounded request sender plus UI-facing terminal outcomes.
 #[derive(Debug)]
 pub struct RendererBridgeEndpoint {
     pub(super) requests: SyncSender<RendererBridgeRequest>,
-    pub(super) outcomes: Option<Receiver<RendererBridgeOutcome>>,
+    pub(super) outcomes: Option<RendererOutcomeChannel>,
     pub(super) admitted_channel: u16,
 }
 
@@ -674,7 +764,10 @@ impl RendererBridgeEndpoint {
     #[must_use]
     pub fn new(
         requests: SyncSender<RendererBridgeRequest>,
-        outcomes: Receiver<RendererBridgeOutcome>,
+        outcomes: (
+            Sender<RendererBridgeOutcome>,
+            Receiver<RendererBridgeOutcome>,
+        ),
         admitted_channel: u16,
     ) -> Self {
         Self {
@@ -845,7 +938,7 @@ struct OriginalBridgeInputs {
 
 pub(super) struct InstalledRendererBridge {
     pub(super) bridge: MacRendererBridge,
-    pub(super) outcomes: Option<Receiver<RendererBridgeOutcome>>,
+    pub(super) outcomes: Option<RendererOutcomeChannel>,
 }
 
 struct HandlerIvars {
@@ -1027,7 +1120,7 @@ impl MacRendererBridge {
                 Retained::as_ptr(&controller).cast::<()>() as usize,
                 app_world.clone(),
                 HandlerRole::App,
-                Some(app_state.clone()),
+                Some(std::rc::Rc::clone(app_state)),
                 mtm,
             ));
             for (source, world) in [
@@ -1084,7 +1177,9 @@ impl MacRendererBridge {
             pending_event: None,
             evaluations: 0,
             retiring_at: None,
+            page_ended: false,
             control_fault: false,
+            revoked_by_bound: None,
             last_message: 0,
             wake,
             requests,
@@ -1312,7 +1407,7 @@ impl MacRendererBridge {
             // Initial binds are admitted by actual world/controller/mainframe/view
             // callbacks. Hook asks installed scripts to request them; it does not
             // queue early page work or hand a page any credential.
-            let app_bind: std::borrow::Cow<'_, str> =
+            let app_bind: std::borrow::Cow<'static, str> =
                 std::borrow::Cow::Borrowed("globalThis.__keldAppTryBind?.(); void 0;");
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             let app_bind = if boot_diagnostic::enabled() {
@@ -1332,15 +1427,15 @@ impl MacRendererBridge {
             evaluate_owned(
                 view,
                 &app_world,
-                &app_bind,
-                app.clone(),
+                app_bind,
+                std::rc::Rc::clone(&app),
                 EvaluationPurpose::Control,
             );
             evaluate_owned(
                 view,
                 &trusted_world,
                 "globalThis.__keldBridgeNativeTryBind?.(); void 0;",
-                app.clone(),
+                std::rc::Rc::clone(&app),
                 EvaluationPurpose::Control,
             );
             Ok(())
@@ -1397,6 +1492,23 @@ impl MacRendererBridge {
             app.borrow_mut().flush_controls();
         }
     }
+    /// Run on every UI-loop turn, never inside a `WebKit` callback. A lease can
+    /// be revoked with no script or capacity wake, and a failed evaluation can
+    /// be judged only after `WebKit` has said whether its page died.
+    pub(super) fn settle_event_after_turn(&self, view: Option<&super::View>) {
+        if let Some(app) = &self.app {
+            let mut state = app.borrow_mut();
+            state.retire_lost_event();
+            state.report_failed_event();
+            let revoked = state.revoked_by_bound.take();
+            drop(state);
+            if let Some(stamp) = revoked
+                && let Some(resource) = view.and_then(|view| view.resource.as_ref())
+            {
+                resource.navigation.fail_revoked(stamp);
+            }
+        }
+    }
     pub(super) fn service_original_calls(&self, webview: &wry::WryWebView) -> Result<(), WvError> {
         if let Some(app) = &self.app {
             let world = self
@@ -1408,54 +1520,88 @@ impl MacRendererBridge {
         Ok(())
     }
     pub(super) fn retirement_deadline(&self) -> Option<std::time::Instant> {
-        self.app
-            .as_ref()?
-            .borrow()
-            .retiring_at?
-            .checked_add(std::time::Duration::from_secs(5))
+        let state = self.app.as_ref()?.borrow();
+        state.retiring_at?.checked_add(state.retirement_bound())
     }
     pub(super) fn retirement_requested(&self) -> bool {
         self.app
             .as_ref()
             .is_some_and(|app| app.borrow().retiring_at.is_some())
     }
-    pub(super) fn try_finish_retirement(&self) -> Result<bool, WvError> {
+    /// End this document for a closing view. A page whose script never returns
+    /// keeps running after `WebKit` closes its view, so one trivial evaluation
+    /// asks a page with nothing in flight whether it still answers.
+    pub(super) fn retire(&self, webview: &WKWebView) {
+        let asks = self.app.as_ref().filter(|app| {
+            let state = app.borrow();
+            // A view that never loaded has no page, and asking would start one.
+            let has_page = state.stamp.is_some() || state.prepared.is_some();
+            has_page && state.retiring_at.is_none() && state.evaluations == 0
+        });
+        self.destroy();
+        if let Some((app, world)) = asks.zip(self.app_world.as_ref()) {
+            let app = std::rc::Rc::clone(app);
+            evaluate_owned(webview, world, "0", app, EvaluationPurpose::Control);
+        }
+    }
+    /// A script that never returns would hold this document for ever. After a
+    /// short wait, end the page's process: `WebKit` then completes every
+    /// evaluation with an error, and only that proves the view may be released.
+    pub(super) fn try_finish_retirement(&self, webview: &WKWebView) -> Result<bool, WvError> {
         let Some(app) = &self.app else {
             return Ok(true);
         };
-        let mut state = app.borrow_mut();
-        state.flush_controls();
-        if state.evaluations_drained() {
-            return Ok(true);
-        }
-        if state.control_fault
-            || state
+        let end_page = {
+            let mut state = app.borrow_mut();
+            state.flush_controls();
+            if state.evaluations_drained() {
+                return Ok(true);
+            }
+            let overdue = state
                 .retiring_at
-                .is_some_and(|started| started.elapsed() >= std::time::Duration::from_secs(5))
-        {
-            return Err(bridge_error(
-                "original preload evaluation/control quiescence unproved; retain native view and image custody",
-            ));
+                .is_some_and(|started| started.elapsed() >= state.retirement_bound());
+            let page_blocks = state.evaluations > 0 && !state.page_ended;
+            if state.control_fault || (overdue && !page_blocks) {
+                return Err(bridge_error(
+                    "original preload evaluation/control quiescence unproved; retain native view and image custody",
+                ));
+            }
+            if overdue {
+                state.page_ended = true;
+                state.retiring_at = Some(std::time::Instant::now());
+            }
+            overdue
+        };
+        if end_page {
+            // WebKit may complete the evaluations before this returns.
+            end_page_process(webview);
         }
         Ok(false)
     }
 
+    /// Returns the receipt the caller must hand to Core when the outcome's
+    /// document was replaced on the way here. That race is ordinary, so it is
+    /// not an error; an error means this bridge's own state is inconsistent.
     pub(super) fn deliver(
         &self,
         webview: &wry::WryWebView,
         outcome: RendererBridgeOutcome,
-    ) -> Result<(), WvError> {
+    ) -> Result<Option<RendererBridgeRequest>, WvError> {
         if matches!(outcome, RendererBridgeOutcome::ControlCapacity) {
-            return self.service_original_calls(webview);
+            self.service_original_calls(webview)?;
+            return Ok(None);
         }
         let Some(app) = &self.app else {
-            return self.deliver_numeric(webview, outcome);
+            self.deliver_numeric(webview, outcome)?;
+            return Ok(None);
         };
         let Some(world) = &self.app_world else {
             return Err(bridge_error("original bridge lacks app world"));
         };
         app.borrow_mut().flush_controls();
         let navigation = outcome.navigation();
+        let undelivered = outcome.receipt_when_undelivered();
+        let mut receipt = None;
         match outcome {
             RendererBridgeOutcome::Preflight {
                 request, accepted, ..
@@ -1465,10 +1611,18 @@ impl MacRendererBridge {
                 channel,
                 payload,
                 ..
-            } => Self::deliver_event(webview, world, app, navigation, request, &channel, &payload),
+            } => {
+                if !Self::deliver_event(
+                    webview, world, app, navigation, request, &channel, &payload,
+                )? {
+                    receipt = undelivered;
+                }
+                Ok(())
+            }
             other => self.deliver_app_other(webview, world, app, other),
         }?;
-        self.service_original_calls(webview)
+        self.service_original_calls(webview)?;
+        Ok(receipt)
     }
 
     fn deliver_preflight(
@@ -1515,6 +1669,7 @@ impl MacRendererBridge {
         Ok(())
     }
 
+    /// Returns false when the addressed document is no longer the living one.
     fn deliver_event(
         webview: &wry::WryWebView,
         world: &WKContentWorld,
@@ -1523,35 +1678,45 @@ impl MacRendererBridge {
         request: u32,
         channel: &str,
         payload: &[u8],
-    ) -> Result<(), WvError> {
+    ) -> Result<bool, WvError> {
         let mut state = app.borrow_mut();
-        if state.retiring_at.is_some()
-            || state.control_fault
+        if state.control_fault
             || state.pending_event.is_some()
             || request == 0
             || channel.len() > 256
-            || payload.len() > 4096
-            || !state.registered
+            || payload.len() > crate::wv_link::MAX_COMPAT_PAYLOAD_LEN
         {
             return Err(bridge_error(
                 "addressed event cannot enter bounded native delivery",
             ));
         }
-        let stamp = state
-            .current()
-            .filter(|stamp| u64::from(stamp.generation.get()) == navigation)
-            .ok_or_else(|| bridge_error("addressed event targets an old native document"))?;
         let lease = state
-            .document
-            .borrow()
-            .lease_for(stamp)
-            .map(super::MacNativeDocumentLease)
-            .ok_or_else(|| bridge_error("addressed event native lease revoked"))?;
+            .current()
+            .filter(|stamp| {
+                state.retiring_at.is_none() && u64::from(stamp.generation.get()) == navigation
+            })
+            .and_then(|stamp| state.document.borrow().lease_for(stamp))
+            .map(super::MacNativeDocumentLease);
+        let Some(lease) = lease else {
+            return Ok(false);
+        };
+        // Core routes only to a document whose registration it has accepted.
+        if !state.registered {
+            return Err(bridge_error("addressed event precedes its registration"));
+        }
         let token = state
             .app_credential
             .clone()
             .ok_or_else(|| bridge_error("addressed event has no current app binding"))?;
-        let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"event","document":token,"delivery":request,"channel":channel,"payload":payload})).map_err(|_|bridge_error("addressed event serialization failed"))?;
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let addressed = if std::mem::take(&mut state.fixture.address_next_event_elsewhere) {
+            credential()?
+        } else {
+            token.clone()
+        };
+        #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
+        let addressed = &token;
+        let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"event","document":addressed,"delivery":request,"channel":channel,"payload":BASE64.encode(payload)})).map_err(|_|bridge_error("addressed event serialization failed"))?;
         state.pending_event = Some(PendingAppEvent {
             id: request,
             lease: lease.clone(),
@@ -1565,11 +1730,11 @@ impl MacRendererBridge {
         evaluate_owned(
             webview,
             world,
-            &format!("globalThis.__keldAppNativeEvent({json});"),
-            app.clone(),
+            PageScript::with_data(APP_EVENT, json),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::Event { id: request, lease },
         );
-        Ok(())
+        Ok(true)
     }
 
     fn deliver_app_other(
@@ -1588,7 +1753,7 @@ impl MacRendererBridge {
                 ..
             } => {
                 if state.pending_send.as_ref().is_none_or(|send| {
-                    send.id != request
+                    send.trace.message != request
                         || u64::from(send.lease.stamp().observed_generation()) != navigation
                 }) {
                     return Ok(());
@@ -1600,14 +1765,23 @@ impl MacRendererBridge {
                     let token = state.app_credential.as_ref().ok_or_else(|| {
                         bridge_error("terminal result has no current app binding")
                     })?;
-                    let json=serde_json::to_string(&serde_json::json!({"v":2,"kind":"send-result","document":token,"message":request,"disposition":disposition})).map_err(|_|bridge_error("private terminal serialization failed"))?;
+                    let script = compat_send_terminal_script(token, request, &disposition, false)?;
+                    let outcome =
+                        if matches!(disposition, crate::wv_link::WvTerminalDisposition::Consumed) {
+                            SendOutcome::Consumed
+                        } else {
+                            SendOutcome::OtherRemote
+                        };
                     drop(state);
                     evaluate_owned(
                         webview,
                         world,
-                        &format!("globalThis.__keldAppNativeTerminal({json});"),
-                        app.clone(),
-                        EvaluationPurpose::Control,
+                        script,
+                        std::rc::Rc::clone(app),
+                        EvaluationPurpose::Send {
+                            trace: send.trace,
+                            outcome,
+                        },
                     );
                 }
                 Ok(())
@@ -1652,8 +1826,8 @@ impl MacRendererBridge {
                 evaluate_owned(
                     webview,
                     world,
-                    &format!("globalThis.__keldAppRouteState({token},{ready});"),
-                    app.clone(),
+                    format!("globalThis.__keldAppRouteState({token},{ready});"),
+                    std::rc::Rc::clone(app),
                     EvaluationPurpose::Control,
                 );
                 Ok(())
@@ -1703,13 +1877,16 @@ impl MacRendererBridge {
             evaluate_owned(
                 webview,
                 &self.world,
-                &format!("globalThis.__keldBridgeV2Result({private});"),
-                app.clone(),
+                PageScript::with_data(TRUSTED_RESULT, private),
+                std::rc::Rc::clone(app),
                 EvaluationPurpose::Control,
             );
         } else {
-            let script = format!("globalThis.__keldBridgeNativeResult({json});");
-            evaluate_in_world(webview, &self.world, &script);
+            evaluate_in_world(
+                webview,
+                &self.world,
+                &PageScript::with_data(DEV_RESULT, json),
+            );
         }
         Ok(())
     }
@@ -1863,6 +2040,216 @@ fn handle_message(
     }
 }
 
+enum CompatIngress<F> {
+    Trusted(WvLinkEnvelope, Option<F>),
+    RetainedConsumer(WvLinkEnvelope),
+    RetainedCall(AppWvLinkEnvelope),
+    SourceBound(Result<AppWvLinkEnvelope, WvLinkRejectReason>, Option<F>),
+    /// The page waits for this answer. Without its source facts the request is
+    /// refused to its own document, never dropped without a word.
+    Answered(AppWvLinkEnvelope, Result<Option<F>, WvError>),
+}
+
+fn route_compat_ingress<F>(
+    role: HandlerRole,
+    text: &str,
+    capture_facts: impl FnOnce() -> Result<Option<F>, WvError>,
+    check_frame: impl FnOnce() -> Result<(), WvError>,
+) -> Result<CompatIngress<F>, WvError> {
+    if role != HandlerRole::App {
+        let facts = capture_facts()?;
+        let envelope = decode_compat_wv_link(text.as_bytes())
+            .map_err(|reason| bridge_error(reject_detail(reason)))?;
+        return Ok(CompatIngress::Trusted(envelope, facts));
+    }
+    // Terminal receipts independently prove retained custody. Keep native
+    // frame binding, but do not acquire fresh source-data credit to finish.
+    match decode_app_wv_link(text.as_bytes()) {
+        Ok(AppWvLinkEnvelope::Transport(envelope @ WvLinkEnvelope::Consumed { .. })) => {
+            check_frame()?;
+            Ok(CompatIngress::RetainedConsumer(envelope))
+        }
+        Ok(control @ AppWvLinkEnvelope::CallFinished { .. }) => {
+            check_frame()?;
+            Ok(CompatIngress::RetainedCall(control))
+        }
+        Ok(
+            request @ (AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send { .. })
+            | AppWvLinkEnvelope::Call(_)),
+        ) => {
+            check_frame()?;
+            Ok(CompatIngress::Answered(request, capture_facts()))
+        }
+        input => Ok(CompatIngress::SourceBound(input, capture_facts()?)),
+    }
+}
+
+#[cfg(test)]
+mod compat_ingress_tests {
+    use super::*;
+
+    const CONSUMED: &str = r#"{"v":2,"kind":"consumed","document":"0123456789abcdef0123456789abcdef","delivery":1,"disposition":{"status":"consumed"}}"#;
+    const FINISHED: &str =
+        r#"{"v":1,"kind":"call-finished","document":"0123456789abcdef0123456789abcdef","call":2}"#;
+
+    #[test]
+    fn occupied_send_credit_refuses_exact_current_caller_without_fake_app_response() {
+        let document = "0123456789abcdef0123456789abcdef";
+        let script = local_send_refusal(document, 17, "native send credit occupied")
+            .expect("typed local refusal")
+            .expect("one current terminal script");
+        assert_eq!(script.code, APP_TERMINAL);
+        let encoded = script
+            .data
+            .as_deref()
+            .expect("only the private terminal entry point");
+        let receipt: serde_json::Value =
+            serde_json::from_str(encoded).expect("valid private terminal");
+        assert_eq!(receipt["document"], document);
+        assert_eq!(receipt["message"], 17);
+        assert_eq!(receipt["kind"], "send-result");
+        assert_eq!(receipt["disposition"]["status"], "refused");
+        assert_eq!(receipt["disposition"]["code"], "KELD-WV-011");
+        assert_eq!(
+            receipt["disposition"]["message"],
+            "native send credit occupied"
+        );
+        assert_eq!(receipt["localBeforeEnqueue"], true);
+        assert!(!encoded.contains("mainResp"));
+        let next = local_send_refusal(
+            document,
+            18,
+            "original send was not dispatched: renderer endpoint unavailable",
+        )
+        .expect("typed endpoint refusal")
+        .expect("next message remains separately addressed");
+        let next = next.data.expect("the message is data");
+        assert!(next.contains(r#""message":18"#));
+        assert!(!next.contains(r#""message":17"#));
+        let already_forwarded =
+            local_send_refusal(document, 19, "original function already forwarded its Send")
+                .expect("typed same-admission refusal")
+                .expect("a second forwarded Send has its own terminal script");
+        assert_eq!(already_forwarded.code, APP_TERMINAL);
+        let encoded = already_forwarded
+            .data
+            .as_deref()
+            .expect("no direct original callback result");
+        let receipt: serde_json::Value =
+            serde_json::from_str(encoded).expect("valid second terminal");
+        assert_eq!(receipt["document"], document);
+        assert_eq!(receipt["message"], 19);
+        assert_eq!(receipt["disposition"]["code"], "KELD-WV-011");
+        assert_eq!(receipt["disposition"]["status"], "refused");
+        assert_eq!(receipt["localBeforeEnqueue"], true);
+        assert!(!encoded.contains("mainResp"));
+    }
+
+    #[test]
+    fn typed_app_terminal_receipts_use_only_the_frame_gate() {
+        let frame_checks = std::cell::Cell::new(0);
+        for (input, consumed) in [(CONSUMED, true), (FINISHED, false)] {
+            let selected = route_compat_ingress::<()>(
+                HandlerRole::App,
+                input,
+                || Err(bridge_error("unexpected source-metadata gate")),
+                || {
+                    frame_checks.set(frame_checks.get() + 1);
+                    Ok(())
+                },
+            )
+            .expect("exact typed terminal receipt");
+            assert!(match selected {
+                CompatIngress::RetainedConsumer(WvLinkEnvelope::Consumed { .. }) => consumed,
+                CompatIngress::RetainedCall(AppWvLinkEnvelope::CallFinished {
+                    call: 2, ..
+                }) => !consumed,
+                _ => false,
+            });
+            assert!(
+                route_compat_ingress(
+                    HandlerRole::App,
+                    input,
+                    || Ok(Some(())),
+                    || Err(bridge_error("native frame refused")),
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(frame_checks.get(), 2);
+    }
+
+    #[test]
+    fn a_send_or_call_without_source_facts_keeps_its_answer() {
+        const SEND: &str = r#"{"v":2,"kind":"send","document":"0123456789abcdef0123456789abcdef","message":1,"channel":"topic","payload":""}"#;
+        const CALL: &str = r#"{"v":1,"kind":"call","document":"0123456789abcdef0123456789abcdef","call":1,"method":"sendMessage","args":[]}"#;
+        for input in [SEND, CALL] {
+            let refused = || Err(bridge_error("source budget is full"));
+            assert!(matches!(
+                route_compat_ingress::<()>(HandlerRole::App, input, refused, || Ok(())),
+                Ok(CompatIngress::Answered(
+                    AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send { .. })
+                        | AppWvLinkEnvelope::Call(_),
+                    Err(_)
+                ))
+            ));
+            assert!(
+                route_compat_ingress(
+                    HandlerRole::App,
+                    input,
+                    || Ok(Some(())),
+                    || Err(bridge_error("native frame refused")),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn trusted_nonterminal_and_malformed_messages_keep_source_gate() {
+        let malformed = FINISHED.replace(r#""call":2"#, r#""call":0"#);
+        let registered = format!(
+            r#"{{"v":1,"kind":"registered","document":"{}","methods":["request","registerMsgListener","sendMessage","listenOnce"]}}"#,
+            "0".repeat(32)
+        );
+        let meta_checks = std::cell::Cell::new(0);
+        for (role, input) in [
+            (HandlerRole::Trusted, CONSUMED),
+            (HandlerRole::Trusted, FINISHED),
+            (HandlerRole::App, registered.as_str()),
+            (HandlerRole::App, malformed.as_str()),
+        ] {
+            assert!(
+                route_compat_ingress::<()>(
+                    role,
+                    input,
+                    || {
+                        meta_checks.set(meta_checks.get() + 1);
+                        Err(bridge_error("source metadata refused"))
+                    },
+                    || Ok(()),
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(meta_checks.get(), 4);
+        assert!(matches!(
+            route_compat_ingress(HandlerRole::Trusted, CONSUMED, || Ok(Some(())), || Ok(())),
+            Ok(CompatIngress::Trusted(
+                WvLinkEnvelope::Consumed { .. },
+                Some(())
+            ))
+        ));
+        assert!(matches!(
+            route_compat_ingress(HandlerRole::App, &registered, || Ok(Some(())), || Ok(())),
+            Ok(CompatIngress::SourceBound(
+                Ok(AppWvLinkEnvelope::Registered { .. }),
+                Some(())
+            ))
+        ));
+    }
+}
+
 fn handle_compat_message(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
@@ -1870,37 +2257,41 @@ fn handle_compat_message(
     text: &str,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
-    let facts = ivars
-        .app
-        .as_ref()
-        .and_then(|app| app.borrow().document.borrow().source_binding())
-        .map(|source| capture_native_message_facts(frame, webview, &source))
-        .transpose();
-    let facts = facts?;
-    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    if ivars.role == HandlerRole::App
-        && let Some(facts) = &facts
-    {
-        match fixture_origin_probe(handler, text, facts) {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(error) => return Err(error),
+    let capture_facts = || {
+        ivars
+            .app
+            .as_ref()
+            .and_then(|app| app.borrow().document.borrow().source_binding())
+            .map(|source| capture_native_message_facts(frame, webview, &source))
+            .transpose()
+    };
+    let (input, facts) = match route_compat_ingress(ivars.role, text, capture_facts, || {
+        check_native_message_frame(frame, webview)
+    })? {
+        CompatIngress::Trusted(envelope, facts) => {
+            return handle_compat_envelope(handler, webview, envelope, Ok(facts));
         }
+        CompatIngress::RetainedConsumer(envelope) => {
+            return handle_compat_envelope(handler, webview, envelope, Ok(None));
+        }
+        CompatIngress::RetainedCall(control) => {
+            return handle_app_control(handler, webview, control);
+        }
+        CompatIngress::SourceBound(input, facts) => (input, Ok(facts)),
+        CompatIngress::Answered(input, facts) => (Ok(input), facts),
+    };
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    if let Ok(Some(facts)) = &facts
+        && fixture_origin_probe(handler, text, facts)?
+    {
+        return Ok(());
     }
-    if ivars.role == HandlerRole::App {
-        decode_app_wv_link(text.as_bytes())
-            .map_err(|reason| bridge_error(reject_detail(reason)))
-            .and_then(|input| match input {
-                AppWvLinkEnvelope::Transport(envelope) => {
-                    handle_compat_envelope(handler, webview, envelope, facts)
-                }
-                AppWvLinkEnvelope::Call(call) => handle_app_call(handler, webview, call, facts),
-                local => handle_app_control(handler, webview, local),
-            })
-    } else {
-        decode_wv_link_for_mode(text.as_bytes(), WvLinkMode::CompatV2)
-            .map_err(|reason| bridge_error(reject_detail(reason)))
-            .and_then(|envelope| handle_compat_envelope(handler, webview, envelope, facts))
+    match input.map_err(|reason| bridge_error(reject_detail(reason)))? {
+        AppWvLinkEnvelope::Transport(envelope) => {
+            handle_compat_envelope(handler, webview, envelope, facts)
+        }
+        AppWvLinkEnvelope::Call(call) => handle_app_call(handler, webview, call, facts),
+        local => handle_app_control(handler, webview, local),
     }
 }
 
@@ -1936,7 +2327,7 @@ fn handle_legacy_message(
                 return;
             };
             let script = format!("globalThis.__keldBridgeNativeBind({json});");
-            evaluate_in_world(webview, &ivars.world, &script);
+            evaluate_in_world(webview, &ivars.world, &script.into());
         }
         WvLinkEnvelope::Invoke {
             document,
@@ -1995,19 +2386,12 @@ fn reply_immediate_error(
     let Ok(json) = serde_json::to_string(&outcome) else {
         return;
     };
-    let script = format!("globalThis.__keldBridgeNativeResult({json});");
-    evaluate_in_world(&webview, world, &script);
+    evaluate_in_world(&webview, world, &PageScript::with_data(DEV_RESULT, json));
 }
 
-fn evaluate_in_world(webview: &WKWebView, world: &WKContentWorld, script: &str) {
-    let source = NSString::from_str(script);
-    // SAFETY: live WKWebView and content world are used only on AppKit UI
-    // thread. No completion block is retained or exported.
-    unsafe {
-        webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
-            &source, None, world, None,
-        );
-    }
+/// For the bridge without a document owner: no completion block is retained.
+fn evaluate_in_world(webview: &WKWebView, world: &WKContentWorld, script: &PageScript) {
+    run_page_script(webview, world, script, None);
 }
 
 fn lock_state(state: &Arc<Mutex<BridgeState>>) -> std::sync::MutexGuard<'_, BridgeState> {
@@ -2026,7 +2410,9 @@ fn reject_detail(reason: WvLinkRejectReason) -> &'static str {
     match reason {
         WvLinkRejectReason::MalformedEnvelope => "malformed renderer envelope",
         WvLinkRejectReason::UnsupportedVersion => "unsupported renderer envelope version",
-        WvLinkRejectReason::PayloadTooLarge => "renderer payload exceeds 4096 bytes",
+        WvLinkRejectReason::PayloadTooLarge => {
+            "renderer payload exceeds 4096 bytes for an invoke or 8388608 bytes for a named send"
+        }
         WvLinkRejectReason::ZeroRequest => "renderer request id is zero",
         WvLinkRejectReason::ZeroChannel => "renderer channel id is zero",
         WvLinkRejectReason::InvalidNamedChannel => "invalid literal renderer topic",
@@ -2134,6 +2520,46 @@ mod tests {
             state.admit_invoke(&nonce, 12, ADMITTED, vec![]),
             Err("renderer document is stale or forged")
         ));
+    }
+
+    #[test]
+    fn full_endpoint_retains_one_send_and_delivers_it_exactly_once() {
+        let request = |id| {
+            let mut state = BridgeState::new(WebviewId(7), ADMITTED);
+            state.bind_webview(0x7000).expect("bind WebView");
+            let nonce = state.bind().expect("bind");
+            state
+                .admit_invoke(&nonce, id, ADMITTED, vec![])
+                .expect("admit")
+        };
+        let (requests, endpoint) = std::sync::mpsc::sync_channel(1);
+        requests
+            .try_send(request(1))
+            .expect("another window fills the slot");
+
+        let mut unsent = Some(request(2));
+        for _ in 0..3 {
+            assert!(offer_retained(&requests, &mut unsent));
+            assert_eq!(
+                unsent.as_ref().map(RendererBridgeRequest::request),
+                Some(2),
+                "a full endpoint must keep the Send, not refuse or drop it"
+            );
+        }
+        assert_eq!(endpoint.try_recv().expect("occupant").request(), 1);
+        assert!(offer_retained(&requests, &mut unsent));
+        assert!(unsent.is_none());
+        assert!(offer_retained(&requests, &mut unsent));
+        assert_eq!(endpoint.try_recv().expect("retained Send").request(), 2);
+        assert!(endpoint.try_recv().is_err(), "handed over exactly once");
+
+        drop(endpoint);
+        let mut unsent = Some(request(3));
+        assert!(
+            !offer_retained(&requests, &mut unsent),
+            "a lost endpoint is terminal"
+        );
+        assert!(unsent.is_none());
     }
 
     #[test]
@@ -2271,7 +2697,7 @@ mod tests {
 const APP_HANDLER_NAME: &str = "__keld_app_world";
 const PRELOAD_RUNTIME: &str = include_str!("macos_preload_runtime.generated.js");
 const MAX_LOCAL_CALL_RECORDS: usize = 64;
-const MAX_LOCAL_CALL_BYTES: usize = 524_288;
+const MAX_LOCAL_CALL_BYTES: usize = crate::wv_link::MAX_APP_WV_LINK_ENVELOPE_LEN;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HandlerRole {
@@ -2297,8 +2723,12 @@ struct AppNativeState {
     pending_send: Option<PendingAppSend>,
     pending_event: Option<PendingAppEvent>,
     evaluations: usize,
+    /// Start of the current retirement step; `page_ended` tells which one.
     retiring_at: Option<std::time::Instant>,
+    page_ended: bool,
     control_fault: bool,
+    /// Revoked at the evaluation bound; its navigation owner has yet to say so.
+    revoked_by_bound: Option<super::macos_document::NativeCommittedStamp>,
     last_message: u32,
     wake: tao::event_loop::EventLoopProxy<super::WkUserEvent>,
     requests: SyncSender<RendererBridgeRequest>,
@@ -2411,7 +2841,7 @@ fn handle_app_call(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
     call: AppPageCall,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
     let app = ivars
@@ -2446,6 +2876,42 @@ fn handle_app_call(
             "early, retired, missing or swapped app credential; no work retained",
         ));
     }
+    // These are the page's already-copied callback slots. Ordinary ingress
+    // refusal owns no queued call, so release just these slots in the same
+    // authenticated document. Do not send any original application result.
+    let call_id = call.call;
+    let credential = call.document.clone();
+    match queue_current_app_call(ivars, &mut state, call, facts) {
+        Ok(false) => Ok(()), // Dedicated held-ingress fixture.
+        Ok(true) => {
+            drop(state);
+            pump_original_call(webview, &ivars.world, app)
+        }
+        Err(error) => {
+            if state.retiring_at.is_none() && state.authentic(&credential, HandlerRole::App) {
+                let refusal = serde_json::to_string(&(&credential, call_id))
+                    .map_err(|_| bridge_error("private ingress refusal serialization failed"))?;
+                drop(state);
+                evaluate_owned(
+                    webview,
+                    &ivars.world,
+                    PageScript::with_data(APP_REFUSAL, refusal),
+                    std::rc::Rc::clone(app),
+                    EvaluationPurpose::Control,
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+fn queue_current_app_call(
+    ivars: &HandlerIvars,
+    state: &mut AppNativeState,
+    call: AppPageCall,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
+) -> Result<bool, WvError> {
+    let facts = facts?;
     let channel = original_call_channel(&call)?;
     if state.control_fault || (channel.is_some() && lock_state(&ivars.state).pending.is_some()) {
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -2494,7 +2960,7 @@ fn handle_app_call(
         state.fixture.held_credential = Some(call.document.clone());
         state.fixture.held_call=Some(serde_json::to_string(&serde_json::json!({"v":1,"kind":"call","document":call.document,"call":call.call,"method":call.method,"args":call.args})).map_err(|_|bridge_error("held message serialization refused"))?);
         let _ = state.wake.send_event(super::WkUserEvent::RendererCustody);
-        return Ok(());
+        return Ok(false);
     }
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     {
@@ -2504,9 +2970,8 @@ fn handle_app_call(
             "local-function-scheduled"
         };
     }
-    queue_original(&mut state, call, lease, channel, facts)?;
-    drop(state);
-    pump_original_call(webview, &ivars.world, app)
+    queue_original(state, call, lease, channel, facts)?;
+    Ok(true)
 }
 
 fn original_call_channel(call: &AppPageCall) -> Result<Option<String>, WvError> {
@@ -2531,7 +2996,7 @@ fn original_call_channel(call: &AppPageCall) -> Result<Option<String>, WvError> 
 struct PreparedOriginalInvocation {
     id: u32,
     lease: super::MacNativeDocumentLease,
-    source: String,
+    script: PageScript,
 }
 fn pump_original_call(
     webview: &WKWebView,
@@ -2543,8 +3008,8 @@ fn pump_original_call(
         evaluate_owned(
             webview,
             world,
-            &prepared.source,
-            app.clone(),
+            prepared.script,
+            std::rc::Rc::clone(app),
             EvaluationPurpose::Call {
                 id: prepared.id,
                 lease: prepared.lease,
@@ -2552,6 +3017,17 @@ fn pump_original_call(
         );
     }
     Ok(())
+}
+fn retained_call_bytes(
+    script: &PageScript,
+    credential: &str,
+    channel: Option<&str>,
+) -> Option<usize> {
+    script
+        .retained_bytes()
+        .checked_add(credential.len())?
+        .checked_add(channel.map_or(0, str::len))?
+        .checked_add(std::mem::size_of::<QueuedLocalCall>())
 }
 fn queue_original(
     state: &mut AppNativeState,
@@ -2577,27 +3053,22 @@ fn queue_original(
     let id = call.call;
     let json = serde_json::to_string(&call)
         .map_err(|_| bridge_error("original call serialization failed"))?;
-    let token = serde_json::to_string(&call.document)
-        .map_err(|_| bridge_error("private call credential serialization failed"))?;
-    let source = if channel.is_some() {
-        format!(
-            "globalThis.__keldAppRouteState({token},true);globalThis.__keldAppNativeCall({json});"
-        )
-    } else {
-        format!("globalThis.__keldAppNativeCall({json});")
-    };
+    let script = PageScript::with_data(
+        if channel.is_some() {
+            APP_EFFECT_CALL
+        } else {
+            APP_CALL
+        },
+        json,
+    );
     let credential = call.document;
-    let bytes = source
-        .capacity()
-        .checked_add(credential.capacity())
-        .and_then(|value| value.checked_add(channel.as_ref().map_or(0, String::capacity)))
-        .and_then(|value| value.checked_add(std::mem::size_of::<QueuedLocalCall>()))
+    let bytes = retained_call_bytes(&script, &credential, channel.as_deref())
         .ok_or_else(|| bridge_error("original call retained-byte count overflow"))?;
     // Native callback facts already carry their owning source-account charge.
     // Do not copy URL/origin strings or invent facts when the queue is serviced.
     state.local_budget.reserve(bytes)?;
     let queued = QueuedLocalCall {
-        invocation: PreparedOriginalInvocation { id, lease, source },
+        invocation: PreparedOriginalInvocation { id, lease, script },
         credential,
         bytes,
         channel,
@@ -2690,25 +3161,8 @@ fn handle_app_control(
             evaluate_owned(
                 webview,
                 &ivars.world,
-                &format!("globalThis.__keldAppNativeRegistered({token});"),
-                app.clone(),
-                EvaluationPurpose::Control,
-            );
-        }
-        AppWvLinkEnvelope::ReleaseCall { document, call } => {
-            if !state.authentic(&document, HandlerRole::App) || state.retiring_at.is_some() {
-                return Err(bridge_error(
-                    "old original cleanup cannot affect a successor page",
-                ));
-            }
-            let token = serde_json::to_string(&document)
-                .map_err(|_| bridge_error("private cleanup serialization failed"))?;
-            drop(state);
-            evaluate_owned(
-                webview,
-                &ivars.world,
-                &format!("globalThis.__keldAppNativeRefusal({token},{call});"),
-                app.clone(),
+                format!("globalThis.__keldAppNativeRegistered({token});"),
+                std::rc::Rc::clone(app),
                 EvaluationPurpose::Control,
             );
         }
@@ -2721,7 +3175,7 @@ fn handle_compat_envelope(
     handler: &KeldScriptMessageHandler,
     webview: &WKWebView,
     envelope: WvLinkEnvelope,
-    facts: Option<NativeMessageFacts>,
+    facts: Result<Option<NativeMessageFacts>, WvError>,
 ) -> Result<(), WvError> {
     let ivars = handler.ivars();
     let app = ivars
@@ -2735,37 +3189,24 @@ fn handle_compat_envelope(
             message,
             channel,
             payload,
-        } => return send_compat_message(handler, app, &document, message, channel, payload, facts),
+        } => {
+            if let Some((script, purpose)) =
+                send_compat_message(handler, app, &document, message, channel, payload, facts)?
+            {
+                evaluate_owned(
+                    webview,
+                    &ivars.world,
+                    script,
+                    std::rc::Rc::clone(app),
+                    purpose,
+                );
+            }
+        }
         WvLinkEnvelope::Consumed {
             document,
             delivery,
             disposition,
-        } => {
-            if ivars.role != HandlerRole::App {
-                return Err(bridge_error("wrong world for app consumer completion"));
-            }
-            let mut state = app.borrow_mut();
-            // Terminal cleanup authenticates against the retained ORIGINAL event
-            // record even after logical revocation; it grants no new delivery.
-            let event = state
-                .pending_event
-                .as_mut()
-                .filter(|event| {
-                    event.id == delivery.get()
-                        && event.credential == document
-                        && !event.consumed_sent
-                        && event.disposition.is_none()
-                })
-                .ok_or_else(|| {
-                    bridge_error("stale, unsolicited or duplicate consumer completion")
-                })?;
-            event.disposition = Some(disposition);
-            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-            {
-                state.fixture.consumed_receipts += 1;
-            }
-            state.flush_controls();
-        }
+        } => return complete_compat_consumer(ivars.role, app, &document, delivery, disposition),
         WvLinkEnvelope::Invoke {
             document,
             request,
@@ -2778,29 +3219,91 @@ fn handle_compat_envelope(
             {
                 return Err(bridge_error("numeric invoke used wrong world credential"));
             }
-            if state.pending_call.is_some()
+
+            let request = request.get();
+            let refusal = if state.pending_call.is_some()
                 || state.active_call.is_some()
                 || state.pending_send.is_some()
             {
-                return Err(bridge_error("shared native DATA floor is occupied"));
-            }
-            let mut call = lock_state(&ivars.state)
-                .admit_invoke(&document, request.get(), channel.get(), payload)
-                .map_err(bridge_error)?;
-            let stamp = state
-                .current()
-                .ok_or_else(|| bridge_error("native document retired"))?;
-            call.document_lease = state
-                .document
-                .borrow()
-                .lease_for(stamp)
-                .map(super::MacNativeDocumentLease);
-            ivars
-                .requests
-                .try_send(call)
-                .map_err(|_| bridge_error("existing renderer endpoint unavailable"))?;
+                "shared native DATA floor is occupied"
+            } else {
+                let stamp = state
+                    .current()
+                    .ok_or_else(|| bridge_error("native document retired"))?;
+                let lease = state
+                    .document
+                    .borrow()
+                    .lease_for(stamp)
+                    .map(super::MacNativeDocumentLease);
+                let admitted = lock_state(&ivars.state).admit_invoke(
+                    &document,
+                    request,
+                    channel.get(),
+                    payload,
+                );
+                match admitted {
+                    Ok(mut call) => {
+                        call.document_lease = lease;
+                        match ivars.requests.try_send(call) {
+                            Ok(()) => return Ok(()),
+                            Err(TrySendError::Full(call) | TrySendError::Disconnected(call)) => {
+                                lock_state(&ivars.state).settle(call.navigation, call.request);
+                                "host renderer dispatch queue is unavailable"
+                            }
+                        }
+                    }
+                    Err(detail) => detail,
+                }
+            };
+            drop(state);
+            let result = serde_json::json!({
+                "v": 2,
+                "kind": "invoke-result",
+                "document": document,
+                "request": request,
+                "result": {"status": "error", "code": "KELD-WV-011", "detail": refusal},
+            });
+            evaluate_owned(
+                webview,
+                &ivars.world,
+                PageScript::with_data(TRUSTED_RESULT, result.to_string()),
+                std::rc::Rc::clone(app),
+                EvaluationPurpose::Control,
+            );
         }
     }
+    Ok(())
+}
+
+fn complete_compat_consumer(
+    role: HandlerRole,
+    app: &SharedAppState,
+    document: &str,
+    delivery: std::num::NonZeroU32,
+    disposition: WvConsumerDisposition,
+) -> Result<(), WvError> {
+    if role != HandlerRole::App {
+        return Err(bridge_error("wrong world for app consumer completion"));
+    }
+    let mut state = app.borrow_mut();
+    // Terminal cleanup authenticates against the retained ORIGINAL event
+    // record even after logical revocation; it grants no new delivery.
+    let event = state
+        .pending_event
+        .as_mut()
+        .filter(|event| {
+            event.id == delivery.get()
+                && event.credential == document
+                && !event.consumed_sent
+                && event.disposition.is_none()
+        })
+        .ok_or_else(|| bridge_error("stale, unsolicited or duplicate consumer completion"))?;
+    event.disposition = Some(disposition);
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    {
+        state.fixture.consumed_receipts += 1;
+    }
+    state.flush_controls();
     Ok(())
 }
 
@@ -2819,7 +3322,7 @@ fn bind_compat_document(
     let token = slot.clone().ok_or_else(|| {
         bridge_error("real committed document has no native-prepared world credential")
     })?;
-    let bound=serde_json::to_string(&serde_json::json!({"v":2,"kind":"bound","document":token,"limits":{"payload_bytes":4096,"channel_utf8_bytes":256,"send_records":1,"event_records":1},"ready":false})).map_err(|_|bridge_error("private binding serialization failed"))?;
+    let bound=serde_json::to_string(&serde_json::json!({"v":2,"kind":"bound","document":token,"limits":{"payload_bytes":crate::wv_link::MAX_COMPAT_PAYLOAD_LEN,"channel_utf8_bytes":256,"send_records":1,"event_records":1},"ready":false})).map_err(|_|bridge_error("private binding serialization failed"))?;
     let script = if ivars.role == HandlerRole::App {
         format!("globalThis.__keldAppNativeBind({bound});")
     } else {
@@ -2848,11 +3351,47 @@ fn bind_compat_document(
     evaluate_owned(
         webview,
         &ivars.world,
-        &script,
-        app.clone(),
+        script,
+        std::rc::Rc::clone(app),
         EvaluationPurpose::Control,
     );
     Ok(())
+}
+
+fn compat_send_terminal_script(
+    document: &str,
+    message: u32,
+    disposition: &crate::wv_link::WvTerminalDisposition,
+    local_before_enqueue: bool,
+) -> Result<PageScript, WvError> {
+    let mut value = serde_json::json!({
+        "v": 2,
+        "kind": "send-result",
+        "document": document,
+        "message": message,
+        "disposition": disposition,
+    });
+    if local_before_enqueue {
+        value["localBeforeEnqueue"] = serde_json::Value::Bool(true);
+    }
+    let json = serde_json::to_string(&value)
+        .map_err(|_| bridge_error("private terminal serialization failed"))?;
+    Ok(PageScript::with_data(APP_TERMINAL, json))
+}
+
+// A refused authenticated Send owns no Core request or pending native slot.
+// Settle only its current document/message copy, not the original app's
+// response map or any already-accepted Send. A later valid Send keeps its turn.
+fn local_send_refusal(
+    document: &str,
+    message: u32,
+    reason: &'static str,
+) -> Result<Option<PageScript>, WvError> {
+    let disposition = crate::wv_link::WvTerminalDisposition::Refused {
+        code: String::from("KELD-WV-011"),
+        message: String::from(reason),
+    };
+    compat_send_terminal_script(document, message, &disposition, true).map(Some)
 }
 
 fn send_compat_message(
@@ -2862,8 +3401,8 @@ fn send_compat_message(
     message: std::num::NonZeroU32,
     channel: String,
     payload: Vec<u8>,
-    facts: Option<NativeMessageFacts>,
-) -> Result<(), WvError> {
+    facts: Result<Option<NativeMessageFacts>, WvError>,
+) -> Result<Option<(PageScript, EvaluationPurpose)>, WvError> {
     let ivars = handler.ivars();
     if ivars.role != HandlerRole::App {
         return Err(bridge_error("trusted world cannot send app topics"));
@@ -2886,43 +3425,92 @@ fn send_compat_message(
         return Err(bridge_error("duplicate, skipped or replayed app message"));
     }
     state.last_message = message.get();
-    let active = state
-        .active_call
-        .as_ref()
-        .filter(|active| {
-            active.credential == document
-                && active.channel.as_deref() == Some(&channel)
-                && !active.send_forwarded
-                && active.lease.is_current()
-                && active
-                    .role_witness
-                    .as_ref()
-                    .is_some_and(|role| state.role_current(role))
-        })
-        .ok_or_else(|| bridge_error("app send lacks its current original-function admission"))?;
+    let Some(active) = state.active_call.as_ref().filter(|active| {
+        active.credential == document
+            && active.channel.as_deref() == Some(&channel)
+            && active.lease.is_current()
+            && active
+                .role_witness
+                .as_ref()
+                .is_some_and(|role| state.role_current(role))
+    }) else {
+        // The page already counted this Send as posted, so it must hear back.
+        return local_send_refusal(
+            document,
+            message.get(),
+            "original send has no current original-function admission",
+        )
+        .map(|script| script.map(|script| (script, EvaluationPurpose::Control)));
+    };
+    let stamp = active.lease.stamp();
+    let trace = SendTrace {
+        view: stamp.view(),
+        generation: stamp.observed_generation(),
+        call: active.id,
+        message: message.get(),
+        renderer_request: channel == "rendererReq",
+    };
+    let refuse = |outcome, reason| {
+        local_send_refusal(document, message.get(), reason)
+            .map(|script| script.map(|script| (script, EvaluationPurpose::Send { trace, outcome })))
+    };
+    let facts = match facts {
+        Ok(facts) => facts,
+        // The number is used up, so the caller's next Send stays in sequence.
+        Err(error) => {
+            report_detail_rejection(&error.to_string());
+            return refuse(
+                SendOutcome::NoSourceFacts,
+                "original send was not dispatched: page source facts are unavailable",
+            );
+        }
+    };
     if state.pending_send.is_some() {
-        return Err(bridge_error("native send credit occupied"));
+        // A forwarded first Send must not make the same currently admitted
+        // caller lose its private terminal on a second Send. The earlier
+        // pending credit is neither displaced nor counted as a new request.
+        return refuse(SendOutcome::Occupied, "native send credit occupied");
+    }
+    if active.send_forwarded {
+        // The first Send already consumed this original-function admission.
+        // A later Send from the same authenticated function is still locally
+        // settled; no second Core request or synthetic application reply.
+        return refuse(
+            SendOutcome::AlreadyForwarded,
+            "original function already forwarded its Send",
+        );
     }
     let lease = active.lease.clone();
     let mut request = request_for_lease(
         lease.clone(),
         message.get(),
-        RendererBridgeOperation::Send { channel },
+        RendererBridgeOperation::Send {
+            channel,
+            invocation_id: active.id,
+        },
         payload,
     );
     request.native_facts = facts;
-    state
-        .requests
-        .try_send(request)
-        .map_err(|_| bridge_error("existing bounded renderer endpoint unavailable"))?;
+    // A full endpoint is backpressure, never a refusal: Core has admitted this
+    // call, so its one Send keeps the pending slot until the capacity wake.
+    let mut unsent = Some(request);
+    if !offer_retained(&state.requests, &mut unsent) {
+        // Core is gone and no request reached it. Return the private local
+        // refusal on the same authenticated document, without taking a slot.
+        return refuse(
+            SendOutcome::Disconnected,
+            "original send was not dispatched: renderer endpoint unavailable",
+        );
+    }
     state.pending_send = Some(PendingAppSend {
-        id: message.get(),
+        trace,
         lease,
+        unsent,
     });
     if let Some(active) = state.active_call.as_mut() {
         active.send_forwarded = true;
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -3068,7 +3656,7 @@ impl LocalCallBudget {
             .bytes
             .checked_add(bytes)
             .filter(|value| *value <= MAX_LOCAL_CALL_BYTES)
-            .ok_or_else(|| bridge_error("post-bind local call byte limit (524288) exhausted"))?;
+            .ok_or_else(|| bridge_error("post-bind local call byte limit (17301504) exhausted"))?;
         self.records = records;
         self.bytes = total;
         Ok(())
@@ -3099,7 +3687,69 @@ struct QueuedLocalCall {
 
 #[cfg(test)]
 mod postbind_queue_limits {
-    use super::{LocalCallBudget, MAX_LOCAL_CALL_BYTES, MAX_LOCAL_CALL_RECORDS};
+    use super::{
+        APP_EFFECT_CALL, LocalCallBudget, MAX_LOCAL_CALL_BYTES, MAX_LOCAL_CALL_RECORDS, PageScript,
+        retained_call_bytes,
+    };
+
+    #[test]
+    fn the_text_that_webkit_keeps_is_the_same_for_every_message() {
+        for code in [
+            super::APP_EVENT,
+            super::APP_TERMINAL,
+            super::APP_REFUSAL,
+            super::APP_CALL,
+            APP_EFFECT_CALL,
+            super::TRUSTED_RESULT,
+            super::DEV_RESULT,
+        ] {
+            let script = |json: &str| PageScript::with_data(code, json.to_owned());
+            assert_eq!(script(r#""first""#).text(), script(r#""second""#).text());
+        }
+    }
+
+    /// Whatever the page accepts must fit here, or its callbacks never run: the
+    /// page allows 448 KiB beside the doubled document, in one call or in 64.
+    #[test]
+    fn every_call_the_page_accepts_fits_the_native_queue() {
+        const PAGE_TEXT: usize = 2 * crate::wv_link::MAX_COMPAT_PAYLOAD_LEN + 448 * 1024;
+        let token = format!("\"{}\"", "0".repeat(32));
+        for calls in [1, MAX_LOCAL_CALL_RECORDS] {
+            // The app world adds only the credential to the page's own text.
+            let json = "x".repeat(PAGE_TEXT / calls + 64);
+            let mut budget = LocalCallBudget::default();
+            for _ in 0..calls {
+                let script = PageScript::with_data(APP_EFFECT_CALL, json.clone());
+                let bytes =
+                    retained_call_bytes(&script, &token, Some("rendererReq")).expect("small count");
+                budget.reserve(bytes).expect("the page accepted this text");
+            }
+        }
+    }
+
+    #[test]
+    fn a_largest_document_of_escapes_survives_native_decoding_and_queueing() {
+        let text = "\"\\\n".repeat((crate::wv_link::MAX_COMPAT_PAYLOAD_LEN - 65_536) / 3);
+        let call = serde_json::json!({
+            "v": 1, "kind": "call", "document": "0".repeat(32), "call": 1,
+            "method": "request",
+            "args": [{"k": "object", "entries": [["data", text]]}],
+        })
+        .to_string();
+        assert!(call.len() > 2 * text.len());
+        let crate::wv_link::AppWvLinkEnvelope::Call(call) =
+            crate::wv_link::decode_app_wv_link(call.as_bytes()).expect("page-legal document")
+        else {
+            panic!("a call decodes as a call");
+        };
+        let json = serde_json::to_string(&call).expect("native serialization");
+        let script = PageScript::with_data(APP_EFFECT_CALL, json);
+        let bytes =
+            retained_call_bytes(&script, &call.document, Some("rendererReq")).expect("small count");
+        LocalCallBudget::default()
+            .reserve(bytes)
+            .expect("one largest document fits the queue");
+    }
 
     #[test]
     fn postbind_record_max_plus_one_refuses_without_changing_custody() {
@@ -3165,8 +3815,63 @@ struct ActiveAppCall {
     role_witness: Option<RendererRoleWitness>,
 }
 struct PendingAppSend {
-    id: u32,
+    trace: SendTrace,
     lease: super::MacNativeDocumentLease,
+    /// Still ours only while the shared endpoint is full; `None` once handed over.
+    unsent: Option<RendererBridgeRequest>,
+}
+/// Hand one retained record to the endpoint at most once. A full endpoint returns
+/// the same record to its slot. Returns false only when the endpoint is gone.
+pub(super) fn offer_retained(
+    requests: &SyncSender<RendererBridgeRequest>,
+    unsent: &mut Option<RendererBridgeRequest>,
+) -> bool {
+    let Some(request) = unsent.take() else {
+        return true;
+    };
+    match requests.try_send(request) {
+        Ok(()) => true,
+        Err(TrySendError::Full(request)) => {
+            *unsent = Some(request);
+            true
+        }
+        Err(TrySendError::Disconnected(_)) => false,
+    }
+}
+// Scalar observations only. These never authorize a call, change the one-way
+// disposition or participate in credit release.
+#[derive(Clone, Copy)]
+struct SendTrace {
+    view: WebviewId,
+    generation: u32,
+    call: u32,
+    message: u32,
+    renderer_request: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SendOutcome {
+    Disconnected,
+    NoSourceFacts,
+    Occupied,
+    AlreadyForwarded,
+    Consumed,
+    OtherRemote,
+}
+impl SendTrace {
+    fn report(self, outcome: SendOutcome, completed: bool, released: bool) {
+        if std::env::var_os("KELD_KEL142_ACCEPTANCE_REPORT").is_some() {
+            use std::io::Write as _;
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "KELD_KEL142_SEND webview={} navigation={} call={} message={} renderer_request={} outcome={outcome:?} completed={completed} released={released}",
+                self.view.0,
+                self.generation,
+                self.call,
+                self.message,
+                self.renderer_request
+            );
+        }
+    }
 }
 struct PendingAppEvent {
     id: u32,
@@ -3180,6 +3885,10 @@ struct PendingAppEvent {
 #[derive(Clone)]
 enum EvaluationPurpose {
     Control,
+    Send {
+        trace: SendTrace,
+        outcome: SendOutcome,
+    },
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     FixtureReplay,
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -3462,12 +4171,9 @@ impl AppNativeState {
         if self.original_current(&local.invocation.lease, &local.credential) {
             // Only unentered page-copy slots are released. The original
             // Function is not invoked, and its bookkeeping is never faked.
-            let token = serde_json::to_string(&local.credential)
+            let refusal = serde_json::to_string(&(&local.credential, local.invocation.id))
                 .map_err(|_| bridge_error("cancelled call credential serialization failed"))?;
-            local.invocation.source = format!(
-                "globalThis.__keldAppNativeRefusal({token},{});",
-                local.invocation.id
-            );
+            local.invocation.script = PageScript::with_data(APP_REFUSAL, refusal);
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             {
                 self.fixture.refused_before_entry =
@@ -3528,8 +4234,68 @@ impl AppNativeState {
             pending.admission = AppCallAdmission::Cancelled;
         }
     }
+    /// `WebKit` can finish an evaluation in the successor document, which ignores
+    /// an event that is not its own. Once the evaluation has ended and the lease
+    /// is gone, no consumer result can arrive, so one receipt settles the event.
+    fn retire_lost_event(&mut self) {
+        let Some(event) = self.pending_event.as_ref().filter(|event| {
+            !event.lease.is_current()
+                && event.quiesced.is_some()
+                && (event.disposition.is_none() || event.consumed_sent)
+                && !(event.consumed_sent && event.quiesced_sent)
+        }) else {
+            return;
+        };
+        let request = request_for_lease(
+            event.lease.clone(),
+            event.id,
+            RendererBridgeOperation::EventRetired {
+                certainty: WvDispatchCertainty::OutcomeUnknown,
+            },
+            Vec::new(),
+        );
+        if self.enqueue_control(request)
+            && let Some(event) = self.pending_event.as_mut()
+        {
+            event.consumed_sent = true;
+            event.quiesced_sent = true;
+        }
+    }
+    /// When a page's process dies, `WebKit` fails its evaluations first and
+    /// reports the death afterwards, in one call. This runs on a later turn, so
+    /// a lease that is still current means a fault in a living document.
+    fn report_failed_event(&mut self) {
+        if self.pending_event.as_ref().is_some_and(|event| {
+            event.quiesced == Some(false) && !event.quiesced_sent && event.lease.is_current()
+        }) {
+            self.send_quiesced(false);
+        }
+    }
+    fn send_quiesced(&mut self, completed: bool) {
+        let Some(event) = self.pending_event.as_ref().filter(|e| !e.quiesced_sent) else {
+            return;
+        };
+        let request = request_for_lease(
+            event.lease.clone(),
+            event.id,
+            RendererBridgeOperation::EventQuiesced { completed },
+            Vec::new(),
+        );
+        if self.enqueue_control(request)
+            && let Some(event) = self.pending_event.as_mut()
+        {
+            event.quiesced_sent = true;
+        }
+    }
     fn flush_controls(&mut self) {
         self.reconcile_queued_originals();
+        // Deliver even after document retirement: Core refuses the stale Send
+        // and frees the exact preflight it still holds for this call.
+        if let Some(send) = self.pending_send.as_mut()
+            && !offer_retained(&self.requests, &mut send.unsent)
+        {
+            self.control_fault = true;
+        }
         if let Some(event) = self.pending_event.as_ref()
             && !event.consumed_sent
             && let Some(disposition) = event.disposition.clone()
@@ -3546,22 +4312,14 @@ impl AppNativeState {
                 event.consumed_sent = true;
             }
         }
-        if let Some(event) = self.pending_event.as_ref()
-            && !event.quiesced_sent
-            && let Some(completed) = event.quiesced
+        if self
+            .pending_event
+            .as_ref()
+            .is_some_and(|event| event.quiesced == Some(true))
         {
-            let request = request_for_lease(
-                event.lease.clone(),
-                event.id,
-                RendererBridgeOperation::EventQuiesced { completed },
-                Vec::new(),
-            );
-            if self.enqueue_control(request)
-                && let Some(event) = self.pending_event.as_mut()
-            {
-                event.quiesced_sent = true;
-            }
+            self.send_quiesced(true);
         }
+        self.retire_lost_event();
         if let Some(call) = self.active_call.as_ref()
             && call.function_finished
             && call.evaluation_finished
@@ -3621,16 +4379,48 @@ impl AppNativeState {
             }
         }
     }
+    /// A page reached the evaluation bound, usually by flooding the bridge in
+    /// one script turn. Only that document ends: the script never ran, so its
+    /// owner settles as failed and the window can still close or load again.
+    fn refuse_evaluation(&mut self, purpose: EvaluationPurpose) {
+        eprintln!(
+            "KELD-WV-011: native evaluation bound exhausted by one page; its document is revoked. Load the window again."
+        );
+        if let Some(stamp) = self.current()
+            && self.document.borrow_mut().fail_attempt(stamp.attempt)
+        {
+            self.revoked_by_bound = Some(stamp);
+            let _ = self.wake.send_event(super::WkUserEvent::RendererCustody);
+        }
+        settle_evaluation(
+            self,
+            NativeEvaluationReceipt {
+                purpose,
+                completed: false,
+            },
+        );
+    }
+    /// How long the current retirement step may take. Only an open evaluation
+    /// blames the page; a receipt that Core has not taken is not its fault.
+    const fn retirement_bound(&self) -> std::time::Duration {
+        let page_blocks = self.evaluations > 0 && !self.page_ended;
+        std::time::Duration::from_secs(if page_blocks { 1 } else { 5 })
+    }
     fn evaluations_drained(&self) -> bool {
-        let controls = self.pending_event.as_ref().is_none_or(|event| {
-            event.quiesced_sent && (event.consumed_sent || !event.lease.is_current())
-        });
+        let controls = self
+            .pending_event
+            .as_ref()
+            .is_none_or(|event| event.quiesced_sent && event.consumed_sent);
         self.evaluations == 0
             && self.pending_call.is_none()
             && self.active_call.is_none()
             && self.local_calls.is_empty()
             && self.local_budget.records == 0
             && self.local_budget.bytes == 0
+            && self
+                .pending_send
+                .as_ref()
+                .is_none_or(|send| send.unsent.is_none())
             && controls
             && !self.control_fault
     }
@@ -3638,7 +4428,7 @@ impl AppNativeState {
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 fn control_observation_kind(source: &str) -> &'static str {
-    for (prefix, name) in [
+    for (entry, name) in [
         ("globalThis.__keldAppTryBind", "app-try-bind"),
         ("globalThis.__keldBridgeNativeTryBind", "trusted-try-bind"),
         ("globalThis.__keldAppNativeBind", "app-bound"),
@@ -3649,7 +4439,7 @@ fn control_observation_kind(source: &str) -> &'static str {
         ("globalThis.__keldAppNativeTerminal", "app-terminal"),
         ("globalThis.__keldBridgeV2Result", "trusted-result"),
     ] {
-        if source.starts_with(prefix) {
+        if source.contains(entry) {
             return name;
         }
     }
@@ -3663,6 +4453,105 @@ struct NativeControlFailure {
     count: u32,
 }
 
+/// What the Host runs in a page. `WebKit` keeps the text of every script that ran,
+/// also after a full collection, so what differs in each message is `data` and never
+/// part of the text. The data is one JSON text, because a page object of Foundation
+/// values could change a number.
+#[derive(Debug)]
+struct PageScript {
+    /// The statements to run. With `data`, they read it as `text`.
+    code: std::borrow::Cow<'static, str>,
+    data: Option<Box<str>>,
+}
+
+// Every name here is one that the world itself defined. For any other name, `WebKit`
+// finds the page element with that `id`.
+const APP_EVENT: &str = "globalThis.__keldAppNativeEvent(globalThis.__keldAppParse(text));";
+const APP_TERMINAL: &str = "globalThis.__keldAppNativeTerminal(globalThis.__keldAppParse(text));";
+const APP_REFUSAL: &str = "const data = globalThis.__keldAppParse(text);
+globalThis.__keldAppNativeRefusal(data[0], data[1]);";
+const APP_CALL: &str = "globalThis.__keldAppNativeCall(globalThis.__keldAppParse(text));";
+const APP_EFFECT_CALL: &str = "const data = globalThis.__keldAppParse(text);
+globalThis.__keldAppRouteState(data.document, true);
+globalThis.__keldAppNativeCall(data);";
+const TRUSTED_RESULT: &str = "globalThis.__keldBridgeV2Result(JSON.parse(text));";
+const DEV_RESULT: &str = "globalThis.__keldBridgeNativeResult(JSON.parse(text));";
+
+impl PageScript {
+    /// The box gives back what the JSON writer reserved: this can hold a whole document.
+    fn with_data(code: &'static str, json: String) -> Self {
+        Self {
+            code: code.into(),
+            data: Some(json.into_boxed_str()),
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.code.len() + self.data.as_ref().map_or(0, |data| data.len())
+    }
+
+    /// The text that `WebKit` keeps. A document that replaced the one with the data
+    /// finds none and does nothing.
+    fn text(&self) -> std::borrow::Cow<'_, str> {
+        let code = &self.code;
+        if self.data.is_none() {
+            return code.as_ref().into();
+        }
+        format!(
+            "{{ const text = globalThis.__keldData;
+globalThis.__keldData = undefined;
+if (typeof text === \"string\") {{ {code} }} }}"
+        )
+        .into()
+    }
+}
+
+/// A script with nothing that differs in each message.
+impl<T: Into<std::borrow::Cow<'static, str>>> From<T> for PageScript {
+    fn from(code: T) -> Self {
+        Self {
+            code: code.into(),
+            data: None,
+        }
+    }
+}
+
+/// Two calls, which the page receives in this order. Only the first takes arguments,
+/// but its completion waits for a promise: a navigation can delay that for seconds,
+/// and app code can replace `then`. The second one completes when the script ends.
+fn run_page_script(
+    webview: &WKWebView,
+    world: &WKContentWorld,
+    script: &PageScript,
+    completion: Option<&block2::DynBlock<dyn Fn(*mut AnyObject, *mut objc2_foundation::NSError)>>,
+) {
+    if let Some(data) = &script.data {
+        let data = NSString::from_str(data);
+        let arguments: Retained<NSDictionary<NSString, AnyObject>> =
+            NSDictionary::from_slices(&[&*NSString::from_str("data")], &[data.as_ref()]);
+        // SAFETY: live native view and world on the AppKit UI thread. WebKit accepts
+        // a string as an argument and copies it. There is no completion block.
+        unsafe {
+            webview.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str("globalThis.__keldData = data;"),
+                Some(&arguments),
+                None,
+                world,
+                None,
+            );
+        }
+    }
+    // SAFETY: as above. WebKit copies the completion block and calls it once.
+    unsafe {
+        webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str(&script.text()),
+            None,
+            world,
+            completion,
+        );
+    }
+}
+
 /// Evaluate in this native `WebView`'s main frame and the explicit private world.
 /// No `WKFrameInfo` is captured: original/control callback entry must compare its
 /// private native document credential before work. The actual public WK
@@ -3670,36 +4559,58 @@ struct NativeControlFailure {
 fn evaluate_owned(
     webview: &WKWebView,
     world: &WKContentWorld,
-    script: &str,
+    script: impl Into<PageScript>,
     app: SharedAppState,
     purpose: EvaluationPurpose,
 ) {
+    let script = script.into();
     {
         let mut state = app.borrow_mut();
         if state.evaluations >= 64 {
-            state.control_fault = true;
-            state.document.borrow_mut().destroy();
-            eprintln!(
-                "KELD-WV-011: native evaluation record bound exhausted; view/image custody retained as unproved"
-            );
+            state.refuse_evaluation(purpose);
             return;
         }
         state.evaluations += 1;
     }
-    let source = NSString::from_str(script);
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-    let control_kind = control_observation_kind(script);
+    let control_kind = control_observation_kind(&script.code);
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    if control_kind == "app-terminal" {
+        app.borrow_mut().fixture.observe_send_terminal(&script);
+    }
     let completion = block2::RcBlock::new(
-        move |_value: *mut objc2::runtime::AnyObject, error: *mut objc2_foundation::NSError| {
+        move |value: *mut objc2::runtime::AnyObject, error: *mut objc2_foundation::NSError| {
             let receipt = NativeEvaluationReceipt {
                 purpose: purpose.clone(),
                 completed: error.is_null(),
             };
+            // A successful evaluation by itself also covers stale and duplicate
+            // terminals. Only the terminal that released the private wrapper copy of
+            // this exact call returns its number.
+            // SAFETY: null or an object that WebKit keeps live in this callback.
+            let call = unsafe { value.as_ref() }
+                .and_then(|value| value.downcast_ref::<NSNumber>())
+                .map(NSNumber::as_u32);
+            let released = matches!(
+                &purpose,
+                EvaluationPurpose::Send { trace, .. } if call == Some(trace.call)
+            );
+            if let EvaluationPurpose::Send { trace, outcome } = &purpose {
+                trace.report(*outcome, receipt.completed, released);
+            }
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             {
                 let mut state = app.borrow_mut();
                 state.fixture.actual_completions += 1;
-                if !error.is_null() && matches!(&receipt.purpose, EvaluationPurpose::Control) {
+                state
+                    .fixture
+                    .observe_terminal_completion(&receipt, released);
+                if !error.is_null()
+                    && matches!(
+                        &receipt.purpose,
+                        EvaluationPurpose::Control | EvaluationPurpose::Send { .. }
+                    )
+                {
                     // SAFETY: WebKit supplies this nonnull NSError for the actual
                     // completion block and keeps it live throughout the callback.
                     // Read only its scalar code here; no handle or data escapes.
@@ -3721,7 +4632,7 @@ fn evaluate_owned(
                 }
                 if !receipt.completed {
                     let index = match &receipt.purpose {
-                        EvaluationPurpose::Control => 0,
+                        EvaluationPurpose::Control | EvaluationPurpose::Send { .. } => 0,
                         EvaluationPurpose::Call { .. } => 1,
                         EvaluationPurpose::Event { .. } => 2,
                         EvaluationPurpose::FixtureReplay => 3,
@@ -3753,22 +4664,20 @@ fn evaluate_owned(
             complete_evaluation(&app, receipt);
         },
     );
-    // SAFETY: retained live native view/world on AppKit UI thread. WK copies
-    // this owned completion block until actual success/failure. Same-view
+    // WebKit copies this owned completion block until actual success/failure. Same-view
     // release retains the concrete view/image until every completion arrives.
-    unsafe {
-        webview.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
-            &source,
-            None,
-            world,
-            Some(&completion),
-        );
-    }
+    run_page_script(webview, world, &script, Some(&completion));
 }
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 #[derive(Default)]
 struct PreloadFixtureState {
+    address_next_event_elsewhere: bool,
+    send_terminals: u32,
+    local_refusal_releases: u32,
+    terminals_without_local_release: u32,
+    last_refused_message: Option<u64>,
+    last_consumed_message: Option<u64>,
     refused_before_entry: u32,
     last_refusal_call: u32,
     last_refusal_after_calls: u32,
@@ -3793,6 +4702,42 @@ struct PreloadFixtureState {
     origin_probe: Option<serde_json::Value>,
 }
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+impl PreloadFixtureState {
+    fn observe_terminal_completion(&mut self, receipt: &NativeEvaluationReceipt, released: bool) {
+        if matches!(receipt.purpose, EvaluationPurpose::Send { .. }) {
+            if released {
+                self.local_refusal_releases += 1;
+            } else if receipt.completed && !released {
+                self.terminals_without_local_release += 1;
+            }
+        }
+    }
+
+    // Count every terminal presented to WebKit, even a malformed or contradictory
+    // one. Retain only the message IDs. The page observes retirement separately.
+    fn observe_send_terminal(&mut self, script: &PageScript) {
+        self.send_terminals += 1;
+        let Some(frame) = script
+            .data
+            .as_deref()
+            .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+            .filter(|value| value["kind"] == "send-result" && value["v"] == 2)
+        else {
+            return;
+        };
+        if frame["localBeforeEnqueue"] == true
+            && frame["disposition"]["status"] == "refused"
+            && frame["disposition"]["code"] == "KELD-WV-011"
+        {
+            self.last_refused_message = frame["message"].as_u64();
+        } else if frame.get("localBeforeEnqueue").is_none()
+            && frame["disposition"]["status"] == "consumed"
+        {
+            self.last_consumed_message = frame["message"].as_u64();
+        }
+    }
+}
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 #[derive(Default)]
 struct PreloadFixtureCompletionHolds {
     event: bool,
@@ -3811,8 +4756,31 @@ fn complete_evaluation(app: &SharedAppState, receipt: NativeEvaluationReceipt) {
         return;
     };
     state.evaluations = remaining;
+    settle_evaluation(&mut state, receipt);
+}
+
+/// End the process that runs this view's page. `WebKit` has no public call for
+/// this. A system without the selector keeps the caller's failure deadline.
+/// Measured on macOS 26.7.3: closing the view alone leaves the script running.
+/// <https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKWebViewPrivate.h>
+fn end_page_process(webview: &WKWebView) {
+    use objc2::runtime::NSObjectProtocol as _;
+    let selector = objc2::sel!(_killWebContentProcessAndResetState);
+    if webview.respondsToSelector(selector) {
+        eprintln!(
+            "KELD-WV-011: a closing page did not finish its script; its web process ends now"
+        );
+        // SAFETY: live WKWebView on the AppKit thread that answers this selector,
+        // which takes no argument and returns nothing.
+        unsafe {
+            let () = objc2::msg_send![webview, _killWebContentProcessAndResetState];
+        }
+    }
+}
+
+fn settle_evaluation(state: &mut AppNativeState, receipt: NativeEvaluationReceipt) {
     match receipt.purpose {
-        EvaluationPurpose::Control => {}
+        EvaluationPurpose::Control | EvaluationPurpose::Send { .. } => {}
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         EvaluationPurpose::FixtureReplay => {
             state.fixture.replay_wk_completed = Some(receipt.completed);
@@ -3957,6 +4925,11 @@ impl MacRendererBridge {
             app.borrow_mut().fixture.attempt_hook_fault = mode;
         }
     }
+    pub(super) fn fixture_address_next_event_elsewhere(&self) {
+        if let Some(app) = &self.app {
+            app.borrow_mut().fixture.address_next_event_elsewhere = true;
+        }
+    }
     pub(super) fn fixture_hold_bindings(&self) {
         if let Some(app) = &self.app {
             app.borrow_mut().fixture.hold_bindings = true;
@@ -3998,8 +4971,8 @@ impl MacRendererBridge {
         evaluate_owned(
             view,
             world,
-            &script,
-            app.clone(),
+            script,
+            std::rc::Rc::clone(app),
             EvaluationPurpose::FixtureBinding { index },
         );
         Ok(())
@@ -4022,6 +4995,25 @@ impl MacRendererBridge {
             .as_ref()
             .map_or(0, |app| app.borrow().fixture.old_replays_observed)
     }
+    pub(super) fn fixture_send_terminals(&self) -> (u32, Option<u64>, Option<u64>) {
+        self.app.as_ref().map_or((0, None, None), |app| {
+            let state = app.borrow();
+            (
+                state.fixture.send_terminals,
+                state.fixture.last_refused_message,
+                state.fixture.last_consumed_message,
+            )
+        })
+    }
+    pub(super) fn fixture_terminal_completions(&self) -> (u32, u32) {
+        self.app.as_ref().map_or((0, 0), |app| {
+            let state = app.borrow();
+            (
+                state.fixture.local_refusal_releases,
+                state.fixture.terminals_without_local_release,
+            )
+        })
+    }
     pub(super) fn fixture_diagnostics(&self) -> serde_json::Value {
         let Some(app) = &self.app else {
             return serde_json::json!({"app_runtime":false});
@@ -4042,7 +5034,7 @@ impl MacRendererBridge {
             "local_queue_records":state.local_calls.len(),"local_retained_records":state.local_budget.records,"local_retained_bytes":state.local_budget.bytes,
             "pending_call":state.pending_call.as_ref().map(|call|serde_json::json!({"id":call.queued.invocation.id,"lease_current":call.queued.invocation.lease.is_current(),"locals_before":call.locals_before,"admission":format!("{:?}",call.admission)})),
             "active_call":state.active_call.as_ref().map(|call|serde_json::json!({"id":call.id,"lease_current":call.lease.is_current(),"function_finished":call.function_finished,"evaluation_finished":call.evaluation_finished,"send_forwarded":call.send_forwarded})),
-            "pending_send":state.pending_send.as_ref().map(|send|serde_json::json!({"id":send.id,"lease_current":send.lease.is_current()})),
+            "pending_send":state.pending_send.as_ref().map(|send|serde_json::json!({"id":send.trace.message,"lease_current":send.lease.is_current(),"unsent":send.unsent.is_some()})),
             "pending_event":state.pending_event.as_ref().map(|event|serde_json::json!({"id":event.id,"lease_current":event.lease.is_current(),"consumed_sent":event.consumed_sent,"quiesced":event.quiesced,"quiesced_sent":event.quiesced_sent}))
         })
     }
@@ -4060,7 +5052,7 @@ impl MacRendererBridge {
             view,
             world,
             "throw new Error('KELD fixture deliberate control exception'); void 0;",
-            app.clone(),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::Control,
         );
         Ok(())
@@ -4114,10 +5106,10 @@ impl MacRendererBridge {
         evaluate_owned(
             view,
             world,
-            &format!(
+            format!(
                 "(()=>{{const old=JSON.parse({encoded});globalThis.__keldAppNativeCall(old);window.webkit.messageHandlers.__keld_app_world.postMessage({encoded});}})();"
             ),
-            app.clone(),
+            std::rc::Rc::clone(app),
             EvaluationPurpose::FixtureReplay,
         );
         Ok(())
@@ -4174,8 +5166,8 @@ impl MacRendererBridge {
         evaluate_owned(
             view,
             world,
-            &script,
-            app.clone(),
+            script,
+            std::rc::Rc::clone(app),
             EvaluationPurpose::Control,
         );
         Ok(())
@@ -4201,9 +5193,13 @@ impl MacRendererBridge {
 #[derive(Debug)]
 pub(super) struct NativeMessageFacts {
     url: super::MacNavigationUrl,
-    protocol: Option<super::MacNavigationUrl>,
-    host: Option<super::MacNavigationUrl>,
-    port: i64,
+    /// Kept only for the origin probe; `serialized_origin` is what was qualified.
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    native_origin: (
+        Option<super::MacNavigationUrl>,
+        Option<super::MacNavigationUrl>,
+        i64,
+    ),
     serialized_origin: Option<super::MacNavigationUrl>,
 }
 
@@ -4216,28 +5212,24 @@ impl NativeMessageFacts {
             .as_ref()
             .map(super::MacNavigationUrl::as_str)
     }
-    pub(super) fn native_origin_tuple(&self) -> (&str, &str, i64) {
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    fn native_origin_tuple(&self) -> (&str, &str, i64) {
+        let (protocol, host, port) = &self.native_origin;
         (
-            self.protocol
+            protocol
                 .as_ref()
                 .map_or("", super::MacNavigationUrl::as_str),
-            self.host
-                .as_ref()
-                .map_or("", super::MacNavigationUrl::as_str),
-            self.port,
+            host.as_ref().map_or("", super::MacNavigationUrl::as_str),
+            *port,
         )
     }
 }
 
-/// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
-/// The caller separately verifies receiving controller/content-world and live
-/// document credentials. `WKFrameInfo` is transient, never frame identity.
-#[allow(unsafe_code)] // Exact GH540 UI-only native frame/origin getters.
-pub(super) fn capture_native_message_facts(
+#[allow(unsafe_code, reason = "UI-only native frame and view getters")]
+fn check_native_message_frame(
     frame: &WKFrameInfo,
     expected_view: &WKWebView,
-    source: &Arc<super::AdmittedWebAppSource>,
-) -> Result<NativeMessageFacts, WvError> {
+) -> Result<(), WvError> {
     // SAFETY: live WKFrameInfo borrowed only for this actual UI callback.
     if !unsafe { frame.isMainFrame() } {
         return Err(bridge_error("native message frame is not main frame"));
@@ -4248,6 +5240,22 @@ pub(super) fn capture_native_message_facts(
     if !std::ptr::eq(actual_view.as_ref(), expected_view) {
         return Err(bridge_error("native frame belongs to another view"));
     }
+    Ok(())
+}
+
+/// Capture only an actual callback's checked main frame on the `AppKit` UI owner.
+/// The caller separately verifies receiving controller/content-world and live
+/// document credentials. `WKFrameInfo` is transient, never frame identity.
+#[allow(
+    unsafe_code,
+    reason = "Exact GH540 UI-only native frame/origin getters"
+)]
+pub(super) fn capture_native_message_facts(
+    frame: &WKFrameInfo,
+    expected_view: &WKWebView,
+    source: &Arc<super::AdmittedWebAppSource>,
+) -> Result<NativeMessageFacts, WvError> {
+    check_native_message_frame(frame, expected_view)?;
     // SAFETY: actual same-frame request metadata, not a body/page-supplied URI.
     let request = unsafe { frame.request() };
     let url = request
@@ -4300,9 +5308,8 @@ pub(super) fn capture_native_message_facts(
         })?;
     Ok(NativeMessageFacts {
         url,
-        protocol,
-        host,
-        port,
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        native_origin: (protocol, host, port),
         serialized_origin: Some(serialized_origin),
     })
 }

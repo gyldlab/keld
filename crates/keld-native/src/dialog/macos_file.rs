@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 
 use block2::RcBlock;
 use keld_ipc::IpcError;
@@ -145,7 +146,7 @@ impl FilePanel {
 /// objects are deliberately !Send, never copied into a background worker.
 pub struct MacFilePanel {
     panel: FilePanel,
-    completion: Rc<Cell<Option<NSModalResponse>>>,
+    completion: Rc<Cell<Option<(NSModalResponse, Instant)>>>,
     callback: RcBlock<dyn Fn(NSModalResponse)>,
     filter: MacFileFilterModel,
     native_groups: Vec<Vec<Retained<UTType>>>,
@@ -237,7 +238,7 @@ impl MacFilePanel {
         let state = Rc::clone(&completion);
         let callback: RcBlock<dyn Fn(NSModalResponse)> = RcBlock::new(move |response| {
             if state.get().is_none() {
-                state.set(Some(response));
+                state.set(Some((response, Instant::now())));
             }
         });
         let mut owner = Self {
@@ -381,7 +382,6 @@ impl MacFilePanel {
     ) -> Result<Self, IpcError> {
         validate_save_options(options)?;
         let panel = NSSavePanel::savePanel(main);
-        panel.setCanCreateDirectories(false);
         Self::finish_setup(
             FilePanel::Save(panel),
             options.default_path.as_ref(),
@@ -441,9 +441,13 @@ impl MacFilePanel {
     /// Ask the actual parent to end its retained sheet; never invent a clicked
     /// file path or assume physical cleanup from the Cancel call alone.
     ///
+    /// `AppKit` detaches a sheet when its parent window closes, and then never
+    /// calls the completion handler. That dialog can only end as a Cancel, so
+    /// this records one; `poll_outcome` still waits for the panel to be hidden.
+    ///
     /// # Errors
     ///
-    /// Refuses an inconsistent native sheet-parent state.
+    /// None at present; the signature is shared with the message box owner.
     pub fn request_cancel(&mut self) -> Result<bool, IpcError> {
         match self.state {
             PanelState::Prepared => {
@@ -456,14 +460,26 @@ impl MacFilePanel {
                     return Ok(false);
                 }
                 let sheet: &NSWindow = self.panel.save_panel();
-                let parent = sheet
-                    .sheetParent()
-                    .ok_or_else(|| invalid("native file sheet lost its parent"))?;
-                parent.endSheet_returnCode(sheet, NSModalResponseCancel);
+                if let Some(parent) = sheet.sheetParent() {
+                    parent.endSheet_returnCode(sheet, NSModalResponseCancel);
+                } else {
+                    if sheet.isVisible() {
+                        sheet.orderOut(None);
+                    }
+                    self.completion
+                        .set(Some((NSModalResponseCancel, Instant::now())));
+                }
                 self.state = PanelState::CancelRequested;
                 Ok(true)
             }
         }
+    }
+
+    /// Monotonic observation time of the first native callback, even if
+    /// the sheet is not yet physically drained.
+    #[must_use]
+    pub fn callback_at(&self) -> Option<Instant> {
+        self.completion.get().map(|(_, at)| at)
     }
 
     /// Return a genuine result only after the callback and native window
@@ -479,7 +495,7 @@ impl MacFilePanel {
         ) {
             return Ok(None);
         }
-        let Some(response) = self.completion.get() else {
+        let Some((response, _)) = self.completion.get() else {
             if self.state == PanelState::Presented && self.refresh_filter_choice().is_err() {
                 // Fail the request only after the real sheet is dismissed.
                 // Do not misreport this native failure as user Cancel.

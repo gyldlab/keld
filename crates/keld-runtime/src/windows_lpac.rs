@@ -10,7 +10,10 @@
 //! handles explicitly, the admitted copies or null, because process creation
 //! otherwise hands the child this process's own standard handles.
 
-#![allow(unsafe_code)] // isolated Win32 security/process ABI; every call has a local proof
+#![allow(
+    unsafe_code,
+    reason = "isolated Win32 security/process ABI; every call has a local proof"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeSet;
@@ -36,8 +39,8 @@ use windows_sys::Win32::Security::Isolation::{
 };
 use windows_sys::Win32::Security::{
     DACL_SECURITY_INFORMATION, FreeSid, GetTokenInformation, PSID, SECURITY_CAPABILITIES,
-    SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_GROUPS, TOKEN_QUERY, TokenCapabilities,
-    TokenIsAppContainer,
+    SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_GROUPS, TOKEN_QUERY,
+    TokenCapabilities, TokenIsAppContainer,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -625,6 +628,7 @@ fn create_suspended_process(
         // SAFETY: both handles are fresh, non-null owning handles returned by
         // CreateProcessW and each is converted exactly once.
         process: unsafe { OwnedHandle::from_raw_handle(process.hProcess.cast()) },
+        // SAFETY: as above, for the thread handle.
         thread: Some(unsafe { OwnedHandle::from_raw_handle(process.hThread.cast()) }),
         pid: process.dwProcessId,
         terminated: false,
@@ -896,12 +900,10 @@ impl WindowsSuspendedChild {
         let token = unsafe { OwnedHandle::from_raw_handle(raw_token.cast()) };
         let is_app_container = query_token_u32(&token, TokenIsAppContainer, "TokenIsAppContainer")
             .map_err(|error| error.in_launch(self.launch))?;
-        let capabilities = query_token_buffer(&token, TokenCapabilities, "TokenCapabilities")
+        // The reported byte count and declared group entries must both fit the
+        // live token buffer before any capability count can be admitted.
+        let capability_count = token_group_count(&token, TokenCapabilities, "TokenCapabilities")
             .map_err(|error| error.in_launch(self.launch))?;
-        // SAFETY: query_token_buffer returns aligned storage filled for the
-        // requested TOKEN_GROUPS class and keeps it live for this read.
-        let capability_count =
-            unsafe { (*(capabilities.as_ptr().cast::<TOKEN_GROUPS>())).GroupCount };
         Ok(WindowsLpacTokenObservation {
             is_app_container: is_app_container != 0,
             // Only the LPAC launch supplies the creation attribute.
@@ -1232,12 +1234,67 @@ fn query_token_u32(
     Ok(value)
 }
 
+/// Allocates the second query's buffer through keld-guard's one Windows
+/// token-information bound, which refuses the untrusted first size report
+/// before any allocation.
+fn token_storage(
+    required: u32,
+    phase: &'static str,
+) -> Result<(Vec<usize>, u32), WindowsLpacError> {
+    keld_guard::bounded_token_information_buffer(required)
+        .map_err(|error| WindowsLpacError::contract(phase, error.to_string()))
+}
+
+/// Reads the `TOKEN_GROUPS` entry count of one token class (`TokenCapabilities`
+/// for [`WindowsSuspendedChild::observe_token`]) through the bounded read.
+fn token_group_count(
+    token: &OwnedHandle,
+    class: i32,
+    phase: &'static str,
+) -> Result<u32, WindowsLpacError> {
+    let (storage, returned) = query_token_buffer(token, class, phase)?;
+    token_groups_count(&storage, returned, phase)
+}
+
+/// Reads only the group count after bounding its entire declared record
+/// against Win32's actual returned byte length (not the rounded allocation).
+fn token_groups_count(
+    storage: &[usize],
+    returned: usize,
+    phase: &'static str,
+) -> Result<u32, WindowsLpacError> {
+    let header = std::mem::offset_of!(TOKEN_GROUPS, Groups);
+    if returned < header || returned > std::mem::size_of_val(storage) {
+        return Err(WindowsLpacError::contract(
+            phase,
+            "token group header or returned length is invalid",
+        ));
+    }
+    let first = storage
+        .first()
+        .ok_or_else(|| WindowsLpacError::contract(phase, "token group buffer is empty"))?;
+    let word = first.to_ne_bytes();
+    let count = u32::from_ne_bytes([word[0], word[1], word[2], word[3]]);
+    let members = usize::try_from(count)
+        .ok()
+        .and_then(|count| count.checked_mul(std::mem::size_of::<SID_AND_ATTRIBUTES>()))
+        .and_then(|size| header.checked_add(size))
+        .ok_or_else(|| WindowsLpacError::contract(phase, "token group count overflow"))?;
+    if members > returned {
+        return Err(WindowsLpacError::contract(
+            phase,
+            "declared token group entries exceed returned bytes",
+        ));
+    }
+    Ok(count)
+}
+
 fn query_token_buffer(
     token: &OwnedHandle,
     class: i32,
     phase: &'static str,
-) -> Result<Vec<usize>, WindowsLpacError> {
-    let mut bytes = 0_u32;
+) -> Result<(Vec<usize>, usize), WindowsLpacError> {
+    let mut required = 0_u32;
     // SAFETY: null sizing call with writable returned length.
     let _ = unsafe {
         GetTokenInformation(
@@ -1245,29 +1302,38 @@ fn query_token_buffer(
             class,
             std::ptr::null_mut(),
             0,
-            &raw mut bytes,
+            &raw mut required,
         )
     };
-    if bytes == 0 {
+    if required == 0 {
         return Err(WindowsLpacError::last_os(phase));
     }
-    let byte_count = usize::try_from(bytes)
-        .map_err(|_| WindowsLpacError::contract(phase, "token information length exceeds usize"))?;
-    let mut storage = vec![0_usize; byte_count.div_ceil(std::mem::size_of::<usize>())];
-    // SAFETY: aligned storage has at least `bytes` writable bytes.
+    let (mut storage, capacity) = token_storage(required, phase)?;
+    let mut returned = 0_u32;
+    // SAFETY: aligned storage holds `capacity` writable bytes, at least
+    // `required`; the caller validates `returned` before interpreting the
+    // token structure.
     if unsafe {
         GetTokenInformation(
             token.as_raw_handle().cast(),
             class,
             storage.as_mut_ptr().cast(),
-            bytes,
-            &raw mut bytes,
+            capacity,
+            &raw mut returned,
         )
     } == 0
     {
         return Err(WindowsLpacError::last_os(phase));
     }
-    Ok(storage)
+    let returned = usize::try_from(returned)
+        .map_err(|_| WindowsLpacError::contract(phase, "returned token length exceeds usize"))?;
+    if returned == 0 || returned > usize::try_from(required).unwrap_or(usize::MAX) {
+        return Err(WindowsLpacError::contract(
+            phase,
+            "returned token information length exceeds its request",
+        ));
+    }
+    Ok((storage, returned))
 }
 
 fn deduplicate_handles(handles: &mut Vec<HANDLE>) -> Result<(), WindowsLpacError> {
@@ -1347,6 +1413,152 @@ mod tests {
         let err = crate::read_windows_tool_pipe(stderr, 1024, deadline).expect("bounded stderr");
         assert_eq!(out, b"exact-output\r\n");
         assert_eq!(err, b"exact-error \r\n");
+    }
+
+    #[test]
+    fn lpac_token_size_report_is_bounded_by_the_guard_owner_before_allocation() {
+        let phase = "test TokenCapabilities";
+        let word = std::mem::size_of::<usize>();
+        let max = u32::try_from(keld_guard::MAX_TOKEN_INFORMATION_BYTES).expect("bound fits u32");
+        assert_eq!(
+            max,
+            1024 * 1024,
+            "the one owner keeps the reviewed 1 MiB bound"
+        );
+        let (storage, capacity) = super::token_storage(1, phase).expect("one byte");
+        assert_eq!(
+            (storage.len(), usize::try_from(capacity).expect("fits")),
+            (1, word)
+        );
+        let (storage, capacity) = super::token_storage(max, phase).expect("one MiB cap admitted");
+        assert_eq!(
+            storage.len(),
+            usize::try_from(max).expect("u32 fits usize") / word
+        );
+        assert_eq!(capacity, max);
+        for required in [max + 1, u32::MAX] {
+            assert_eq!(
+                super::token_storage(required, phase)
+                    .expect_err("untrusted oversized token count must be refused before allocation")
+                    .to_string(),
+                "KELD-RUNTIME-015: Windows LPAC admission failed during test TokenCapabilities: \
+                 token information request exceeds 1 MiB. Do not start an unconfined \
+                 replacement; repair the profile, ACL, or handle list.",
+                "required {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn lpac_capability_count_checks_returned_header_and_declared_group_members() {
+        use windows_sys::Win32::Security::{SID_AND_ATTRIBUTES, TOKEN_GROUPS};
+
+        let phase = "TokenCapabilities";
+        let header = std::mem::offset_of!(TOKEN_GROUPS, Groups);
+        let group_bytes = std::mem::size_of::<SID_AND_ATTRIBUTES>();
+        let mut backing = [0_usize; 8];
+        assert_eq!(
+            super::token_groups_count(&backing, header, phase).expect("zero capabilities"),
+            0
+        );
+        backing[0] = 2;
+        assert_eq!(
+            super::token_groups_count(&backing, header + 2 * group_bytes, phase)
+                .expect("complete two-member returned span"),
+            2
+        );
+        for returned in [header, header + group_bytes, header + 2 * group_bytes - 1] {
+            let refusal = super::token_groups_count(&backing, returned, phase)
+                .expect_err("a declared capability outside returned bytes must refuse");
+            assert!(
+                refusal.to_string().contains(
+                    "TokenCapabilities: declared token group entries exceed returned bytes"
+                ),
+                "{refusal}"
+            );
+        }
+        backing[0] = 0;
+        for returned in [0, header - 1, std::mem::size_of_val(&backing) + 1] {
+            let refusal = super::token_groups_count(&backing, returned, phase)
+                .expect_err("invalid returned count or incomplete TOKEN_GROUPS header");
+            assert!(
+                refusal.to_string().contains(
+                    "TokenCapabilities: token group header or returned length is invalid"
+                ),
+                "{refusal}"
+            );
+        }
+    }
+
+    /// The native bounded read that `observe_token` uses, against real kernel
+    /// `TOKEN_GROUPS` answers: this process's `TokenGroups` (many entries) and
+    /// `TokenCapabilities` (none, outside an `AppContainer`) match an
+    /// independent fixed-buffer read, and a returned span cut inside the real
+    /// declared entries is refused.
+    #[test]
+    fn native_token_group_read_matches_an_independent_kernel_read() {
+        use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
+        use windows_sys::Win32::Security::{
+            GetTokenInformation, SID_AND_ATTRIBUTES, TOKEN_GROUPS, TOKEN_QUERY, TokenCapabilities,
+            TokenGroups,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+        let mut raw_token = std::ptr::null_mut();
+        // SAFETY: the current-process pseudo-handle needs no close; the output
+        // receives one owned token handle on success.
+        let opened =
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw_token) };
+        assert!(opened != 0 && !raw_token.is_null(), "open own token");
+        // SAFETY: fresh non-null owning token handle converted once.
+        let token = unsafe { OwnedHandle::from_raw_handle(raw_token.cast()) };
+        let oracle = |class: i32| -> u32 {
+            let mut storage = vec![0_usize; 64 * 1024 / std::mem::size_of::<usize>()];
+            let capacity = u32::try_from(std::mem::size_of_val(storage.as_slice())).expect("fits");
+            let mut returned = 0_u32;
+            // SAFETY: live token; aligned writable storage of `capacity` bytes.
+            let ok = unsafe {
+                GetTokenInformation(
+                    token.as_raw_handle().cast(),
+                    class,
+                    storage.as_mut_ptr().cast(),
+                    capacity,
+                    &raw mut returned,
+                )
+            };
+            assert_ne!(ok, 0, "independent fixed-buffer token read");
+            // SAFETY: the kernel filled an aligned TOKEN_GROUPS header.
+            unsafe { (*storage.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount }
+        };
+
+        let groups = super::token_group_count(&token, TokenGroups, "TokenGroups")
+            .expect("bounded native TokenGroups read");
+        assert!(groups > 0, "a process token belongs to groups");
+        assert_eq!(groups, oracle(TokenGroups));
+        assert_eq!(
+            super::token_group_count(&token, TokenCapabilities, "TokenCapabilities")
+                .expect("bounded native TokenCapabilities read"),
+            oracle(TokenCapabilities)
+        );
+
+        let (storage, returned) = super::query_token_buffer(&token, TokenGroups, "TokenGroups")
+            .expect("bounded native TokenGroups buffer");
+        let declared = std::mem::offset_of!(TOKEN_GROUPS, Groups)
+            + usize::try_from(groups).expect("fits") * std::mem::size_of::<SID_AND_ATTRIBUTES>();
+        assert!(
+            declared <= returned,
+            "the kernel's declared entries fit its returned span"
+        );
+        assert_eq!(
+            super::token_groups_count(&storage, declared, "TokenGroups").expect("exact span"),
+            groups
+        );
+        assert!(
+            super::token_groups_count(&storage, declared - 1, "TokenGroups")
+                .expect_err("a span cut inside the real entries must refuse")
+                .to_string()
+                .contains("TokenGroups: declared token group entries exceed returned bytes")
+        );
     }
 
     #[test]
@@ -1513,6 +1725,10 @@ mod tests {
         let moved = fixture.path().join("original-moved");
         std::fs::create_dir(&claimed).expect("test owns the claimed original");
         std::fs::create_dir(&outsider).expect("test owns the independent outsider");
+        // An unlocked fixture must support renaming. Without this preflight,
+        // an unrelated path/ACL failure could make the later race test green.
+        std::fs::rename(&claimed, &moved).expect("unlocked original can be renamed");
+        std::fs::rename(&moved, &claimed).expect("restore original after rename preflight");
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("positive fixture generation")
@@ -1523,17 +1739,38 @@ mod tests {
         let original_before = observed_dacl(&claimed);
 
         // The substitution runs between the shipping ACL read and merge and
-        // the publish, outside the code under test. The same-user rename may
-        // succeed on this Windows build: only original HANDLE identity can
-        // guarantee that the outsider never receives this ACL grant.
+        // the publish, in this test body rather than inside the code under
+        // test. The same-user rename may succeed on this Windows build: only
+        // original HANDLE identity can guarantee that the outsider never
+        // receives this ACL grant.
         let prepared = profile
             .prepare_grant(&claimed, super::WindowsLpacPathAccess::RolePrivate)
             .expect("an ordinary retained directory admits its DACL read and merge");
         let mut substituted = false;
-        if std::fs::rename(&claimed, &moved).is_ok() {
-            std::fs::rename(&outsider, &claimed)
-                .expect("place only test-owned outsider at vacated name");
-            substituted = true;
+        match std::fs::rename(&claimed, &moved) {
+            Ok(()) => {
+                if let Err(error) = std::fs::rename(&outsider, &claimed) {
+                    std::fs::rename(&moved, &claimed)
+                        .expect("rescue original after failed outsider substitution");
+                    panic!("test-owned outsider substitution failed: {error}");
+                }
+                substituted = true;
+            }
+            Err(error) => {
+                // The grant handle asks for no data or DELETE access, so
+                // Windows 11 does not check sharing against it and the rename
+                // succeeds. A build or filesystem that does refuse it may only
+                // do so with an actual sharing/permission refusal; a missing
+                // path or another fixture error must fail.
+                assert!(
+                    matches!(error.raw_os_error(), Some(5 | 32)),
+                    "unexpected original-rename failure instead of substitution or OS refusal: {error}"
+                );
+                assert!(
+                    claimed.is_dir() && outsider.is_dir() && !moved.exists(),
+                    "a refused rename must leave both test-owned identities intact"
+                );
+            }
         }
         let grant = prepared.publish();
         let outsider_after = observed_dacl(if substituted { &claimed } else { &outsider });
@@ -1553,6 +1790,59 @@ mod tests {
             "the grant must apply to the original retained object even after rename"
         );
         grant.expect("an ordinary retained directory receives its intended package grant");
+    }
+
+    #[test]
+    fn grant_path_retained_handle_preserves_original_after_forced_directory_swap() {
+        use std::ffi::OsString;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let fixture = tempfile::tempdir().expect("own isolated forced-swap fixture");
+        let claimed = fixture.path().join("claimed");
+        let outsider = fixture.path().join("outsider");
+        let moved = fixture.path().join("original-moved");
+        std::fs::create_dir(&claimed).expect("create owned original");
+        std::fs::create_dir(&outsider).expect("create independent outsider");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("positive fixture generation")
+            .as_nanos();
+        let name = OsString::from(format!("keld-forced-swap-{}-{nonce}", std::process::id()));
+        let profile = super::WindowsLpacProfile::create(&name).expect("test-owned profile SID");
+        let outsider_before = observed_dacl(&outsider);
+        let original_before = observed_dacl(&claimed);
+
+        // This native oracle MUST replace the pathname while the shipping
+        // grant handle stays open: that handle asks for no data or DELETE
+        // access, so its share mode does not refuse the rename. Refusing
+        // either rename is a failure, not an acceptable green path. The swap
+        // runs in this test body, between the shipping read and merge and the
+        // publish, with the shipping open configuration.
+        let prepared = profile
+            .prepare_grant(&claimed, super::WindowsLpacPathAccess::RolePrivate)
+            .expect("an ordinary retained directory admits its DACL read and merge");
+        std::fs::rename(&claimed, &moved)
+            .expect("the shipping grant handle must permit the forced rename");
+        if let Err(error) = std::fs::rename(&outsider, &claimed) {
+            std::fs::rename(&moved, &claimed)
+                .expect("restore owned original if outsider substitution fails");
+            panic!("forced outsider substitution failed: {error}");
+        }
+        let grant = prepared.publish();
+        let outsider_after = observed_dacl(&claimed);
+        let original_after = observed_dacl(&moved);
+        std::fs::rename(&claimed, &outsider).expect("restore owned outsider");
+        std::fs::rename(&moved, &claimed).expect("restore owned original");
+
+        assert_eq!(
+            outsider_after, outsider_before,
+            "forced pathname swap must never grant the unrelated outsider's DACL"
+        );
+        assert_ne!(
+            original_after, original_before,
+            "retained HANDLE must publish the intended ACL to the renamed original"
+        );
+        grant.expect("the forced rename does not prevent a grant on the retained HANDLE");
     }
 
     fn observed_dacl(path: &std::path::Path) -> String {
@@ -1581,8 +1871,8 @@ mod tests {
         assert_eq!(status, 0, "read independently observed test-owned DACL");
         let _descriptor = super::LocalAllocation(descriptor);
         let mut sddl = std::ptr::null_mut();
-        // SAFETY: live security descriptor, writable string output.
         assert_ne!(
+            // SAFETY: live security descriptor, writable string output.
             unsafe {
                 ConvertSecurityDescriptorToStringSecurityDescriptorW(
                     descriptor,
@@ -1612,8 +1902,8 @@ mod tests {
 
     fn is_inheritable(handle: HANDLE) -> bool {
         let mut flags = 0_u32;
-        // SAFETY: the test supplies a live borrowed handle and writable flags.
         assert_ne!(
+            // SAFETY: the test supplies a live borrowed handle and writable flags.
             unsafe { GetHandleInformation(handle, &raw mut flags) },
             0,
             "query handle flags: {}",

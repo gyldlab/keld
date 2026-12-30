@@ -5,11 +5,13 @@
  * owner's separate tests; a returned fixture index is not a witnessed click.
  */
 import assert from "node:assert/strict";
-import { LifecycleLink, type LifecycleHandler } from "./link.ts";
+import { LifecycleLink } from "./link.ts";
 import { WindowSource } from "./window-source.ts";
-import { encodeWindowEvent, type WindowRef } from "./window-codec.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
 import type { DialogReplyV1, MessageOptions } from "./dialog.generated.ts";
 import { linkError } from "@keld/kipc";
+import type { LifecycleHandler } from "./types/link.ts";
+import type { WindowRef } from "./types/wire.ts";
 
 const mode = process.argv[2];
 const ref: WindowRef = { id: 71, incarnation: 8001n };

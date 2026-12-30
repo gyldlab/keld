@@ -1,13 +1,15 @@
 /** Local API behavior only; this model is never Host/policy/native qualification. */
 import { expect, test } from "bun:test";
+import { fileURLToPath } from "node:url";
 function observe(phase: string, schema = 5) {
   const run = Bun.spawnSync({
     cmd: [
       process.execPath,
       "--no-install",
       "--no-env-file",
-      new URL("../fixtures/session_recording_model.ts", import.meta.url)
-        .pathname,
+      fileURLToPath(
+        new URL("../fixtures/session_recording_model.ts", import.meta.url),
+      ),
       phase,
       String(schema),
     ],
@@ -39,7 +41,7 @@ test("pre-Ready defaultSession remains the typed GH553 property refusal", () => 
   expect(value.sourceReads).toBe(0);
 });
 test("old metadata and Ready without a prepared-source descriptor never accept hooks", () => {
-  for (const phase of ["missing", "missing-descriptor"]) {
+  for (const phase of ["missing", "missing-descriptor", "renderer"]) {
     const value = observe(phase);
     expect(value.stable).toBe(true);
     expect(value.results).toEqual([

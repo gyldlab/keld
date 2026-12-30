@@ -146,9 +146,27 @@ test("owned KEL72 fixtures use the actual installed alias before entry evaluatio
       }
     }
 
-    const custody = JSON.parse(
-      readFileSync(join(root, "fixture-custody.json"), "utf8"),
-    ) as { installedPackages: { name: string; artifact: string }[] };
+    const custodyPath = join(root, "fixture-custody.json");
+    const originalCustody = readFileSync(custodyPath);
+    const custody = JSON.parse(originalCustody.toString()) as {
+      installedPackages: { name: string; artifact: string }[];
+      scriptSha256: Record<string, string>;
+    };
+    try {
+      expect(custody.scriptSha256["lifecycle.mjs"]).toBeDefined();
+      const incomplete = {
+        ...custody,
+        scriptSha256: { ...custody.scriptSha256 },
+      };
+      delete incomplete.scriptSha256["lifecycle.mjs"];
+      writeFileSync(custodyPath, JSON.stringify(incomplete));
+      const refused = run("missing canonical lifecycle script receipt");
+      expect(refused.exit).not.toBe(0);
+      expect(refused.stderr).toContain("KEL72_OWNED_SCRIPT_SET_CHANGED");
+      expect(refused.stdout).not.toContain("KEL72_TYPE=");
+    } finally {
+      writeFileSync(custodyPath, originalCustody);
+    }
     const electronArtifact = custody.installedPackages.find(
       (item) => item.name === "electron",
     )?.artifact;

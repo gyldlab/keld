@@ -2,11 +2,11 @@
 // Source: crates/keld-native/src/fs.rs. Do not edit by hand.
 
 import {
-  MAX_FRAME_LEN,
   decodeVarint,
-  encodeVarint,
   encodePostcardString,
+  encodeVarint,
   kipcError,
+  MAX_FRAME_LEN,
 } from "@keld/kipc";
 
 export type FsRequest =

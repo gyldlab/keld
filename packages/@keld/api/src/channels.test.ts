@@ -1,21 +1,21 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-  ECHO_CHANNEL,
-  LIFECYCLE_CHANNEL,
   decodePostcardStringAt,
   decodeVarint,
+  ECHO_CHANNEL,
   encodePostcardString,
   encodeVarint,
+  LIFECYCLE_CHANNEL,
 } from "@keld/kipc";
 import {
   channels,
   dispatchApplicationCall,
   echoChannel,
-  type AppChannel,
   type EchoRequest,
   type EchoResponse,
 } from "./channels.ts";
+import type { AppChannel } from "./types/channels.ts";
 
 function encodeEcho(message: string, count: number): Uint8Array {
   const text = encodePostcardString(message, "echo test message");

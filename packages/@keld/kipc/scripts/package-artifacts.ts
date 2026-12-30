@@ -1,6 +1,6 @@
 import {
-  mkdtempSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { stampTransport, verifyTransportStamp } from "../src/transport.ts";
 
 const kipc = resolve(import.meta.dir, "..");
+const transportBuildFlag = "--build-release-transport";
 
 /**
  * Every WorkerLink test-hook name and the hook entry's env gate and seam key.
@@ -42,25 +43,40 @@ export const TEST_HOOK_NAMES: readonly string[] = Object.freeze([
  * `release: false` omits only the constant, for that test's negative control.
  *
  * Bun emits caller-relative source comments, and its `root` option does not
- * change them, so the build runs from the KIPC directory and restores the
- * caller's. Identical source and toolchain inputs then produce identical
- * bytes from any caller directory. A failed build throws Bun's AggregateError.
+ * change them, so a child builds from the KIPC directory without changing
+ * the caller's cwd. Identical source and toolchain inputs then produce
+ * identical bytes from any caller directory.
  */
 export async function buildReleaseTransport(release = true): Promise<string> {
-  const callerCwd = process.cwd();
-  let built: Awaited<ReturnType<typeof Bun.build>>;
-  try {
-    process.chdir(kipc);
-    built = await Bun.build({
-      entrypoints: [join(kipc, "src/transport.ts")],
-      target: "node",
-      format: "esm",
-      minify: { syntax: true },
-      ...(release ? { define: { KELD_KIPC_RELEASE: "true" } } : {}),
-    });
-  } finally {
-    process.chdir(callerCwd);
-  }
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      import.meta.path,
+      transportBuildFlag,
+      release ? "release" : "control",
+    ],
+    { cwd: kipc, stdout: "pipe", stderr: "pipe" },
+  );
+  const [output, diagnostics, exit] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  if (exit !== 0)
+    throw new Error(
+      `KIPC release build failed with ${exit}: ${diagnostics.trim()}`,
+    );
+  return output;
+}
+
+async function buildTransport(release: boolean): Promise<string> {
+  const built = await Bun.build({
+    entrypoints: [join(kipc, "src/transport.ts")],
+    target: "node",
+    format: "esm",
+    minify: { syntax: true },
+    ...(release ? { define: { KELD_KIPC_RELEASE: "true" } } : {}),
+  });
   if (built.outputs.length !== 1)
     throw new Error(
       `KIPC release build emitted ${built.outputs.length} files; expected one self-Worker transport file`,
@@ -68,14 +84,40 @@ export async function buildReleaseTransport(release = true): Promise<string> {
   return built.outputs[0].text();
 }
 
+/** Validate flat source mappings and return the canonical export order. */
+export function checkedSourceExports(
+  source: { name: string; exports?: unknown },
+  expected: Record<string, string>,
+): Record<string, string> {
+  const actual = source.exports;
+  if (
+    actual === null ||
+    typeof actual !== "object" ||
+    Array.isArray(actual) ||
+    Object.keys(actual).length !== Object.keys(expected).length ||
+    !Object.entries(actual).every(
+      ([key, value]) => Object.hasOwn(expected, key) && expected[key] === value,
+    )
+  )
+    throw new Error(`Unexpected source package exports for ${source.name}`);
+  return expected;
+}
+
 /** Existing SDK producer; add --electron to include the installed alias artifact. */
 if (import.meta.main) {
   const [destination, ...flags] = process.argv.slice(2);
-  if (flags.length > 1 || (flags.length === 1 && flags[0] !== "--electron"))
-    throw new Error(
-      "Usage: bun package-artifacts.ts <output-directory> [--electron]",
-    );
-  await pack(destination, flags[0] === "--electron");
+  if (destination === transportBuildFlag) {
+    const [mode] = flags;
+    if (flags.length !== 1 || (mode !== "release" && mode !== "control"))
+      throw new Error("Expected release or control transport build");
+    await Bun.write(Bun.stdout, await buildTransport(mode === "release"));
+  } else {
+    if (flags.length > 1 || (flags.length === 1 && flags[0] !== "--electron"))
+      throw new Error(
+        "Usage: bun package-artifacts.ts <output-directory> [--electron]",
+      );
+    await pack(destination, flags[0] === "--electron");
+  }
 }
 
 async function pack(
@@ -155,7 +197,7 @@ async function pack(
         `Pinned API TypeScript compiler closure is unavailable: ${String(error)}`,
       );
     }
-    const apiExports = {
+    const apiExports = checkedSourceExports(apiManifest, {
       ".": "./src/index.ts",
       "./internal/app": "./src/app.ts",
       "./internal/dialog-codec": "./src/dialog.generated.ts",
@@ -163,20 +205,15 @@ async function pack(
       "./internal/link": "./src/link.ts",
       "./internal/window-codec": "./src/window-codec.ts",
       "./runtime-preload": "./src/runtime-preload.ts",
-    };
-    if (
-      JSON.stringify(apiManifest.exports) !== JSON.stringify(apiExports) ||
-      apiManifest.dependencies?.["@keld/kipc"] !== "link:../kipc" ||
-      JSON.stringify(kipcManifest.exports) !==
-        JSON.stringify({
-          ".": "./src/transport.ts",
-          "./endpoint-value-codec": "./src/endpoint-value-codec.ts",
-          "./compat-control": "./src/compat-control.generated.ts",
-          "./runtime-process-facts": "./src/runtime-process.generated.ts",
-        })
-    ) {
-      throw new Error("Unexpected source package exports or KIPC dependency");
-    }
+    });
+    const kipcExports = checkedSourceExports(kipcManifest, {
+      ".": "./src/transport.ts",
+      "./endpoint-value-codec": "./src/endpoint-value-codec.ts",
+      "./compat-control": "./src/compat-control.generated.ts",
+      "./runtime-process-facts": "./src/runtime-process.generated.ts",
+    });
+    if (apiManifest.dependencies?.["@keld/kipc"] !== "link:../kipc")
+      throw new Error("Unexpected source package KIPC dependency");
     run(
       [
         process.execPath,
@@ -237,7 +274,7 @@ async function pack(
         dependencies,
         peerDependencies: source.peerDependencies,
         devDependencies: source.devDependencies,
-        files: ["*.js", "*.d.ts"],
+        files: ["*.js", "*.d.ts", "types/*.d.ts"],
       };
     }
     const apiDist = distManifest(apiManifest, apiExports, {
@@ -246,7 +283,7 @@ async function pack(
     });
     const kipcDist = distManifest(
       kipcManifest,
-      kipcManifest.exports,
+      kipcExports,
       kipcManifest.dependencies,
     );
     interface ArtifactManifest {
@@ -263,26 +300,22 @@ async function pack(
       const nodeTypesVersion = manifest(
         dirname(Bun.resolveSync("@types/node/package.json", electron)),
       ).version;
-      const electronExports = {
+      const electronExports = checkedSourceExports(electronManifest, {
         ".": "./src/index.ts",
         "./main": "./src/index.ts",
         "./renderer": "./src/index.ts",
         "./common": "./src/index.ts",
         "./utility": "./src/index.ts",
         "./internal/original-ipc": "./src/original-ipc.ts",
-      };
+      });
       if (
-        JSON.stringify(electronManifest.exports) !==
-          JSON.stringify(electronExports) ||
         electronManifest.dependencies?.["@keld/api"] !== "link:../api" ||
         electronManifest.dependencies?.["@keld/kipc"] !== "link:../kipc" ||
         electronManifest.dependencies?.["@types/node"] !== nodeTypesVersion ||
         !/^\d+\.\d+\.\d+$/.test(nodeTypesVersion) ||
         Object.keys(electronManifest.dependencies).length !== 3
       )
-        throw new Error(
-          "Unexpected Electron source exports or declared SDK dependencies",
-        );
+        throw new Error("Unexpected Electron source declared SDK dependencies");
       const electronOut = join(scratch, "electron");
       const electronDist = join(electronOut, "dist");
       mkdirSync(electronDist, { recursive: true });
@@ -372,7 +405,14 @@ async function pack(
         `${JSON.stringify(source, null, 2)}\n`,
       );
       run(
-        ["bun", "pm", "pack", "--ignore-scripts", "--destination", output],
+        [
+          process.execPath,
+          "pm",
+          "pack",
+          "--ignore-scripts",
+          "--destination",
+          output,
+        ],
         path,
       );
     }

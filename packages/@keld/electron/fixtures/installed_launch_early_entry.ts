@@ -1,4 +1,4 @@
-import { early, argvReference } from "./installed_launch_early_dependency.ts";
+import { argvReference, early } from "./installed_launch_early_dependency.ts";
 import { app } from "../src/index.ts";
 
 console.log(

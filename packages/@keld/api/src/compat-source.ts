@@ -1,26 +1,26 @@
 /** Native-fact observation on the existing shared link; never native authority. */
 import {
   linkError,
+  stateFreeze,
   stateMap,
+  stateMapClear,
   stateMapGet,
   stateMapSet,
-  stateMapClear,
   stateMapSize,
   stateMapValues,
-  stateFreeze,
+  stateOwnData,
 } from "@keld/kipc";
 import {
-  decodeCompatControlEvent,
   type CompatControlEvent,
   type CompatControlRequest,
   type ConsumerDisposition,
+  decodeCompatControlEvent,
 } from "@keld/kipc/compat-control";
-import type { MirrorSource } from "./mirror.ts";
-import {
-  WindowSource,
-  PROPOSED_MAX_CUMULATIVE_WINDOW_IDS,
-} from "./window-source.ts";
-import type { WindowRef } from "./window-codec.ts";
+import type { WindowSource } from "./window-source.ts";
+import { PROPOSED_MAX_CUMULATIVE_WINDOW_IDS } from "./window-source.ts";
+import type { CompatConsumer, CompatFact } from "./types/compat-source.ts";
+import type { MirrorSource } from "./types/link.ts";
+import type { WindowRef } from "./types/wire.ts";
 
 type RendererMessage = Extract<
   CompatControlEvent,
@@ -32,18 +32,9 @@ type DocumentObservation = {
   incarnation: bigint;
   navigation: number;
   lastDispatchedMessage: number;
+  /** Where the page is now, from its newest Host-qualified message. */
+  url: string | undefined;
 };
-/** One bounded decoded ring fact, including its endpoint-only consumer outcome. */
-export interface CompatFact {
-  readonly event: CompatControlEvent;
-  disposition?: ConsumerDisposition;
-  released?: boolean;
-}
-export type CompatConsumer = (
-  event: CompatControlEvent,
-  current: () => boolean,
-) => ConsumerDisposition;
-
 /**
  * Observes only authenticated Host facts. It mints no navigation/role counter,
  * credential or grant. Final native/world/role/Guard admission stays in Host.
@@ -66,7 +57,12 @@ export class CompatSource implements MirrorSource<CompatFact> {
     this.#release = release;
   }
   decode(payload: Uint8Array): CompatFact {
-    return { event: decodeCompatControlEvent(payload) };
+    // Own slots: application code shares this realm and may add inherited ones.
+    return {
+      event: decodeCompatControlEvent(payload),
+      disposition: undefined,
+      released: false,
+    };
   }
   apply(fact: CompatFact): void {
     if (this.#ended) return;
@@ -87,21 +83,22 @@ export class CompatSource implements MirrorSource<CompatFact> {
       id: event.window_id,
       incarnation: event.window_incarnation,
     });
-    if (!window || window.host_destroyed || !window.document)
+    const document = stateOwnData(window, "document");
+    if (!window || window.host_destroyed || !document)
       throw linkError(
         "KELD-IPC-005",
         "compat Host fact has no matching committed WindowRef",
       );
-    if (event.navigation < window.document.generation) return;
-    if (
-      event.navigation !== window.document.generation ||
-      (event.variant === "RendererMessage" &&
-        event.url !== window.document.native_url)
-    )
+    if (event.navigation < document.generation) return;
+    // The generation names the document. `url` is where the page is now: its own
+    // history calls may have changed the fragment or query since the commit, and
+    // the Host has already qualified it against this document's selected source.
+    if (event.navigation !== document.generation)
       throw linkError(
         "KELD-IPC-005",
         "compat Host fact differs from native committed document",
       );
+    const url = event.variant === "RendererMessage" ? event.url : undefined;
     if (previous) {
       if (
         previous.windowId !== event.window_id ||
@@ -112,8 +109,13 @@ export class CompatSource implements MirrorSource<CompatFact> {
           "compat native view changed its WindowRef",
         );
       // These are comparisons of native-owned values, never a JS epoch mint.
-      if (event.navigation <= previous.navigation) return;
+      if (event.navigation <= previous.navigation) {
+        if (event.navigation === previous.navigation && url !== undefined)
+          previous.url = url;
+        return;
+      }
       previous.navigation = event.navigation;
+      previous.url = url;
       previous.lastDispatchedMessage = 0;
     } else {
       if (stateMapSize(this.#documents) >= PROPOSED_MAX_CUMULATIVE_WINDOW_IDS)
@@ -127,6 +129,7 @@ export class CompatSource implements MirrorSource<CompatFact> {
         incarnation: event.window_incarnation,
         navigation: event.navigation,
         lastDispatchedMessage: 0,
+        url,
       });
     }
   }
@@ -140,11 +143,12 @@ export class CompatSource implements MirrorSource<CompatFact> {
         id: record.windowId,
         incarnation: record.incarnation,
       });
+      const document = stateOwnData(window, "document");
       return (
         window !== undefined &&
         !window.host_destroyed &&
-        window.document?.current === true &&
-        window.document.generation === navigation
+        document?.current === true &&
+        document.generation === navigation
       );
     } catch {
       return false;
@@ -154,14 +158,21 @@ export class CompatSource implements MirrorSource<CompatFact> {
    * The same bounded native-view ledger is the sole owner of this lookup.
    * A missing or ambiguous binding cannot authorize main-to-renderer delivery.
    */
-  captureForWindow(
-    ref: Readonly<WindowRef>,
-  ):
-    | Readonly<{ webview: number; navigation: number; current(): boolean }>
+  captureForWindow(ref: Readonly<WindowRef>):
+    | Readonly<{
+        webview: number;
+        navigation: number;
+        url: string | undefined;
+        current(): boolean;
+      }>
     | undefined {
     if (this.#ended) return undefined;
     let selected: DocumentObservation | undefined;
-    for (const record of stateMapValues(this.#documents)) {
+    // The dense copy contains private mutable records. Do not expose it to
+    // application-replaced array iteration before the next state applier.
+    const records = stateMapValues(this.#documents);
+    for (let index = 0; index < records.length; index += 1) {
+      const record = records[index]!;
       if (
         record.windowId !== ref.id ||
         record.incarnation !== ref.incarnation ||
@@ -172,14 +183,14 @@ export class CompatSource implements MirrorSource<CompatFact> {
       selected = record;
     }
     if (!selected) return undefined;
-    const { webview, navigation, windowId, incarnation } = selected;
+    const { webview, navigation, url, windowId, incarnation } = selected;
     const current = (): boolean => {
       // Recheck unique ownership after async handoff. A second current native
       // view for this window cannot inherit the already-captured delivery.
       const unique = this.captureForWindow({ id: windowId, incarnation });
       return unique?.webview === webview && unique.navigation === navigation;
     };
-    return stateFreeze({ webview, navigation, current });
+    return stateFreeze({ webview, navigation, url, current });
   }
   dispatch(fact: CompatFact): void {
     const event = fact.event;

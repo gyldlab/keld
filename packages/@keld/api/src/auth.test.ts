@@ -6,22 +6,22 @@ import { decodeU64Varint, decodeVarint, encodeVarint } from "@keld/kipc";
 import {
   AUTH_BEGIN_CALL_DEADLINE_MS,
   AUTH_TOKEN_CALL_DEADLINE_MS,
+  type AuthRequest,
   decodeAuthResponse,
   encodeAuthRequest,
-  type AuthRequest,
 } from "./auth.generated.ts";
 import {
   auth,
-  isCallError,
   type AuthBeginRequest,
-  type AuthTokenRequest,
   type AuthCallOptions,
+  type AuthTokenRequest,
+  isCallError,
 } from "./index.ts";
 import {
   assertAuthArtifactFresh,
   renderAuthBinding,
-  renderFsBinding,
   renderEchoDeclarations,
+  renderFsBinding,
 } from "../../kipc/scripts/echo-codegen.ts";
 
 test("Rust literal AuthRequest vectors and owned snapshots", () => {

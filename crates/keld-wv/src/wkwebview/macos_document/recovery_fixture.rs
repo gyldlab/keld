@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use super::{NativeCommitIdentity, NativeDocumentOwner};
 use crate::WebviewId;
-use crate::wkwebview::{AdmittedWebAppSource, MacNativeDocumentLease, MacNavigationUrl};
+use crate::wkwebview::{
+    AdmittedWebAppSource, MacNativeDocumentLease, MacNavigationUrl, RendererBridgeOperation,
+    RendererBridgeRequest, RendererRoleWitness,
+};
 
 /// Holds the real lease owner alive while Core exercises its role transitions.
 /// Only the debug test-hook build exposes this modeled native callback source.
@@ -58,6 +61,32 @@ impl MacNativeDocumentFixture {
         let text = source.admitted_entry_url("").ok_or("fixture entry URL")?;
         MacNavigationUrl::fixture_capture(&text, &source.retained_credit_account())
             .map_err(|_| "fixture native URL credit")
+    }
+
+    /// Model one request from this document as the native bridge would queue it.
+    ///
+    /// # Errors
+    /// Refuses a missing source or exhausted native metadata credit.
+    pub fn request(
+        &self,
+        sequence: u32,
+        operation: RendererBridgeOperation,
+        role: RendererRoleWitness,
+    ) -> Result<RendererBridgeRequest, &'static str> {
+        let source = self
+            .owner
+            .source_binding()
+            .ok_or("fixture source expired")?;
+        let origin = MacNavigationUrl::fixture_capture("null", &source.retained_credit_account())
+            .map_err(|_| "fixture native origin credit")?;
+        Ok(RendererBridgeRequest::fixture(
+            self.document(),
+            sequence,
+            operation,
+            role,
+            self.native_url()?,
+            origin,
+        ))
     }
 
     /// Model an independently observed native replacement through its real owner.

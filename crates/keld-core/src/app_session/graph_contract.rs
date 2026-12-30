@@ -13,6 +13,7 @@ use std::os::fd::AsFd as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -46,6 +47,7 @@ const PACKAGES: [(&str, &str); 3] = [
 struct GraphDocument {
     schema: String,
     entry: String,
+    #[serde(deserialize_with = "deserialize_graph_files")]
     files: Vec<GraphFile>,
 }
 
@@ -55,6 +57,39 @@ struct GraphFile {
     path: String,
     size: u64,
     sha256: String,
+}
+
+// Serde derives enforce closed fields but also accept positional sequences.
+struct GraphObject<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for GraphObject<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = GraphObject<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a closed graph JSON object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(GraphObject)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
+fn deserialize_graph_files<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<GraphFile>, D::Error> {
+    Vec::<GraphObject<GraphFile>>::deserialize(deserializer)
+        .map(|rows| rows.into_iter().map(|GraphObject(row)| row).collect())
 }
 
 /// Independently pinned input to the explicit GH589 first-proof staging caller.
@@ -320,7 +355,6 @@ mod selected_source_tests {
         let mut graph = AdmittedStageGraph {
             root,
             retained_root,
-            graph_bytes: Vec::new(),
             graph_sha256: [0; 32],
             graph: GraphDocument {
                 schema: GRAPH_SCHEMA.to_owned(),
@@ -356,7 +390,6 @@ mod selected_source_tests {
 pub struct AdmittedStageGraph {
     root: PathBuf,
     retained_root: OwnedFd,
-    graph_bytes: Vec<u8>,
     graph_sha256: [u8; 32],
     graph: GraphDocument,
     root_identity: (u64, u64),
@@ -454,7 +487,54 @@ fn excluded(relative: &str) -> bool {
 
 struct ObservedFile {
     path: String,
-    metadata: fs::Metadata,
+    /// Present only in a census that read it.
+    identity: Option<Identity>,
+}
+
+/// One member as the kernel describes it, from an open file or by name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    device: nix::libc::dev_t,
+    inode: nix::libc::ino_t,
+    mode: nix::libc::mode_t,
+    size: nix::libc::off_t,
+    modified: (nix::libc::time_t, i64),
+    changed: (nix::libc::time_t, i64),
+}
+
+impl From<nix::sys::stat::FileStat> for Identity {
+    fn from(stat: nix::sys::stat::FileStat) -> Self {
+        Self {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+            mode: stat.st_mode,
+            size: stat.st_size,
+            modified: (stat.st_mtime, stat.st_mtime_nsec),
+            changed: (stat.st_ctime, stat.st_ctime_nsec),
+        }
+    }
+}
+
+impl Identity {
+    fn of(file: impl std::os::fd::AsFd) -> Result<Self, HostAppError> {
+        nix::sys::stat::fstat(file)
+            .map(Self::from)
+            .map_err(|source| graph_error("file metadata", source))
+    }
+
+    /// The member that `path` names below `root`; a link itself, not its target.
+    fn named(
+        root: impl std::os::fd::AsFd,
+        path: &(impl nix::NixPath + ?Sized),
+    ) -> Result<Self, HostAppError> {
+        nix::sys::stat::fstatat(root, path, nix::fcntl::AtFlags::AT_SYMLINK_NOFOLLOW)
+            .map(Self::from)
+            .map_err(|source| graph_error("source type", source))
+    }
+
+    const fn kind(&self) -> nix::libc::mode_t {
+        self.mode & nix::libc::S_IFMT
+    }
 }
 
 fn same_identity(left: &fs::Metadata, right: &fs::Metadata) -> bool {
@@ -468,127 +548,217 @@ fn same_identity(left: &fs::Metadata, right: &fs::Metadata) -> bool {
         && left.ctime_nsec() == right.ctime_nsec()
 }
 
-fn census_directory(root: &OwnedFd, relative: &str) -> Result<File, HostAppError> {
+/// Opens one directory below the retained root. The kernel refuses a link
+/// anywhere in `relative`, so no other tree can stand in for a parent.
+fn census_directory(root: &OwnedFd, relative: &str) -> Result<OwnedFd, HostAppError> {
     use nix::fcntl::{OFlag, openat};
     use nix::sys::stat::Mode;
 
-    let mut retained = File::from(
-        root.as_fd()
-            .try_clone_to_owned()
-            .map_err(|source| graph_error("directory census", source))?,
-    );
     if !relative.is_empty() {
-        for component in Path::new(relative).components() {
-            let Component::Normal(name) = component else {
-                return Err(graph_error("directory census", "nonportable source path"));
-            };
-            retained = File::from(
-                openat(
-                    retained.as_fd(),
-                    name,
-                    OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
-                    Mode::empty(),
-                )
-                .map_err(|source| graph_error("directory census", source))?,
-            );
+        relative_path(relative)?;
+    }
+    openat(
+        root.as_fd(),
+        if relative.is_empty() { "." } else { relative },
+        OFlag::O_RDONLY
+            | OFlag::O_DIRECTORY
+            | OFlag::O_CLOEXEC
+            | OFlag::from_bits_retain(nix::libc::O_NOFOLLOW_ANY),
+        Mode::empty(),
+    )
+    .map_err(|source| graph_error("directory census", source))
+}
+
+fn collect_census_children<T>(
+    children: impl IntoIterator<Item = std::io::Result<T>>,
+    remaining: usize,
+) -> Result<Vec<T>, HostAppError> {
+    let mut retained = Vec::new();
+    for child in children {
+        let child = child.map_err(|source| graph_error("directory census", source))?;
+        if retained.len() == remaining {
+            return Err(graph_error("census", "more than 65536 filesystem entries"));
         }
+        retained.push(child);
     }
     Ok(retained)
 }
 
-fn check_census_directory(
-    directory: &Path,
-    selected: &File,
-    expected: &fs::Metadata,
-) -> Result<(), HostAppError> {
-    let from_fd = selected
-        .metadata()
+/// Reads one directory: the directories and the graph files directly in it.
+fn read_census_directory(
+    root: &OwnedFd,
+    directory: &str,
+    entries: &AtomicUsize,
+    identities: bool,
+) -> Result<(Vec<String>, Vec<ObservedFile>), HostAppError> {
+    use nix::dir::{Dir, Type};
+
+    let mut held = Dir::from_fd(census_directory(root, directory)?)
         .map_err(|source| graph_error("directory census", source))?;
-    let from_path = fs::symlink_metadata(directory)
-        .map_err(|source| graph_error("directory census", source))?;
-    if !from_fd.is_dir()
-        || !from_path.is_dir()
-        || !same_identity(&from_fd, expected)
-        || !same_identity(&from_path, expected)
-    {
+    let before = Identity::of(&held)?;
+    let children = collect_census_children(
+        held.iter()
+            .filter(|child| {
+                // The directory itself and its parent.
+                !child
+                    .as_ref()
+                    .is_ok_and(|child| matches!(child.file_name().to_bytes(), b"." | b".."))
+            })
+            .map(|child| child.map_err(std::io::Error::from)),
+        MAX_ENTRIES.saturating_sub(entries.load(Ordering::Relaxed)),
+    )?;
+    if entries.fetch_add(children.len(), Ordering::Relaxed) + children.len() > MAX_ENTRIES {
+        return Err(graph_error("census", "more than 65536 filesystem entries"));
+    }
+    let mut below = Vec::new();
+    let mut files = Vec::new();
+    for child in children {
+        let name = child
+            .file_name()
+            .to_str()
+            .map_err(|_| graph_error("path", "non UTF-8 source path"))?;
+        let relative = if directory.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{directory}/{name}")
+        };
+        relative_path(&relative)?;
+        if matches!(relative.as_str(), "keld.config.ts" | ".git" | ".keld") {
+            return Err(graph_error("forbidden input", relative));
+        }
+        let identity = if identities || child.file_type().is_none() {
+            Some(Identity::named(&held, child.file_name())?)
+        } else {
+            None
+        };
+        // A file system may leave the listed type out, but never the mode.
+        let kind = identity.map_or(child.file_type(), |identity| match identity.kind() {
+            nix::libc::S_IFREG => Some(Type::File),
+            nix::libc::S_IFDIR => Some(Type::Directory),
+            nix::libc::S_IFLNK => Some(Type::Symlink),
+            _ => None,
+        });
+        match kind {
+            Some(Type::Directory) => below.push(relative),
+            Some(Type::File) => {
+                if !excluded(&relative) && name != ".DS_Store" {
+                    files.push(ObservedFile {
+                        path: relative,
+                        identity,
+                    });
+                }
+            }
+            Some(Type::Symlink) => return Err(graph_error("symlink", relative)),
+            _ => return Err(graph_error("non-regular input", relative)),
+        }
+    }
+    if Identity::of(&held)? != before {
         return Err(graph_error(
             "directory census",
             "physical directory changed during census",
         ));
     }
-    Ok(())
+    Ok((below, files))
 }
 
-fn sorted_census_children(directory: &Path) -> Result<Vec<fs::DirEntry>, HostAppError> {
-    let mut children = fs::read_dir(directory)
-        .map_err(|source| graph_error("directory census", source))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|source| graph_error("directory census", source))?;
-    children.sort_by_key(fs::DirEntry::file_name);
-    Ok(children)
-}
+/// Threads that may read the listed files, the calling one included.
+const WORKERS: usize = 4;
 
-fn census(root: &Path, retained: &OwnedFd) -> Result<Vec<ObservedFile>, HostAppError> {
-    let root_meta = census_directory(retained, "")?
-        .metadata()
-        .map_err(|source| graph_error("directory census", source))?;
-    let mut pending = vec![(root.to_owned(), String::new(), root_meta)];
-    let mut files = Vec::new();
-    let mut directories = Vec::new();
-    let mut entries = 0_usize;
-    while let Some((directory, prefix, expected_dir)) = pending.pop() {
-        let held = census_directory(retained, &prefix)?;
-        check_census_directory(&directory, &held, &expected_dir)?;
-        let children = sorted_census_children(&directory)?;
-        for child in children {
-            entries = entries
-                .checked_add(1)
-                .ok_or_else(|| graph_error("census", "entry overflow"))?;
-            if entries > MAX_ENTRIES {
-                return Err(graph_error("census", "more than 65536 filesystem entries"));
-            }
-            let name = child
-                .file_name()
-                .into_string()
-                .map_err(|_| graph_error("path", "non UTF-8 source path"))?;
-            let relative = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
+/// Applies `each` to every item on a few threads and keeps the items' order.
+///
+/// A worker claims `claim` neighbouring items at a time and keeps one `state`
+/// for all of them. The calling thread always works too, so a thread that
+/// cannot start only costs time. The first refused item in item order is
+/// reported, and an item that no worker finished refuses the graph.
+fn on_workers<'a, T: Sync, S, R: Send>(
+    items: &'a [T],
+    claim: usize,
+    state: impl Fn() -> S + Sync,
+    each: impl Fn(&mut S, &'a T) -> Result<R, HostAppError> + Sync,
+) -> Result<Vec<R>, HostAppError> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut state = state();
+        let mut done = Vec::new();
+        loop {
+            let from = next.fetch_add(claim, Ordering::Relaxed);
+            let Some(claimed) = items.get(from..items.len().min(from + claim)) else {
+                return done;
             };
-            relative_path(&relative)?;
-            if relative == "keld.config.ts"
-                || relative == ".git"
-                || relative == ".keld"
-                || relative.starts_with(".git/")
-                || relative.starts_with(".keld/")
-            {
-                return Err(graph_error("forbidden input", relative));
+            if claimed.is_empty() {
+                return done;
             }
-            let metadata = fs::symlink_metadata(child.path())
-                .map_err(|source| graph_error("source type", source))?;
-            let ty = metadata.file_type();
-            if ty.is_symlink() {
-                return Err(graph_error("symlink", relative));
-            }
-            if ty.is_dir() {
-                directories.push(relative.clone());
-                pending.push((child.path(), relative, metadata));
-            } else if ty.is_file() {
-                if !excluded(&relative) {
-                    files.push(ObservedFile {
-                        path: relative,
-                        metadata,
-                    });
-                    if files.len() > MAX_FILES {
-                        return Err(graph_error("census", "more than 32768 regular files"));
-                    }
+            for (index, item) in (from..).zip(claimed) {
+                let result = each(&mut state, item);
+                let refused = result.is_err();
+                done.push((index, result));
+                if refused {
+                    // Every lower item is already claimed; no later one is needed.
+                    next.store(items.len(), Ordering::Relaxed);
+                    return done;
                 }
-            } else {
-                return Err(graph_error("non-regular input", relative));
             }
         }
-        check_census_directory(&directory, &held, &expected_dir)?;
+    };
+    let mut done = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..items.len().div_ceil(claim).min(WORKERS))
+            .filter_map(|_| {
+                std::thread::Builder::new()
+                    .name("keld-graph-read".to_owned())
+                    .spawn_scoped(scope, work)
+                    .ok()
+            })
+            .collect();
+        let mut done = work();
+        for helper in helpers {
+            // The items of a worker that failed stay missing and refuse below. (A
+            // release build aborts the process at a panic instead.)
+            done.extend(helper.join().unwrap_or_default());
+        }
+        done
+    });
+    done.sort_unstable_by_key(|(index, _)| *index);
+    let results = done
+        .into_iter()
+        .map(|(_, result)| result)
+        .collect::<Result<Vec<_>, _>>()?;
+    if results.len() != items.len() {
+        return Err(graph_error(
+            "graph read",
+            "a listed member was not verified",
+        ));
+    }
+    Ok(results)
+}
+
+/// Finder writes a `.DS_Store` file into any folder a person opens. Apple's
+/// signature check ignores it, and so does this census: the graph never lists
+/// one, so nothing can load one. Any other extra member still refuses.
+///
+/// `identities` also reads the identity of every file, which costs one more
+/// call for each.
+fn census(root: &OwnedFd, identities: bool) -> Result<Vec<ObservedFile>, HostAppError> {
+    let mut level = vec![String::new()];
+    let mut files = Vec::new();
+    let mut directories = Vec::new();
+    let entries = AtomicUsize::new(0);
+    // One level of the tree at a time: its directories do not depend on each other.
+    while !level.is_empty() {
+        let read = on_workers(
+            &level,
+            1,
+            || (),
+            |(), directory| read_census_directory(root, directory, &entries, identities),
+        )?;
+        level.clear();
+        for (below, found) in read {
+            files.extend(found);
+            directories.extend(below.iter().cloned());
+            level.extend(below);
+        }
+        if files.len() > MAX_FILES {
+            return Err(graph_error("census", "more than 32768 regular files"));
+        }
     }
     files.sort_by(|left, right| left.path.cmp(&right.path));
     // The graph has exactly three fields: there is no fourth directory list.
@@ -624,7 +794,7 @@ fn validate_graph_shape(bytes: &[u8]) -> Result<GraphDocument, HostAppError> {
             "8 MiB exact graph limit exceeded",
         ));
     }
-    let doc: GraphDocument =
+    let GraphObject(doc): GraphObject<GraphDocument> =
         serde_json::from_slice(bytes).map_err(|source| graph_error("closed graph JSON", source))?;
     if doc.schema != GRAPH_SCHEMA {
         return Err(graph_error("graph schema", "expected keld.stage.graph/v1"));
@@ -666,13 +836,19 @@ fn validate_graph_shape(bytes: &[u8]) -> Result<GraphDocument, HostAppError> {
     Ok(doc)
 }
 
-fn read_hash(mut file: File) -> Result<([u8; 32], u64), HostAppError> {
+fn read_hash(file: impl std::io::Read) -> Result<([u8; 32], u64), HostAppError> {
+    read_hash_with(file, &mut vec![0_u8; BUFFER_BYTES].into_boxed_slice())
+}
+
+fn read_hash_with(
+    mut file: impl std::io::Read,
+    buffer: &mut [u8],
+) -> Result<([u8; 32], u64), HostAppError> {
     let mut hasher = Sha256::new();
-    let mut buffer = vec![0_u8; BUFFER_BYTES].into_boxed_slice();
     let mut bytes = 0_u64;
     loop {
         let n = file
-            .read(buffer.as_mut())
+            .read(buffer)
             .map_err(|source| graph_error("file hash", source))?;
         if n == 0 {
             break;
@@ -685,58 +861,92 @@ fn read_hash(mut file: File) -> Result<([u8; 32], u64), HostAppError> {
     Ok((hasher.finalize().into(), bytes))
 }
 
-fn check_files(root: &Path, dir: &OwnedFd, doc: &GraphDocument) -> Result<(), HostAppError> {
-    let actual = census(root, dir)?;
+fn read_hash_bounded(
+    file: impl std::io::Read,
+    expected: u64,
+) -> Result<([u8; 32], u64), HostAppError> {
+    read_hash(file.take(expected.saturating_add(1)))
+}
+
+/// The first name of one sorted census that the other sorted census lacks.
+fn first_absent<'a, T: Ord>(names: &'a [T], other: &[T]) -> Option<&'a T> {
+    names.iter().find(|name| other.binary_search(name).is_err())
+}
+
+/// Hashes one file below its no-follow parent, which `held` keeps for the next
+/// file of the same directory, and returns the identity of the hashed file.
+/// The final census checks that its path still names it.
+fn hash_file<'a>(
+    dir: &OwnedFd,
+    row: &'a GraphFile,
+    held: &mut Option<(&'a str, OwnedFd)>,
+    buffer: &mut [u8],
+) -> Result<Identity, HostAppError> {
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::Mode;
+
+    relative_path(&row.path)?;
+    let (parent, leaf) = row.path.rsplit_once('/').unwrap_or(("", &row.path));
+    let parent = match held {
+        Some((name, file)) if *name == parent => file,
+        _ => &mut held.insert((parent, census_directory(dir, parent)?)).1,
+    };
+    let mut file = File::from(
+        openat(
+            parent.as_fd(),
+            leaf,
+            OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK,
+            Mode::empty(),
+        )
+        .map_err(|source| graph_error("graph file", source))?,
+    );
+    let identity = Identity::of(&file)?;
+    if identity.kind() != nix::libc::S_IFREG {
+        return Err(graph_error("graph file", "target is not a regular file"));
+    }
+    if u64::try_from(identity.size).ok() != Some(row.size) {
+        return Err(graph_error("file size", &row.path));
+    }
+    let (sha, count) = read_hash_with((&mut file).take(row.size.saturating_add(1)), buffer)?;
+    if count != row.size || sha != parse_sha(&row.sha256)? {
+        return Err(graph_error("file digest", &row.path));
+    }
+    if Identity::of(&file)? != identity {
+        return Err(graph_error("file census identity", &row.path));
+    }
+    Ok(identity)
+}
+
+fn check_files(dir: &OwnedFd, doc: &GraphDocument) -> Result<(), HostAppError> {
+    let listed = census(dir, false)?;
     let selected: Vec<_> = doc.files.iter().map(|row| row.path.as_str()).collect();
-    let present: Vec<_> = actual.iter().map(|row| row.path.as_str()).collect();
+    let present: Vec<_> = listed.iter().map(|row| row.path.as_str()).collect();
     if selected != present {
-        let missing = selected.iter().find(|name| !present.contains(name));
-        let unlisted = present.iter().find(|name| !selected.contains(name));
+        let missing = first_absent(&selected, &present);
+        let unlisted = first_absent(&present, &selected);
         return Err(graph_error(
             "file census",
             format!("missing={missing:?}; unlisted={unlisted:?}"),
         ));
     }
-    for (row, observed) in doc.files.iter().zip(&actual) {
-        let file = open_relative_file(dir, &relative_path(&row.path)?, "graph file")?;
-        let metadata = file
-            .metadata()
-            .map_err(|source| graph_error("file metadata", source))?;
-        let from_path = fs::symlink_metadata(root.join(&row.path))
-            .map_err(|source| graph_error("file metadata", source))?;
-        if !same_identity(&metadata, &observed.metadata)
-            || !same_identity(&from_path, &observed.metadata)
-        {
-            return Err(graph_error("file census identity", &row.path));
-        }
-        if metadata.len() != row.size {
-            return Err(graph_error("file size", &row.path));
-        }
-        let held = file
-            .try_clone()
-            .map_err(|source| graph_error("file retained identity", source))?;
-        let (actual_sha, count) = read_hash(file)?;
-        if count != row.size || actual_sha != parse_sha(&row.sha256)? {
-            return Err(graph_error("file digest", &row.path));
-        }
-        let after_fd = held
-            .metadata()
-            .map_err(|source| graph_error("file metadata", source))?;
-        let after_path = fs::symlink_metadata(root.join(&row.path))
-            .map_err(|source| graph_error("file metadata", source))?;
-        if !same_identity(&after_fd, &observed.metadata)
-            || !same_identity(&after_path, &observed.metadata)
-        {
-            return Err(graph_error("file census identity", &row.path));
-        }
-    }
+    // Neighbouring rows share their directory, so a worker takes a run of them.
+    let hashed = on_workers(
+        &doc.files,
+        32,
+        || (None, vec![0_u8; BUFFER_BYTES].into_boxed_slice()),
+        |(parent, buffer), row| hash_file(dir, row, parent, buffer),
+    )?;
     // The second physical census detects source/stage members inserted or
-    // replaced after their first enumeration but before the final file hash.
-    let final_census = census(root, dir)?;
-    if final_census.len() != actual.len()
-        || !final_census.iter().zip(&actual).all(|(after, before)| {
-            after.path == before.path && same_identity(&after.metadata, &before.metadata)
-        })
+    // replaced after their first enumeration. It also proves that each path
+    // still names the very file that was hashed, unchanged since.
+    let present = census(dir, true)?;
+    if present.len() != doc.files.len()
+        || !present
+            .iter()
+            .zip(doc.files.iter().zip(&hashed))
+            .all(|(after, (row, hashed))| {
+                after.path == row.path && after.identity.as_ref() == Some(hashed)
+            })
     {
         return Err(graph_error(
             "file census identity",
@@ -1304,12 +1514,8 @@ fn borrow_retained_root(path: &Path, retained: &File) -> Result<OwnedFd, HostApp
     Ok(clone)
 }
 
-fn validate_document(
-    root: &Path,
-    opened: &OwnedFd,
-    document: &GraphDocument,
-) -> Result<(), HostAppError> {
-    check_files(root, opened, document)?;
+fn validate_document(opened: &OwnedFd, document: &GraphDocument) -> Result<(), HostAppError> {
+    check_files(opened, document)?;
     validate_package_data(opened, document)?;
     Ok(())
 }
@@ -1322,13 +1528,17 @@ fn admit_graph_against_expected(
 ) -> Result<AdmittedStageGraph, HostAppError> {
     let graph = validate_graph_shape(leaf_bytes)?;
     let identity = root_identity(root, &retained_root)?;
-    validate_document(root, &retained_root, &graph)?;
+    validate_document(&retained_root, &graph)?;
     let root_package =
         open_relative_file(&retained_root, Path::new("package.json"), "graph package")?;
     let root_lock =
         open_relative_file(&retained_root, Path::new("package-lock.json"), "graph lock")?;
-    if read_hash(root_package)?.0 != expected.expected_package_sha256
-        || read_hash(root_lock)?.0 != expected.expected_lock_sha256
+    let (package_sha, package_size) = read_hash_bounded(root_package, MAX_JSON_BYTES as u64)?;
+    let (lock_sha, lock_size) = read_hash_bounded(root_lock, MAX_JSON_BYTES as u64)?;
+    if package_size > MAX_JSON_BYTES as u64
+        || lock_size > MAX_JSON_BYTES as u64
+        || package_sha != expected.expected_package_sha256
+        || lock_sha != expected.expected_lock_sha256
     {
         return Err(graph_error(
             "approved package/lock",
@@ -1346,7 +1556,6 @@ fn admit_graph_against_expected(
     let result = AdmittedStageGraph {
         root: root.to_owned(),
         retained_root,
-        graph_bytes: leaf_bytes.to_vec(),
         graph_sha256: graph_hash(leaf_bytes),
         graph,
         root_identity: identity,
@@ -1390,7 +1599,7 @@ fn validate_bound_graph(
         ));
     }
     let identity = root_identity(root, selected_root)?;
-    validate_document(root, selected_root, &graph)?;
+    validate_document(selected_root, &graph)?;
     let retained_root = selected_root
         .as_fd()
         .try_clone_to_owned()
@@ -1398,7 +1607,6 @@ fn validate_bound_graph(
     let result = AdmittedStageGraph {
         root: root.to_owned(),
         retained_root,
-        graph_bytes: leaf_bytes.to_vec(),
         graph_sha256: expected_graph_sha256,
         graph,
         root_identity: identity,
@@ -1418,21 +1626,22 @@ fn make_graph_leaf_on_retained_root(
 ) -> Result<Vec<u8>, HostAppError> {
     relative_path(main_entry)?;
     let identity = root_identity(root_path, root_fd)?;
-    let rows = census(root_path, root_fd)?
+    let rows = census(root_fd, true)?
         .into_iter()
         .map(|observed| {
             let path = observed.path;
             let file = open_relative_file(root_fd, &relative_path(&path)?, "graph source")?;
-            let metadata = file
-                .metadata()
-                .map_err(|source| graph_error("graph source", source))?;
-            if !same_identity(&metadata, &observed.metadata) {
+            let identity = Identity::of(&file)?;
+            if observed.identity != Some(identity) {
                 return Err(graph_error("graph source census", &path));
             }
-            let (digest, size) = read_hash(file)?;
-            let current = fs::symlink_metadata(root_path.join(&path))
-                .map_err(|source| graph_error("graph source", source))?;
-            if !same_identity(&current, &observed.metadata) {
+            let length = u64::try_from(identity.size)
+                .map_err(|source| graph_error("graph source size", source))?;
+            let (digest, size) = read_hash_bounded(file, length)?;
+            if size != length {
+                return Err(graph_error("graph source size", &path));
+            }
+            if Identity::named(root_fd, path.as_str())? != identity {
                 return Err(graph_error("graph source census", &path));
             }
             Ok(GraphFile {
@@ -1532,7 +1741,7 @@ pub fn make_graph_leaf_from_retained_root(
 ///
 /// # Errors
 /// Refuses wrong graph digest, root, boot entry, selected source or preload pin.
-pub fn read_bound_graph_leaf_from_retained_root(
+pub(crate) fn read_bound_graph_leaf_from_retained_root(
     root_path: &Path,
     root_fd: &File,
     expected_graph_sha256: [u8; 32],
@@ -1564,11 +1773,6 @@ pub struct VerifiedResourceAsset {
     pub path: PathBuf,
     pub size: u64,
     pub sha256: [u8; 32],
-}
-
-enum InstalledPreloadMember {
-    Transport,
-    Runtime,
 }
 
 /// One canonical graph recheck supplies source custody and verified assets.
@@ -1670,6 +1874,30 @@ impl AdmittedStageGraph {
         &self,
         absolute_selector: &Path,
     ) -> Result<Vec<u8>, HostAppError> {
+        self.check_selected_preload(absolute_selector, |file| {
+            let bytes = read_bounded(file, MAX_SELECTED_PRELOAD_BYTES, "selected preload")?;
+            let count = bytes.len() as u64;
+            let digest = Sha256::digest(&bytes).into();
+            Ok((bytes, digest, count))
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn revalidate_selected_preload(
+        &self,
+        absolute_selector: &Path,
+    ) -> Result<(), HostAppError> {
+        self.check_selected_preload(absolute_selector, |file| {
+            let (digest, count) = read_hash(file.take(MAX_SELECTED_PRELOAD_BYTES as u64 + 1))?;
+            Ok(((), digest, count))
+        })
+    }
+
+    fn check_selected_preload<T>(
+        &self,
+        absolute_selector: &Path,
+        read: impl FnOnce(File) -> Result<(T, [u8; 32], u64), HostAppError>,
+    ) -> Result<T, HostAppError> {
         let selected_source = self.selected_source()?;
         let selected = absolute_selector
             .to_str()
@@ -1689,7 +1917,9 @@ impl AdmittedStageGraph {
                 "not the exact sealed boot-selected preload member",
             ));
         }
-        self.recheck()?;
+        // This runs for every window with the session's locks held, so it checks
+        // the root and this file, not every file of the application.
+        self.recheck_custody()?;
         let preload_path = selected_source
             .preload_path
             .to_str()
@@ -1725,32 +1955,24 @@ impl AdmittedStageGraph {
         let retained_file = file
             .try_clone()
             .map_err(|source| graph_error("preload identity", source))?;
-        let bytes = read_bounded(file, MAX_SELECTED_PRELOAD_BYTES, "selected preload")?;
+        let (value, digest, count) = read(file)?;
         let after = retained_file
             .metadata()
             .map_err(|source| graph_error("preload identity", source))?;
         let from_path = fs::symlink_metadata(self.root.join(&selected_source.preload_path))
             .map_err(|source| graph_error("preload identity", source))?;
-        let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        if bytes.len() as u64 != row.size
+        if count != row.size
             || digest != selected_source.preload_sha256
+            || !self
+                .selected_file_identities
+                .as_ref()
+                .is_some_and(|(_, admitted)| same_identity(&before, admitted))
             || !same_identity(&before, &after)
             || !same_identity(&before, &from_path)
         {
             return Err(graph_error("preload identity", "selected preload changed"));
         }
-        Ok(bytes)
-    }
-
-    /// Select the canonical installed transport from this admitted graph.
-    /// Guardian rechecks the complete graph before each generation; this
-    /// bounded final read also checks the exact preload leaf without resolving
-    /// an application alias or copying a second transport sidecar.
-    ///
-    /// # Errors
-    /// Refuses a missing, replaced or changed canonical transport member.
-    pub fn installed_transport_preload(&self) -> Result<PathBuf, HostAppError> {
-        self.installed_preload_member(&InstalledPreloadMember::Transport)
+        Ok(value)
     }
 
     /// Select the fixed SDK runtime-facts wrapper from this admitted graph.
@@ -1761,49 +1983,35 @@ impl AdmittedStageGraph {
     /// # Errors
     /// Refuses an absent, replaced or changed canonical SDK preload member.
     pub fn installed_runtime_preload(&self) -> Result<PathBuf, HostAppError> {
-        self.installed_preload_member(&InstalledPreloadMember::Runtime)
-    }
-
-    fn installed_preload_member(
-        &self,
-        selected: &InstalledPreloadMember,
-    ) -> Result<PathBuf, HostAppError> {
-        let (member, phase, description) = match selected {
-            InstalledPreloadMember::Transport => (
-                "node_modules/@keld/kipc/transport.js",
-                "transport preload",
-                "canonical installed transport",
-            ),
-            InstalledPreloadMember::Runtime => (
-                "node_modules/@keld/api/runtime-preload.js",
-                "runtime preload",
-                "canonical installed runtime preload",
-            ),
-        };
+        const MEMBER: &str = "node_modules/@keld/api/runtime-preload.js";
+        const PHASE: &str = "runtime preload";
         let row = self
             .graph
             .files
             .iter()
-            .find(|row| row.path == member)
-            .ok_or_else(|| graph_error(phase, format!("{description} is absent")))?;
+            .find(|row| row.path == MEMBER)
+            .ok_or_else(|| graph_error(PHASE, "canonical installed runtime preload is absent"))?;
         root_identity(&self.root, &self.retained_root)?;
-        let file = open_relative_file(&self.retained_root, Path::new(member), phase)?;
-        let (digest, size) = read_hash(file)?;
+        let file = open_relative_file(&self.retained_root, Path::new(MEMBER), PHASE)?;
+        let (digest, size) = read_hash_bounded(file, row.size)?;
         if size != row.size || digest != parse_sha(&row.sha256)? {
-            return Err(graph_error(phase, format!("{description} changed")));
+            return Err(graph_error(
+                PHASE,
+                "canonical installed runtime preload changed",
+            ));
         }
-        Ok(self.root.join(member))
+        Ok(self.root.join(MEMBER))
     }
 
-    /// Select native resource custody after one complete graph recheck, using
-    /// only the closed boot-6 source root and entry already bound by Core.
+    /// Select native resource custody from the graph that admission has just
+    /// checked completely, using only the source root and entry bound by Core.
     /// The native document/CSP owner still enforces each resource request.
     ///
     /// # Errors
     /// Refuses an unselected graph, changed root, absent directory or entry.
     pub(super) fn verified_selected_source(&self) -> Result<VerifiedWebAppSource, HostAppError> {
         let selected = self.selected_source()?;
-        self.recheck()?;
+        self.recheck_custody()?;
         let code_root = self.clone_code_root()?;
         let assets = self.resource_assets()?;
         Ok(VerifiedWebAppSource {
@@ -1896,21 +2104,30 @@ impl AdmittedStageGraph {
         Ok(assets)
     }
 
+    /// The admitted root and the selected entry and preload are still in place.
+    pub(super) fn recheck_custody(&self) -> Result<(), HostAppError> {
+        if root_identity(&self.root, &self.retained_root)? != self.root_identity {
+            return Err(graph_error("retained stage", "root identity changed"));
+        }
+        self.recheck_selected_file_identities()
+    }
+
     /// Revalidates current members against the retained graph and selected roots.
+    /// Reads every member. A running session keeps custody with `recheck_custody`,
+    /// and a new generation is admitted from the start instead.
     ///
     /// # Errors
     /// Refuses changed roots, selected identities, graph bytes or resource members.
     pub fn recheck(&self) -> Result<(), HostAppError> {
-        let current = root_identity(&self.root, &self.retained_root)?;
-        if current != self.root_identity {
-            return Err(graph_error("retained stage", "root identity changed"));
-        }
+        self.recheck_custody()?;
         let file = open_relative_file(&self.retained_root, Path::new(GRAPH_FILE), "graph leaf")?;
         let bytes = read_bounded(file, MAX_GRAPH_BYTES, "graph size")?;
-        if bytes != self.graph_bytes || graph_hash(&bytes) != self.graph_sha256 {
+        // The digest stands for the admitted bytes; a second copy of the leaf
+        // kept for the whole session would say nothing more.
+        if graph_hash(&bytes) != self.graph_sha256 {
             return Err(graph_error("graph digest", "selected leaf changed"));
         }
-        validate_document(&self.root, &self.retained_root, &self.graph)?;
+        validate_document(&self.retained_root, &self.graph)?;
         if let Some(selected) = self.selected_source.as_ref() {
             verify_selected_rows(&self.graph, selected)?;
         }
@@ -1945,4 +2162,50 @@ fn package_tree_fingerprint(doc: &GraphDocument, prefix: &str) -> Result<[u8; 32
         ));
     }
     Ok(hasher.finalize().into())
+}
+
+#[cfg(test)]
+mod census_difference_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::cmp::Ordering;
+
+    thread_local!(static COMPARISONS: Cell<usize> = const { Cell::new(0) });
+
+    /// A path whose every comparison is counted, so the bound needs no clock.
+    #[derive(Debug, Clone, Copy)]
+    struct Counted(usize);
+    impl Ord for Counted {
+        fn cmp(&self, other: &Self) -> Ordering {
+            COMPARISONS.set(COMPARISONS.get() + 1);
+            self.0.cmp(&other.0)
+        }
+    }
+    impl PartialOrd for Counted {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            self.cmp(other).is_eq()
+        }
+    }
+    impl Eq for Counted {}
+
+    #[test]
+    fn a_late_census_difference_at_the_file_limit_costs_bounded_comparisons() {
+        let full: Vec<_> = (0..MAX_FILES).map(Counted).collect();
+        for absent in [0, MAX_FILES / 2, MAX_FILES - 1] {
+            let mut short = full.clone();
+            short.remove(absent);
+            COMPARISONS.set(0);
+            assert_eq!(first_absent(&full, &short).map(|name| name.0), Some(absent));
+            assert!(first_absent(&short, &full).is_none());
+            // Two lookups of at most 17 comparisons for each of 32,768 files.
+            let spent = COMPARISONS.get();
+            assert!(spent <= 2 * 17 * MAX_FILES, "{spent} comparisons");
+        }
+        assert!(first_absent(&full, &full).is_none());
+    }
 }

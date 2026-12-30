@@ -23,6 +23,15 @@ const expected = [
   "session",
   "shell",
 ];
+// GH565 explicitly adds these named diagnostics. They are not default Electron members.
+const helperNames = [
+  "ELECTRON_VERSION_SHIM",
+  "UNSUPPORTED_MEMBER_CODE",
+  "UnsupportedMemberError",
+  "isCallError",
+  "isUnsupportedMemberError",
+];
+const expectedNamespace = [...expected, ...helperNames].sort();
 const app = root[0][1].app;
 const entry = realpathSync(fileURLToPath(root[0][5]));
 let observations = 0;
@@ -44,9 +53,31 @@ for (const [caller, rows] of [
       Object.keys(ns)
         .filter((key) => key !== "default")
         .sort(),
-      expected,
+      expectedNamespace,
       "public namespace parity",
     );
+    for (const name of helperNames) {
+      assert.equal(
+        ns[name],
+        root[0][3][name],
+        "named helper identity: " + name,
+      );
+      assert.equal(
+        required[name],
+        ns[name],
+        "required helper identity: " + name,
+      );
+      assert.equal(
+        Object.hasOwn(def, name),
+        false,
+        "named-only helper: " + name,
+      );
+    }
+    assert.equal(ns.isCallError, kipc.isCallError);
+    assert.equal(ns.ELECTRON_VERSION_SHIM, "0.0.1");
+    assert.equal(ns.UNSUPPORTED_MEMBER_CODE, "KELD-COMPAT-013");
+    assert.equal(typeof ns.UnsupportedMemberError, "function");
+    assert.equal(typeof ns.isUnsupportedMemberError, "function");
     assert.equal(realpathSync(fileURLToPath(url)), entry);
     assert.equal(realpathSync(requirePath), entry);
   }

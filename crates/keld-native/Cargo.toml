@@ -25,6 +25,7 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true }
@@ -48,6 +49,11 @@ serde_json.workspace = true
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Actual Foundation metadata fixtures reuse the existing workspace pin; test-only constructor feature.
 objc2-foundation = { workspace = true, features = ["NSDictionary"] }
+
+# AppKit needs the process main thread, so this one runs its cases itself.
+[[test]]
+name = "macos_dialog_parent"
+harness = false
 
 [lints]
 workspace = true
