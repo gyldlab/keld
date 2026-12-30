@@ -70,7 +70,11 @@ fn release_helper_step() -> String {
 
 // Fixture for Rust-owned contracts; parsed security cases use the real workflow in Bun.
 fn gitleaks_scan_step() -> String {
-    let mut lines = vec!["      - name: Scan".to_owned(), "        env:".to_owned()];
+    let mut lines = vec![
+        "      - name: Scan".to_owned(),
+        "        id: gitleaks_scan".to_owned(),
+        "        env:".to_owned(),
+    ];
     lines.extend(
         GITLEAKS_SCAN_ENV
             .iter()
@@ -137,11 +141,15 @@ fn valid_workflow() -> String {
             "  router-contracts:",
             "    name: Router contract tests",
             "    runs-on: ubuntu-latest",
+            "    outputs:",
+            "      gitleaks: ${{ steps.gitleaks_scan.outcome }}",
             "    steps:",
             "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
             "        with:",
             "          fetch-depth: 0",
             "          persist-credentials: false",
+            "      - run: echo 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb | sha256sum -c -",
+            &gitleaks_scan_step(),
             "      - name: Router contract tests",
             "        run: tools/ci_changes_test.sh",
             "  check:",
@@ -239,16 +247,6 @@ fn valid_workflow() -> String {
             "      - name: Xvfb GUI smoke test — title, controls, and clean close",
             "        run: xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' crates/keld-wv/tests/linux_gui_smoke.sh \"$RUNNER_TEMP/linux_media_interpose.so\" target/debug/examples/linux_media_guard ./target/release/keld-host",
             deny_job.as_str(),
-            "  secrets:",
-            "    steps:",
-            "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
-            "        with:",
-            "          persist-credentials: false",
-            "      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08-05",
-            "        with:",
-            "          toolchain: 1.99.1",
-            "      - run: echo 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb | sha256sum -c -",
-            &gitleaks_scan_step(),
             "  hygiene:",
             "    if: needs.changes.outputs.hygiene == 'true' || needs.changes.outputs.docs == 'true'",
             "    steps:",
@@ -379,7 +377,6 @@ fn valid_workflow() -> String {
             "      - bun-test",
             "      - linux-gui-smoke",
             "      - deny",
-            "      - secrets",
             "      - hygiene",
             "      - mermaid",
             "      - codeql-rust",
@@ -405,7 +402,7 @@ fn valid_workflow() -> String {
             "          KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}",
             "          KELD_RESULT_MSRV: ${{ needs.check.result }}",
             "          KELD_RESULT_DENY: ${{ needs.deny.result }}",
-            "          KELD_RESULT_SECRETS: ${{ needs.secrets.result }}",
+            "          KELD_RESULT_SECRETS: ${{ needs['router-contracts'].outputs.gitleaks }}",
             "          KELD_RESULT_HYGIENE: ${{ needs.hygiene.result }}",
             "          KELD_RESULT_MERMAID: ${{ needs.mermaid.result }}",
             "          KELD_ROUTE_RUST: ${{ needs.changes.outputs.rust }}",
@@ -1121,23 +1118,23 @@ fn required_result_must_observe_unconditional_gitleaks() {
     let temp = complete_fixture();
     temp.write(
         WORKFLOW,
-        &valid_workflow().replacen("      - secrets\n", "", 1),
+        &valid_workflow().replacen("      - router-contracts\n", "", 1),
     );
     let error = check(temp.path()).expect_err("missing gitleaks dependency must fail");
-    assert!(error.contains("secrets"), "{error}");
+    assert!(error.contains("router-contracts"), "{error}");
 
     temp.write(
             WORKFLOW,
             &valid_workflow()
-                .replacen("      - secrets\n", "", 1)
+                .replacen("      - router-contracts\n", "", 1)
                 .replacen(
                     "      - name: Verify required CI results\n        env:\n",
-                    "      - name: Verify required CI results\n        env:\n          SPOOF: '- secrets'\n",
+                    "      - name: Verify required CI results\n        env:\n          SPOOF: '- router-contracts'\n",
                     1,
                 ),
         );
     let error = check(temp.path()).expect_err("needs text in env must not count");
-    assert!(error.contains("secrets"), "{error}");
+    assert!(error.contains("router-contracts"), "{error}");
 }
 
 #[test]
@@ -1397,7 +1394,7 @@ fn required_evaluator_rejects_false_green_shell_shapes() {
     temp.write(
         WORKFLOW,
         &valid_workflow().replacen(
-            "          KELD_RESULT_SECRETS: ${{ needs.secrets.result }}",
+            "          KELD_RESULT_SECRETS: ${{ needs['router-contracts'].outputs.gitleaks }}",
             "          KELD_RESULT_SECRETS: success",
             1,
         ),
@@ -1763,8 +1760,8 @@ fn router_test_in_another_job_does_not_satisfy_independent_contract() {
     let workflow = valid_workflow()
         .replacen("        run: tools/ci_changes_test.sh\n", "", 1)
         .replace(
-            "  secrets:\n",
-            "  unrelated:\n    steps:\n      - run: tools/ci_changes_test.sh\n  secrets:\n",
+            "  hygiene:\n",
+            "  unrelated:\n    steps:\n      - run: tools/ci_changes_test.sh\n  hygiene:\n",
         );
     temp.write(WORKFLOW, &workflow);
     let error = check(temp.path()).expect_err("router contract test must run in its dedicated job");
@@ -1778,8 +1775,8 @@ fn router_command_in_another_job_does_not_satisfy_changes_contract() {
     let workflow = valid_workflow()
         .replacen("        run: tools/ci_changes.sh github\n", "", 1)
         .replace(
-            "  secrets:\n",
-            "  unrelated:\n    steps:\n      - run: tools/ci_changes.sh github\n  secrets:\n",
+            "  hygiene:\n",
+            "  unrelated:\n    steps:\n      - run: tools/ci_changes.sh github\n  hygiene:\n",
         );
     temp.write(WORKFLOW, &workflow);
     let error = check(temp.path()).expect_err("router command must run in changes job");
@@ -1793,8 +1790,8 @@ fn full_history_checkout_in_another_job_does_not_satisfy_changes_contract() {
     let workflow = valid_workflow()
             .replacen("          fetch-depth: 0\n", "", 1)
             .replacen(
-                "  secrets:\n    steps:\n",
-                &format!("  secrets:\n    steps:\n{PINNED_CHECKOUT}        with:\n          persist-credentials: false\n          fetch-depth: 0\n"),
+                "  hygiene:\n",
+                &format!("  unrelated:\n    steps:\n{PINNED_CHECKOUT}        with:\n          persist-credentials: false\n          fetch-depth: 0\n  hygiene:\n"),
                 1,
             );
     temp.write(WORKFLOW, &workflow);
@@ -2363,10 +2360,10 @@ fn fixture_deny_job_is_the_live_ci_job() {
     assert!(job.starts_with("  deny:\n"), "{job}");
     assert!(job.contains("\n      - name: cargo-deny check\n"), "{job}");
     assert!(
-        !job.contains("\n  secrets:"),
+        !job.contains("\n  hygiene:"),
         "the job must stop at the next job: {job}"
     );
-    assert!(valid_workflow().contains(&format!("{job}\n  secrets:\n")));
+    assert!(valid_workflow().contains(&format!("{job}\n  hygiene:\n")));
 }
 
 #[test]
@@ -2626,8 +2623,8 @@ fn release_updater_helper_step_cannot_be_narrowed_or_made_inert() {
         ("--test release_image -- --ignored", "--test release_image"),
         ("ok\\. 2 passed;", "ok\\."),
         (
-            "          set -euo pipefail\n",
-            "          set -euo pipefail\n          exit 0\n",
+            "          set -euo pipefail\n          cargo build --release -p keld-updater-helper\n",
+            "          set -euo pipefail\n          exit 0\n          cargo build --release -p keld-updater-helper\n",
         ),
         // The AC2 launch of the embedded release helper cannot be dropped or redirected.
         (
@@ -3794,7 +3791,7 @@ fn missing_gitleaks_job_fails() {
             "name: CI\njobs:\n  hygiene:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n        run: rustc tools/ci_hygiene.rs\n",
         );
     let error = check(temp.path()).expect_err("workflow without gitleaks must fail");
-    assert!(error.contains("gitleaks detect"), "{error}");
+    assert!(error.contains("gitleaks"), "{error}");
 }
 
 #[test]
