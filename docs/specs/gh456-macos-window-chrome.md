@@ -154,7 +154,8 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 
 ## 5. Boundaries
 
-Future changes stay in BrowserWindow option validation, the existing create schema and managed macOS window builder/observations.
+Future changes stay in BrowserWindow option validation, the existing create and typed window-request schemas, Core window routing,
+and the managed macOS window builder, actions and observations.
 Do not rewrite security preferences or alter app-wide policy to fake one window option.
 
 This publication changes only `docs/specs/gh456-macos-window-chrome.md` and grouped-PR/issue metadata. Shared policies,
@@ -206,8 +207,8 @@ Official upstream GitHub sources were used within that source restriction; no Co
 
 ## 8. Review gates triggered
 
-Public API and generated create-schema review; unsafe review if new sanctioned Objective-C calls are required. No new permission
-grant is proposed.
+Public API and generated create-schema review. Wire protocol review covers changed window requests. Unsafe review applies if new
+sanctioned Objective-C calls are required. No new permission grant is proposed.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
 Draft PR publication is not that approval.

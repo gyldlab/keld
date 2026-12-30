@@ -133,7 +133,8 @@ bridge capability or user-grant policy is widened to manufacture the event.
 ### 4.5 Migration and evidence
 
 Add only the chosen source and its consumer together. Use GH533's existing readiness and show/hide cells. The runner checks their
-expected statuses. A cited, mapped cell pending this implementation keeps expected `fail` and its F02-T9 implementing key.
+expected statuses. A cited, mapped cell pending this implementation keeps expected `fail` with `implementing_ticket: GH-535`
+(feature F02-T9).
 Its mapped test asserts today's behavior and passes. Use `unknown` for uncited, observed-only or unrun coverage without a mapped
 pending expectation. Record a qualified load-finished fallback as a timing divergence, not first-paint parity.
 
