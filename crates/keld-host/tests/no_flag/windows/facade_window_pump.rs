@@ -95,13 +95,18 @@ fn windows_close_buffered_during_a_controller_pump_is_delivered_once() {
         isize::try_from(first_native.hwnd).expect("original HWND"),
         run.pid(),
     );
-    let mut original_children = first_native.children.clone();
-    let mut retained_children = first_after_pump.children.clone();
-    original_children.sort_unstable();
-    retained_children.sort_unstable();
-    assert_eq!(
-        original_children, retained_children,
-        "the original controller must survive"
+    // Chromium's GPU process may add its `Intermediate D3D Window` child at any
+    // time after first paint, so require every creation-time child to remain
+    // (as `pre_close_tree` does); a lost or replaced controller still fails.
+    // `same_tree` below then holds the full post-pump tree exactly.
+    assert!(
+        first_native
+            .children
+            .iter()
+            .all(|child| first_after_pump.children.contains(child)),
+        "the original controller must survive: before={:?} after={:?}",
+        first_native.children,
+        first_after_pump.children
     );
     same_tree(&first_after_pump, run.pid());
     let second_hwnd = census(run.pid(), 2)
