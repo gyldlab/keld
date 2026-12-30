@@ -20,9 +20,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::FocusComparator;
 use crate::support::window::user32_input::{
-    GetAsyncKeyState, GetCapture, GetDpiForWindow, GetSystemMetricsForDpi, INPUT, INPUT_0,
-    INPUT_MOUSE, IsWindowEnabled, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput, VK_LBUTTON,
+    DWMWA_CAPTION_BUTTON_BOUNDS, DwmGetWindowAttribute, GetAsyncKeyState, GetCapture,
+    GetDpiForWindow, GetSystemMetricsForDpi, INPUT, INPUT_0, INPUT_MOUSE, IsWindowEnabled,
+    MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE, MOUSEINPUT,
+    SendInput, VK_LBUTTON,
 };
 
 // A scalar message tag, never a borrowed address or a new native registration.
@@ -255,17 +256,77 @@ fn caption_point(helper: &FocusComparator) -> POINT {
         dpi > 0 && frame >= 0 && padding >= 0 && caption > 0,
         "caption metrics"
     );
-    let width = rect.right.checked_sub(rect.left).expect("helper width");
-    assert!(width > 0, "positive helper width");
-    POINT {
-        x: rect.left.checked_add(width / 3).expect("caption X"),
-        y: rect
+    let buttons = caption_button_bounds(helper);
+    let metrics = CaptionMetrics {
+        frame,
+        padding,
+        caption,
+    };
+    click_point(rect, buttons, metrics).unwrap_or_else(|| {
+        panic!(
+            "INVALID no caption point left of the DWM caption buttons: window=({}, {}, {}, {}) buttons=({}, {}, {}, {}) dpi={dpi}",
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            buttons.left,
+            buttons.top,
+            buttons.right,
+            buttons.bottom
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+struct CaptionMetrics {
+    frame: i32,
+    padding: i32,
+    caption: i32,
+}
+
+fn caption_button_bounds(helper: &FocusComparator) -> RECT {
+    let mut bounds = RECT::default();
+    let size = u32::try_from(std::mem::size_of::<RECT>()).expect("RECT size");
+    // SAFETY: read-only DWM query of the retained same-thread fixture HWND into
+    // initialized stack storage of exactly `size` bytes, borrowed only for this call.
+    // https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
+    let result = unsafe {
+        DwmGetWindowAttribute(
+            helper.0,
+            DWMWA_CAPTION_BUTTON_BOUNDS,
+            (&raw mut bounds).cast(),
+            size,
+        )
+    };
+    assert_eq!(
+        result, 0,
+        "INVALID DWM caption button bounds: HRESULT {result:#x}"
+    );
+    bounds
+}
+
+/// `buttons` is window-relative, as `DWMWA_CAPTION_BUTTON_BOUNDS` reports it.
+/// The point sits half a caption height left of the buttons; it must still
+/// clear the border and the caption-height system-icon square, or there is none.
+fn click_point(window: RECT, buttons: RECT, metrics: CaptionMetrics) -> Option<POINT> {
+    let width = window.right.checked_sub(window.left)?;
+    let buttons_valid = buttons.left < buttons.right && buttons.left >= 0 && buttons.right <= width;
+    let border = metrics.frame.checked_add(metrics.padding)?;
+    let left_bound = window
+        .left
+        .checked_add(border)?
+        .checked_add(metrics.caption)?;
+    let x = window
+        .left
+        .checked_add(buttons.left)?
+        .checked_sub(metrics.caption / 2)?;
+    (buttons_valid && x >= left_bound).then_some(POINT {
+        x,
+        y: window
             .top
-            .checked_add(frame)
-            .and_then(|value| value.checked_add(padding))
-            .and_then(|value| value.checked_add(caption / 2))
-            .expect("caption Y"),
-    }
+            .checked_add(border)?
+            .checked_add(metrics.caption / 2)?,
+    })
 }
 
 fn require_caption(helper: &FocusComparator, point: POINT) {
@@ -298,6 +359,26 @@ fn require_caption(helper: &FocusComparator, point: POINT) {
         hit,
         isize::try_from(HTCAPTION).expect("HTCAPTION"),
         "INVALID caption hit"
+    );
+    // WM_NCHITTEST cannot see the DWM-drawn Windows 11 caption buttons, so the
+    // point must also lie outside the bounds DWM reports for them.
+    let mut rect = RECT::default();
+    assert_ne!(
+        // SAFETY: the retained comparator was just matched to this process/thread;
+        // the initialized rectangle is borrowed only for this synchronous query.
+        unsafe { GetWindowRect(helper.0, &raw mut rect) },
+        0,
+        "helper frame"
+    );
+    let buttons = caption_button_bounds(helper);
+    let inside_buttons = point.x >= rect.left + buttons.left
+        && point.x < rect.left + buttons.right
+        && point.y >= rect.top + buttons.top
+        && point.y < rect.top + buttons.bottom;
+    assert!(
+        !inside_buttons,
+        "INVALID caption point is on a DWM caption button; point=({}, {})",
+        point.x, point.y
     );
 }
 
@@ -406,4 +487,55 @@ fn message_point(value: isize) -> (i32, i32) {
         i32::from(i16::from_le_bytes([bytes[0], bytes[1]])),
         i32::from(i16::from_le_bytes([bytes[2], bytes[3]])),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Foundation::RECT;
+
+    use super::{CaptionMetrics, click_point};
+
+    // Measured on a 134-DPI Windows 11 desktop for the 300x200 comparator at
+    // (800, 100): DWM caption buttons span window-relative x 85..291.
+    const WINDOW: RECT = RECT {
+        left: 800,
+        top: 100,
+        right: 1100,
+        bottom: 300,
+    };
+    const BUTTONS: RECT = RECT {
+        left: 85,
+        top: 0,
+        right: 291,
+        bottom: 41,
+    };
+    const METRICS: CaptionMetrics = CaptionMetrics {
+        frame: 4,
+        padding: 6,
+        caption: 32,
+    };
+
+    #[test]
+    fn caption_click_point_stays_left_of_dwm_caption_buttons_at_134_dpi() {
+        let point = click_point(WINDOW, BUTTONS, METRICS).expect("caption point");
+        assert_ne!(point.x, WINDOW.left + 100, "old width/3 point is a button");
+        assert!(
+            point.x < WINDOW.left + BUTTONS.left,
+            "point is left of buttons"
+        );
+        assert!(
+            point.x >= WINDOW.left + METRICS.frame + METRICS.padding + METRICS.caption,
+            "point clears the border and system icon"
+        );
+        assert_eq!(point.y, WINDOW.top + 26);
+    }
+
+    #[test]
+    fn caption_click_point_refuses_a_window_too_narrow_for_its_buttons() {
+        let buttons = RECT {
+            left: 30,
+            ..BUTTONS
+        };
+        assert!(click_point(WINDOW, buttons, METRICS).is_none());
+    }
 }

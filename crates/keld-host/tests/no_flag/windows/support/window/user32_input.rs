@@ -1,7 +1,8 @@
-//! The `user32.dll` DPI and input imports the native stimuli use. Main's
-//! `windows-sys` line enables neither `Win32_UI_HiDpi` nor
-//! `Win32_UI_Input_KeyboardAndMouse`; these copy windows-sys 0.61.2's
-//! declarations, ABI and values exactly, so no manifest feature changes.
+//! The `user32.dll` DPI and input imports, and the one `dwmapi.dll` read, that
+//! the native stimuli use. Main's `windows-sys` line enables none of
+//! `Win32_UI_HiDpi`, `Win32_UI_Input_KeyboardAndMouse` or `Win32_Graphics_Dwm`;
+//! these copy windows-sys 0.61.2's declarations, ABI and values exactly, so no
+//! manifest feature changes.
 #![allow(
     non_camel_case_types,
     non_snake_case,
@@ -12,7 +13,7 @@
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX;
-use windows_sys::core::BOOL;
+use windows_sys::core::{BOOL, HRESULT};
 
 pub(crate) type DPI_AWARENESS_CONTEXT = *mut c_void;
 pub(crate) const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: DPI_AWARENESS_CONTEXT =
@@ -24,6 +25,7 @@ pub(crate) const MOUSEEVENTF_MOVE: MOUSE_EVENT_FLAGS = 1;
 pub(crate) const MOUSEEVENTF_LEFTDOWN: MOUSE_EVENT_FLAGS = 2;
 pub(crate) const MOUSEEVENTF_LEFTUP: MOUSE_EVENT_FLAGS = 4;
 pub(crate) const VK_LBUTTON: u16 = 1;
+pub(crate) const DWMWA_CAPTION_BUTTON_BOUNDS: u32 = 5;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -72,4 +74,14 @@ unsafe extern "system" {
     pub(crate) fn GetCapture() -> HWND;
     pub(crate) fn IsWindowEnabled(hwnd: HWND) -> BOOL;
     pub(crate) fn SendInput(cinputs: u32, pinputs: *const INPUT, cbsize: i32) -> u32;
+}
+
+#[link(name = "dwmapi")]
+unsafe extern "system" {
+    pub(crate) fn DwmGetWindowAttribute(
+        hwnd: HWND,
+        dwattribute: u32,
+        pvattribute: *mut c_void,
+        cbattribute: u32,
+    ) -> HRESULT;
 }
