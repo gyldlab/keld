@@ -61,7 +61,7 @@ impl PrimaryWriter {
             .is_ok_and(|mut state| state.retired());
         // Take the waiters' mutex first so retirement cannot notify between
         // their cancellation check and the atomic unlock in wait_timeout.
-        self.shared.changed.notify_all();
+        self.shared.notify_all();
         self.shared.wake(wake);
     }
 
@@ -85,7 +85,7 @@ impl PrimaryWriter {
         // The existing condition variable also serves the one synchronous
         // Window/Compat publisher. A queued UI marker does not consume this
         // actual release observation or require the UI to dispatch anything.
-        self.shared.changed.notify_all();
+        self.shared.notify_all();
         self.shared.wake(wake);
     }
 
@@ -164,7 +164,8 @@ impl Shared {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.closed = true;
-            self.changed.notify_all();
+            drop(state);
+            self.notify_all();
         }
     }
 }
