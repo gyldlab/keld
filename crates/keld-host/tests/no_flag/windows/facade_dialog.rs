@@ -4,9 +4,11 @@
 //! --test-threads=1` and the facade Host features.
 
 use super::fixture::{FacadeFixture, FacadeRun, number};
-use crate::PRODUCT_DEADLINE;
-use crate::support::process::{assert_process_signaled, open_process_for_wait};
+use crate::support::process::{
+    assert_process_signaled, open_process_for_wait, terminate_test_process,
+};
 use crate::support::window::app_top_level_windows;
+use crate::{PRODUCT_DEADLINE, ui_end_kill_switch};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -57,6 +59,24 @@ fn dialogs(pid: u32) -> Vec<Dialog> {
 fn live(hwnd: isize) -> bool {
     // SAFETY: an observation of a numeric HWND, never authority to act on it.
     unsafe { IsWindow(hwnd as HWND) != 0 }
+}
+
+/// Operator knob: how long a cleanup case leaves the visible dialog to settle
+/// before its stimulus. Dismissal once depended on dialog age (GH-1189 D2).
+fn settle() -> Instant {
+    let visible = Instant::now();
+    let millis = std::env::var("KELD_GH1189_T1_SETTLE_MS").map_or(0, |value| {
+        value.parse::<u64>().expect("settle milliseconds")
+    });
+    if millis > 0 {
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "the dialog's age is the variable under test, not a synchronization"
+        )]
+        thread::sleep(Duration::from_millis(millis));
+    }
+    println!("KELD_GH1189_T1_SETTLE ms={millis}");
+    visible
 }
 
 /// The one visible dialog owned by `parent`, observed by `EnumWindows`.
@@ -367,11 +387,16 @@ fn windows_t1_role_loss_while_modal_closes_the_dialog() {
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
     let dialog = open(&mut run, id, parent, "role-loss");
+    let visible = settle();
     let old_bun = open_process_for_wait(run.bun_pid, false);
     run.send("CRASH");
     run.read("CRASHING");
     assert_process_signaled(&old_bun, "crashed Bun generation");
     let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
+    println!(
+        "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
+        visible.elapsed().as_millis()
+    );
     assert!(parent_live, "role loss must not destroy the parent");
     println!(
         "KELD_GH1189_T1_ROLE_LOSS gone_ms_after_bun_exit={}",
@@ -409,9 +434,14 @@ fn windows_t1_parent_destroy_while_modal_closes_the_dialog_first() {
     let (id, parent) = create(&mut run);
     run.retain_descendants();
     let dialog = open(&mut run, id, parent, "destroy");
+    let visible = settle();
     let sent = Instant::now();
     run.send(&format!("DESTROY {id}"));
     let (elapsed, parent_live) = wait_gone(&run, dialog, parent, sent);
+    println!(
+        "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
+        visible.elapsed().as_millis()
+    );
     let mut open_record = None;
     let mut finished = None;
     while open_record.is_none() || finished.is_none() {
@@ -455,10 +485,15 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
     let dialog = open(&mut run, id, parent, "quit");
+    let visible = settle();
     run.retain_descendants();
     let sent = Instant::now();
     run.send("QUIT_RAW");
     let (elapsed, parent_live) = wait_gone(&run, dialog, parent, sent);
+    println!(
+        "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
+        visible.elapsed().as_millis()
+    );
     let mut original = None;
     loop {
         let (kind, value) = run.next();
@@ -477,5 +512,44 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
         assert_ne!(kind, "OPEN_RESULT", "Quit cleanup became a reply: {value}");
     }
     run.finish_quit();
+    dialogs.close();
+}
+
+/// The session's own `WebView2` browser process exits while the dialog is
+/// modal: the dialog closes before its parent and the Host ends through its
+/// typed fatal outcome. On 9b755a9 the stop runs only after `Show` returns, so
+/// this case does not exercise `defer_stop`.
+#[test]
+#[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
+fn windows_t1_browser_exit_while_modal_closes_the_dialog_first() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    let browser = u32::try_from(number(&dialogs.fixture.browser(&run), "browser_pid"))
+        .expect("Win32 browser PID");
+    run.retain_descendants();
+    let dialog = open(&mut run, id, parent, "browser-exit");
+    let visible = settle();
+    let sent = Instant::now();
+    terminate_test_process(&open_process_for_wait(browser, true));
+    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, sent);
+    println!(
+        "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
+        visible.elapsed().as_millis()
+    );
+    println!(
+        "KELD_GH1189_T1_BROWSER_EXIT gone_ms={} parent_live_at_gone={parent_live}",
+        elapsed.as_millis()
+    );
+    assert!(
+        parent_live,
+        "the browser exit destroyed the parent under the dialog"
+    );
+    let (status, trace) = run.finish(Instant::now() + ui_end_kill_switch());
+    println!("KELD_GH1189_T1_BROWSER_EXIT status={status}");
+    // The browser's abnormal exit stays the Host's typed fatal outcome; the
+    // retained descendants were asserted signaled by `finish`.
+    assert!(!status.success(), "an abnormal browser exit is fatal");
+    assert!(trace.contains("KELD-WV-009"), "{trace}");
     dialogs.close();
 }
