@@ -1,6 +1,8 @@
 """Subprocess admission controls for the first-Init proof driver."""
+import hashlib
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -32,10 +34,7 @@ class ProofAdmissionTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.git_env = {key: value for key, value in os.environ.items()
-                        if not key.upper().startswith("GIT_")}
-        self.git_env.update(HOME=str(self.root), USERPROFILE=str(self.root),
-                            XDG_CONFIG_HOME=str(self.root), GIT_CONFIG_NOSYSTEM="1")
+        self.git_env = runpy.run_path(str(DRIVER))["isolated_git_env"](self.root)
         subprocess.run(["git", "init", "--quiet", str(self.root)],
                        env=self.git_env, check=True, capture_output=True, timeout=15)
         subprocess.run(["git", "config", "maintenance.auto", "false"], cwd=self.root,
@@ -67,6 +66,32 @@ finally:
                                 env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(sentinel.read_bytes(), original)
+
+    def test_driver_preserves_inherited_git_config(self):
+        sentinel = self.root / "caller.config"
+        original = b"[caller]\n\tmarker = preserve\n"
+        sentinel.write_bytes(original)
+        source = b"proof source pin control\n"
+        env = os.environ.copy()
+        env.pop("PYTHONOPTIMIZE", None)
+        env["GIT_CONFIG"] = str(sentinel)
+        result = subprocess.run(
+            [sys.executable, str(DRIVER),
+             "--repo", str(self.root), "--source-ref", self.blob,
+             "--expected-source-sha256", hashlib.sha256(source).hexdigest(),
+             "--patch", str(self.root / "absent.patch"),
+             "--red-patch", str(self.root / "absent-red.patch"),
+             "--harness", str(self.root / "absent.rs"),
+             "--out", str(self.root / "proof-output")],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+        # The absent patch stops the driver after its temporary repository setup.
+        self.assertIn("v2-patch-check", result.stderr)
+        self.assertEqual(sentinel.read_bytes(), original)
+        value = subprocess.check_output(
+            ["git", "config", "--local", "--get", "maintenance.auto"],
+            cwd=self.root / "proof-output" / "v2", env=self.git_env, timeout=15)
+        self.assertEqual(value.strip(), b"false")
 
     def test_optimized_modes_refuse_before_proof_output(self):
         for flags, optimize in ((["-O"], None), (["-OO"], None),

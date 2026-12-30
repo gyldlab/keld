@@ -8,6 +8,12 @@ import argparse, datetime, hashlib, json, os, re, shutil, subprocess, time
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
+def isolated_git_env(home):
+    """Git environment with no caller GIT_* variables and no global or system config."""
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update(HOME=str(home), USERPROFILE=str(home), XDG_CONFIG_HOME=str(home), GIT_CONFIG_NOSYSTEM="1")
+    return env
+
 def main():
     if not __debug__:
         raise SystemExit("optimized Python disables proof validation; rerun without -O/-OO or PYTHONOPTIMIZE")
@@ -39,22 +45,25 @@ def main():
                          "exit_code": result.returncode, "elapsed_seconds": time.monotonic() - before,
                          "stdout_sha256": digest(result.stdout), "stderr_sha256": digest(result.stderr)})
         return result
-    def checked(name, argv, cwd):
-        result = run(name, argv, cwd)
+    def checked(name, argv, cwd, env=None):
+        result = run(name, argv, cwd, env)
         assert result.returncode == 0, (name, result.stderr.decode(errors="replace"))
         return result
     helpers, variants = {}, {}
     rel = Path("crates/keld-wv/src/webview2/mod.rs")
+    git_home = args.out / "git-home"
+    git_home.mkdir()
+    git_env = isolated_git_env(git_home)
     for name, patch in (("v2", args.red_patch), ("v3", args.patch)):
         case = args.out / name
         case.mkdir()
-        checked(name + "-git-init", ["git", "init", "--quiet", "--initial-branch=proof-only"], case)
-        checked(name + "-git-maintenance-off", ["git", "config", "maintenance.auto", "false"], case)
+        checked(name + "-git-init", ["git", "init", "--quiet", "--initial-branch=proof-only", case], case, git_env)
+        checked(name + "-git-maintenance-off", ["git", "config", "--local", "maintenance.auto", "false"], case, git_env)
         target = case / rel
         target.parent.mkdir(parents=True)
         target.write_bytes(source)
-        checked(name + "-patch-check", ["git", "-c", "core.autocrlf=false", "apply", "--check", patch], case)
-        checked(name + "-patch-apply", ["git", "-c", "core.autocrlf=false", "apply", patch], case)
+        checked(name + "-patch-check", ["git", "-c", "core.autocrlf=false", "apply", "--check", patch], case, git_env)
+        checked(name + "-patch-apply", ["git", "-c", "core.autocrlf=false", "apply", patch], case, git_env)
         text = target.read_text(encoding="utf-8")
         begin = text.index("fn report_host_initialized(")
         first = text.index("{", begin)
