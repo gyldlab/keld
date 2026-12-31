@@ -1524,7 +1524,6 @@ dependencies = [
 name = "keld-cli"
 version = "0.0.1"
 dependencies = [
- "cap-std",
  "getrandom 0.4.3",
  "keld-core",
  "keld-guard",
@@ -1596,7 +1595,6 @@ dependencies = [
 name = "keld-host"
 version = "0.0.1"
 dependencies = [
- "cap-std",
  "keld-cli",
  "keld-core",
  "keld-runtime",

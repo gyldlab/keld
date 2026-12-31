@@ -5,14 +5,12 @@
 //! and evidence live in `docs/engineering/product-status.tsv`.
 
 use std::env;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::fs;
 #[cfg(target_os = "macos")]
 use std::fs::File;
 #[cfg(target_os = "macos")]
 use std::io;
 use std::io::Write as _;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
 #[cfg(target_os = "macos")]
 use std::path::Path;
@@ -121,8 +119,8 @@ fn main() {
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     if !retains_main_custody
-        && let Some(root) = dev_stage_cleanup
-        && let Err(error) = root.remove()
+        && let Err(error) =
+            dev_stage_cleanup.and_then(|stage| stage.map_or(Ok(()), DevStageCleanup::remove))
     {
         eprintln!("{error}");
         failed = true;
@@ -343,86 +341,83 @@ fn run_windows_dev_stage_cleanup(args: &[std::ffi::OsString]) -> Result<(), Stri
 // Retain the admitted directory object through shutdown. A cached absolute path
 // can be redirected by renaming an ancestor even when the nonce itself is 0700.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+#[derive(Debug)]
 struct DevStageCleanup {
     path: PathBuf,
-    directory: cap_std::fs::Dir,
+    directory: keld_core::app_session::DevStageDir,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl DevStageCleanup {
     fn remove(self) -> Result<(), String> {
-        match self.directory.remove_open_dir_all() {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(format!(
-                "KELD-CORE-037: dev-stage cleanup failed for `{}` — {source}. Remove that owner-private nonce directory before relaunching.",
-                self.path.display()
-            )),
-        }
+        self.directory
+            .remove()
+            .map_err(|source| dev_stage_cleanup_error(&self.path, &source.to_string()))
     }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn dev_stage_cleanup_root() -> Option<DevStageCleanup> {
+fn dev_stage_cleanup_error(root: &std::path::Path, detail: &str) -> String {
+    format!(
+        "KELD-CORE-037: dev-stage cleanup failed for `{}` — {detail}. Remove that owner-private nonce directory before relaunching.",
+        root.display()
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn dev_stage_cleanup_root() -> Result<Option<DevStageCleanup>, String> {
     #[cfg(target_os = "macos")]
-    if keld_core::app_session::macos_local_app_candidate().ok()? {
+    if !matches!(
+        keld_core::app_session::macos_local_app_candidate(),
+        Ok(false)
+    ) {
         // Even a malformed installed candidate has no development-stage delete
         // capability. Full admission happens separately and must fail closed.
-        return None;
+        return Ok(None);
     }
-    let executable = env::current_exe().ok()?;
-    let lease = env::var_os("KELD_DEV_LEASE");
-    dev_stage_cleanup_root_for(&executable, lease.as_deref(), dev_stage_identity_from_env())
+    let Ok(executable) = env::current_exe() else {
+        return Ok(None);
+    };
+    dev_stage_cleanup_root_for(
+        &executable,
+        env::var_os("KELD_DEV_LEASE").as_deref(),
+        env::var_os(keld_core::app_session::DEV_STAGE_ID_ENV).as_deref(),
+    )
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn dev_stage_identity_from_env() -> Option<(u64, u64)> {
-    let value = env::var(keld_core::app_session::DEV_STAGE_ID_ENV).ok()?;
-    let (dev, ino) = value.split_once(':')?;
-    if dev.is_empty()
-        || ino.is_empty()
-        || !dev.bytes().all(|byte| byte.is_ascii_digit())
-        || !ino.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return None;
-    }
-    Some((dev.parse().ok()?, ino.parse().ok()?))
-}
-
+/// The stage this process may delete, `None` when it does not run from a leased
+/// stage, or an error when the stage is not the one that the CLI created.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn dev_stage_cleanup_root_for(
     executable: &std::path::Path,
     lease: Option<&std::ffi::OsStr>,
-    stage_identity: Option<(u64, u64)>,
-) -> Option<DevStageCleanup> {
-    use cap_std::fs::{MetadataExt as _, PermissionsExt as _};
-
+    expected_identity: Option<&std::ffi::OsStr>,
+) -> Result<Option<DevStageCleanup>, String> {
     if lease != Some(std::ffi::OsStr::new("stdin-v1")) {
-        return None;
+        return Ok(None);
     }
-    let (stage_dev, stage_ino) = stage_identity?;
-    let executable = executable.canonicalize().ok()?;
-    let root = executable.parent()?;
-    if !keld_core::app_session::is_dev_stage_root(root) {
-        return None;
+    let Ok(executable) = executable.canonicalize() else {
+        return Ok(None);
+    };
+    let Some(root) = executable
+        .parent()
+        .filter(|root| keld_core::app_session::is_dev_stage_root(root))
+    else {
+        return Ok(None);
+    };
+    let refuse = |detail: &str| dev_stage_cleanup_error(root, detail);
+    let directory = keld_core::app_session::DevStageDir::open(root)
+        .map_err(|source| refuse(&source.to_string()))?;
+    let identity = directory
+        .identity()
+        .map_err(|source| refuse(&source.to_string()))?;
+    if expected_identity != Some(std::ffi::OsStr::new(&identity)) {
+        return Err(refuse("it is not the directory that `keld dev` created"));
     }
-    let expected = fs::symlink_metadata(root).ok()?;
-    let directory = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority()).ok()?;
-    let metadata = directory.dir_metadata().ok()?;
-    if !expected.is_dir()
-        || !metadata.is_dir()
-        || expected.dev() != metadata.dev()
-        || expected.ino() != metadata.ino()
-        || metadata.dev() != stage_dev
-        || metadata.ino() != stage_ino
-        || metadata.permissions().mode() & 0o7777 != 0o700
-    {
-        return None;
-    }
-    Some(DevStageCleanup {
+    Ok(Some(DevStageCleanup {
         path: root.to_path_buf(),
         directory,
-    })
+    }))
 }
 
 #[cfg(target_os = "macos")]
@@ -940,8 +935,8 @@ fn guardian_stage_cleanup_root(argument: &Path) -> Result<DevStageCleanup, Strin
     let expected = dev_stage_cleanup_root_for(
         &executable,
         Some(std::ffi::OsStr::new("stdin-v1")),
-        dev_stage_identity_from_env(),
-    )
+        env::var_os(keld_core::app_session::DEV_STAGE_ID_ENV).as_deref(),
+    )?
         .ok_or_else(|| String::from("KELD-CORE-037: guardian is not executing from a validated private dev stage. Relaunch through `keld dev`."))?;
     let argument = argument.canonicalize().map_err(|source| {
         format!(
@@ -1800,25 +1795,36 @@ mod tests {
         fs::write(&executable, b"host").expect("host fixture");
         let canonical_root = root.canonicalize().expect("canonical nonce root");
         let stage = fs::metadata(&root).expect("stage identity");
-        let identity = Some((stage.dev(), stage.ino()));
+        let identity = std::ffi::OsString::from(format!("{}:{}", stage.dev(), stage.ino()));
+        let identity = Some(identity.as_os_str());
 
         assert_eq!(
             dev_stage_cleanup_root_for(&executable, Some(OsStr::new("stdin-v1")), identity)
+                .expect("admitted stage")
                 .map(|cleanup| cleanup.path)
                 .as_deref(),
             Some(canonical_root.as_path())
         );
-        assert!(dev_stage_cleanup_root_for(&executable, None, identity).is_none());
         assert!(
-            dev_stage_cleanup_root_for(&executable, Some(OsStr::new("wrong")), identity).is_none()
+            dev_stage_cleanup_root_for(&executable, None, identity)
+                .expect("no lease")
+                .is_none()
         );
         assert!(
-            dev_stage_cleanup_root_for(&executable, Some(OsStr::new("stdin-v1")), None).is_none()
+            dev_stage_cleanup_root_for(&executable, Some(OsStr::new("wrong")), identity)
+                .expect("other lease")
+                .is_none()
+        );
+        assert!(
+            dev_stage_cleanup_root_for(&executable, Some(OsStr::new("stdin-v1")), None)
+                .expect_err("missing identity is reported")
+                .contains("KELD-CORE-037")
         );
         fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).expect("public mode");
         assert!(
             dev_stage_cleanup_root_for(&executable, Some(OsStr::new("stdin-v1")), identity)
-                .is_none()
+                .expect_err("public mode is reported")
+                .contains("0700")
         );
 
         let unrelated = temp.path().join("bin/keld-host");
@@ -1827,6 +1833,7 @@ mod tests {
         fs::write(&unrelated, b"host").expect("unrelated host");
         assert!(
             dev_stage_cleanup_root_for(&unrelated, Some(OsStr::new("stdin-v1")), identity)
+                .expect("not a stage")
                 .is_none()
         );
     }
@@ -1867,9 +1874,9 @@ mod stage_cleanup_tests {
     use std::fs;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 
-    fn identity(root: &std::path::Path) -> (u64, u64) {
+    fn identity(root: &std::path::Path) -> std::ffi::OsString {
         let metadata = fs::metadata(root).expect("stage inode");
-        (metadata.dev(), metadata.ino())
+        format!("{}:{}", metadata.dev(), metadata.ino()).into()
     }
 
     #[test]
@@ -1885,9 +1892,10 @@ mod stage_cleanup_tests {
         let cleanup = dev_stage_cleanup_root_for(
             &executable,
             Some(OsStr::new("stdin-v1")),
-            Some(identity(&root)),
+            Some(&identity(&root)),
         )
-        .expect("admitted stage");
+        .expect("admitted stage")
+        .expect("leased stage");
         let victim = temp.path().join("victim");
         let victim_root = victim.join(relative);
         fs::create_dir_all(&victim_root).expect("victim stage");
@@ -1921,9 +1929,10 @@ mod stage_cleanup_tests {
         let cleanup = dev_stage_cleanup_root_for(
             &executable,
             Some(OsStr::new("stdin-v1")),
-            Some(identity(&root)),
+            Some(&identity(&root)),
         )
-        .expect("admitted stage");
+        .expect("admitted stage")
+        .expect("leased stage");
         cleanup.remove().expect("cleanup retained stage");
         assert_eq!(fs::read(victim).expect("victim survives"), b"victim data");
         assert!(!root.exists());
@@ -1957,9 +1966,10 @@ mod stage_cleanup_tests {
             dev_stage_cleanup_root_for(
                 &executable,
                 Some(OsStr::new("stdin-v1")),
-                Some(original_identity),
+                Some(&original_identity),
             )
-            .is_none(),
+            .expect_err("replaced stage")
+            .contains("KELD-CORE-037"),
             "Host must refuse a valid replacement created before handle capture"
         );
         assert_eq!(

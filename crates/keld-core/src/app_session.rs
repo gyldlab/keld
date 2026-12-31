@@ -474,6 +474,9 @@ enum MacBootOrigin {
     LocalDevelopment(Box<macos_installed::ValidatedMacLocalBundle>),
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use keld_native::dev_stage::DevStageDir;
+
 /// Whether `root` has the name `keld dev` gives a stage:
 /// `<project>/.keld/dev/<32 lowercase hex>`. A name grants no authority.
 #[must_use]

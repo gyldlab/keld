@@ -9,6 +9,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use keld_core::app_session::DevStageDir;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use sha2::{Digest, Sha256};
 #[cfg(windows)]
@@ -44,7 +46,7 @@ pub struct DevBootStage {
     root: PathBuf,
     host: PathBuf,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    cleanup_dir: cap_std::fs::Dir,
+    cleanup_dir: DevStageDir,
     #[cfg(windows)]
     launch_guards: Vec<File>,
 }
@@ -64,21 +66,14 @@ impl DevBootStage {
 
     /// Identity of the directory retained since stage creation, for host cleanup admission.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub(crate) fn stage_identity(&self) -> io::Result<(u64, u64)> {
-        use cap_std::fs::MetadataExt as _;
-
-        let metadata = self.cleanup_dir.dir_metadata()?;
-        Ok((metadata.dev(), metadata.ino()))
+    pub(crate) fn stage_identity(&self) -> io::Result<String> {
+        self.cleanup_dir.identity()
     }
 
     /// Remove the original staged directory, even if an ancestor pathname changed.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub(crate) fn cleanup(self) -> io::Result<()> {
-        match self.cleanup_dir.remove_open_dir_all() {
-            Ok(()) => Ok(()),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(source),
-        }
+        self.cleanup_dir.remove()
     }
 
     /// Releases the Windows namespace pins after the staged host and its
@@ -797,7 +792,7 @@ struct StageGuard {
     root: PathBuf,
     keep: bool,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    cleanup_dir: Option<cap_std::fs::Dir>,
+    cleanup_dir: Option<DevStageDir>,
     #[cfg(windows)]
     launch_guards: Vec<File>,
 }
@@ -808,7 +803,7 @@ impl Drop for StageGuard {
         if !self.keep {
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Some(directory) = self.cleanup_dir.take() {
-                let _ = directory.remove_open_dir_all();
+                let _ = directory.remove();
             }
             #[cfg(windows)]
             {
@@ -1203,7 +1198,7 @@ where
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         guard.cleanup_dir = Some(
-            cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority())
+            DevStageDir::open_new(&root)
                 .map_err(|source| BootCompileError::new("stage handle", source.to_string()))?,
         );
     }
@@ -2377,9 +2372,7 @@ mod retained_cleanup_tests {
         fs::create_dir_all(&stage_root).expect("original stage");
         fs::set_permissions(&stage_root, fs::Permissions::from_mode(0o700)).expect("private stage");
         fs::write(stage_root.join("original"), b"original").expect("original data");
-        let directory =
-            cap_std::fs::Dir::open_ambient_dir(&stage_root, cap_std::ambient_authority())
-                .expect("retain stage handle");
+        let directory = super::DevStageDir::open(&stage_root).expect("retain stage handle");
         let stage = DevBootStage {
             root: stage_root.clone(),
             host: stage_root.join("keld-host"),

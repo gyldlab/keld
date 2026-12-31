@@ -386,7 +386,7 @@ fn run_dev_host(project_root: &Path) -> Result<(), DevError> {
     let stage_root = stage.root().to_owned();
     let staged_host = stage.host().to_owned();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let (stage_dev, stage_ino) = stage.stage_identity().map_err(|source| {
+    let stage_identity = stage.stage_identity().map_err(|source| {
         DevError::Runtime(format!(
             "KELD-CLI-047: cannot authenticate retained dev-stage directory — {source}. Recreate the dev stage."
         ))
@@ -399,10 +399,7 @@ fn run_dev_host(project_root: &Path) -> Result<(), DevError> {
     })?;
     let mut command = dev_host_command(&staged_host, stage.root());
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    command.env(
-        keld_core::app_session::DEV_STAGE_ID_ENV,
-        format!("{stage_dev}:{stage_ino}"),
-    );
+    command.env(keld_core::app_session::DEV_STAGE_ID_ENV, stage_identity);
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     command.process_group(0);
     // The terminal interrupts the CLI; its closed lease must let the host
