@@ -747,7 +747,8 @@ fn windows_t2_save_returns_a_location_without_creating_it_then_cancel() {
 }
 
 /// T-2: the selected group (the first, XML) alone admits a location, never a
-/// union of every group; a Text location under it fails typed, not as a reply.
+/// union of every group; a Text location under it fails typed, not as a reply;
+/// a name without a suffix gets `.xml`.
 #[test]
 #[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
 fn windows_t2_save_admits_only_the_selected_filter_group() {
@@ -766,8 +767,19 @@ fn windows_t2_save_admits_only_the_selected_filter_group() {
         kind, "SAVE_ERROR",
         "a path outside the group was replied: {value}"
     );
+
+    // A name typed without a suffix gets the selected group's default
+    // extension, as pinned Electron's SetDefaultExtension gives it.
+    let bare = dialogs.file("grouped-bare");
+    let (kind, value) = save_as(&mut run, id, parent, &bare, "group-bare", true);
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    let suffixed = dialogs.file("grouped-bare.xml");
+    assert_eq!(
+        value["filePath"],
+        suffixed.to_str().expect("UTF-8 sentinel")
+    );
     assert!(
-        !xml.exists() && !text.exists(),
+        !xml.exists() && !text.exists() && !suffixed.exists(),
         "Save must not create files"
     );
     super::destroy(&mut run, id);

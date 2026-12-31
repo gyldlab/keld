@@ -172,6 +172,19 @@ pub fn filter_pattern(filter: &FileDialogFilter) -> String {
         .join(";")
 }
 
+/// The 1-based type index and default extension that pinned Electron sets:
+/// the first group whose pattern is not `*.*`, and that group's first
+/// extension. With a default extension the dialog appends the selected
+/// group's suffix to a name typed without one. `None` when every group is
+/// all files; the dialog then keeps group 1 and appends nothing.
+fn default_type(filters: &[FileDialogFilter]) -> Option<(u32, &str)> {
+    let (index, group) = filters
+        .iter()
+        .enumerate()
+        .find(|(_, group)| filter_pattern(group) != "*.*")?;
+    Some((u32::try_from(index + 1).ok()?, group.extensions.first()?))
+}
+
 /// Whether the dialog gets file types. `SetFileTypes` fails with
 /// `E_UNEXPECTED` under `FOS_PICKFOLDERS`, and filters do not apply to folder
 /// picking (as in Electron), so a folder picker gets none.
@@ -265,6 +278,8 @@ pub struct WindowsFileDialog {
     /// its closer with the active modal right after `show` returns.
     _filter_text: Vec<(Vec<u16>, Vec<u16>)>,
     _filter_specs: Vec<COMDLG_FILTERSPEC>,
+    /// The `SetDefaultExtension` text, kept for the same reason.
+    _default_extension: Vec<u16>,
 }
 
 impl std::fmt::Debug for WindowsFileDialog {
@@ -469,7 +484,7 @@ impl WindowsFileDialog {
     /// Install the filter groups and the path hint shared by Open and Save.
     #[allow(
         unsafe_code,
-        reason = "GH1189 SetFileTypes/SetFileTypeIndex, SetFolder and SetFileName"
+        reason = "GH1189 SetFileTypes/SetFileTypeIndex/SetDefaultExtension, SetFolder and SetFileName"
     )]
     fn finish(
         dialog: Dialog,
@@ -479,6 +494,7 @@ impl WindowsFileDialog {
         let has_filters = installs_file_types(!filters.is_empty(), dialog.picks_folders());
         let mut text: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
         let mut specs: Vec<COMDLG_FILTERSPEC> = Vec::new();
+        let mut extension: Vec<u16> = Vec::new();
         // Rebound after the buffers: locals drop in reverse order, so an early
         // `?` return releases the dialog before `specs` and `text`.
         let dialog = dialog;
@@ -504,9 +520,22 @@ impl WindowsFileDialog {
             // https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-setfiletypes
             unsafe { base.SetFileTypes(&specs) }
                 .map_err(|_| invalid("native dialog filters could not be set"))?;
+            // Pinned Electron selects the first group that is not all files.
+            let default = default_type(filters);
+            let index = default.map_or(1, |(index, _)| index);
             // SAFETY: live interface; a 1-based index into the groups just set.
-            unsafe { base.SetFileTypeIndex(1) }
+            unsafe { base.SetFileTypeIndex(index) }
                 .map_err(|_| invalid("native dialog filter could not be selected"))?;
+            if let Some((_, first)) = default {
+                extension = wide(first);
+                // SAFETY: live interface on this thread; `extension` is a
+                // NUL-terminated buffer without a leading dot that moves into
+                // the returned value (heap buffers do not move) and is dropped
+                // after the dialog, like the filter text.
+                // https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-setdefaultextension
+                unsafe { base.SetDefaultExtension(PCWSTR(extension.as_ptr())) }
+                    .map_err(|_| invalid("native dialog default extension could not be set"))?;
+            }
         }
         if let Some(hint) = hint {
             let path = Path::new(hint);
@@ -541,6 +570,7 @@ impl WindowsFileDialog {
             has_filters,
             _filter_text: text,
             _filter_specs: specs,
+            _default_extension: extension,
         })
     }
 
