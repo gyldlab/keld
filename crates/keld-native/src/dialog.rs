@@ -4,7 +4,7 @@
 //! append variants; neither nonce nor window reference conveys authority.
 
 /// Native-owned file type grouping; this is not a picker or a new authority.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(target_os = "macos")]
 pub mod file_filter;
 /// Retained macOS file panels on Tao main owner; their real OS acceptance is
 /// a separate gate from the source-exact Postcard file dialog DTO.

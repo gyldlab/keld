@@ -118,14 +118,17 @@ fn wait_dialog(run: &mut FacadeRun, parent: isize) -> isize {
 }
 
 /// Physical disappearance: the dialog HWND is destroyed and the Host owns no
-/// other dialog. Returns the time from `since` and whether `parent` was still
-/// live at that first observation.
-fn wait_gone(run: &FacadeRun, hwnd: isize, parent: isize, since: Instant) -> (Duration, bool) {
+/// other dialog. Returns the time from `since`.
+///
+/// No dialog-versus-parent order is observed: `DestroyWindow` on an owner
+/// "first destroys child or owned windows, and then it destroys the parent or
+/// owner window", so every order witness of these two HWNDs passes, and a poll
+/// cannot order two destructions that land between its reads.
+fn wait_gone(run: &FacadeRun, hwnd: isize, since: Instant) -> Duration {
     let pid = run.pid();
     loop {
-        let parent_live = live(parent);
         if !live(hwnd) && dialogs(pid).is_empty() {
-            return (since.elapsed(), parent_live);
+            return since.elapsed();
         }
         assert!(
             since.elapsed() < CLEANUP_BOUND,
@@ -349,7 +352,11 @@ impl Dialogs {
     fn new() -> Self {
         let fixture = FacadeFixture::new();
         grant_dialog(fixture.stage.root());
-        let files = tempfile::tempdir().expect("sentinel directory");
+        // A space in every sentinel path: a hint must reach the dialog whole.
+        let files = tempfile::Builder::new()
+            .prefix("keld dialog ")
+            .tempdir()
+            .expect("sentinel directory");
         for name in ["known.txt", "second.txt", "third.txt"] {
             fs::write(files.path().join(name), name).expect("sentinel file");
         }
@@ -421,7 +428,7 @@ fn select(run: &mut FacadeRun, id: u64, parent: isize, path: &Path, token: &str)
     let dialog = open(run, id, parent, token);
     enter_file_name(dialog, path);
     press(dialog, IDOK);
-    let (elapsed, _) = wait_gone(run, dialog, parent, Instant::now());
+    let elapsed = wait_gone(run, dialog, Instant::now());
     let (kind, value) = settled(run, token);
     assert_eq!(kind, "OPEN_RESULT", "{value}");
     assert_eq!(value["canceled"], false);
@@ -513,8 +520,8 @@ fn windows_t1_user_cancel_then_same_link_selection() {
 
     let dialog = open(&mut run, id, parent, "cancel");
     press(dialog, IDCANCEL);
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
-    assert!(parent_live);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent), "user Cancel must not destroy the parent");
     let (kind, value) = settled(&mut run, "cancel");
     assert_eq!(kind, "OPEN_RESULT", "{value}");
     assert_eq!(value["canceled"], true);
@@ -564,12 +571,12 @@ fn windows_t1_role_loss_while_modal_closes_the_dialog() {
     run.send("CRASH");
     run.read("CRASHING");
     assert_process_signaled(&old_bun, "crashed Bun generation");
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
+    let elapsed = wait_gone(&run, dialog, Instant::now());
     println!(
         "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
         visible.elapsed().as_millis()
     );
-    assert!(parent_live, "role loss must not destroy the parent");
+    assert!(live(parent), "role loss must not destroy the parent");
     println!(
         "KELD_GH1189_T1_ROLE_LOSS gone_ms_after_bun_exit={}",
         elapsed.as_millis()
@@ -600,7 +607,7 @@ fn windows_t1_role_loss_while_modal_closes_the_dialog() {
 /// R4: the app destroys the dialog's parent while it is modal.
 #[test]
 #[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
-fn windows_t1_parent_destroy_while_modal_closes_the_dialog_first() {
+fn windows_t1_parent_destroy_while_modal_closes_the_dialog() {
     let dialogs = Dialogs::new();
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
@@ -609,7 +616,7 @@ fn windows_t1_parent_destroy_while_modal_closes_the_dialog_first() {
     let visible = settle();
     let sent = Instant::now();
     run.send(&format!("DESTROY {id}"));
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, sent);
+    let elapsed = wait_gone(&run, dialog, sent);
     println!(
         "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
         visible.elapsed().as_millis()
@@ -627,10 +634,9 @@ fn windows_t1_parent_destroy_while_modal_closes_the_dialog_first() {
     }
     let (kind, value) = open_record.expect("original settled");
     println!(
-        "KELD_GH1189_T1_PARENT_DESTROY gone_ms={} parent_live_at_gone={parent_live} original={kind} {value}",
+        "KELD_GH1189_T1_PARENT_DESTROY gone_ms={} original={kind} {value}",
         elapsed.as_millis()
     );
-    assert!(parent_live, "the parent was destroyed under the dialog");
     assert_cleanup(&kind, &value, &["KELD-NATIVE-012", "KELD-NATIVE-016"]);
     assert_eq!(finished.expect("destroy finished")["closed"], 1);
     assert!(!live(parent), "the parent must still be destroyed");
@@ -661,7 +667,7 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
     run.retain_descendants();
     let sent = Instant::now();
     run.send("QUIT_RAW");
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, sent);
+    let elapsed = wait_gone(&run, dialog, sent);
     println!(
         "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
         visible.elapsed().as_millis()
@@ -676,10 +682,9 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
         }
     }
     println!(
-        "KELD_GH1189_T1_QUIT gone_ms={} parent_live_at_gone={parent_live} original={original:?}",
+        "KELD_GH1189_T1_QUIT gone_ms={} original={original:?}",
         elapsed.as_millis()
     );
-    assert!(parent_live, "Quit destroyed the parent under the dialog");
     if let Some((kind, value)) = &original {
         assert_ne!(kind, "OPEN_RESULT", "Quit cleanup became a reply: {value}");
     }
@@ -688,12 +693,12 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
 }
 
 /// The session's own `WebView2` browser process exits while the dialog is
-/// modal: the dialog closes before its parent and the Host ends through its
+/// modal: the dialog closes and the Host ends through its
 /// typed fatal outcome. On 9b755a9 the stop runs only after `Show` returns, so
 /// this case does not exercise `defer_stop`.
 #[test]
 #[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
-fn windows_t1_browser_exit_while_modal_closes_the_dialog_first() {
+fn windows_t1_browser_exit_while_modal_closes_the_dialog() {
     let dialogs = Dialogs::new();
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
@@ -704,18 +709,14 @@ fn windows_t1_browser_exit_while_modal_closes_the_dialog_first() {
     let visible = settle();
     let sent = Instant::now();
     terminate_test_process(&open_process_for_wait(browser, true));
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, sent);
+    let elapsed = wait_gone(&run, dialog, sent);
     println!(
         "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
         visible.elapsed().as_millis()
     );
     println!(
-        "KELD_GH1189_T1_BROWSER_EXIT gone_ms={} parent_live_at_gone={parent_live}",
+        "KELD_GH1189_T1_BROWSER_EXIT gone_ms={}",
         elapsed.as_millis()
-    );
-    assert!(
-        parent_live,
-        "the browser exit destroyed the parent under the dialog"
     );
     let (status, trace) = run.finish(Instant::now() + ui_end_kill_switch());
     println!("KELD_GH1189_T1_BROWSER_EXIT status={status}");

@@ -6,7 +6,6 @@ use super::{
     selected_group, supports_hint, supports_open, supports_save, wide,
 };
 use crate::dialog::SaveDialogOptions;
-use crate::dialog::file_filter::MacFileFilterModel;
 use crate::dialog::{DialogReplyV1, FileDialogFilter, OpenDialogOptions, OpenProperty};
 use std::cell::Cell;
 use std::path::Path;
@@ -119,16 +118,15 @@ fn hints_split_like_electron_and_patterns_keep_each_group() {
 
 #[test]
 fn filter_index_selects_one_group() {
-    let model = MacFileFilterModel::new(&[group("XML", &["xml"]), group("SVG", &["svg"])])
-        .expect("two groups");
+    let model = &[group("XML", &["xml"]), group("SVG", &["svg"])];
     let svg_group = selected_group(2);
     assert_eq!(svg_group, Some(1));
     assert_eq!(selected_group(0), None, "a 1-based index of 0 is no group");
     // Only the selected group admits a path: never a union of every filter.
-    assert!(path_in_group(&model, svg_group, "C:\\d\\a.svg"));
-    assert!(!path_in_group(&model, svg_group, "C:\\d\\a.xml"));
-    assert!(path_in_group(&model, selected_group(1), "C:\\d\\a.xml"));
-    assert!(!path_in_group(&model, selected_group(3), "C:\\d\\a.xml"));
+    assert!(path_in_group(model, svg_group, "C:\\d\\a.svg"));
+    assert!(!path_in_group(model, svg_group, "C:\\d\\a.xml"));
+    assert!(path_in_group(model, selected_group(1), "C:\\d\\a.xml"));
+    assert!(!path_in_group(model, selected_group(3), "C:\\d\\a.xml"));
 }
 
 #[test]
@@ -143,20 +141,20 @@ fn save_never_creates_the_file() {
 
 #[test]
 fn save_reply_paths_pass_the_shared_validator_and_the_selected_group() {
-    let model = MacFileFilterModel::new(&[group("XML", &["xml"])]).expect("one group");
+    let model = &[group("XML", &["xml"])];
     let save = |path: &str| DialogReplyV1::Save {
         canceled: false,
         file_path: path.to_owned(),
     };
-    assert!(check_reply(&model, Some(0), false, save("C:\\out\\x.xml")).is_ok());
+    assert!(check_reply(model, Some(0), false, save("C:\\out\\x.xml")).is_ok());
     for path in ["x.xml", "\\\\srv\\share\\x.xml", "C:x.xml", "/tmp/x.xml"] {
         assert!(
-            check_reply(&model, Some(0), false, save(path)).is_err(),
+            check_reply(model, Some(0), false, save(path)).is_err(),
             "{path}"
         );
     }
     // A valid location outside the selected group is refused too.
-    assert!(check_reply(&model, Some(0), false, save("C:\\out\\x.svg")).is_err());
+    assert!(check_reply(model, Some(0), false, save("C:\\out\\x.svg")).is_err());
 }
 
 #[test]
@@ -223,14 +221,14 @@ fn directory_with_filters_prepares_and_accepts_a_folder_result() {
     // SAFETY: balances the CoInitializeEx above; the dialog was dropped.
     unsafe { CoUninitialize() };
     prepared.expect("SetFileTypes is not called under FOS_PICKFOLDERS");
-    let model = MacFileFilterModel::new(&filters).expect("one group");
+    let model = &filters;
     let folder = DialogReplyV1::Open {
         canceled: false,
         file_paths: vec!["C:\\fixture\\folder".to_owned()],
     };
-    assert!(check_reply(&model, None, true, folder.clone()).is_ok());
+    assert!(check_reply(model, None, true, folder.clone()).is_ok());
     // The same path as a file result is outside the group.
-    assert!(check_reply(&model, Some(0), false, folder).is_err());
+    assert!(check_reply(model, Some(0), false, folder).is_err());
 }
 
 #[test]
@@ -245,19 +243,26 @@ fn unicode_names_pass_through_unchanged() {
     assert_eq!(filter_pattern(&unicode), "*.drawio");
     let path = "C:\\dir\\\u{e9}.drawio";
     assert!(supports_hint(Some(&path.to_owned())));
-    let model = MacFileFilterModel::new(&[unicode]).expect("one group");
+    let model = &[unicode];
     let reply = DialogReplyV1::Open {
         canceled: false,
         file_paths: vec![path.to_owned()],
     };
-    assert!(check_reply(&model, selected_group(1), false, reply).is_ok());
+    assert!(check_reply(model, selected_group(1), false, reply).is_ok());
 }
 
 #[test]
 fn a_zero_type_index_and_an_empty_group_fail_closed() {
-    let model = MacFileFilterModel::new(&[group("XML", &["xml"])]).expect("one group");
-    assert!(!path_in_group(&model, selected_group(0), "C:\\d\\a.xml"));
-    assert!(MacFileFilterModel::new(&[group("Empty", &[])]).is_err());
+    let model = &[group("XML", &["xml"])];
+    assert!(!path_in_group(model, selected_group(0), "C:\\d\\a.xml"));
+    assert!(
+        crate::dialog::validate_open_options(&OpenDialogOptions {
+            default_path: None,
+            filters: vec![group("Empty", &[])],
+            properties: vec![OpenProperty::OpenFile],
+        })
+        .is_err()
+    );
 }
 
 #[test]
@@ -278,4 +283,16 @@ fn filter_patterns_the_dialog_would_widen_are_refused() {
             security_scoped_bookmarks: false,
         }));
     }
+}
+
+#[test]
+fn a_compound_extension_matches_its_full_windows_pattern() {
+    let archives = group("Archives", &["tar.gz"]);
+    assert_eq!(filter_pattern(&archives), "*.tar.gz");
+    let model = &[archives];
+    assert!(path_in_group(model, Some(0), "C:\\d\\a.tar.gz"));
+    assert!(path_in_group(model, Some(0), "C:\\d\\A.TAR.GZ"));
+    // `*.tar.gz` does not list `other.gz`, so a typed name must not pass.
+    assert!(!path_in_group(model, Some(0), "C:\\d\\other.gz"));
+    assert!(!path_in_group(model, Some(0), "C:\\d\\tar.gz"));
 }

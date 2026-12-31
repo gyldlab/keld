@@ -314,7 +314,11 @@ try {
   // AC-7 drains held back until the test ends its barrier hold, by token.
   const pendingDrains = new Map<string, () => void>();
   for await (const command of createInterface({ input: control })) {
-    const [verb, first, second, mode, extra] = command.split(" ");
+    const [verb, first, second, ...rest] = command.split(" ");
+    // The rest of the line is one value, so a path with spaces stays whole.
+    const mode = rest.length === 0 ? undefined : rest.join(" ");
+    // CYCLE alone takes two words: its deadline and an optional "manual".
+    const [cycleDeadline, extra] = rest;
     if (["CREATE", "CREATE_CHECKED", "CREATE_X", "CREATE_Y"].includes(verb)) {
       if (verb === "CREATE_CHECKED")
         report("CREATE_ATTEMPT", { pid: process.pid });
@@ -502,7 +506,7 @@ try {
     } else if (verb === "OPEN") {
       // GH-1189 T-1: the real async Open facade on a tracked parent. The
       // result or typed failure is reported whenever it settles. T-2: a
-      // fourth field is a default path, with the XML and Text groups;
+      // rest of the line is a default path, with the XML and Text groups;
       // `folder` picks a directory with the same groups.
       const value = item(first);
       const token = second;
@@ -707,7 +711,7 @@ try {
         if (link === undefined && deadlineMs === 600_000) {
           link = this;
           dialogChannel = channel;
-          return original.call(this, channel, payload, Number(mode));
+          return original.call(this, channel, payload, Number(cycleDeadline));
         }
         if (this === link && channel === dialogChannel && payload[0] === 1) {
           // DialogRequestV1::Cancel { nonce }, as link.ts encodes it.
