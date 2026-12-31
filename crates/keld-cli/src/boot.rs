@@ -197,6 +197,30 @@ pub(crate) fn ensure_unix_metadata_owned_by(
     Ok(())
 }
 
+/// Refuses a `node_modules` that another user put in or above the project.
+///
+/// Bun looks for a package in every folder above the entry. In a shared folder such
+/// as `/tmp`, another user can add one there. Packages of the administrator are
+/// accepted. A folder that appears after this check is not covered.
+#[cfg(unix)]
+fn refuse_foreign_packages(
+    project_root: &Path,
+    invoking_uid: u32,
+) -> Result<(), ProjectOwnershipError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    for folder in project_root.ancestors() {
+        let packages = folder.join("node_modules");
+        match fs::symlink_metadata(&packages) {
+            Ok(metadata) if metadata.uid() == 0 => {}
+            Ok(metadata) => ensure_unix_metadata_owned_by(&packages, &metadata, invoking_uid)?,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(ProjectOwnershipError::inspection(packages, source)),
+        }
+    }
+    Ok(())
+}
+
 /// Failure while compiling the non-release boot stage.
 #[derive(Debug)]
 pub enum BootCompileError {
@@ -1391,6 +1415,8 @@ where
         .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
     let project_sources =
         ProjectSourceRoot::open_with_owner_check(project_root.clone(), &mut owner_check)?;
+    #[cfg(unix)]
+    refuse_foreign_packages(&project_root, rustix::process::geteuid().as_raw())?;
     let mut config_source =
         project_sources.open_required("keld.config.ts", "project config", &mut owner_check)?;
     let mut config = String::new();
@@ -2681,6 +2707,29 @@ mod tests {
             .expect_err("Linux stage without the strict launcher must fail");
         assert!(error.to_string().contains("developer launcher"), "{error}");
         assert!(!project.join(".keld/dev").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_node_modules_of_another_user_above_the_project_is_refused() {
+        let (temp, project, _source_host) = fixture();
+        let project = project.canonicalize().expect("canonical project");
+        let actual_uid = fs::metadata(&project).expect("project metadata").uid();
+        let foreign_uid = actual_uid.checked_add(1).unwrap_or_else(|| actual_uid - 1);
+        refuse_foreign_packages(&project, foreign_uid).expect("no packages above the project");
+
+        let packages = temp
+            .path()
+            .canonicalize()
+            .expect("shared folder")
+            .join("node_modules");
+        fs::create_dir(&packages).expect("packages above the project");
+        refuse_foreign_packages(&project, actual_uid).expect("packages of the same user");
+        let error = refuse_foreign_packages(&project, foreign_uid)
+            .expect_err("packages of another user")
+            .to_string();
+        assert!(error.contains("KELD-CLI-049"), "{error}");
+        assert!(error.contains(&packages.display().to_string()), "{error}");
     }
 
     #[cfg(target_os = "linux")]
