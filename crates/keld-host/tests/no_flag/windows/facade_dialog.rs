@@ -340,7 +340,11 @@ impl Dialogs {
     fn new() -> Self {
         let fixture = FacadeFixture::new();
         grant_dialog(fixture.stage.root());
-        let files = tempfile::tempdir().expect("sentinel directory");
+        // A space in every sentinel path: a hint must reach the dialog whole.
+        let files = tempfile::Builder::new()
+            .prefix("keld dialog ")
+            .tempdir()
+            .expect("sentinel directory");
         for name in ["known.txt", "second.txt", "third.txt"] {
             fs::write(files.path().join(name), name).expect("sentinel file");
         }

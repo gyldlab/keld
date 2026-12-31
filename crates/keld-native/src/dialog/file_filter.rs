@@ -1,5 +1,4 @@
-//! Pure native file-filter group ownership, prior to native panel creation
-//! (`NSOpenPanel` on macOS, Common Item dialogs on Windows).
+//! Pure native file-filter group ownership, prior to `NSOpenPanel` creation.
 //! A group switch replaces the one active allowed-type set, never a union.
 
 use std::collections::HashSet;
@@ -162,7 +161,6 @@ impl MacFileFilterModel {
     /// # Errors
     ///
     /// An invalid group index cannot widen native admission.
-    #[cfg(target_os = "macos")]
     pub(crate) fn set_save_preferred_suffixes(
         &mut self,
         index: usize,
@@ -178,7 +176,6 @@ impl MacFileFilterModel {
     /// Save's native type may append its preferred suffix, even when the
     /// caller supplied another suffix for the same `UTType`. Only the live
     /// group's exact native preferred values are admitted as alternatives.
-    #[cfg(target_os = "macos")]
     #[must_use]
     pub(crate) fn accepts_selected_save_path_at(
         &self,

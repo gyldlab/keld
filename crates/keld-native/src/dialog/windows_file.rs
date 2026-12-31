@@ -25,7 +25,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HRESULT, Interface as _, PCWSTR};
 
-use super::file_filter::MacFileFilterModel;
 use super::{
     DialogReplyV1, FileDialogFilter, MAX_DIALOG_PATHS, OpenDialogOptions, OpenProperty,
     SaveDialogOptions, selected_path, validate_dialog_reply, validate_open_options,
@@ -186,9 +185,28 @@ pub fn selected_group(one_based: u32) -> Option<usize> {
     usize::try_from(one_based.checked_sub(1)?).ok()
 }
 
-/// A returned path must match the selected group alone, never a union.
-fn path_in_group(model: &MacFileFilterModel, group: Option<usize>, path: &str) -> bool {
-    model.accepts_selected_path_at(group, Path::new(path), false, true, false)
+/// A returned path must match the selected group alone, never a union. Each
+/// extension matches its full [`filter_pattern`] spelling, case-insensitively:
+/// `tar.gz` admits `a.tar.gz` but not `other.gz`. With no groups, any path.
+fn path_in_group(filters: &[FileDialogFilter], group: Option<usize>, path: &str) -> bool {
+    let Some(index) = group else {
+        return filters.is_empty();
+    };
+    let Some(filter) = filters.get(index) else {
+        return false;
+    };
+    if filter.extensions == ["*"] {
+        return true;
+    }
+    let Some(name) = Path::new(path).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let name = name.to_ascii_lowercase();
+    filter.extensions.iter().any(|extension| {
+        let suffix = format!(".{}", extension.to_ascii_lowercase());
+        name.strip_suffix(&suffix)
+            .is_some_and(|stem| !stem.is_empty())
+    })
 }
 
 /// How a shown dialog ended.
@@ -239,7 +257,7 @@ impl Dialog {
 pub struct WindowsFileDialog {
     // Declared first, so the dialog is released before the filter text.
     dialog: Dialog,
-    filter: MacFileFilterModel,
+    filters: Vec<FileDialogFilter>,
     has_filters: bool,
     /// The filter strings and spec array given to `SetFileTypes`. The SDK
     /// does not say whether it copies them, so they live as long as this
@@ -458,7 +476,6 @@ impl WindowsFileDialog {
         hint: Option<&str>,
         filters: &[FileDialogFilter],
     ) -> Result<Self, IpcError> {
-        let filter = MacFileFilterModel::new(filters)?;
         let base = dialog.base();
         let has_filters = installs_file_types(!filters.is_empty(), dialog.picks_folders());
         let mut text: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
@@ -516,7 +533,7 @@ impl WindowsFileDialog {
         }
         Ok(Self {
             dialog,
-            filter,
+            filters: filters.to_vec(),
             has_filters,
             _filter_text: text,
             _filter_specs: specs,
@@ -567,7 +584,7 @@ impl WindowsFileDialog {
                 .map_err(|_| invalid("native filter selection unavailable"))?;
             Some(selected_group(index).ok_or(invalid("native filter selection is invalid"))?)
         } else {
-            self.filter.selected_index()
+            (!self.filters.is_empty()).then_some(0)
         };
         let reply = match &self.dialog {
             Dialog::Open { dialog, .. } => DialogReplyV1::Open {
@@ -585,7 +602,7 @@ impl WindowsFileDialog {
                 }
             }
         };
-        check_reply(&self.filter, group, directories, reply)
+        check_reply(&self.filters, group, directories, reply)
     }
 }
 
@@ -593,7 +610,7 @@ impl WindowsFileDialog {
 /// rooted paths, bounds) and every file path matches the selected group
 /// alone. Folder results have no group: filters do not apply to them.
 fn check_reply(
-    model: &MacFileFilterModel,
+    filters: &[FileDialogFilter],
     group: Option<usize>,
     directories: bool,
     reply: DialogReplyV1,
@@ -604,7 +621,11 @@ fn check_reply(
         DialogReplyV1::Save { file_path, .. } => std::slice::from_ref(file_path),
         DialogReplyV1::Message { .. } | DialogReplyV1::Cancel { .. } => &[],
     };
-    if !directories && paths.iter().any(|path| !path_in_group(model, group, path)) {
+    if !directories
+        && paths
+            .iter()
+            .any(|path| !path_in_group(filters, group, path))
+    {
         return Err(invalid(
             "native selection is outside the selected filter group",
         ));

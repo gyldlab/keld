@@ -312,7 +312,9 @@ try {
     lastWindowAction,
   });
   for await (const command of createInterface({ input: control })) {
-    const [verb, first, second, mode] = command.split(" ");
+    const [verb, first, second, ...rest] = command.split(" ");
+    // The rest of the line is one value, so a path with spaces stays whole.
+    const mode = rest.length === 0 ? undefined : rest.join(" ");
     if (["CREATE", "CREATE_CHECKED", "CREATE_X", "CREATE_Y"].includes(verb)) {
       if (verb === "CREATE_CHECKED")
         report("CREATE_ATTEMPT", { pid: process.pid });
@@ -500,7 +502,7 @@ try {
     } else if (verb === "OPEN") {
       // GH-1189 T-1: the real async Open facade on a tracked parent. The
       // result or typed failure is reported whenever it settles. T-2: a
-      // fourth field is a default path, with the XML and Text groups;
+      // rest of the line is a default path, with the XML and Text groups;
       // `folder` picks a directory with the same groups.
       const value = item(first);
       const token = second;
