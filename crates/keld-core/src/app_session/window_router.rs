@@ -2463,6 +2463,15 @@ impl PrimaryRouterHandle {
         &self,
         native_event: AppWindowEvent,
     ) -> Result<(), HostAppError> {
+        // GH-1189: a modal teardown's focus gain waits for its custody.
+        #[cfg(windows)]
+        let Some(native_event) = self
+            .dialog
+            .as_ref()
+            .map_or(Some(native_event), |dialog| dialog.hold_focus(native_event))
+        else {
+            return Ok(());
+        };
         let mut failed = None;
         let (result, retirement) = {
             let _transition = self.shutdown.transition_guard();

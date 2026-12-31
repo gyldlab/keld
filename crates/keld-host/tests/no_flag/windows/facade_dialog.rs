@@ -1675,7 +1675,16 @@ fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
                 trigger_done = true;
             }
             "FOCUS_MESSAGE_SENT" => sent = true,
-            _ => panic!("unexpected record {kind} {value}"),
+            _ => {
+                for line in run.trace().lines().filter(|line| {
+                    line.starts_with("KELD_GH1189_MODAL")
+                        || line.starts_with("FOCUS_SAMPLED")
+                        || line.contains("Focused(")
+                }) {
+                    println!("TRACE {line}");
+                }
+                panic!("unexpected record {kind} {value}")
+            }
         }
     }
     let dialog = wait_dialog(&mut run, parent);

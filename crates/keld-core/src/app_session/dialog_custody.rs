@@ -201,6 +201,13 @@ impl DialogCustody {
         })
     }
 
+    /// A native modal has begun and its physical release is not yet observed.
+    #[cfg(windows)]
+    pub(super) fn native_modal_open(&self) -> bool {
+        self.active
+            .is_some_and(|active| active.presentation != Presentation::Queued && !active.quiesced)
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     pub(super) fn finish_presentation(&mut self, owner: DialogOwner) -> bool {
         let Some(active) = self.active.as_mut().filter(|active| {
