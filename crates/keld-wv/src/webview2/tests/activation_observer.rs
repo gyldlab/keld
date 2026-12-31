@@ -333,6 +333,30 @@ fn modal_entry_services_holds_and_defers_stops_while_presenting() {
 }
 
 #[test]
+fn a_fault_polled_again_under_show_holds_one_command_and_wakes_once() {
+    let Bound { entry, wakes, .. } = bound();
+    entry.gate.borrow_mut().presenting = true;
+    for _ in 0..5 {
+        assert!(entry.defer_stop(false));
+    }
+    assert_eq!(
+        entry.gate.borrow().held,
+        [AppWindowCommand::Quit],
+        "repeated polls add nothing"
+    );
+    assert_eq!(wakes.get(), 1, "a repeated poll posts no wake");
+    // A held Quit still admits a later Fatal, once.
+    for _ in 0..5 {
+        assert!(entry.defer_stop(true));
+    }
+    assert_eq!(
+        entry.gate.borrow().held,
+        [AppWindowCommand::Quit, AppWindowCommand::Fatal]
+    );
+    assert_eq!(wakes.get(), 2);
+}
+
+#[test]
 fn the_hook_dispatches_the_message_in_hand_before_entering_a_pending_modal() {
     let Bound { entry, owner, .. } = bound();
     let dispatch = || owner.order.borrow_mut().push("dispatch");

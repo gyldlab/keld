@@ -286,6 +286,8 @@ impl ModalEntry {
     /// under `Show`. Hold the terminal command instead (Fatal when the fault
     /// latched one): `service` dismisses the modal first, and the command runs
     /// through the ordinary stop owner after `Show` returns. `true` means held.
+    /// Idempotent: a fault polled again under `Show` adds no command or wake,
+    /// but a held Quit still admits a later Fatal.
     pub(super) fn defer_stop(&self, fatal: bool) -> bool {
         let Some(binding) = self.binding.get() else {
             return false;
@@ -294,6 +296,14 @@ impl ModalEntry {
             let mut gate = self.gate.borrow_mut();
             if !gate.presenting {
                 return false;
+            }
+            let already = if fatal {
+                gate.held.contains(&AppWindowCommand::Fatal)
+            } else {
+                gate.holds_terminal()
+            };
+            if already {
+                return true;
             }
             gate.held.push_back(if fatal {
                 AppWindowCommand::Fatal

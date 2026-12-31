@@ -112,6 +112,16 @@ fn a_presenting_modal_holds_an_abnormal_stop_without_ending_the_pass() {
                 !release.abnormal_stop.returning(),
                 "no Exit is set under Show"
             );
+            // The loop's ordinary exit decision, with real custody and barrier
+            // state: an empty custody and a faulted barrier are exit-ready.
+            let managed_ready = crate::webview2::managed_windows::ManagedCustody::<u32>::default()
+                .exit_ready(true, release.exit_ready());
+            assert!(managed_ready);
+            assert!(
+                !crate::webview2::app_exit_ready(true, managed_ready),
+                "no sticky Exit under Show"
+            );
+            assert!(crate::webview2::app_exit_ready(false, managed_ready));
             assert!(release.abnormal_stop_claims(false), "after Show returns");
         }
         0

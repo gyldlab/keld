@@ -4133,7 +4133,9 @@ impl WebView2Engine {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
-            if managed.exit_ready(exit_requested, release_in_loop.exit_ready()) {
+            if app_exit_ready(modal_in_loop.presenting(),
+                managed.exit_ready(exit_requested, release_in_loop.exit_ready()))
+            {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
@@ -4283,7 +4285,9 @@ impl WebView2Engine {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
-            if managed.exit_ready(exit_requested, release_in_loop.exit_ready()) {
+            if app_exit_ready(modal_in_loop.presenting(),
+                managed.exit_ready(exit_requested, release_in_loop.exit_ready()))
+            {
                 *control_flow = ControlFlow::Exit;
             } else {
                 release_in_loop.schedule(control_flow);
@@ -4368,6 +4372,14 @@ const fn app_window_slot_available(created: bool, pending: bool, has_views: bool
 
 const fn initial_navigation_failure_is_fatal(initial_ready: bool) -> bool {
     !initial_ready
+}
+
+/// The app loop sets Exit only once no native modal presents. Tao keeps an
+/// Exit set under `Show` (`runner.rs` `call_event_handler`), which would drop
+/// the modal's Close retries and deadline service. The held terminal command
+/// ends the loop after `Show` returns.
+const fn app_exit_ready(presenting: bool, managed_and_barrier_ready: bool) -> bool {
+    !presenting && managed_and_barrier_ready
 }
 
 /// The modal entry's stop test: the loop handler's, less its local exit flag.
