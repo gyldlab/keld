@@ -11,7 +11,7 @@
 Extend the shared dialog owner with a Windows native adapter. The adapter returns real Open, Save, and synchronous Message results. It binds each operation to the admitted role and current parent. It suppresses late presentation and proves physical cleanup.
 
 Approval scope: Decided 2026-12-31 by agent under the Owner's delegated authority, [GH-1189 decision record](https://github.com/gyldlab/keld/issues/1189#issuecomment-8233240934). This is not a human sign-off. It approves only the Owner's part: Q-1, the Owner part of B-1, the B-3 first-lane scope, and the B-5 operator.
-Second decision round (2026-12-31, same authority; 0monish also owns #478 and #564): B-1, B-2 and B-3 are closed, and U-1 is resolved; see §10. B-4, B-5, B-7 and U-2 stay open for other owners or evidence and gate tasks as §6 states.
+Second decision round (2026-12-31, same authority; 0monish also owns #478 and #564): B-1, B-2, B-3 and B-5 are closed, and U-1 is resolved; see §10. B-4, B-7 and U-2 stay open for other owners or evidence and gate tasks as §6 states.
 
 FACT: the shared dialog owner is on main through #1507 (`5e1915e2579e3be3da8a2921b25cc145e8b0561b`). The synchronous Message and asynchronous Open and Save facades call the Host; see `packages/@keld/electron/src/dialog.ts:86-163@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
 FACT: Core compiles its dialog session for macOS only; see `crates/keld-core/src/app_session.rs:7-12@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. This document creates no Windows implementation or acceptance result.
@@ -328,7 +328,7 @@ Do not change W1 preload, W3 navigation, W4 facts, packaging, or Strict grants h
 
 ### T-1: qualify the deferred native primitive
 
-- **Blocked by:** B-4, B-5
+- **Blocked by:** B-4
 - Obtain the B-5 test-only approval and the committed B-4 inputs.
 - Treat standalone API or message-hook results as preliminary, even with the same binary. They cannot confirm Q-1 or close B-2.
   A standalone run of the #1467 fixture under `crates/keld-wv/examples/AGENTS.md` may inform U-1 only.
@@ -466,7 +466,8 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 
 ### B-5: native safety and operator scope
 
-- **Status:** open
+- **Status:** closed
+- **Resolution (2026-12-31):** independent agent reviews approve the unsafe, public API and dependency gates of #1762 (comment 8249268941), #1763, #1764 and #1765. They are not a human sign-off; maintainer merge still applies.
 - **Owner:** independent native-safety reviewer. The Owner designated the operator (§1 Approval scope).
 - **Impact:** no native build or run of T-1's test-only fixture, and no native production calls.
 - **Check:** Operator: the Owner's Windows 11 PC (Home 10.0.26300), with a fresh GH-1189 claim and an exclusive device slot.
