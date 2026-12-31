@@ -43,7 +43,7 @@ impl RecoveryFixture {
             repo,
             "facade-profile-recovery",
             &format!(
-                "import {{ app, fs, isCallError }} from {api};\nimport {{ getWindowSnapshots, isDesktopS1Selected }} from {application_observer_path};\nimport {{ WorkerLink, LIFECYCLE_CHANNEL, WINDOW_CHANNEL, nativeFacadeBootSelected, hostLaunchFacts }} from {transport};\nif (!isDesktopS1Selected() || hostLaunchFacts?.schema !== 1 || hostLaunchFacts.kind !== \"development\" || hostLaunchFacts.name !== \"Facade Profile Recovery\") throw new Error(\"shipping development S1 producer was not selected\");\n{role}"
+                "import {{ app, fs, isCallError }} from {api};\nimport {{ getWindowSnapshots, isDesktopS1Selected }} from {application_observer_path};\nimport {{ WorkerLink, LIFECYCLE_CHANNEL, WINDOW_CHANNEL, nativeFacadeBootSelected, hostLaunchFacts }} from {transport};\nif (!isDesktopS1Selected() || hostLaunchFacts?.schema !== 3 || hostLaunchFacts.kind !== \"development\" || hostLaunchFacts.name !== \"Facade Profile Recovery\") throw new Error(\"shipping development S1 producer was not selected\");\n{role}"
             ),
         );
         fs::write(project.project_root().join("keld.config.ts"),

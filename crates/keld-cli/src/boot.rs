@@ -283,6 +283,8 @@ impl std::error::Error for BootCompileError {}
 /// use these bytes, while neither compilation nor this function creates a stage,
 /// authority, profile, lease, or executable.
 ///
+/// Only `keld dev` passes `version`: a built application takes it from its bundle.
+///
 /// # Errors
 /// Refuses malformed auth or initial-window configuration, invalid relative
 /// entry/renderer paths, invalid permissions, or oversized descriptor output.
@@ -290,6 +292,7 @@ impl std::error::Error for BootCompileError {}
 pub fn compile_boot_descriptor_bytes(
     config_source: &str,
     name: &str,
+    version: Option<&str>,
     entry: &str,
     renderer: Option<&str>,
     permissions_bytes: &[u8],
@@ -333,6 +336,12 @@ pub fn compile_boot_descriptor_bytes(
             BootCompileError::new("boot descriptor", "generated root is not an object")
         })?;
         object.remove("renderer");
+    }
+    if let Some(version) = version {
+        let object = descriptor.as_object_mut().ok_or_else(|| {
+            BootCompileError::new("boot descriptor", "generated root is not an object")
+        })?;
+        object.insert(String::from("version"), serde_json::Value::from(version));
     }
     // Preserve the exact historical no-auth bytes; Native owns provider checks.
     if !auth_configuration.is_empty() {
@@ -1271,8 +1280,9 @@ mod packaging_boot_tests {
         reason = "test-only helper: a failed setup must fail the test"
     )]
     fn compile(config: &str, renderer: Option<&str>, policy: &[u8]) -> Value {
-        let bytes = compile_boot_descriptor_bytes(config, "Demo", "src/main.ts", renderer, policy)
-            .expect("shared compiler");
+        let bytes =
+            compile_boot_descriptor_bytes(config, "Demo", None, "src/main.ts", renderer, policy)
+                .expect("shared compiler");
         serde_json::from_slice(&bytes).expect("closed compiled descriptor")
     }
 
@@ -1337,6 +1347,7 @@ mod packaging_boot_tests {
                 compile_boot_descriptor_bytes(
                     "export default {name:'Demo'}",
                     "Demo",
+                    None,
                     "src/main.ts",
                     Some("index.html"),
                     policy,
@@ -1357,7 +1368,7 @@ mod packaging_boot_tests {
             ("export default {name:'Demo'}", Some("/absolute.html")),
         ] {
             assert!(
-                compile_boot_descriptor_bytes(config, "Demo", "src/main.ts", renderer, b"{}")
+                compile_boot_descriptor_bytes(config, "Demo", None, "src/main.ts", renderer, b"{}")
                     .is_err()
             );
         }
@@ -1481,9 +1492,12 @@ where
     };
     #[cfg(not(target_os = "macos"))]
     let permissions_bytes = PERMISSIONS_BYTES;
+    let version = keld_core::version_from_config_ts(&config)
+        .map_err(|source| BootCompileError::new("project version", source.to_string()))?;
     let compiled_boot = compile_boot_descriptor_bytes(
         &config,
         &name,
+        version.as_deref(),
         &entry,
         renderer.as_deref(),
         permissions_bytes,
@@ -2359,6 +2373,30 @@ mod tests {
             );
             assert_ne!(staged_metadata.permissions().mode() & 0o100, 0);
             assert_eq!(staged_metadata.permissions().mode() & 0o222, 0);
+        }
+    }
+
+    #[test]
+    fn a_dev_stage_carries_only_the_config_version() {
+        let (_temp, project, source_host) = fixture();
+        fs::write(project.join("package.json"), r#"{"version":"9.9.9"}"#).expect("decoy");
+        for (config, expected) in [
+            (r#"version: "1.2.3", "#, serde_json::json!("1.2.3")),
+            ("", serde_json::Value::Null),
+        ] {
+            fs::write(
+                project.join("keld.config.ts"),
+                format!(
+                    r#"export default {{ {config}name: "App", entry: "src/main.ts", renderer: "index.html" }} as const;"#
+                ),
+            )
+            .expect("config");
+            let staged = stage_dev_boot(&project, &source_host).expect("stage");
+            let descriptor: serde_json::Value = serde_json::from_slice(
+                &fs::read(staged.root().join("keld.boot.json")).expect("boot descriptor"),
+            )
+            .expect("parse descriptor");
+            assert_eq!(descriptor["version"], expected);
         }
     }
 

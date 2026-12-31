@@ -451,6 +451,7 @@ impl Drop for ValidatedBootSelection {
 struct AppBootSelection {
     root: PathBuf,
     name: String,
+    version: Option<String>,
     entry_path: PathBuf,
     entry_file: File,
     initial_window: ValidatedInitialWindow,
@@ -1561,6 +1562,7 @@ fn validate_from_root(root: &Path) -> Result<ValidatedBootSelection, HostAppErro
         app: AppBootSelection {
             root,
             name: parsed.name,
+            version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
             initial_window,
@@ -1635,6 +1637,7 @@ fn validate_windows_boot_files(
         app: AppBootSelection {
             root,
             name: parsed.name,
+            version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
             initial_window,
@@ -2684,6 +2687,7 @@ fn run_app(
     let AppBootSelection {
         root,
         name,
+        version,
         entry_path,
         entry_file,
         initial_window,
@@ -2721,7 +2725,12 @@ fn run_app(
     profile_preflight::disclose_profile(admitted_profile, false)?;
     // Restore the bounded GH452 T2a record from retained validated inputs only.
     let development_launch_facts = if matches!(&mac_origin, MacBootOrigin::DevStage) {
-        DevelopmentLaunchFacts::from_validated_development(&name, &root, dev_lease.is_some())?
+        DevelopmentLaunchFacts::from_validated_development(
+            &name,
+            version,
+            &root,
+            dev_lease.is_some(),
+        )?
     } else {
         None
     };
@@ -4042,6 +4051,7 @@ fn run_app_direct(
     let AppBootSelection {
         root,
         name,
+        version: _version,
         entry_path,
         entry_file,
         initial_window,

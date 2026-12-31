@@ -121,6 +121,7 @@ pub(in crate::app_session) fn parse_installed_boot_bytes(
     Ok(ParsedBoot {
         schema: 6,
         name: document.name,
+        version: None,
         entry: validate_relative_path("entry", &document.entry)?,
         initial: InitialWindow::None,
         permissions_digest: decode_digest(&document.permissions.content_sha256)?,
