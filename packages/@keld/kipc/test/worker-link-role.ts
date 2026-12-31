@@ -1658,8 +1658,14 @@ async function onEndReport(): Promise<void> {
 // never mean "not sent".
 async function unknownAfterEnd(): Promise<void> {
   const { link } = await open();
-  await expectReject("pending", link.call(ECHO_CHANNEL, text("pending-at-close"), 30_000));
-  await expectReject("after-end", link.call(ECHO_CHANNEL, text("after-end"), 1_000));
+  await expectReject(
+    "pending",
+    link.call(ECHO_CHANNEL, text("pending-at-close"), 30_000),
+  );
+  await expectReject(
+    "after-end",
+    link.call(ECHO_CHANNEL, text("after-end"), 1_000),
+  );
 }
 
 // GH-528 T3 (#636 gate review): the role's Quit is its last call, and it never

@@ -1136,9 +1136,17 @@ describe("FrameReader completes a partial frame (GH-1095)", () => {
     const frame = encodeFrame(FrameKind.Call, ECHO_CHANNEL, 9, payload);
     for (const k of [1, HEADER_LEN - 1, HEADER_LEN, frame.length - 1]) {
       const reader = new FrameReader();
-      const decoded: Array<{ kind: number; corr: number; payload: Uint8Array }> = [];
+      const decoded: Array<{
+        kind: number;
+        corr: number;
+        payload: Uint8Array;
+      }> = [];
       const read = reader.readFrame().then((value) => {
-        decoded.push({ kind: value.header.kind, corr: value.header.corr, payload: value.payload });
+        decoded.push({
+          kind: value.header.kind,
+          corr: value.header.corr,
+          payload: value.payload,
+        });
       });
       reader.push(frame.subarray(0, k));
       // Let any (wrong) early resolution run before the observation.
