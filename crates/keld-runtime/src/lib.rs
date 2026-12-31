@@ -222,15 +222,20 @@ impl std::fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
+fn clone_runtime_io_error(source: &std::io::Error) -> std::io::Error {
+    match source.raw_os_error() {
+        Some(errno) => std::io::Error::from_raw_os_error(errno),
+        None => std::io::Error::new(source.kind(), source.to_string()),
+    }
+}
+
 impl Clone for RuntimeError {
     fn clone(&self) -> Self {
         match self {
-            Self::Spawn(source) => {
-                Self::Spawn(std::io::Error::new(source.kind(), source.to_string()))
-            }
+            Self::Spawn(source) => Self::Spawn(clone_runtime_io_error(source)),
             Self::Lifecycle { phase, source } => Self::Lifecycle {
                 phase,
-                source: std::io::Error::new(source.kind(), source.to_string()),
+                source: clone_runtime_io_error(source),
             },
             Self::CrashLoop {
                 crashes,
@@ -259,9 +264,7 @@ impl Clone for RuntimeError {
             } => Self::GuardianExited {
                 group_pid: *group_pid,
                 exit_code: *exit_code,
-                cleanup_error: cleanup_error
-                    .as_ref()
-                    .map(|source| std::io::Error::new(source.kind(), source.to_string())),
+                cleanup_error: cleanup_error.as_ref().map(clone_runtime_io_error),
             },
         }
     }
@@ -2590,6 +2593,7 @@ fn wait_backoff_or_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[cfg(windows)]
     use std::io::Write as _;
     #[cfg(windows)]
@@ -2603,6 +2607,39 @@ mod tests {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
+
+    #[test]
+    fn runtime_error_clone_preserves_native_diagnostic() {
+        let native = || std::io::Error::from_raw_os_error(22);
+        let errors = [
+            RuntimeError::Spawn(native()),
+            RuntimeError::Lifecycle {
+                phase: "child wait",
+                source: native(),
+            },
+            RuntimeError::GuardianExited {
+                group_pid: 1,
+                exit_code: None,
+                cleanup_error: Some(native()),
+            },
+        ];
+        for error in errors {
+            let (RuntimeError::Spawn(cloned_source)
+            | RuntimeError::Lifecycle {
+                source: cloned_source,
+                ..
+            }
+            | RuntimeError::GuardianExited {
+                cleanup_error: Some(cloned_source),
+                ..
+            }) = error.clone()
+            else {
+                panic!("cloned runtime diagnostic lost its source");
+            };
+            assert_eq!(cloned_source.raw_os_error(), Some(22));
+            assert_eq!(cloned_source.kind(), native().kind());
+        }
+    }
 
     #[test]
     fn stdout_markers_match_raw_splits_overlap_and_keep_first_end() {

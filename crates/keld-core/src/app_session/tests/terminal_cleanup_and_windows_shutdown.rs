@@ -1,5 +1,42 @@
 #[test]
 #[cfg(target_os = "macos")]
+fn guardian_router_requires_shutdown_receipt_unless_actor_join_follows() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    for join_follows in [false, true] {
+        for drop_reply in [false, true] {
+            let (command_tx, command_rx) = mpsc::channel();
+            let owner = GuardianOwnerHandle { command_tx };
+            let worker = if drop_reply {
+                Some(std::thread::spawn(move || {
+                    let GuardianOwnerCommand::Shutdown(reply) = command_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("shutdown request")
+                    else {
+                        panic!("unexpected owner command");
+                    };
+                    drop(reply);
+                }))
+            } else {
+                drop(command_rx);
+                None
+            };
+            let result = if join_follows {
+                owner.request_shutdown(true)
+            } else {
+                owner.shutdown_and_wait()
+            };
+            if let Some(worker) = worker {
+                worker.join().expect("mock owner joins");
+            }
+            assert_eq!(result.is_ok(), join_follows);
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn terminal_tail_failure_wakes_the_ui_fatal_path() {
     use std::os::unix::net::UnixStream;
     use std::sync::mpsc;
@@ -197,6 +234,58 @@ fn terminal_cleanup_reports_independent_router_and_guardian_failures() {
     let rendered = error.to_string();
     assert!(rendered.contains("link close failed"), "{rendered}");
     assert!(rendered.contains("group reap failed"), "{rendered}");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn guardian_cause_stays_primary_over_its_window_and_router_symptoms() {
+    let symptoms = || {
+        [
+            Err(app_detail("macOS app window", "window ended fatally")),
+            Err(app_detail("guardian shutdown", "guardian owner stopped")),
+        ]
+    };
+    let source = keld_runtime::RuntimeError::Lifecycle {
+        phase: "guardian exit",
+        source: std::io::Error::other("guardian died"),
+    };
+    let error = super::collapse_session_results(
+        Err(super::app_guardian_fatal("guardian watcher", &source)),
+        symptoms(),
+    )
+    .expect_err("a dead guardian fails the session");
+    assert_eq!(error.code(), "KELD-CORE-033", "{error}");
+    for detail in ["guardian died", "window ended fatally", "owner stopped"] {
+        assert!(error.to_string().contains(detail), "lost {detail}: {error}");
+    }
+
+    let error = super::collapse_session_results(
+        Err(app_detail(
+            "CLI lease-loss shutdown owner",
+            "thread panicked",
+        )),
+        symptoms(),
+    )
+    .expect_err("independent failures stay aggregated");
+    assert_eq!(error.code(), "KELD-CORE-037", "{error}");
+    assert!(error.to_string().contains("thread panicked"), "{error}");
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn owner_failure_stays_first_during_quit_but_not_after_a_window_teardown() {
+    let failure =
+        || super::HostAppError::new("KELD-CORE-033", "primary owner", "owner died", "fixture");
+    let quit = SessionShutdownState::new();
+    assert!(quit.claim(super::SESSION_LIFECYCLE_QUIT));
+    let error = super::owner_failure_by_causality(failure(), &quit);
+    assert_eq!(error.code(), "KELD-CORE-033", "{error}");
+
+    let window_failed = SessionShutdownState::new();
+    window_failed.stop_reader();
+    let error = super::owner_failure_by_causality(failure(), &window_failed);
+    assert_eq!(error.code(), "KELD-CORE-037", "{error}");
+    assert!(error.to_string().contains("owner died"), "{error}");
 }
 
 #[test]
