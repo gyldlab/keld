@@ -354,7 +354,7 @@ Synchronous getters must read Bun state without per-read Host traffic. Report me
 
 ### Q-1: Choose installation binding and failure semantics
 
-Prefer the existing ordered role link with an explicit serviceable-generation barrier and bounded in-flight state.
+Decision (2027-01-01, delegated by @0monish): use the existing ordered role link, with a serviceable-generation barrier and bounded in-flight state.
 Allocate exact internal fields, confirmation order and error disposition only with the GH508/GH527/GH480 owners.
 Preserve truthful getApplicationMenu results and old native projection on definitive refusal. Define recovery for effect-unknown outcomes.
 
