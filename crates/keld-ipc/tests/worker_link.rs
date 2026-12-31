@@ -274,10 +274,20 @@ fn start_with_link(scenario: &str) -> (BootstrapStream, Role, String) {
             panic!("role did not authenticate: {}", output.diagnostics());
         }
     };
+    #[cfg(unix)]
+    if scenario == "second-link" {
+        let (endpoint, _) = keld_ipc::parse_app_link(&link).expect("parse the role's app link");
+        let metadata = std::fs::symlink_metadata(endpoint);
+        assert!(
+            matches!(metadata, Err(ref error) if error.kind() == std::io::ErrorKind::NotFound),
+            "admission must remove the locator before listener drop: {metadata:?}"
+        );
+    }
     peer_fact(
         stream.set_app_link_deadlines(Some(APP_LINK_IO_DEADLINE)),
         "host app-link deadlines",
     );
+    drop(listener);
     (stream, role, link)
 }
 
@@ -1164,8 +1174,9 @@ fn second_unreleased_document_fails_closed_with_026() {
 ///
 /// The role-visible code, `KELD-IPC-005` for the second `open`, is asserted
 /// on every OS. How the OS refuses the second connect is per OS (#528 T5):
-/// - Unix: the bootstrap listener unlinks its one-use socket path once it
-///   has accepted, so the role's second connect fails at once with `ENOENT`.
+/// - Unix: the role can attempt the second connect while the listener is
+///   closing, so the OS refuses with `ENOENT` or `ECONNREFUSED`. After host
+///   admission completes, the locator must be unlinked and return `NotFound`.
 /// - Windows: the pipe has one instance (`nMaxInstances` is 1), and that
 ///   instance is the connected first link. So `CreateFileW` refuses any other
 ///   client at once with `ERROR_PIPE_BUSY` (231). The host opens the pipe
@@ -1192,25 +1203,38 @@ fn criterion11_second_open_and_second_connect_are_refused() {
             .expect_err("the consumed pipe must refuse a second client");
         assert_eq!(refused.raw_os_error(), Some(ERROR_PIPE_BUSY), "{refused}");
     }
-    #[cfg(not(windows))]
-    let _ = link;
+    #[cfg(unix)]
+    {
+        let (endpoint, _) = keld_ipc::parse_app_link(&link).expect("parse the role's app link");
+        let error = std::os::unix::net::UnixStream::connect(endpoint)
+            .expect_err("the admitted locator must be unlinked");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+    }
     let call = read_call_named(&mut stream, "still-up");
     host_reply(&mut stream, call, b"first-link-up");
     let output = role.finish();
-    let mut expected = vec![
+    let expected = [
         ("second-open", "KELD-IPC-005"),
         ("first-link", "first-link-up"),
         ("done", "true"),
     ];
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         assert!(
             !output.report().contains_key("second-connect"),
             "the Windows role makes no raw second connect: {}",
             output.diagnostics()
         );
-    } else {
-        expected.push(("second-connect", "refused:ENOENT"));
     }
+    #[cfg(unix)]
+    assert!(
+        matches!(
+            output.report().get("second-connect").map(String::as_str),
+            Some("refused:ENOENT" | "refused:ECONNREFUSED")
+        ),
+        "second-connect: {}",
+        output.diagnostics()
+    );
     expect_report(&output, &expected);
 }
 

@@ -11,6 +11,7 @@ use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::await_same_native_windows;
 use crate::support::native_window::native_window_rows;
 use crate::support::native_window::native_windows;
+use crate::support::output_summary::output_summary;
 use crate::support::process::await_process_gone;
 use crate::support::process::kill_pid;
 use crate::support::process::parent_process;
@@ -102,7 +103,7 @@ impl RecoveryCycle {
                 // Retain the original failure if bounded capture itself times out.
                 eprintln!("initial recovery control unavailable: {error}");
                 let output = wait_child_output(host, EVENT_DEADLINE);
-                panic!("{error}; {}", recovery_output_summary(&output));
+                panic!("{error}; {}", output_summary(&output));
             }
         };
         cleanup.bun_group = Some(current.bun_pid);
@@ -146,7 +147,7 @@ impl RecoveryCycle {
             Ok(successor) => successor,
             Err(error) => {
                 let output = self.wait_host();
-                panic!("{error}; {}", recovery_output_summary(&output));
+                panic!("{error}; {}", output_summary(&output));
             }
         };
         successor.expect_ready_and_echoes();
@@ -210,7 +211,7 @@ impl RecoveryCycle {
         assert!(
             output.status.success(),
             "T3 orderly exit failed: {}",
-            recovery_output_summary(&output)
+            output_summary(&output)
         );
         assert!(
             matches!(self.listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
@@ -590,27 +591,6 @@ fn recovery_generation_refuses_malformed_initial_app_link_without_private_payloa
         "malformed app link needs a fixed diagnostic"
     );
     drop(peer);
-}
-
-fn recovery_output_summary(output: &Output) -> String {
-    format!(
-        "host_success={} stdout_bytes={} stderr_bytes={}",
-        output.status.success(),
-        output.stdout.len(),
-        output.stderr.len()
-    )
-}
-
-#[test]
-fn recovery_output_summary_omits_raw_streams() {
-    const PRIVATE: &str = "PRIVATE_CONTROL_RECORD_DO_NOT_LOG";
-    let output = Output {
-        status: std::process::ExitStatus::from_raw(1 << 8),
-        stdout: PRIVATE.as_bytes().to_vec(),
-        stderr: PRIVATE.as_bytes().to_vec(),
-    };
-    let summary = recovery_output_summary(&output);
-    assert!(summary.contains("host_success=false") && !summary.contains(PRIVATE));
 }
 
 #[test]
