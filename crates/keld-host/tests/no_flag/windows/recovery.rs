@@ -506,11 +506,6 @@ fn assert_emitted_pre_ready_bun_exit_evidence(stderr: &str, bun_pid: u32) {
         bounded_tail, expected_tail,
         "Host diagnostic must preserve the exact 384-character scrubbed fixture tail: {primary}"
     );
-    assert_eq!(
-        bounded_tail.chars().count(),
-        384,
-        "Host diagnostic must retain exactly 384 characters from the oversized fixture"
-    );
     // Cleanup bodies may contain nested HostAppError guidance. This test owns
     // the tail boundary, not the independent cleanup diagnostic contents.
     assert!(
@@ -518,10 +513,6 @@ fn assert_emitted_pre_ready_bun_exit_evidence(stderr: &str, bun_pid: u32) {
             || suffix.starts_with("; cleanup: ")
             || suffix.starts_with(". Fix the app session failure and relaunch the no-flag host."),
         "bounded Bun stderr must end before cleanup details or Host failure guidance: {primary}"
-    );
-    assert!(
-        !bounded_tail.chars().any(char::is_control),
-        "Host output retained terminal controls in the bounded Bun stderr"
     );
 }
 
