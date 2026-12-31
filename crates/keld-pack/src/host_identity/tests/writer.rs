@@ -344,6 +344,8 @@ const TWO_SECTION_OUTPUT_SHA256: &str =
 fn ac7_the_synthetic_output_matches_the_checked_in_golden_digest() {
     use sha2::{Digest, Sha256};
     let output = embed(&two_sections());
-    let digest = format!("{:x}", Sha256::digest(&output));
+    let digest = Sha256::digest(&output)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     assert_eq!(digest, TWO_SECTION_OUTPUT_SHA256);
 }

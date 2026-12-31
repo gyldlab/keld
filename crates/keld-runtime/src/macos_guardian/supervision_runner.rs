@@ -4,10 +4,9 @@ use super::host_liveness::{
     observe_failed_initial_preparation_shutdown, observe_pre_generation_shutdown,
 };
 use super::{
-    AsFd, CapturedOutput, Command, CrashLedger, Duration, GENERATION_CONTROL_POLL,
-    GenerationControlPeer, GenerationControlReader, GuardedPrimaryPreparer, REGISTRATION_ENV,
-    REGISTRATION_LEN, REGISTRATION_MAGIC, Read, RestartPolicy, RuntimeError,
-    SupervisedGuardianPreparer, Supervisor, SupervisorOutcome, Write,
+    AsFd, CapturedOutput, Command, CrashLedger, GenerationControlPeer, GenerationControlReader,
+    GuardedPrimaryPreparer, REGISTRATION_ENV, REGISTRATION_LEN, REGISTRATION_MAGIC, Read,
+    RestartPolicy, RuntimeError, SupervisedGuardianPreparer, Supervisor, SupervisorOutcome, Write,
     await_guarded_primary_liveness, collapse_failures, handshake_client, io, lifecycle_error,
     observe_supervised_liveness, parse_app_link, set_liveness_nonblocking,
     validate_liveness_bootstrap,
@@ -79,7 +78,15 @@ where
                 break;
             }
         }
-        if let Some(event) = supervisor.recv_event(Duration::from_millis(20))
+        let event = match supervisor.recv_event_or_readable(&liveness) {
+            Ok(event) => event,
+            Err(source) => {
+                liveness_result = Err(lifecycle_error("macOS guardian liveness wait", source));
+                supervisor.shutdown();
+                break;
+            }
+        };
+        if let Some(event) = event
             && matches!(
                 event,
                 crate::SupervisorEvent::Exited { .. }
@@ -294,20 +301,67 @@ pub(super) fn write_group_registration(
 /// The authenticated guardian-registration stream becomes a bounded private
 /// generation-control channel. The host remains the endpoint/token/stream
 /// owner; the guardian remains the only Bun child, process-group, restart and
-/// reap owner. Public kipc frame bytes are unchanged.
+/// reap owner. Public kipc frame bytes are unchanged. `select` runs once after
+/// authenticated bootstrap and the pre-generation shutdown check. The returned
+/// command factory owns its fixed selection across every generation.
 ///
 /// # Errors
 ///
 /// Returns [`RuntimeError`] when either private bootstrap is invalid, the host
 /// rejects a generation transition, the supervisor reaches a terminal
 /// failure, or an unrequested status-zero termination stops supervision.
-pub fn run_guarded_primary<R, C, A>(
+pub fn run_guarded_primary<R, S, C, A>(
+    liveness: R,
+    select: S,
+    quit_ack: A,
+) -> Result<CapturedOutput, RuntimeError>
+where
+    R: Read + AsFd,
+    S: FnOnce() -> Result<C, RuntimeError>,
+    C: FnMut(&str) -> Result<Command, RuntimeError> + Send + 'static,
+    A: Write,
+{
+    run_guarded_primary_inner(liveness, |_| select(), quit_ack)
+}
+
+/// [`run_guarded_primary`] for a Guardian that its Host started with
+/// [`super::GuardianBootstrap::spawn_awaiting_launch`].
+///
+/// `select` receives the launch arguments that the Host sends over the
+/// authenticated registration stream, and still runs once. Until they arrive
+/// nothing can start Bun: a Host that refuses its application or exits closes
+/// that stream, which ends this Guardian with an error.
+///
+/// # Errors
+///
+/// Returns [`RuntimeError`] for a missing, malformed or late hand-over, and
+/// for every failure of [`run_guarded_primary`].
+pub fn run_guarded_primary_awaiting_launch<R, S, C, A>(
+    liveness: R,
+    select: S,
+    quit_ack: A,
+) -> Result<CapturedOutput, RuntimeError>
+where
+    R: Read + AsFd,
+    S: FnOnce(Vec<String>) -> Result<C, RuntimeError>,
+    C: FnMut(&str) -> Result<Command, RuntimeError> + Send + 'static,
+    A: Write,
+{
+    run_guarded_primary_inner(
+        liveness,
+        |control| select(super::generation_wire::read_launch(control)?),
+        quit_ack,
+    )
+}
+
+fn run_guarded_primary_inner<R, S, C, A>(
     mut liveness: R,
-    command_factory: C,
+    select: S,
     mut quit_ack: A,
 ) -> Result<CapturedOutput, RuntimeError>
 where
     R: Read + AsFd,
+    S: FnOnce(&mut std::os::unix::net::UnixStream) -> Result<C, RuntimeError>,
     C: FnMut(&str) -> Result<Command, RuntimeError> + Send + 'static,
     A: Write,
 {
@@ -317,14 +371,10 @@ where
     // ordering treated a legitimate early Q/S as malformed bootstrap data
     // and could turn concurrent startup/shutdown into a spurious failure.
     validate_liveness_bootstrap(&mut liveness)?;
-    let control = connect_guardian_registration()?;
+    let mut control = connect_guardian_registration()?;
     #[cfg(test)]
     super::tests::bootstrap_shutdown_race::hold_guardian_after_authenticated_control()?;
-    control
-        .set_read_timeout(Some(GENERATION_CONTROL_POLL))
-        .map_err(|source| lifecycle_error("macOS guardian generation control deadline", source))?;
-    control
-        .set_write_timeout(Some(GENERATION_CONTROL_POLL))
+    super::generation_wire::bound_generation_control(&control)
         .map_err(|source| lifecycle_error("macOS guardian generation control deadline", source))?;
     if observe_pre_generation_shutdown(&mut liveness, &mut quit_ack)? {
         // The authenticated Host requested shutdown before any generation
@@ -333,6 +383,7 @@ where
     }
     #[cfg(test)]
     super::tests::bootstrap_shutdown_race::hold_guardian_after_idle_probe()?;
+    let command_factory = select(&mut control)?;
     let host_unavailable = Arc::new(AtomicBool::new(false));
     let preparation_cancelled = Arc::new(AtomicBool::new(false));
     let initial_prepared = Arc::new(AtomicBool::new(false));

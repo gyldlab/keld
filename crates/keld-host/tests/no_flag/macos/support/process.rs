@@ -329,6 +329,18 @@ pub(crate) fn process_number(pid: u32, field: &str) -> u32 {
         .expect("ps relation is numeric")
 }
 
+/// Bounded in-process observation only; cannot authorize cleanup or signals.
+pub(crate) fn process_exists_native(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else {
+        return false;
+    };
+    if pid <= 1 {
+        return false;
+    }
+    // SAFETY: Darwin kill(2) with signal zero only checks this positive PID.
+    unsafe { kill_process(pid, 0) == 0 }
+}
+
 pub(crate) fn process_exists(pid: u32) -> bool {
     Command::new("/bin/kill")
         .args(["-0", &pid.to_string()])

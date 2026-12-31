@@ -8,7 +8,7 @@ const baseRef =
 const headRef = "${{ github.event.pull_request.head.sha || github.sha }}";
 const windowsMediaOracle = "crates/keld-wv/tests/windows_media_guard.ps1";
 const windowsMediaOracleSha256 =
-  "3657f3b87a1f28f7902ba23f74b9492d9194a91b50bd2802ece9ffeab0f6ff47";
+  "80b0f9dae7ad3da3ab6175497c3849948b1b1747fd8532c36d8bba4e7028a3f0";
 
 function fail(message: string): never {
   throw new Error(`CI-HYGIENE: ${message}`);
@@ -19,6 +19,32 @@ export function checkWindowsMediaOracle(source: Uint8Array): void {
   if (actual !== windowsMediaOracleSha256) {
     fail(
       `${windowsMediaOracle} changed without updating its reviewed SHA-256 owner; expected ${windowsMediaOracleSha256}, got ${actual}.`,
+    );
+  }
+}
+
+const windowsJustExtractor = "tools/ci_windows_just_unzip.ps1";
+const windowsJustExtractorSha256 =
+  "dbf6f9b0c7b0d133fc3a4fed9d23b26027b8cce8d8322e4475a4e9bb6535e614";
+
+export function checkWindowsJustExtractor(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustExtractorSha256) {
+    fail(
+      "Windows just ZIP extractor changed without updating its reviewed SHA-256 owner.",
+    );
+  }
+}
+
+const windowsJustControls = "tools/ci_windows_just_unzip.test.ps1";
+const windowsJustControlsSha256 =
+  "cfb61a72fc34cb52b7e649575d6b46d83a08a31fa225b76b1a4e08a22bb2cf37";
+
+export function checkWindowsJustControls(source: Uint8Array): void {
+  const actual = createHash("sha256").update(source).digest("hex");
+  if (actual !== windowsJustControlsSha256) {
+    fail(
+      "Windows just ZIP regression controls changed without updating their reviewed SHA-256 owner.",
     );
   }
 }
@@ -353,14 +379,7 @@ function checkWebkitgtkAptCache(
 
 /** B3: only protected-main push may save any reviewed Cargo build cache. */
 function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
-  const owners = new Set([
-    "check",
-    "windows-media",
-    "doctest",
-    "linux-gui-smoke",
-    "msrv",
-    "deny",
-  ]);
+  const owners = new Set(["check", "windows-media", "linux-gui-smoke", "deny"]);
   const withFailureCache = new Set([
     "check",
     "windows-media",
@@ -372,6 +391,45 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
         typeof step.uses === "string" &&
         actionName(step.uses).startsWith("swatinem/rust-cache"),
     );
+    if (jobName === "macos-gui") {
+      const label = "Mac GUI must use the read-only check cache";
+      if (caches.length !== 1) fail(label);
+      exactKeys(caches[0]!, ["uses", "with"], label);
+      inputsMatch(
+        mapping(caches[0]!.with, label),
+        { "shared-key": "check", "save-if": "false" },
+        label,
+      );
+      continue;
+    }
+    if (jobName === "macos-router") {
+      const label = "B3 macOS docs-only Cargo cache";
+      if (caches.length !== 1) fail(label + " must appear exactly once.");
+      const cache = caches[0]!;
+      exactKeys(cache, ["uses", "if", "with"], label);
+      if (
+        cache.uses !==
+          "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0" ||
+        cache.if !==
+          "needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')"
+      ) {
+        fail(
+          label +
+            " must use the pinned action and exact native fallback condition.",
+        );
+      }
+      inputsMatch(
+        mapping(cache.with, label + " inputs"),
+        {
+          key: "docs-only-fallback-v1",
+          "cache-bin": "false",
+          "save-if": b3ProtectedMainCacheSaveIf,
+        },
+        label +
+          " must use the dedicated key, no cached binaries, and protected-main-only writes",
+      );
+      continue;
+    }
     if (!owners.has(jobName) && caches.length > 0)
       fail(`B3 Cargo cache action not approved in job ${jobName}.`);
     if (owners.has(jobName) && caches.length !== 1)
@@ -398,6 +456,9 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
   }
 }
 
+const reviewedMacosRouterInstallerIf =
+  "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+
 /** B3: the pinned setup-bun post hook must not save on PR or untrusted pushes. */
 function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
   const bunOwners = new Set([
@@ -423,9 +484,10 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
       fail(`B3 Bun cache setup must appear exactly once in ${jobName}.`);
     }
     const bunSetup = bunActions[0]!;
+    const isMacosRouter = jobName === "macos-router";
     exactKeys(
       bunSetup,
-      ["uses", "with"],
+      isMacosRouter ? ["uses", "if", "with"] : ["uses", "with"],
       "B3 Bun cache must be disabled outside protected-main pushes",
     );
     if (
@@ -437,7 +499,7 @@ function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
     inputsMatch(
       mapping(bunSetup.with, `jobs.${jobName} Bun setup inputs`),
       {
-        "bun-version": "1.4.4",
+        "bun-version": "1.5.0",
         "no-cache":
           jobName === "macos-gui" || jobName === "macos-router"
             ? "true"
@@ -457,7 +519,7 @@ function checkGH502NodeOracle(
   const bunAction =
     "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6";
   const nodeAction =
-    "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1";
+    "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce";
   for (const [jobName, steps] of stepsByJob) {
     const nodeSteps = steps.filter(
       (step) =>
@@ -530,7 +592,7 @@ function checkGH502NodeOracle(
     fail(`${label} must run its complete reviewed three-platform matrix.`);
   }
   const reviewedBunTestStepsSha256 =
-    "a2bd372debbfd1a0349bf49939acc108b8c25b1bd179386b40ed662da4254eeb";
+    "499ceb55a2173e3f74a6f547f01ea5e7f592a8bc73788699d88b67be7596bdb8";
   const bunSteps = stepsByJob.get("bun-test");
   if (
     !bunSteps ||
@@ -553,7 +615,7 @@ export const codeqlLanguages = [
 // Both actions must use the same *reviewed* immutable revision. Merely
 // requiring equal 40-hex SHAs would allow all six init/analyze uses to drift
 // together to an unreviewed action while the security admission stays green.
-const approvedCodeqlActionSha = "915412ff23e8b7659517e607487dbeae018f2934"; // v4.39.5
+const approvedCodeqlActionSha = "536ab0cf61cdc964bbc218ac93b5274e7c297b2c"; // v4.39.7
 
 /**
  * One language's job condition: its router output (tools/ci_changes.sh), or a
@@ -907,7 +969,7 @@ export function checkPullRequestTargetWorkflow(
  * decision, and no job may fall back to runner-installed Rust.
  */
 const approvedRustToolchainAction =
-  "dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8";
+  "dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31";
 const rustToolchainInstallerJobs = new Set([
   "changes",
   "router-contracts",
@@ -916,17 +978,25 @@ const rustToolchainInstallerJobs = new Set([
   "macos-gui",
   "macos-router",
   "windows-media",
-  "doctest",
   "linux-gui-smoke",
-  "msrv",
   "deny",
   "hygiene",
   "mermaid",
   "codeql-rust",
 ]);
+const routerGitleaksPreludeSha256 =
+  "851f0098e966a5f73453b9eed6af4488d4ed5f7e77e0570c790ac1ead55addf6";
+
+function reviewedGitleaksPrelude(steps: unknown[]): boolean {
+  return (
+    createHash("sha256")
+      .update(JSON.stringify(steps.slice(1, 3)))
+      .digest("hex") === routerGitleaksPreludeSha256
+  );
+}
 
 // The required-result command consumes these bindings in the documented
-// 35-argument order. Keep the environment and complete shell script bound to
+// 36-argument order. Keep the environment and complete shell script bound to
 // one reviewed contract: injected BASH_ENV/PATH or a prepended exit 0 must fail.
 const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHANGES: "${{ needs.changes.result }}",
@@ -934,9 +1004,9 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_CHECK: "${{ needs.check.result }}",
   KELD_RESULT_BUN: "${{ needs['bun-test'].result }}",
   KELD_RESULT_GUI: "${{ needs['linux-gui-smoke'].result }}",
-  KELD_RESULT_MSRV: "${{ needs.msrv.result }}",
+  KELD_RESULT_MSRV: "${{ needs.check.result }}",
   KELD_RESULT_DENY: "${{ needs.deny.result }}",
-  KELD_RESULT_SECRETS: "${{ needs.secrets.result }}",
+  KELD_RESULT_SECRETS: "${{ needs['router-contracts'].outputs.gitleaks }}",
   KELD_RESULT_HYGIENE: "${{ needs.hygiene.result }}",
   KELD_RESULT_MERMAID: "${{ needs.mermaid.result }}",
   KELD_ROUTE_RUST: "${{ needs.changes.outputs.rust }}",
@@ -962,12 +1032,13 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_ROUTE_RUST_DOCUMENTATION_ONLY:
     "${{ needs.changes.outputs.rust_documentation_only }}",
   KELD_ROUTE_CHECK_OS: "${{ needs.changes.outputs.check_os }}",
-  KELD_RESULT_DOCTEST: "${{ needs.doctest.result }}",
+  KELD_RESULT_DOCTEST: "${{ needs.check.result }}",
   KELD_ROUTE_DOCTEST: "${{ needs.changes.outputs.doctest }}",
   KELD_RESULT_MEDIA: "${{ needs['windows-media'].result }}",
   KELD_ROUTE_MEDIA:
     "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
   KELD_RESULT_ROUTER_CONTRACTS: "${{ needs['router-contracts'].result }}",
+  KELD_ROUTE_RUSTFMT: "${{ needs.changes.outputs.rustfmt }}",
 };
 
 const reviewedRequiredResultNames = Object.keys(reviewedRequiredResultBindings);
@@ -980,7 +1051,7 @@ const reviewedRequiredMacosBindings = {
   KELD_MACOS_INVENTORY_3: "${{ needs['macos-gui'].outputs.inventory_3 }}",
 };
 const reviewedRequiredMacosRun =
-  'tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3"';
+  'tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3" "$KELD_ROUTE_WORKSPACE" "$KELD_ROUTE_DOCTEST"';
 const reviewedRequiredRun =
   [
     "tools/ci_required.sh test",
@@ -1207,16 +1278,18 @@ export function checkRustToolchainPins(
           `${label} is not the single approved Rust toolchain installer for its job.`,
         );
       }
-      // The selected compiler must be installed before any executable work.
+      // Only the exact pinned secret-scan prelude may precede router Rust setup.
       // A skipped or fail-open setup step silently falls back to runner Rust.
       const firstStep = mapping(job.steps[0], `jobs.${jobName}.steps[0]`);
+      const routerPrelude = jobName === "router-contracts";
       if (
-        index !== 1 ||
+        index !== (routerPrelude ? 3 : 1) ||
         actionName(actionRef(firstStep.uses, `jobs.${jobName}.steps[0]`)) !==
-          "actions/checkout"
+          "actions/checkout" ||
+        (routerPrelude && !reviewedGitleaksPrelude(job.steps))
       ) {
         fail(
-          `${label} must install Rust immediately after checkout, before any other step.`,
+          `${label} must install Rust after checkout and only the reviewed gitleaks prelude.`,
         );
       }
       if (
@@ -1260,10 +1333,11 @@ export function checkRustToolchainPins(
 // unreviewed mirror, or ambient interpreter. The local pin must agree.
 const approvedPythonAction =
   "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0";
-const approvedPythonVersion = "3.15.2";
+const approvedPythonVersion = "3.15.3";
 const pythonInstallerPositions = new Map([
   ["changes", 2],
-  ["router-contracts", 2],
+  ["router-contracts", 4],
+  ["check", 2],
   ["workspace-contracts", 1],
   ["hygiene", 2],
   ["macos-gui", 2],
@@ -1322,10 +1396,10 @@ const reviewedWorkflowActionRefs = new Set([
   "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
   "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
   // The installed-package oracle needs Node 26 (GH-502) and the hosted runner
-  // ships Node 24. This SHA is the commit actions/setup-node v7.1.0 resolves to
+  // ships Node 24. This SHA is the commit actions/setup-node v7.2.0 resolves to
   // (verified against the tag), pinned the same way as setup-bun above.
-  "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
-  "taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c",
+  "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+  "taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037",
   `github/codeql-action/init@${approvedCodeqlActionSha}`,
   `github/codeql-action/analyze@${approvedCodeqlActionSha}`,
   "actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec",
@@ -1345,7 +1419,7 @@ function reviewedWorkflowActionUse(value: string): boolean {
 }
 
 /** Validate security effects over parsed workflow objects, never YAML line shapes. */
-export function checkWorkflowSecurity(source: string): void {
+export function checkWorkflowSecurity(source: string, root?: string): void {
   if (Buffer.byteLength(source) > 1024 * 1024)
     fail("workflow exceeds the 1 MiB parsing budget.");
   let parsed: unknown;
@@ -1362,6 +1436,11 @@ export function checkWorkflowSecurity(source: string): void {
   refuseInheritedCustomShell(workflow, "workflow");
   const jobs = mapping(workflow.jobs, "workflow.jobs");
   if (Object.keys(jobs).length === 0) fail("workflow.jobs must not be empty.");
+  if (
+    workflow["run-name"] !==
+    "${{ github.event_name == 'pull_request' && format('CI PR {0} {1}', github.event.number, github.sha) || github.event.head_commit.message }}"
+  )
+    fail("PR impact identity must bind the event number and tested merge");
   const changesJob = mapping(jobs.changes, "jobs.changes");
   const changesContract =
     "change router job must preserve its reviewed executable steps and context";
@@ -1369,7 +1448,10 @@ export function checkWorkflowSecurity(source: string): void {
   // packages, scanners, and required lanes. Freezing consumers is insufficient
   // if a PR can replace the producer bindings with false or Windows-only.
   const routerOutputNames = [
+    "test_focus",
+    "test_proofs",
     "rust",
+    "rustfmt",
     "docs",
     "mermaid",
     "hygiene",
@@ -1447,6 +1529,52 @@ export function checkWorkflowSecurity(source: string): void {
       }
       const action = actionRef(step.uses, label);
       const identity = actionName(action);
+      // The Rust hygiene gate already verifies the exact setup-bun version. Use
+      // that same value rather than creating another version pin to maintain.
+      if (
+        root !== undefined &&
+        jobName === "hygiene" &&
+        identity === "oven-sh/setup-bun"
+      ) {
+        const version = mapping(step.with, label)["bun-version"];
+        if (typeof version !== "string")
+          fail(`${label} requires a string Bun version.`);
+        const expected = `bun@${version}`;
+        for (const directory of [
+          ...["api", "electron", "electron-updater", "kipc"].map(
+            (name) => `packages/@keld/${name}`,
+          ),
+          "crates/keld-cli/templates/hello",
+        ]) {
+          const file = `${directory}/package.json`;
+          const manifest: unknown = JSON.parse(
+            readFileSync(resolve(root, file), "utf8"),
+          );
+          // The package manager and JSON.parse disagree on duplicate keys.
+          // Require the exact value through both readers, without a new parser.
+          const pin = Bun.spawnSync(
+            [process.execPath, "pm", "pkg", "get", "packageManager"],
+            {
+              cwd: resolve(root, directory),
+            },
+          );
+          if (
+            mapping(manifest, file).packageManager !== expected ||
+            pin.exitCode !== 0 ||
+            pin.stdout.toString().trim() !== JSON.stringify(expected)
+          )
+            fail(`${file} must set packageManager to "${expected}".`);
+        }
+      }
+      // These two installers may run only with their existing native consumer.
+      if (
+        jobName === "macos-router" &&
+        (identity === "oven-sh/setup-bun" ||
+          identity === "taiki-e/install-action") &&
+        step.if !== reviewedMacosRouterInstallerIf
+      ) {
+        fail(label + " must use the exact macOS router installer condition.");
+      }
       if (
         identity === "actions/checkout" ||
         identity.startsWith("actions/checkout/")
@@ -1485,7 +1613,11 @@ export function checkWorkflowSecurity(source: string): void {
         // Only the exact reviewed job-specific tool sets are admitted.
         const tool =
           jobName === "check"
-            ? "nextest@0.9.149,just@1.58.0"
+            ? step.if === "matrix.os == 'windows-latest'"
+              ? "nextest@0.9.149"
+              : step.if === "matrix.os != 'windows-latest'"
+                ? "nextest@0.9.149,just@1.58.0"
+                : undefined
             : jobName === "windows-media" || jobName === "macos-gui"
               ? "nextest@0.9.149"
               : jobName === "macos-router"
@@ -1493,9 +1625,12 @@ export function checkWorkflowSecurity(source: string): void {
                 : undefined;
         if (!tool)
           fail(`${label} taiki installer is not approved in jobs.${jobName}.`);
+        const isMacosRouter = jobName === "macos-router";
         exactKeys(
           step,
-          ["uses", "with"],
+          jobName === "check" || isMacosRouter
+            ? ["uses", "if", "with"]
+            : ["uses", "with"],
           `${label} reviewed taiki installer step`,
         );
         inputsMatch(
@@ -1533,6 +1668,9 @@ export function checkWorkflowSecurity(source: string): void {
   inputsMatch(
     mapping(classifier.env, "changes classifier env"),
     {
+      KELD_CI_LOOKUP_TOKEN:
+        "${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}",
+      KELD_CI_PR: "${{ github.event.number || '' }}",
       KELD_CI_EVENT_NAME: "${{ github.event_name }}",
       KELD_CI_BASE_SHA: "${{ github.event.pull_request.base.sha || '' }}",
       KELD_CI_HEAD_SHA:
@@ -1563,13 +1701,26 @@ export function checkWorkflowSecurity(source: string): void {
         ? [index]
         : [],
     );
-    if (installers.length !== 1) {
+    const expectedInstallers = jobName === "check" ? 2 : 1;
+    if (installers.length !== expectedInstallers) {
       fail(
-        `jobs.${jobName} must contain exactly one reviewed taiki installer, never runner-default native tools.`,
+        `jobs.${jobName} must contain exactly ${expectedInstallers} reviewed taiki installer steps, never runner-default native tools.`,
       );
     }
+    if (jobName === "check") {
+      const routes = installers.map((index) => steps[index]!.if);
+      if (
+        routes[0] !== "matrix.os != 'windows-latest'" ||
+        routes[1] !== "matrix.os == 'windows-latest'" ||
+        installers[1] !== installers[0]! + 1
+      )
+        fail(
+          "native check installer routes must be complementary and adjacent.",
+        );
+    }
+    const lastInstaller = installers[installers.length - 1]!;
     for (const consumer of consumers) {
-      if (steps.indexOf(namedStep(steps, consumer)) <= installers[0]!) {
+      if (steps.indexOf(namedStep(steps, consumer)) <= lastInstaller) {
         fail(
           `jobs.${jobName} reviewed taiki installer must precede ${consumer}.`,
         );
@@ -1582,7 +1733,7 @@ export function checkWorkflowSecurity(source: string): void {
     );
     if (
       verifierIndices.length !== 1 ||
-      verifierIndices[0] !== installers[0]! + 1
+      verifierIndices[0] !== lastInstaller + 1
     ) {
       fail(
         `jobs.${jobName} must verify the pinned Nextest version immediately after installation.`,
@@ -1685,16 +1836,58 @@ export function checkWorkflowSecurity(source: string): void {
     ],
     [
       "test",
-      'packages="$KELD_CI_PACKAGES"\nif [ "${{ matrix.os }}" = ubuntu-latest ]; then\n  packages="$KELD_CI_UBUNTU_PACKAGES"\nfi\nfor package in $packages; do\n  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then\n    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass\n  elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then\n    # The required macos-gui matrix owns this exact binary.\n    cargo nextest run -p "$package" --profile ci --no-tests=pass -E \'!binary(=no_flag_macos)\'\n  else\n    cargo nextest run -p "$package" --profile ci --no-tests=pass\n  fi\ndone\n',
+      [
+        "set -euo pipefail",
+        'packages="$KELD_CI_PACKAGES"',
+        'if [ "${{ matrix.os }}" = ubuntu-latest ]; then',
+        '  packages="$KELD_CI_UBUNTU_PACKAGES"',
+        "fi",
+        "python_command=python3",
+        'if [ "${{ matrix.os }}" = windows-latest ]; then',
+        "  python_command=python",
+        "fi",
+        "# Only this wrapper publishes receipt status, not its child commands.",
+        'readonly receipt_output="$GITHUB_OUTPUT"',
+        "unset GITHUB_OUTPUT",
+        'if [[ -n "${KELD_CI_FOCUS:-}" ]]; then',
+        '  "$python_command" -B tools/ci_impact.py run "$receipt_output"',
+        '  echo "receipt_ok=true" >> "$receipt_output"',
+        "  exit 0",
+        "fi",
+        'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
+        "export KELD_TIA_HOSTED_INVOCATION",
+        "for package in $packages; do",
+        '  reporting="$("$python_command" -B tools/ci_validation_hosted_receipt.py prepare "$package")"',
+        '  if [ "${{ matrix.os }}" = ubuntu-latest ] && [ "$package" = keld-host ]; then',
+        '    xvfb-run -a cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"',
+        '  elif [ "${{ matrix.os }}" = macos-latest ] && [ "$package" = keld-host ]; then',
+        "    # The required macos-gui matrix owns this exact binary.",
+        '    cargo nextest run -p "$package" --profile ci --no-tests=pass -E \'!binary(=no_flag_macos)\' --tool-config-file "$reporting"',
+        "  else",
+        '    cargo nextest run -p "$package" --profile ci --no-tests=pass --tool-config-file "$reporting"',
+        "  fi",
+        '  "$python_command" -B tools/ci_validation_hosted_receipt.py complete "$package"',
+        "done",
+        'if "$python_command" -B tools/ci_validation_hosted_receipt.py finish; then',
+        '  echo "receipt_ok=true" >> "$receipt_output"',
+        "fi",
+        "",
+      ].join("\n"),
     ],
   ] as const) {
     const selected = namedStep(nativeSteps, name);
     exactKeys(
       selected,
-      ["name", "shell", "env", "run"],
+      name === "test"
+        ? ["name", "id", "shell", "env", "run"]
+        : ["name", "shell", "env", "run"],
       `jobs.check ${name} unskippable gate`,
     );
-    if (selected.shell !== "bash" || selected.run !== script) {
+    if (
+      selected.shell !== "bash" ||
+      selected.run !== script ||
+      (name === "test" && selected.id !== "native_tests")
+    ) {
       fail(
         `jobs.check ${name} must execute the exact reviewed native commands.`,
       );
@@ -1702,6 +1895,12 @@ export function checkWorkflowSecurity(source: string): void {
     inputsMatch(
       mapping(selected.env, `jobs.check ${name}.env`),
       {
+        ...(name === "test"
+          ? {
+              KELD_CI_FOCUS: "${{ needs.changes.outputs.test_focus }}",
+              KELD_CI_PROOFS: "${{ needs.changes.outputs.test_proofs }}",
+            }
+          : {}),
         KELD_CI_PACKAGES: "${{ needs.changes.outputs.packages }}",
         KELD_CI_UBUNTU_PACKAGES: "${{ needs.changes.outputs.ubuntu_packages }}",
       },
@@ -1743,7 +1942,7 @@ export function checkWorkflowSecurity(source: string): void {
   const routerJob = mapping(jobs["router-contracts"], "jobs.router-contracts");
   exactKeys(
     routerJob,
-    ["name", "runs-on", "timeout-minutes", "steps"],
+    ["name", "runs-on", "timeout-minutes", "outputs", "steps"],
     "router contract regression job",
   );
   if (
@@ -1755,9 +1954,16 @@ export function checkWorkflowSecurity(source: string): void {
       "router contract regression job must run unconditionally on hosted Ubuntu with the reviewed 10-minute bound.",
     );
   }
+  inputsMatch(
+    mapping(routerJob.outputs, "router contract regression outputs"),
+    { gitleaks: "${{ steps.gitleaks_scan.outcome }}" },
+    "router contract regression outputs",
+  );
   const routerSteps = stepsByJob.get("router-contracts")!;
+  exactKeys(routerSteps[0]!, ["uses", "with"], "router contracts checkout");
   if (
-    routerSteps.length !== 4 ||
+    routerSteps.length !== 6 ||
+    !reviewedGitleaksPrelude(routerSteps) ||
     actionName(actionRef(routerSteps[0]!.uses, "router contracts checkout")) !==
       "actions/checkout" ||
     scalar(
@@ -1765,7 +1971,7 @@ export function checkWorkflowSecurity(source: string): void {
         "fetch-depth"
       ],
     ) !== "0" ||
-    actionName(actionRef(routerSteps[1]!.uses, "router contracts compiler")) !==
+    actionName(actionRef(routerSteps[3]!.uses, "router contracts compiler")) !==
       "dtolnay/rust-toolchain"
   ) {
     fail(
@@ -1779,7 +1985,7 @@ export function checkWorkflowSecurity(source: string): void {
     "independent router contract regression tests",
   );
   if (
-    routerSteps[3]!.name !== "Router contract tests" ||
+    routerSteps[5]!.name !== "Router contract tests" ||
     changes.some(
       (step) =>
         step.name === "Router contract tests" ||
@@ -1803,7 +2009,8 @@ export function checkWorkflowSecurity(source: string): void {
   if (!fmt) fail("rustfmt job must exist.");
   const fmtJob = mapping(jobs.fmt, "jobs.fmt");
   if (
-    fmtJob.if !== "needs.changes.outputs.rust == 'true'" ||
+    fmtJob.if !==
+      "needs.changes.outputs.rustfmt == 'true' && needs.changes.outputs.rust_documentation_only == 'true'" ||
     Object.hasOwn(fmtJob, "continue-on-error")
   ) {
     fail(
@@ -1858,13 +2065,18 @@ export function checkWorkflowSecurity(source: string): void {
   // Perform the B3 cache-owner/write-policy pass after the formatter-specific
   // negative controls, preserving their established fail-closed diagnostics.
   checkB3RustCacheWritePolicy(stepsByJob);
-  // Freeze the routed runner eligibility, matrix count and complete executable
-  // order for both jobs that now own required macOS work.
+  // The hygiene step owns the only Ubuntu workspace run.
+  const hygieneJob = mapping(jobs.hygiene, "jobs.hygiene");
+  if (hygieneJob["runs-on"] !== "ubuntu-latest" || "strategy" in hygieneJob)
+    fail("Ubuntu workspace contracts require a single Ubuntu hygiene job.");
+  // Freeze the routed runner eligibility, matrix count and executable order.
   for (const [name, digest] of Object.entries({
     "macos-gui":
-      "90dab3699074455390140d5df750d37b7ad40e9e8eab6eea9973c33916f338b8",
+      "34a0c4ce377c44e1001562a6ad2caa7180637df6921147295dad6c477ee49707",
     "macos-router":
-      "0f1ece585bb71c50f960f350c04d3f08ac1ed1eb07f2010b8229d359459221da",
+      "325deb5a9bf7c4d454fa978a53d9842d7d7582f74b0065da7254214d1cf11341",
+    "workspace-contracts":
+      "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {
     if (
       !jobs[name] ||
@@ -1913,9 +2125,7 @@ export function checkWorkflowSecurity(source: string): void {
     "check",
     "bun-test",
     "linux-gui-smoke",
-    "msrv",
     "deny",
-    "secrets",
     "hygiene",
     "mermaid",
     "codeql-rust",
@@ -1923,7 +2133,6 @@ export function checkWorkflowSecurity(source: string): void {
     "codeql-actions",
     "dependency-review",
     "workspace-contracts",
-    "doctest",
     "windows-media",
     "macos-gui",
     "macos-router",
@@ -2073,7 +2282,7 @@ export function checkWorkflowSecurity(source: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "6eb5fc84fdc09fd1eb84a70ab8bd88f2bb91d37016f76ea2350734df32140b82";
+    "a0faacfebf87d781643e7b78d5236f0fd2fd65ef82365db9fb5be0bc23b33879";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
@@ -2086,16 +2295,16 @@ export function checkWorkflowSecurity(source: string): void {
   // the complete parsed steps afterwards also rejects inserted executable
   // steps, changed ordering, and environment/PATH writers between gates.
   const reviewedStepInventories: Record<string, string> = {
-    fmt: "5021013ee751a651b110df9c3f45d96425b8a51ca5f6b7e13ce107c4a0042ea9",
+    fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
-      "3f1dace4d4ba9e6520e88cf79b1e475e0fec4ac96fc3a011382e49f3baef7660",
-    check: "965fcfc88f5b876dd631569ab2b0cd6229a99e721abb70465afeddc989c4c1b1",
+      "7417214ac799ef2087e0376a3abe970d0c1c5f0b876a8fe1b34758a60a40a9f2",
+    check: "69f1a47069b1d03cd441d435b694a6db8125803adb431ef87b0481bb7cbe5c75",
     "codeql-rust":
-      "7a6d3b944b645b3a09bb867279d1f415526b508e4b240a1de0e5a9fa85346b09",
+      "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":
-      "aa9e8f1307bdab6c9e522df3e3fe134551414da1831b93075d1a82e2656453ee",
+      "24393adaf86b052be252da161bb6ed510e6612a039dcd6247e64de09b315b717",
     "codeql-actions":
-      "665758e798f839003f18850e4fc203ea6f95e128ff530878d2b9d0440794b024",
+      "dfeebfc8b55e306e8d0d0c680c6fe76c8e7c700c6c336fca0423c9d4039d4a4e",
   };
   for (const [jobName, digest] of Object.entries(reviewedStepInventories)) {
     const steps = stepsByJob.get(jobName);
@@ -2127,7 +2336,7 @@ if (import.meta.main) {
       resolve(root, ".github/workflows/ci.yml"),
       "utf8",
     );
-    checkWorkflowSecurity(workflowSource);
+    checkWorkflowSecurity(workflowSource, root);
     checkPythonToolchainPin(
       readFileSync(resolve(root, ".python-version"), "utf8"),
     );
@@ -2145,6 +2354,10 @@ if (import.meta.main) {
       );
     }
     checkWindowsMediaOracle(readFileSync(resolve(root, windowsMediaOracle)));
+    checkWindowsJustExtractor(
+      readFileSync(resolve(root, windowsJustExtractor)),
+    );
+    checkWindowsJustControls(readFileSync(resolve(root, windowsJustControls)));
     console.log("CI workflow security semantics ok");
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

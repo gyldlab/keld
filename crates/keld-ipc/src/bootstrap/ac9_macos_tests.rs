@@ -1,6 +1,6 @@
 //! Physical macOS AC9 admission rows; framing and retry decisions stay in kipc.
 
-#![allow(clippy::expect_used, clippy::panic)] // Test assertion oracles.
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::net::UnixStream;

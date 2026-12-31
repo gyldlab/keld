@@ -85,11 +85,20 @@ func query() {
   }
 }
 
-func observe() {
+func observe(preflight: () -> Bool = CGPreflightScreenCaptureAccess) {
   let title = CommandLine.arguments[2]
   let count = Int(CommandLine.arguments[3])!
   let timeout = Double(CommandLine.arguments[4])!
   precondition(count == 1, "initial presentation requires exactly one window")
+  // This is the *same compiled process* whose title-bearing CoreGraphics
+  // snapshots will be used for the native product oracle. A different Swift
+  // diagnostic process cannot prove this observer has Screen Recording access.
+  // Preflight is query-only: never request/grant permission or spawn the Host.
+  if !preflight() {
+    print("PREFLIGHT_DENIED")
+    fflush(stdout)
+    exit(4)
+  }
   let flags = fcntl(STDIN_FILENO, F_GETFL)
   precondition(flags >= 0 && fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) == 0)
   var history = PresentationHistory(count: count)
@@ -126,6 +135,8 @@ func observe() {
         return
       case .stale:
         fputs("native-window observed identity no longer matches live census\n", stderr)
+        print("WINDOW_STALE")
+        fflush(stdout)
         exit(3)
       case .pending:
         break
@@ -181,6 +192,7 @@ func historyRegressions() {
 switch CommandLine.arguments[1] {
 case "query": query()
 case "observe": observe()
+case "observe-denial-control": observe(preflight: { false })
 case "history-regressions": historyRegressions()
 default: fatalError("unknown census mode")
 }
