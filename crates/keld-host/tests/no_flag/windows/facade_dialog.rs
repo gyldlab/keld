@@ -1369,6 +1369,24 @@ fn keys(sequence: &[(u16, bool)]) {
     );
 }
 
+/// Fail clearly when a shell notification toast holds the foreground: it
+/// blocks activation, so keyboard and focus receipts cannot run. The test
+/// never dismisses it or changes notification settings.
+fn assert_no_notification_foreground() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: a read of the current foreground window handle.
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_null() {
+        return;
+    }
+    assert!(
+        !(class_of(foreground) == "Windows.UI.Core.CoreWindow"
+            && window_text(foreground) == "New notification"),
+        "ShellExperienceHost \"New notification\" holds the foreground; an \
+         operator must dismiss it before this receipt can run"
+    );
+}
+
 /// Make the dialog foreground, so `SendInput` reaches it; refuse otherwise.
 fn foreground_dialog(dialog: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
@@ -1382,6 +1400,7 @@ fn foreground_dialog(dialog: isize) {
         if foreground as isize == dialog {
             return;
         }
+        assert_no_notification_foreground();
         assert!(
             Instant::now() < deadline,
             "the dialog never became foreground: {foreground:?}"
@@ -1638,6 +1657,7 @@ fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
     run.retain_descendants();
+    assert_no_notification_foreground();
     run.send(&format!("FOCUS_MESSAGE {id} ac10"));
     assert_eq!(run.read("FOCUS_ARMED")["token"], "ac10");
 
@@ -1691,6 +1711,90 @@ fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
         "the focus fact came from the WebView2 controller callback"
     );
     super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-7, parent retirement: the parent is destroyed while its admitted
+/// Message waits behind the presentation barrier (held by the parent's
+/// keyboard move loop). A second request's Busy refusal proves the first is
+/// reserved before the destroy. No panel ever appears, the original fails
+/// typed, and a Message on a replacement parent of the same Host returns
+/// its index.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_parent_retired_before_presentation_shows_no_late_message() {
+    const SC_MOVE: usize = 0xF010;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    // SAFETY: a posted system command with no pointers to the live parent.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_SYSCOMMAND, SC_MOVE, 0) };
+    assert_ne!(posted, 0, "post SC_MOVE");
+    wait_move_size(parent, true);
+
+    run.send(&format!("MESSAGE_ASYNC {id} queued drawio"));
+    assert_eq!(run.read("MESSAGE_SENT")["token"], "queued");
+    run.send(&format!("MESSAGE_ASYNC {id} busy-probe drawio"));
+    assert_eq!(run.read("MESSAGE_SENT")["token"], "busy-probe");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "MESSAGE_ERROR", "{value}");
+    assert_eq!(value["token"], "busy-probe");
+    assert_eq!(
+        value["code"], "KELD-NATIVE-013",
+        "the first is not reserved: {value}"
+    );
+    assert!(in_move_size(parent), "the barrier hold ended early");
+    assert_eq!(self::dialogs(run.pid()), [], "a panel appeared while held");
+
+    run.send(&format!("DESTROY {id}"));
+    let mut original = None;
+    let mut finished = None;
+    while original.is_none() || finished.is_none() {
+        let (kind, value) = run.next();
+        match kind.as_str() {
+            "MESSAGE_RESULT" | "MESSAGE_ERROR" => original = Some((kind, value)),
+            "DESTROY_FINISHED" => finished = Some(value),
+            "CLOSED" | "DESTROY_RETURN" => {}
+            _ => panic!("unexpected record {kind} {value}"),
+        }
+        assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");
+    }
+    let (kind, value) = original.expect("original settled");
+    println!("KELD_GH1189_T3_RETIRED_BEFORE_PRESENTATION {kind} {value}");
+    assert_eq!(
+        kind, "MESSAGE_ERROR",
+        "a retired request became a click: {value}"
+    );
+    assert!(
+        value["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("KELD-"))
+    );
+    assert_eq!(finished.expect("destroy finished")["closed"], 1);
+    assert!(!live(parent), "the parent must be destroyed");
+    assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");
+
+    let (replacement, replacement_hwnd) = create(&mut run);
+    let dialog = message_async(
+        &mut run,
+        replacement,
+        replacement_hwnd,
+        "replacement",
+        "drawio",
+    );
+    let value = answer(
+        &mut run,
+        dialog,
+        replacement_hwnd,
+        "replacement",
+        |dialog| {
+            click(dialog, "&Discard Changes");
+        },
+    );
+    assert_eq!(value["response"], 1);
+    super::destroy(&mut run, replacement);
     quit(run);
     dialogs.close();
 }
