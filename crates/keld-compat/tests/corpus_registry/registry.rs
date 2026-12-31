@@ -12,10 +12,13 @@ pub(super) struct TempDir(PathBuf);
 impl TempDir {
     pub(super) fn new(prefix: &str) -> io::Result<Self> {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir();
+        Self::new_in(&std::env::temp_dir(), prefix, &NEXT)
+    }
+
+    fn new_in(root: &Path, prefix: &str, next: &AtomicUsize) -> io::Result<Self> {
         let pid = std::process::id();
         loop {
-            let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+            let nonce = next.fetch_add(1, Ordering::Relaxed);
             let path = root.join(format!("{prefix}-{pid}-{nonce}"));
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(Self(path)),
@@ -46,6 +49,27 @@ use crate::corpus_manifest::{
     crate_root, host_platform, validate_committed_runs,
 };
 use keld_compat::evidence::CellKey;
+
+#[test]
+fn temp_dir_preserves_existing_fixture_and_cleans_up_owned_dir() {
+    let parent = TempDir::new("keld-compat-temp-dir-test").expect("own fixture root");
+    let existing = parent
+        .path()
+        .join(format!("fixture-{}-0", std::process::id()));
+    fs::create_dir(&existing).expect("create existing fixture");
+    let sentinel = existing.join("sentinel");
+    fs::write(&sentinel, b"keep").expect("write existing fixture");
+
+    let next = AtomicUsize::new(0);
+    let owned = TempDir::new_in(parent.path(), "fixture", &next).expect("own new directory");
+    let owned_path = owned.path().to_path_buf();
+    assert_ne!(owned_path, existing);
+    fs::write(owned.path().join("data"), b"owned").expect("write owned fixture");
+    drop(owned);
+
+    assert!(!owned_path.exists(), "owned fixture must be removed");
+    assert_eq!(fs::read(sentinel).expect("read existing fixture"), b"keep");
+}
 
 /// Loads every registered corpus.
 fn registered() -> Vec<Corpus> {
