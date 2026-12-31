@@ -309,11 +309,11 @@ const ISOLATED_BRIDGE_SCRIPT: &str = r#"
   const handler = window.webkit.messageHandlers.__keld_wv_link_v1;
   let documentNonce = null;
   let queued = null;
-  let inflight = false;
+  let inflight = null;
 
   const sendNative = (call) => {
-    if (documentNonce === null || inflight) return;
-    inflight = true;
+    if (documentNonce === null || inflight !== null) return;
+    inflight = call.request;
     handler.postMessage(JSON.stringify({
       v: 1,
       kind: "invoke",
@@ -335,8 +335,8 @@ const ISOLATED_BRIDGE_SCRIPT: &str = r#"
   };
 
   globalThis.__keldBridgeNativeResult = (result) => {
-    if (!result || !Number.isInteger(result.request)) return;
-    inflight = false;
+    if (!result || result.document !== documentNonce || result.request !== inflight) return;
+    inflight = null;
     post({
       __keldRelay: "result-v1",
       request: result.request,
@@ -355,7 +355,7 @@ const ISOLATED_BRIDGE_SCRIPT: &str = r#"
     if (!Number.isInteger(call.channel) || call.channel <= 0 || call.channel > 0xffff) return;
     if (call.channel !== __KELD_ADMITTED_CHANNEL__ || !Array.isArray(call.payload) || call.payload.length > 4096) return;
     if (!call.payload.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255)) return;
-    if (queued !== null || inflight) {
+    if (queued !== null || inflight !== null) {
       post({
         __keldRelay: "result-v1",
         request: call.request,
@@ -792,6 +792,7 @@ impl RendererBridgeEndpoint {
 struct PendingRequest {
     navigation: u64,
     request: u32,
+    document: String,
 }
 
 #[derive(Debug)]
@@ -891,6 +892,7 @@ impl BridgeState {
         self.pending = Some(PendingRequest {
             navigation: self.navigation_generation,
             request,
+            document: document.to_owned(),
         });
         Ok(RendererBridgeRequest {
             webview: self.webview,
@@ -905,17 +907,11 @@ impl BridgeState {
         })
     }
 
-    fn settle(&mut self, navigation: u64, request: u32) -> bool {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.navigation == navigation && pending.request == request)
-        {
-            self.pending = None;
-            true
-        } else {
-            false
-        }
+    /// Empties the slot and returns the document that the call came from.
+    fn settle(&mut self, navigation: u64, request: u32) -> Option<String> {
+        self.pending
+            .take_if(|pending| pending.navigation == navigation && pending.request == request)
+            .map(|pending| pending.document)
     }
 }
 
@@ -1026,7 +1022,7 @@ fn render_isolated_source(original: bool, admitted_channel: u16) -> String {
   globalThis.__keldBridgeV2Result = (message) => {
     if(!message||message.v!==2||message.kind!=="invoke-result"||message.document!==documentNonce)return;
     const value=message.result;
-    globalThis.__keldBridgeNativeResult({request:message.request,ok:value.status==="reply",payload:value.payload,code:value.code,detail:value.detail});
+    globalThis.__keldBridgeNativeResult({document:message.document,request:message.request,ok:value.status==="reply",payload:value.payload,code:value.code,detail:value.detail});
   };
   globalThis.__keldBridgeNativeResult = (result) => {
 "#)
@@ -1863,12 +1859,13 @@ impl MacRendererBridge {
     ) -> Result<(), WvError> {
         let request = outcome.request();
         let navigation = outcome.navigation();
-        if !lock_state(&self.state).settle(navigation, request) {
-            return Ok(());
-        }
-        let Some(payload) = PageOutcome::from_numeric(outcome) else {
+        let Some(document) = lock_state(&self.state).settle(navigation, request) else {
             return Ok(());
         };
+        let Some(mut payload) = PageOutcome::from_numeric(outcome) else {
+            return Ok(());
+        };
+        payload.document = Some(document);
         let json = serde_json::to_string(&payload)
             .map_err(|error| bridge_error(format!("failed to encode renderer reply: {error}")))?;
         if let Some(app) = &self.app {
@@ -1904,6 +1901,10 @@ impl MacRendererBridge {
 
 #[derive(Serialize)]
 struct PageOutcome {
+    /// Set only on the bridge without a document owner; the other one wraps
+    /// the result in its own document-addressed envelope.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document: Option<String>,
     request: u32,
     ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1920,6 +1921,7 @@ impl PageOutcome {
             RendererBridgeOutcome::Reply {
                 request, payload, ..
             } => Some(Self {
+                document: None,
                 request,
                 ok: true,
                 payload: Some(payload),
@@ -1932,6 +1934,7 @@ impl PageOutcome {
                 detail,
                 ..
             } => Some(Self {
+                document: None,
                 request,
                 ok: false,
                 payload: None,
@@ -2355,7 +2358,7 @@ fn handle_legacy_message(
             let call = match admitted {
                 Ok(call) => call,
                 Err(detail) => {
-                    reply_immediate_error(message, &ivars.world, request_id, detail);
+                    reply_immediate_error(message, &ivars.world, &document, request_id, detail);
                     return;
                 }
             };
@@ -2367,6 +2370,7 @@ fn handle_legacy_message(
                     reply_immediate_error(
                         message,
                         &ivars.world,
+                        &document,
                         call.request,
                         "host renderer dispatch queue is unavailable",
                     );
@@ -2379,6 +2383,7 @@ fn handle_legacy_message(
 fn reply_immediate_error(
     message: &WKScriptMessage,
     world: &WKContentWorld,
+    document: &str,
     request: u32,
     detail: &str,
 ) {
@@ -2387,6 +2392,7 @@ fn reply_immediate_error(
         return;
     };
     let outcome = PageOutcome {
+        document: Some(document.to_owned()),
         request,
         ok: false,
         payload: None,
@@ -2589,9 +2595,9 @@ mod tests {
             Err("another renderer invoke is already pending")
         ));
         let navigation = state.navigation_generation;
-        assert!(state.settle(navigation, 2));
+        assert!(state.settle(navigation, 2).is_some());
         assert!(
-            !state.settle(navigation, 2),
+            state.settle(navigation, 2).is_none(),
             "one app reply can settle only once"
         );
     }
@@ -2635,11 +2641,11 @@ mod tests {
             .expect("new call reuses local request id");
         assert_ne!(old.navigation(), new.navigation());
         assert!(
-            !state.settle(old.navigation(), old.request()),
+            state.settle(old.navigation(), old.request()).is_none(),
             "late old outcome must not consume the new document's waiter"
         );
         assert!(
-            state.settle(new.navigation(), new.request()),
+            state.settle(new.navigation(), new.request()).is_some(),
             "current document still settles exactly once"
         );
     }
@@ -2719,6 +2725,30 @@ mod tests {
                 "KELD-API-002|code|KELD-API-002: kept",
             ]
         );
+    }
+
+    #[test]
+    fn only_the_sending_document_and_request_settle_a_native_result() {
+        let output = run_bridge_scripts(
+            r#"
+            const on = {}; const world = {};
+            const window = {
+              webkit: { messageHandlers: { __keld_wv_link_v1: { postMessage() {} } } },
+              postMessage: (m) => console.log(`${m.request}|${m.ok}`),
+              addEventListener(kind, run) { on[kind] = run; },
+            };
+            new Function("window", "globalThis", ISOLATED)(window, world);
+            world.__keldBridgeNativeBind("successor");
+            on.message({ source: window, data: { __keldRelay: "invoke-v1", request: 1, channel: 1, payload: [] } });
+            const result = (document, request, ok) =>
+              world.__keldBridgeNativeResult({ document, request, ok });
+            result("predecessor", 1, false);
+            result("successor", 2, false);
+            result("successor", 1, true);
+            result("successor", 1, false);
+            "#,
+        );
+        assert_eq!(output, "1|true\n");
     }
 
     /// GH-508 criterion 12: the admitted id is the one the host passes at
