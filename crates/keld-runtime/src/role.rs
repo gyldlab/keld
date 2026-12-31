@@ -126,6 +126,9 @@ pub fn admit_staged_transport_sidecar(root: &Path) -> Result<Option<PathBuf>, Ru
 
 /// The Bun arguments that fix one staged launch's boot mode before any app code.
 ///
+/// `--no-install` stops Bun from fetching a missing package, or taking it from the
+/// user's install cache, and then running it. The developer installs it instead.
+///
 /// The literal define carries `native_facade`, the validated boot kind, because the
 /// transport's mode expression is that define and never the live environment. The
 /// preload follows [`admit_staged_transport_sidecar`]. The caller also removes
@@ -148,6 +151,7 @@ pub fn staged_bun_launch_args(
         preload.push(strip_verbatim_prefix(&sidecar));
         args.push(preload);
     }
+    args.push(OsString::from("--no-install"));
     Ok(args)
 }
 
@@ -2022,9 +2026,10 @@ mod staged_launch_tests {
         let root = staged_root(&temp);
         assert_eq!(
             staged_bun_launch_args(&root, false).expect("direct renderer entry"),
-            [OsString::from(
-                "--define=process.env.KELD_NATIVE_WINDOW_FACADE:\"0\""
-            )]
+            [
+                OsString::from("--define=process.env.KELD_NATIVE_WINDOW_FACADE:\"0\""),
+                OsString::from("--no-install"),
+            ]
         );
         fs::write(root.join("src").join("kipc-transport.ts"), "export {}\n")
             .expect("regular sidecar");
@@ -2034,7 +2039,8 @@ mod staged_launch_tests {
             staged_bun_launch_args(&root, true).expect("sidecar facade entry"),
             [
                 OsString::from("--define=process.env.KELD_NATIVE_WINDOW_FACADE:\"1\""),
-                preload
+                preload,
+                OsString::from("--no-install"),
             ]
         );
         fs::write(root.join("bunfig.toml"), "preload = []\n").expect("runtime config");
