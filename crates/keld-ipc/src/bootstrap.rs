@@ -47,7 +47,7 @@ use crate::windows_named_pipe::{
 };
 
 #[cfg(unix)]
-const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(2);
 #[cfg(unix)]
 static UNIQUE_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -817,6 +817,22 @@ impl BootstrapListener {
 }
 
 impl BootstrapCancellation {
+    /// Whether this existing admission owner has latched cancellation.
+    ///
+    /// Cold post-HELLO admission extensions use this same latch when retaining
+    /// their accepted stream, so cancellation cannot miss the handoff race.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.stopping.load(Ordering::Acquire)
+        }
+        #[cfg(windows)]
+        {
+            self.cancellation.stopping.load(Ordering::Acquire)
+        }
+    }
+
     /// Cancels a blocked accept or active handshake.
     ///
     /// # Errors
@@ -2261,7 +2277,10 @@ mod endpoint_shape_tests;
 
 #[cfg(all(test, windows))]
 mod named_pipe_tests {
-    #![allow(unsafe_code)] // test-only independent Win32 descriptor/handle oracle
+    #![allow(
+        unsafe_code,
+        reason = "test-only independent Win32 descriptor/handle oracle"
+    )]
 
     use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
@@ -2604,9 +2623,9 @@ mod named_pipe_tests {
             .peer_session_id()
             .expect("read exact keeper peer session");
         let mut server_session = 0_u32;
-        // SAFETY: current PID and writable session output are valid for this
-        // synchronous process-session query.
         assert_ne!(
+            // SAFETY: current PID and writable session output are valid for this
+            // synchronous process-session query.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0,
             "query server session"
@@ -2650,8 +2669,8 @@ mod named_pipe_tests {
         );
         let endpoint = listener.endpoint().to_owned();
         let mut server_session = 0_u32;
-        // SAFETY: this test process is live and the session output is writable.
         assert_ne!(
+            // SAFETY: this test process is live and the session output is writable.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0
         );
@@ -2866,8 +2885,8 @@ mod named_pipe_tests {
         );
         let endpoint = listener.endpoint().to_owned();
         let mut server_session = 0_u32;
-        // SAFETY: this test process is live and the session output is writable.
         assert_ne!(
+            // SAFETY: this test process is live and the session output is writable.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0
         );
@@ -3073,8 +3092,8 @@ mod named_pipe_tests {
             .expect("bind lifecycle keeper endpoint");
         let endpoint = listener.endpoint().to_owned();
         let mut server_session = 0_u32;
-        // SAFETY: this test process is live and the session output is writable.
         assert_ne!(
+            // SAFETY: this test process is live and the session output is writable.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0
         );
@@ -3153,8 +3172,8 @@ mod named_pipe_tests {
             .expect("bind lifecycle deadline endpoint");
         let endpoint = listener.endpoint().to_owned();
         let mut server_session = 0_u32;
-        // SAFETY: this live process PID and writable session output are valid.
         assert_ne!(
+            // SAFETY: this live process PID and writable session output are valid.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0
         );
@@ -3773,18 +3792,18 @@ socket.end();
                 assert_eq!(ace.mask().bits() & 0x4, 0);
 
                 let mut handle_flags = 0;
-                // SAFETY: the borrowed server handle is live for this closure
-                // and `handle_flags` is a valid writable u32.
                 assert_ne!(
+                    // SAFETY: the borrowed server handle is live for this closure
+                    // and `handle_flags` is a valid writable u32.
                     unsafe { GetHandleInformation(handle.as_raw_handle(), &raw mut handle_flags) },
                     0
                 );
                 assert_eq!(handle_flags & HANDLE_FLAG_INHERIT, 0);
 
                 let mut pipe_flags = 0;
-                // SAFETY: the borrowed server handle is live, `pipe_flags` is
-                // writable, and the remaining outputs are documented optional.
                 assert_ne!(
+                    // SAFETY: the borrowed server handle is live, `pipe_flags` is
+                    // writable, and the remaining outputs are documented optional.
                     unsafe {
                         GetNamedPipeInfo(
                             handle.as_raw_handle(),
@@ -4863,3 +4882,17 @@ mod tests {
 
 #[cfg(all(test, target_os = "macos"))]
 mod ac9_macos_tests;
+
+#[cfg(test)]
+mod cancellation_latch_tests {
+    #[test]
+    fn post_hello_admission_uses_the_existing_bootstrap_cancellation_latch() {
+        let listener = super::BootstrapListener::bind().expect("owned bootstrap");
+        let cancellation = listener.cancellation();
+        let copy = cancellation.clone();
+        assert!(!cancellation.is_cancelled());
+        cancellation.cancel().expect("cancel bootstrap");
+        assert!(cancellation.is_cancelled());
+        assert!(copy.is_cancelled());
+    }
+}

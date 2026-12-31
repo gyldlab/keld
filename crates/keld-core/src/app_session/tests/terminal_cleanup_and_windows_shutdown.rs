@@ -1,5 +1,42 @@
 #[test]
 #[cfg(target_os = "macos")]
+fn guardian_router_requires_shutdown_receipt_unless_actor_join_follows() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    for join_follows in [false, true] {
+        for drop_reply in [false, true] {
+            let (command_tx, command_rx) = mpsc::channel();
+            let owner = GuardianOwnerHandle { command_tx };
+            let worker = if drop_reply {
+                Some(std::thread::spawn(move || {
+                    let GuardianOwnerCommand::Shutdown(reply) = command_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .expect("shutdown request")
+                    else {
+                        panic!("unexpected owner command");
+                    };
+                    drop(reply);
+                }))
+            } else {
+                drop(command_rx);
+                None
+            };
+            let result = if join_follows {
+                owner.request_shutdown(true)
+            } else {
+                owner.shutdown_and_wait()
+            };
+            if let Some(worker) = worker {
+                worker.join().expect("mock owner joins");
+            }
+            assert_eq!(result.is_ok(), join_follows);
+        }
+    }
+}
+
+#[test]
+#[cfg(target_os = "macos")]
 fn terminal_tail_failure_wakes_the_ui_fatal_path() {
     use std::os::unix::net::UnixStream;
     use std::sync::mpsc;
@@ -22,6 +59,7 @@ fn terminal_tail_failure_wakes_the_ui_fatal_path() {
             }
             GuardianOwnerCommand::ArmRecovery(_, _) => panic!("unexpected recovery arm"),
             GuardianOwnerCommand::DenyRecovery => panic!("unexpected recovery denial"),
+            GuardianOwnerCommand::GuardianChanged(_) => panic!("unexpected Guardian change"),
         };
         prepare_reply
             .send(Err(String::from("forced attribution failure")))
@@ -39,12 +77,12 @@ fn terminal_tail_failure_wakes_the_ui_fatal_path() {
     .expect("primary router");
 
     assert!(shutdown.claim_cli_lease_lost());
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("terminal tail Fatal wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     let error = router
         .shutdown()
         .expect_err("terminal attribution failure must remain visible");
@@ -107,6 +145,85 @@ fn session_shutdown_accepts_exactly_one_first_cause() {
 }
 
 #[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn router_cleanup_joins_remaining_readers_and_worker_after_reader_panic() {
+    use super::{FsWorker, FsWorkerCommand};
+    use std::os::unix::net::UnixStream;
+
+    let (server, client) = UnixStream::pair().expect("ordinary router pair");
+    let (window_tx, _window_rx) = mpsc::channel();
+    let (guardian_tx, _guardian_rx) = mpsc::channel();
+    let mut router = PrimaryRouter::start(
+        server,
+        window_tx,
+        PlatformPrimaryOwnerHandle {
+            command_tx: guardian_tx,
+        },
+        SessionShutdownState::new(),
+    )
+    .expect("ordinary router");
+    {
+        let mut readers = router.handle.readers.lock().expect("reader owners");
+        assert!(
+            readers
+                .insert(2, thread::spawn(|| panic!("test reader panicked")))
+                .is_none()
+        );
+        assert!(
+            readers
+                .insert(
+                    3,
+                    thread::spawn(|| Err(app_detail("reader test", "second-reader-fault")))
+                )
+                .is_none()
+        );
+    }
+    // Use the actual worker owner's stop/join method without admitting FS work.
+    let (commands, receive) = mpsc::sync_channel(1);
+    let worker = thread::spawn(move || {
+        assert!(matches!(
+            receive
+                .recv_timeout(Duration::from_secs(5))
+                .expect("worker Stop"),
+            FsWorkerCommand::Stop
+        ));
+        Err(app_detail("worker test", "worker-retirement-fault"))
+    });
+    router.fs_worker = Some(FsWorker {
+        commands,
+        join: Some(worker),
+    });
+    let outcome = router.stop_and_join();
+    let worker_retired = router
+        .fs_worker
+        .as_ref()
+        .expect("worker owner")
+        .join
+        .is_none();
+    // Keep the failing baseline fixture clean, without changing its first result.
+    let _ = router.stop_and_join();
+    drop(client);
+
+    let error = outcome
+        .expect_err("reader failure must remain visible")
+        .to_string();
+    assert!(
+        worker_retired,
+        "first cleanup did not retire the remaining worker"
+    );
+    for detail in [
+        "thread panicked",
+        "second-reader-fault",
+        "worker-retirement-fault",
+    ] {
+        assert!(
+            error.contains(detail),
+            "missing independent cleanup result {detail}: {error}"
+        );
+    }
+}
+
+#[test]
 #[cfg(target_os = "macos")]
 fn terminal_cleanup_reports_independent_router_and_guardian_failures() {
     let error = collapse_app_results([
@@ -117,6 +234,58 @@ fn terminal_cleanup_reports_independent_router_and_guardian_failures() {
     let rendered = error.to_string();
     assert!(rendered.contains("link close failed"), "{rendered}");
     assert!(rendered.contains("group reap failed"), "{rendered}");
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn guardian_cause_stays_primary_over_its_window_and_router_symptoms() {
+    let symptoms = || {
+        [
+            Err(app_detail("macOS app window", "window ended fatally")),
+            Err(app_detail("guardian shutdown", "guardian owner stopped")),
+        ]
+    };
+    let source = keld_runtime::RuntimeError::Lifecycle {
+        phase: "guardian exit",
+        source: std::io::Error::other("guardian died"),
+    };
+    let error = super::collapse_session_results(
+        Err(super::app_guardian_fatal("guardian watcher", &source)),
+        symptoms(),
+    )
+    .expect_err("a dead guardian fails the session");
+    assert_eq!(error.code(), "KELD-CORE-033", "{error}");
+    for detail in ["guardian died", "window ended fatally", "owner stopped"] {
+        assert!(error.to_string().contains(detail), "lost {detail}: {error}");
+    }
+
+    let error = super::collapse_session_results(
+        Err(app_detail(
+            "CLI lease-loss shutdown owner",
+            "thread panicked",
+        )),
+        symptoms(),
+    )
+    .expect_err("independent failures stay aggregated");
+    assert_eq!(error.code(), "KELD-CORE-037", "{error}");
+    assert!(error.to_string().contains("thread panicked"), "{error}");
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn owner_failure_stays_first_during_quit_but_not_after_a_window_teardown() {
+    let failure =
+        || super::HostAppError::new("KELD-CORE-033", "primary owner", "owner died", "fixture");
+    let quit = SessionShutdownState::new();
+    assert!(quit.claim(super::SESSION_LIFECYCLE_QUIT));
+    let error = super::owner_failure_by_causality(failure(), &quit);
+    assert_eq!(error.code(), "KELD-CORE-033", "{error}");
+
+    let window_failed = SessionShutdownState::new();
+    window_failed.stop_reader();
+    let error = super::owner_failure_by_causality(failure(), &window_failed);
+    assert_eq!(error.code(), "KELD-CORE-037", "{error}");
+    assert!(error.to_string().contains("owner died"), "{error}");
 }
 
 #[test]
@@ -194,12 +363,12 @@ fn windows_lease_tail_failure_wakes_the_window_fatally() {
         &error_tx,
         &window_tx,
     );
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("lease failure Fatal wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     assert!(
         error_rx
             .recv_timeout(Duration::from_secs(1))
@@ -221,15 +390,18 @@ fn windows_lease_tail_failure_wakes_the_window_fatally() {
 
 #[test]
 #[cfg(windows)]
-#[allow(unsafe_code)] // test owns the live tempfile handle for every Win32 flag query/mutation
+#[allow(
+    unsafe_code,
+    reason = "test owns the live tempfile handle for every Win32 flag query/mutation"
+)]
 fn windows_lease_handle_inheritance_is_cleared_before_bun_spawn() {
     use std::os::windows::io::AsRawHandle as _;
 
     let file = tempfile::tempfile().expect("temporary handle");
     let handle = file.as_raw_handle().cast();
-    // SAFETY: `handle` is borrowed from `file`, which remains live through
-    // every call. The test changes and reads only HANDLE_FLAG_INHERIT.
     assert_ne!(
+        // SAFETY: `handle` is borrowed from `file`, which remains live through
+        // every call. The test changes and reads only HANDLE_FLAG_INHERIT.
         unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) },
         0,
         "mark test handle inheritable: {}",
@@ -248,7 +420,10 @@ fn windows_lease_handle_inheritance_is_cleared_before_bun_spawn() {
 
 #[test]
 #[cfg(windows)]
-#[allow(unsafe_code)] // test owns and closes both anonymous-pipe handles
+#[allow(
+    unsafe_code,
+    reason = "test owns and closes both anonymous-pipe handles"
+)]
 fn windows_preflight_rejects_a_lease_pipe_with_no_writer() {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
@@ -262,9 +437,9 @@ fn windows_preflight_rejects_a_lease_pipe_with_no_writer() {
         lpSecurityDescriptor: std::ptr::null_mut(),
         bInheritHandle: 0,
     };
-    // SAFETY: both output pointers and the attributes value remain live;
-    // successful handles are closed below exactly once.
     assert_ne!(
+        // SAFETY: both output pointers and the attributes value remain live;
+        // successful handles are closed below exactly once.
         unsafe { CreatePipe(&raw mut reader, &raw mut writer, &raw const attributes, 0) },
         0
     );
@@ -289,12 +464,12 @@ fn windows_shutdown_claim_blocks_late_ui_startup() {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn assert_lifecycle_event(client: &mut std::os::unix::net::UnixStream, expected: LifecycleEvent) {
+fn assert_lifecycle_event(client: &mut std::os::unix::net::UnixStream, expected: &LifecycleEvent) {
     let (header, payload) = keld_ipc::link::read_frame(client).expect("lifecycle Event");
     assert_eq!(header.kind, FrameKind::Event);
     assert_eq!(header.channel, LIFECYCLE_CHANNEL);
     assert_eq!(
-        keld_ipc::codec::decode::<LifecycleEvent>(&payload).expect("lifecycle payload"),
+        &keld_ipc::codec::decode::<LifecycleEvent>(&payload).expect("lifecycle payload"),
         expected
     );
 }

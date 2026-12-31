@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:d1f0451824ad6fabc614f299224f52970cdb650d33fd1b56ecc0869c8de85dd0
+// @keld/kipc-transport sha256:54fbc49e4d6931a64e0f9f76bd2428da53f799de401f23e2cbe638cbae9e6cf0
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -18,19 +18,421 @@
  */
 
 import {
-  MessageChannel,
-  Worker,
   isMainThread,
+  MessageChannel,
+  MessagePort,
   parentPort,
   receiveMessageOnPort,
+  Worker,
   workerData,
-  MessagePort,
 } from "node:worker_threads";
-import { isProxy } from "node:util/types";
 
 /** @internal Host-selected launch mode captured by the qualified native preload. */
 export const nativeFacadeBootSelected =
   process.env.KELD_NATIVE_WINDOW_FACADE === "1";
+
+/** @internal Trusted Host selection; metadata never grants a principal or Ready. */
+declare const __KELD_RUNTIME_PROCESS_FACTS__: boolean;
+export const runtimeProcessFactsSelected =
+  typeof __KELD_RUNTIME_PROCESS_FACTS__ !== "undefined" &&
+  __KELD_RUNTIME_PROCESS_FACTS__ === true;
+
+// @generated-begin host-launch-facts: packages/@keld/kipc/scripts/echo-codegen.ts from
+// packages/@keld/kipc/src/launch-facts.ts. Do not edit by hand.
+/**
+ * Closed, non-authority Host launch facts (GH-452; GH-1404 §4.5).
+ *
+ * This is the single JavaScript codec. echo-codegen embeds this module intact in
+ * the standalone canonical transport. Installed bootstrap imports this same
+ * source as a separately generated, exact-byte-checked module.
+ */
+import { isProxy as isLaunchFactsProxy } from "node:util/types";
+
+// The qualified Host fixes this parse-time constant before application imports.
+declare const __KELD_HOST_LAUNCH_FACTS__: unknown;
+
+export interface DevelopmentHostLaunchFacts {
+  readonly schema: 1 | 2 | 3 | 4 | 5;
+  readonly kind: "development";
+  readonly name: string;
+  readonly root: string;
+  readonly version?: string;
+  readonly locale?: string;
+  readonly singleInstance?: HostSingleInstanceFact;
+  readonly originalResourcePolicy?: HostOriginalResourcePolicy;
+  readonly paths?: Readonly<
+    Partial<Record<"appData" | "userData" | "documents", string>>
+  >;
+}
+
+/** A captured kernel-lock result; the descriptor and ownership stay with Host. */
+export interface HostSingleInstanceFact {
+  readonly verdict: "acquired" | "contended";
+}
+
+/** Prepared-source data; each native operation still needs its own Guard grant. */
+export interface HostOriginalResourcePolicy {
+  readonly contract: "gh473-original-editor-offline/v1";
+  readonly graphSha256: string;
+  readonly policySha256: string;
+  readonly windowKey: string;
+  readonly selector:
+    "original-editor-offline" | "original-editor-offline-empty-style";
+}
+
+export interface InstalledHostLaunchFacts {
+  readonly schema: 6;
+  readonly kind: "local-development";
+  readonly name: string;
+  readonly root: string;
+  readonly version: string;
+  readonly resourcesRoot: string;
+  readonly locale?: never;
+  readonly paths?: never;
+  readonly singleInstance?: never;
+  readonly originalResourcePolicy?: never;
+}
+
+/** Closed installed-original extension; schema 6 retains its original meaning. */
+export interface InstalledOriginalHostLaunchFacts {
+  readonly schema: 7;
+  readonly kind: "local-development";
+  readonly name: string;
+  readonly root: string;
+  readonly version: string;
+  readonly resourcesRoot: string;
+  readonly paths: Readonly<
+    Partial<Record<"appData" | "userData" | "documents", string>>
+  >;
+  readonly locale?: string;
+  readonly singleInstance?: HostSingleInstanceFact;
+  readonly originalResourcePolicy: HostOriginalResourcePolicy;
+}
+
+/** Data only. Neither a path nor a packaged-state fact grants access. */
+export type HostLaunchFacts =
+  | DevelopmentHostLaunchFacts
+  | InstalledHostLaunchFacts
+  | InstalledOriginalHostLaunchFacts;
+
+function invalidLaunchFacts(): never {
+  // Define the typed code directly: inherited setters or read-only fields
+  // must not intercept refusal. Keep the former own property attributes.
+  const descriptor = {
+    __proto__: null,
+    value: "KELD-IPC-029",
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  };
+  throw Object.defineProperty(
+    new Error(
+      "KELD-IPC-029: invalid Host launch facts; restage through the qualified Host startup path",
+    ),
+    "code",
+    descriptor,
+  );
+}
+
+/** @internal The single closed decoder, also used by the installed preload. */
+export function captureHostLaunchFacts(
+  value: unknown,
+): HostLaunchFacts | undefined {
+  if (value === undefined) return undefined;
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    isLaunchFactsProxy(value) ||
+    Array.isArray(value)
+  )
+    return invalidLaunchFacts();
+  const keys = Reflect.ownKeys(value);
+  const baseKeys = ["schema", "kind", "name", "root"];
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
+      return invalidLaunchFacts();
+  }
+  const record = value as Record<string, unknown>;
+  // Decide the closed variant from an own data descriptor. A missing schema
+  // must not read a prototype accessor before the required-key refusal below.
+  const schema = Object.getOwnPropertyDescriptor(value, "schema")?.value;
+  const installed = schema === 6 || schema === 7;
+  const required = installed
+    ? [
+        ...baseKeys,
+        "version",
+        "resourcesRoot",
+        ...(schema === 7 ? ["paths", "originalResourcePolicy"] : []),
+      ]
+    : baseKeys;
+  const allowed = installed
+    ? [...required, ...(schema === 7 ? ["locale", "singleInstance"] : [])]
+    : [
+        ...baseKeys,
+        "version",
+        "paths",
+        "locale",
+        "singleInstance",
+        "originalResourcePolicy",
+      ];
+  if (
+    required.some((key) => !keys.includes(key)) ||
+    keys.some((key) => typeof key !== "string" || !allowed.includes(key))
+  )
+    return invalidLaunchFacts();
+  const encoder = new TextEncoder();
+  const validText = (text: unknown): text is string =>
+    typeof text === "string" &&
+    text.length > 0 &&
+    // UTF-8 uses at least as many bytes as the input has UTF-16 code units.
+    // Refuse an already overlong string before allocating an encoded copy.
+    text.length <= 4096 &&
+    !text.includes("\0") &&
+    // Native installed-original facts contain Unicode scalar values only.
+    // Older schema admission retains its original string contract.
+    (schema !== 7 || text.isWellFormed()) &&
+    encoder.encode(text).byteLength <= 4096;
+  if (
+    !validText(record.name) ||
+    !validText(record.root) ||
+    !record.root.startsWith("/")
+  )
+    return invalidLaunchFacts();
+
+  if (
+    installed
+      ? record.kind !== "local-development"
+      : (schema !== 1 &&
+          schema !== 2 &&
+          schema !== 3 &&
+          schema !== 4 &&
+          schema !== 5) ||
+        record.kind !== "development"
+  )
+    return invalidLaunchFacts();
+  if (schema === 1 && keys.length !== baseKeys.length)
+    return invalidLaunchFacts();
+
+  // Only the new installed schema has these canonical native-path requirements.
+  // Earlier schemas retain their existing lexical contract.
+  const canonicalPath = (path: string): boolean =>
+    path === "/" ||
+    (path.startsWith("/") &&
+      path
+        .slice(1)
+        .split("/")
+        .every((part) => part !== "" && part !== "." && part !== ".."));
+  let version: string | undefined;
+  if (keys.includes("version")) {
+    if (!validText(record.version)) return invalidLaunchFacts();
+    version = record.version;
+  }
+  let locale: string | undefined;
+  if (keys.includes("locale")) {
+    if (
+      (schema !== 3 && schema !== 4 && schema !== 5 && schema !== 7) ||
+      !validText(record.locale)
+    )
+      return invalidLaunchFacts();
+    // The native owner already selected the first ordered preference. Preserve
+    // those bounded UTF-8 bytes; do not invent a second localization policy.
+    locale = record.locale;
+  }
+  let paths: DevelopmentHostLaunchFacts["paths"];
+  if (schema !== 1 && schema !== 6) {
+    if (!keys.includes("paths")) return invalidLaunchFacts();
+    const input = record.paths;
+    if (
+      input === null ||
+      typeof input !== "object" ||
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
+    )
+      return invalidLaunchFacts();
+    const copied: Partial<
+      Record<"appData" | "userData" | "documents", string>
+    > = Object.create(null);
+    for (const key of Reflect.ownKeys(input)) {
+      if (key !== "appData" && key !== "userData" && key !== "documents")
+        return invalidLaunchFacts();
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
+        return invalidLaunchFacts();
+      const path: unknown = descriptor.value;
+      if (
+        !validText(path) ||
+        !path.startsWith("/") ||
+        (schema === 7 && !canonicalPath(path))
+      )
+        return invalidLaunchFacts();
+      copied[key] = path;
+    }
+    paths = Object.freeze(copied);
+  }
+  let singleInstance: HostSingleInstanceFact | undefined;
+  if (keys.includes("singleInstance")) {
+    const input = record.singleInstance;
+    if (
+      (schema !== 4 && schema !== 5 && schema !== 7) ||
+      input === null ||
+      typeof input !== "object" ||
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
+    )
+      return invalidLaunchFacts();
+    const fields = Reflect.ownKeys(input);
+    const descriptor = Object.getOwnPropertyDescriptor(input, "verdict");
+    if (
+      fields.length !== 1 ||
+      fields[0] !== "verdict" ||
+      descriptor === undefined ||
+      !Object.hasOwn(descriptor, "value") ||
+      (descriptor.value !== "acquired" && descriptor.value !== "contended")
+    )
+      return invalidLaunchFacts();
+    const copy = Object.create(null) as { verdict: "acquired" | "contended" };
+    copy.verdict = descriptor.value;
+    singleInstance = Object.freeze(copy);
+  }
+  let originalResourcePolicy: HostOriginalResourcePolicy | undefined;
+  if (
+    (schema === 5 || schema === 7) !== keys.includes("originalResourcePolicy")
+  )
+    return invalidLaunchFacts();
+  if (keys.includes("originalResourcePolicy")) {
+    const input = record.originalResourcePolicy;
+    if (
+      input === null ||
+      typeof input !== "object" ||
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
+    )
+      return invalidLaunchFacts();
+    const fields = [
+      "contract",
+      "graphSha256",
+      "policySha256",
+      "windowKey",
+      "selector",
+    ] as const;
+    const own = Reflect.ownKeys(input);
+    if (
+      own.length !== fields.length ||
+      own.some(
+        (key) =>
+          typeof key !== "string" ||
+          !fields.includes(key as (typeof fields)[number]),
+      )
+    )
+      return invalidLaunchFacts();
+    const copied = Object.create(null) as Record<
+      (typeof fields)[number],
+      string
+    >;
+    for (const key of fields) {
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (
+        descriptor === undefined ||
+        !Object.hasOwn(descriptor, "value") ||
+        !validText(descriptor.value)
+      )
+        return invalidLaunchFacts();
+      copied[key] = descriptor.value;
+    }
+    if (
+      copied.contract !== "gh473-original-editor-offline/v1" ||
+      (copied.selector !== "original-editor-offline" &&
+        !(
+          schema === 7 &&
+          copied.selector === "original-editor-offline-empty-style"
+        )) ||
+      !/^sha256:[0-9a-f]{64}$/.test(copied.graphSha256) ||
+      !/^sha256:[0-9a-f]{64}$/.test(copied.policySha256)
+    )
+      return invalidLaunchFacts();
+    originalResourcePolicy = Object.freeze(
+      copied,
+    ) as HostOriginalResourcePolicy;
+  }
+
+  let captured: HostLaunchFacts;
+  if (installed) {
+    if (
+      !validText(version) ||
+      !validText(record.resourcesRoot) ||
+      !record.resourcesRoot.startsWith("/") ||
+      record.root !== record.resourcesRoot + "/app"
+    )
+      return invalidLaunchFacts();
+    const metadata = {
+      kind: "local-development" as const,
+      name: record.name,
+      root: record.root,
+      version,
+      resourcesRoot: record.resourcesRoot,
+    };
+    if (schema === 7) {
+      if (
+        paths === undefined ||
+        originalResourcePolicy === undefined ||
+        record.name === "." ||
+        record.name === ".." ||
+        record.name.includes("/") ||
+        !canonicalPath(record.root) ||
+        !canonicalPath(record.resourcesRoot)
+      )
+        return invalidLaunchFacts();
+      if (singleInstance !== undefined && paths.appData === undefined)
+        return invalidLaunchFacts();
+      if (
+        paths.userData !== undefined &&
+        (paths.appData === undefined ||
+          paths.userData !==
+            (paths.appData === "/" ? "/" : paths.appData + "/") + record.name)
+      )
+        return invalidLaunchFacts();
+      captured = {
+        schema: 7,
+        ...metadata,
+        paths,
+        ...(locale === undefined ? {} : { locale }),
+        ...(singleInstance === undefined ? {} : { singleInstance }),
+        originalResourcePolicy,
+      };
+    } else {
+      captured = { schema: 6, ...metadata };
+    }
+  } else {
+    captured = {
+      schema,
+      kind: "development",
+      name: record.name,
+      root: record.root,
+      ...(version === undefined ? {} : { version }),
+      ...(locale === undefined ? {} : { locale }),
+      ...(paths === undefined ? {} : { paths }),
+      ...(singleInstance === undefined ? {} : { singleInstance }),
+      ...(originalResourcePolicy === undefined
+        ? {}
+        : { originalResourcePolicy }),
+    };
+  }
+  // Do this before serialization too: an inherited toJSON must not run.
+  Object.setPrototypeOf(captured, null);
+  if (encoder.encode(JSON.stringify(captured)).byteLength > 16 * 1024)
+    return invalidLaunchFacts();
+  // Missing facts must not become readable through later prototype writes.
+  return Object.freeze(captured);
+}
+
+/** @internal Frozen at preload/import; the application has no setter. */
+export const hostLaunchFacts = captureHostLaunchFacts(
+  typeof __KELD_HOST_LAUNCH_FACTS__ === "undefined"
+    ? undefined
+    : __KELD_HOST_LAUNCH_FACTS__,
+);
+// @generated-end host-launch-facts
 
 // The macOS guardian preloads this sidecar before application dependencies. These
 // immutable operations own §4.6 state/wake-drain/copy and Source failure; consumers
@@ -43,11 +445,14 @@ const IntrinsicSharedArrayBuffer = SharedArrayBuffer;
 const IntrinsicMap = Map;
 const IntrinsicWeakMap = WeakMap;
 const IntrinsicArray = Array;
+const intrinsicIsArray = Array.isArray;
+const IntrinsicDataView = DataView;
+const intrinsicGetFloat64 = DataView.prototype.getFloat64;
 const intrinsicFreeze = Object.freeze;
 const intrinsicSetPrototypeOf = Object.setPrototypeOf;
 const intrinsicDefineProperty = Object.defineProperty;
 const intrinsicDescriptor = Object.getOwnPropertyDescriptor;
-const intrinsicIsProxy = isProxy;
+const intrinsicIsProxy = isLaunchFactsProxy;
 const intrinsicInteger = Number.isInteger;
 const intrinsicBigInt = BigInt;
 const intrinsicMin = Math.min;
@@ -65,6 +470,7 @@ const intrinsicMapNext = Object.getPrototypeOf(
   new IntrinsicMap().values(),
 ).next;
 const intrinsicMapSize = intrinsicDescriptor(Map.prototype, "size")!.get!;
+const intrinsicArraySort = Array.prototype.sort;
 const intrinsicWeakMapGet = WeakMap.prototype.get;
 const intrinsicWeakMapSet = WeakMap.prototype.set;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
@@ -120,9 +526,23 @@ export function stateApply<A extends unknown[], R>(
 }
 /** @internal Freeze an internal own-data fact/snapshot. */
 export const stateFreeze: <T>(value: T) => Readonly<T> = intrinsicFreeze;
+/** @internal Sort a Source-owned dense array with the captured preload method. */
+export function stateArraySort<T>(
+  values: T[],
+  compare: (a: T, b: T) => number,
+): void {
+  intrinsicApply(intrinsicArraySort, values, [compare]);
+}
 /** @internal Define an own framework property without application hooks. */
 export const stateDefineProperty: typeof Object.defineProperty =
   intrinsicDefineProperty;
+/** @internal Read an optional own-data Source property without inherited hooks. */
+export function stateOwnData<T extends object, K extends keyof T & string>(
+  value: T | undefined,
+  name: K,
+): T[K] | undefined {
+  return stateErrorData(value, name) as T[K] | undefined;
+}
 /** @internal Construct Source-owned state with the captured native constructor. */
 export function stateMap<K, V>(): Map<K, V> {
   return new IntrinsicMap<K, V>();
@@ -205,6 +625,16 @@ export function stateIsUint8Array(value: unknown): value is Uint8Array {
 export function stateByteLength(value: Uint8Array): number {
   return intrinsicApply(intrinsicByteLength, value, []);
 }
+/** @internal Array brand test captured before application dependencies. */
+export const stateIsArray: typeof Array.isArray = intrinsicIsArray;
+/** @internal Decode one little-endian f64 without late buffer/offset/native hooks. */
+export function stateFloat64At(value: Uint8Array, offset: number): number {
+  const buffer = intrinsicApply(intrinsicBuffer, value, []) as ArrayBuffer;
+  const byteOffset = intrinsicApply(intrinsicByteOffset, value, []) as number;
+  const byteLength = intrinsicApply(intrinsicByteLength, value, []) as number;
+  const view = new IntrinsicDataView(buffer, byteOffset, byteLength);
+  return intrinsicApply(intrinsicGetFloat64, view, [offset, true]);
+}
 /** @internal Private dense helper backing; bounded own indices preserve its shape. */
 export function stateSlots<T>(capacity: number): (T | undefined)[] {
   const slots = new IntrinsicArray<T | undefined>(capacity);
@@ -234,13 +664,22 @@ export const LIFECYCLE_CHANNEL = 3;
 export const AUTH_CHANNEL = 4;
 /** Channel `window` (`keld_ipc::channel_table::WINDOW`). */
 export const WINDOW_CHANNEL = 5;
+/** Channel `dialog` (`keld_ipc::channel_table::DIALOG`). */
+export const DIALOG_CHANNEL = 6;
+/** Channel `compat-control` (`keld_ipc::channel_table::COMPAT_CONTROL`). */
+export const COMPAT_CONTROL_CHANNEL = 7;
+/** Channel `menu` (`keld_ipc::channel_table::MENU`). */
+export const MENU_CHANNEL = 8;
 /** An allocated channel id (`keld_ipc::channel_table::CHANNEL_TABLE`). */
 export type AllocatedChannel =
   | typeof ECHO_CHANNEL
   | typeof FS_CHANNEL
   | typeof LIFECYCLE_CHANNEL
   | typeof AUTH_CHANNEL
-  | typeof WINDOW_CHANNEL;
+  | typeof WINDOW_CHANNEL
+  | typeof DIALOG_CHANNEL
+  | typeof COMPAT_CONTROL_CHANNEL
+  | typeof MENU_CHANNEL;
 /** Every allocated channel id, in table order. */
 export const ALLOCATED_CHANNELS: readonly AllocatedChannel[] = Object.freeze([
   ECHO_CHANNEL,
@@ -248,11 +687,15 @@ export const ALLOCATED_CHANNELS: readonly AllocatedChannel[] = Object.freeze([
   LIFECYCLE_CHANNEL,
   AUTH_CHANNEL,
   WINDOW_CHANNEL,
+  DIALOG_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
+  MENU_CHANNEL,
 ]);
 /** Channels whose receive class carries host `EVENT`s (`ReceiveClass::carries_host_events`). */
 export const HOST_EVENT_CHANNELS: readonly AllocatedChannel[] = Object.freeze([
   LIFECYCLE_CHANNEL,
   WINDOW_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
 ]);
 // @generated-end channel-table
 /** Mirrors `keld_ipc::APP_LINK_IO_DEADLINE` (arch/02 §7). Bun has no `SO_RCVTIMEO`. */
@@ -328,12 +771,17 @@ export interface ReceivePolicy {
     { rule: "zero" } | { rule: "non-zero" } | { rule: "exactly"; id: number };
   /** Exact declared payload length, if the policy pins one. */
   exactLen?: number;
+  /** Canonical per-kind bound checked before any body allocation/read. */
+  maxLen?: number;
   /** Whether the payload must be empty. */
   emptyPayload?: boolean;
   /** Whether the live v0 `PING` probe is admissible. */
   allowPing?: boolean;
 }
 
+// The source generator imports stamping primitives before it regenerates new
+// table exports. Defer this one factory until first use; retain one stable policy.
+let lifecycleEventPolicy: ReceivePolicy | undefined;
 export const RECEIVE_POLICIES = {
   serverPreAuthHello: {
     channel: HANDSHAKE_CHANNEL,
@@ -359,7 +807,9 @@ export const RECEIVE_POLICIES = {
     corr: { rule: "non-zero" },
     allowPing: true,
   } as ReceivePolicy,
-  lifecycleEventReceiver: eventReceiverOn(LIFECYCLE_CHANNEL),
+  get lifecycleEventReceiver(): ReceivePolicy {
+    return (lifecycleEventPolicy ??= eventReceiverOn(LIFECYCLE_CHANNEL));
+  },
 } as const;
 
 /**
@@ -417,6 +867,7 @@ export function replyWaiter(
     channel,
     kinds: [FrameKind.Reply, FrameKind.Err],
     corr: { rule: "exactly", id: corr },
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Reply),
   };
 }
 
@@ -425,6 +876,7 @@ function eventReceiverOn(channel: number): ReceivePolicy {
     channel,
     kinds: [FrameKind.Event],
     corr: { rule: "zero" },
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Event),
     allowPing: true,
   };
 }
@@ -481,6 +933,31 @@ function payloadTooLarge(detail?: string): Error {
       `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
         FRAME_PAYLOAD_REMEDY,
   );
+}
+
+/** Compat CALL/EVENT payload budget; equals keld-ipc's `COMPAT_DATA_FRAME_BYTES`. */
+const COMPAT_DATA_FRAME_BYTES = 8_400_896;
+
+// Fixed transport envelope only. Worker role, channel subscriptions and
+// pending-correlation policy are still selected separately by the dispatcher.
+function compatControlPayloadLimit(
+  channel: number,
+  kind: number,
+): number | undefined {
+  if (channel !== COMPAT_CONTROL_CHANNEL) return undefined;
+  if (kind === FrameKind.Call || kind === FrameKind.Event)
+    return COMPAT_DATA_FRAME_BYTES;
+  if (kind === FrameKind.Reply || kind === FrameKind.Err) return 4_096;
+  return undefined;
+}
+
+function validateReadPayloadLen(header: FrameHeader): void {
+  if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+  const limit = compatControlPayloadLimit(header.channel, header.kind);
+  if (limit !== undefined && header.len > limit)
+    throw payloadTooLarge(
+      "compat-control header exceeds its admitted per-kind bound",
+    );
 }
 
 function ioDeadlineExceeded(): Error {
@@ -683,6 +1160,10 @@ export function validateReceivedHeader(
   if (policy.emptyPayload === true && header.len !== 0) {
     throw kipcError("KELD-IPC-005", "payload must be empty for this frame");
   }
+  if (policy.maxLen !== undefined && header.len > policy.maxLen)
+    throw payloadTooLarge(
+      "compat-control header exceeds its admitted per-kind bound",
+    );
   return header;
 }
 
@@ -966,7 +1447,6 @@ export class FrameReader {
       const avail = chunk.byteLength - this.#head;
       if (left < avail) {
         this.#head += left;
-        left = 0;
         break;
       }
       left -= avail;
@@ -1022,14 +1502,11 @@ export class FrameReader {
     let header: FrameHeader;
     try {
       header = decodeHeader(this.#copyOut(HEADER_LEN));
+      validateReadPayloadLen(header);
     } catch (err) {
       this.fail(
         err instanceof Error ? err : kipcError("KELD-IPC-002", String(err)),
       );
-      return;
-    }
-    if (header.len > MAX_FRAME_LEN) {
-      this.fail(payloadTooLarge());
       return;
     }
     const total = HEADER_LEN + header.len;
@@ -1234,7 +1711,7 @@ export class FrameReader {
         throw ioDeadlineExceeded();
       }
       const header = decodeHeader(encodedHeader);
-      if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+      validateReadPayloadLen(header);
       if (remaining < header.len) return startedAt;
       const completedAt =
         header.len === 0 ? headerCompletedAt : advance(header.len);
@@ -1599,7 +2076,11 @@ export function decodePostcardStringAt(
  * A rejected privileged `Call`: the `Error` carries the registered `KELD-*`
  * code as a field, so callers branch on `code` instead of parsing `message`.
  */
-export type KeldCallError = Error & { code: string };
+export type KeldCallError = Error & {
+  code: string;
+  /** Decoder-marked peer ERR diagnostic; never authentication or effect certainty. */
+  readonly origin?: "peer";
+};
 
 /** True when `e` is a rejected `Call` carrying a registered `KELD-*` code. */
 export function isCallError(e: unknown): e is KeldCallError {
@@ -1691,7 +2172,19 @@ export function errorFromErrFrame(payload: Uint8Array): Error {
       "peer sent an Err payload that is not a CallError",
     );
   }
-  return codedError(call.code, call.message);
+  const error = codedError(call.code, call.message);
+  // The normal caller has validated the matching authenticated reply waiter.
+  // Calling this public decoder alone does not authenticate supplied bytes.
+  // Provenance is distinct from whether the Host committed, canceled or even
+  // dispatched the operation; the original typed outcome/fix keeps that meaning.
+  intrinsicDefineProperty(error, "origin", {
+    __proto__: null,
+    value: "peer",
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  } as PropertyDescriptor);
+  return error;
 }
 
 // ---------------------------------------------------------------------------
@@ -1714,7 +2207,10 @@ export const DEFAULT_REPLY_BYTES = 1 << 16;
 export const MAX_RING_BYTES = 1 << 30;
 /** Largest deadline `callBlocking` and `call` accept (§4.5). */
 export const MAX_BLOCKING_CALL_DEADLINE_MS = 24 * 60 * 60 * 1000;
-/** Transport Worker heartbeat period; a parked main re-checks at least this often. */
+/**
+ * Transport Worker heartbeat period while a call is parked; a parked main
+ * re-checks at least this often.
+ */
 export const WORKER_HEARTBEAT_INTERVAL_MS = 100;
 /** A heartbeat unchanged this long while parked is `KELD-IPC-025` (§4.5). */
 export const WORKER_LIVENESS_WINDOW_MS = 1_000;
@@ -2478,6 +2974,26 @@ type ToWorker =
 type FromWorker =
   { t: "open" } | { t: "open-failed"; message: string } | { t: "kick" };
 
+/**
+ * A compat EVENT payload above this travels beside the ring (GH-545). The ring
+ * keeps its record header, so order and release are unchanged, and a role that
+ * never receives a document does not pay for a document-sized ring.
+ */
+const DETACHED_PAYLOAD_BYTES = 65_536;
+
+function isDetached(header: FrameHeader): boolean {
+  return (
+    header.channel === COMPAT_CONTROL_CHANNEL &&
+    header.kind === FrameKind.Event &&
+    header.len > DETACHED_PAYLOAD_BYTES
+  );
+}
+
+/** Ring bytes one record occupies. */
+function recordBytes(header: FrameHeader): number {
+  return HEADER_LEN + (isDetached(header) ? 0 : header.len);
+}
+
 /** A cause the Worker posts before its `STATE` compare-and-exchange (§4.4 detail). */
 interface WorkerCause {
   state: number;
@@ -2557,6 +3073,10 @@ export class WorkerLink {
   readonly #pending = new Map<number, PendingAsyncCall>();
   readonly #appliers = stateMap<number, (payload: Uint8Array) => void>();
   readonly #listeners = new Map<number, Set<(payload: Uint8Array) => void>>();
+  /** One framework consumer whose receipt follows this ring's physical release. */
+  #releasedEventHandler:
+    | { channel: number; dispatch: (payload: Uint8Array) => () => void }
+    | undefined;
   readonly #callHandlers = new Map<
     number,
     (payload: Uint8Array) => Promise<WorkerCallReply>
@@ -2568,6 +3088,8 @@ export class WorkerLink {
   #blockingCorr = 0;
   #localCause: string | undefined;
   #workerCause: string | undefined;
+  /** Received ahead of its record; the Worker keeps at most one outstanding. */
+  #detachedPayload: Uint8Array | undefined;
   #deliveryStopAt: number | undefined;
   #deliveryStopped = false;
   #finalized = false;
@@ -2766,6 +3288,15 @@ export class WorkerLink {
     }
   }
 
+  /** @internal Read-only admission observation; never a Host/native authority. */
+  get callAdmissionOpen(): boolean {
+    return (
+      atomicLoad(this.#ctrl, STATE) === 0 &&
+      !this.#finalized &&
+      !this.#terminated
+    );
+  }
+
   /** Same correlation and ring path, Promise-shaped, for non-blocking callers. */
   call(
     channel: number,
@@ -2854,6 +3385,9 @@ export class WorkerLink {
     listener: (payload: Uint8Array) => void,
   ): () => void {
     this.#requireEventChannel(channel);
+    if (this.#releasedEventHandler?.channel === channel) {
+      throw linkError("KELD-IPC-005", "EVENT already has a post-ring consumer");
+    }
     let set = this.#listeners.get(channel);
     if (set === undefined) {
       set = new Set();
@@ -2862,6 +3396,26 @@ export class WorkerLink {
     set.add(listener);
     return () => {
       set.delete(listener);
+    };
+  }
+
+  /** One framework consumer; its returned receipt runs after R_BYTES/R_RECS advance. */
+  onEventAfterRingRelease(
+    channel: number,
+    dispatch: (payload: Uint8Array) => () => void,
+  ): () => void {
+    this.#requireEventChannel(channel);
+    if (
+      this.#releasedEventHandler !== undefined ||
+      (this.#listeners.get(channel)?.size ?? 0) > 0
+    ) {
+      throw linkError("KELD-IPC-005", "EVENT already has a consumer");
+    }
+    const owner = { channel, dispatch };
+    this.#releasedEventHandler = owner;
+    return () => {
+      if (this.#releasedEventHandler === owner)
+        this.#releasedEventHandler = undefined;
     };
   }
 
@@ -2946,10 +3500,38 @@ export class WorkerLink {
     while (this.#workerCause === undefined) {
       const received = receiveMessageOnPort(this.#causePort);
       if (received === undefined) break;
-      const cause = received.message as WorkerCause;
+      const cause = received.message as WorkerCause | Uint8Array;
+      if (stateIsUint8Array(cause)) {
+        this.#detachedPayload = cause;
+        continue;
+      }
       if (cause.state === state) this.#workerCause = cause.detail;
     }
     return this.#workerCause;
+  }
+
+  /**
+   * One record's payload, for its state applier and then its delivery. A
+   * detached payload is kept until `#drainRing` releases the record; the Worker
+   * admits no second one before that. `undefined` means the link has failed.
+   */
+  #recordPayload(pos: number, header: FrameHeader): Uint8Array | undefined {
+    if (!isDetached(header))
+      return ringCopy(this.#ring, this.#mask, pos + HEADER_LEN, header.len);
+    while (this.#detachedPayload === undefined) {
+      const received = receiveMessageOnPort(this.#causePort);
+      if (received === undefined) break;
+      const message = received.message as WorkerCause | Uint8Array;
+      if (stateIsUint8Array(message)) this.#detachedPayload = message;
+      else this.#workerCause ??= message.detail;
+    }
+    const payload = this.#detachedPayload;
+    if (payload !== undefined && stateByteLength(payload) === header.len)
+      return payload;
+    this.#deliveryStopAt = pos;
+    this.#deliveryStopped = true;
+    this.#failLink("a detached EVENT record has no matching payload");
+    return undefined;
   }
 
   /**
@@ -3144,7 +3726,7 @@ export class WorkerLink {
       if (!this.#applyRecord(a, header)) {
         throw this.#terminalError(atomicLoad(this.#ctrl, STATE));
       }
-      a = (a + HEADER_LEN + header.len) >>> 0;
+      a = (a + recordBytes(header)) >>> 0;
       atomicStore(this.#ctrl, A_BYTES, a | 0);
     }
   }
@@ -3154,9 +3736,11 @@ export class WorkerLink {
     if (header.kind !== stateEventKind) return true;
     const applier = stateMapGet(this.#appliers, header.channel);
     if (applier === undefined) return true;
+    const payload = this.#recordPayload(pos, header);
+    if (payload === undefined) return false;
     this.#applying = true;
     try {
-      applier(ringCopy(this.#ring, this.#mask, pos + HEADER_LEN, header.len));
+      applier(payload);
       return true;
     } catch (err) {
       // A mirror that cannot apply a fact must not serve stale state: stop
@@ -3224,7 +3808,7 @@ export class WorkerLink {
     let firstError: unknown;
     while (r !== end) {
       const header = ringHeader(this.#ring, this.#mask, r);
-      const envelope = HEADER_LEN + header.len;
+      const envelope = recordBytes(header);
       if (r === this.#deliveryStopAt) this.#deliveryStopped = true;
       // After finalize only frames that arrived after a main-recorded end
       // remain; the link is gone, so they are released, never delivered.
@@ -3234,9 +3818,8 @@ export class WorkerLink {
         if (deliver) atomicStore(ctrl, A_BYTES, (r + envelope) | 0);
         else this.#deliveryStopped = true;
       }
-      const payload = deliver
-        ? ringCopy(this.#ring, this.#mask, r + HEADER_LEN, header.len)
-        : undefined;
+      const payload = deliver ? this.#recordPayload(r, header) : undefined;
+      if (isDetached(header)) this.#detachedPayload = undefined;
       const release = (): void => {
         r = (r + envelope) >>> 0;
         rRecs = (rRecs + 1) >>> 0;
@@ -3248,7 +3831,28 @@ export class WorkerLink {
         continue;
       }
       switch (header.kind) {
-        case FrameKind.Event:
+        case FrameKind.Event: {
+          const dispatch =
+            this.#releasedEventHandler?.channel === header.channel
+              ? this.#releasedEventHandler.dispatch
+              : undefined;
+          let afterRelease: (() => void) | undefined;
+          if (dispatch !== undefined) {
+            try {
+              const candidate = dispatch(payload);
+              if (typeof candidate !== "function")
+                throw linkError(
+                  "KELD-IPC-005",
+                  "EVENT consumer returned no release callback",
+                );
+              afterRelease = candidate;
+            } catch (err) {
+              if (!failed) {
+                failed = true;
+                firstError = err;
+              }
+            }
+          }
           for (const listener of this.#listeners.get(header.channel) ?? []) {
             try {
               listener(payload);
@@ -3260,7 +3864,18 @@ export class WorkerLink {
             }
           }
           release();
+          if (afterRelease)
+            intrinsicSetImmediate(() => {
+              try {
+                afterRelease();
+              } catch (err) {
+                intrinsicSetImmediate(() => {
+                  throw err;
+                });
+              }
+            });
           break;
+        }
         case FrameKind.Reply:
         case FrameKind.Err: {
           release();
@@ -3469,9 +4084,12 @@ class TransportWorker {
   readonly #drain = new DrainSignal();
   readonly #header = new Uint8Array(HEADER_LEN);
   readonly #headerView = new DataView(this.#header.buffer);
+  /** Ring position after a detached record main has not been seen to release. */
+  #detachedEnd: number | undefined;
   readonly #words: Int32Array | undefined;
   readonly #hooks: WorkerHookData | undefined;
-  readonly #heartbeat: ReturnType<typeof setInterval>;
+  /** Runs only from a blocking CALL to its settlement: only a parked main reads it. */
+  #heartbeat: ReturnType<typeof setInterval> | undefined;
   #socket: KipcSocket | undefined;
   #writes: WriteQueue | undefined;
   #lastWrite: Promise<void> = Promise.resolve();
@@ -3500,6 +4118,10 @@ class TransportWorker {
       typeof KELD_KIPC_RELEASE === "undefined" && boot.hooks !== undefined
         ? new Int32Array(boot.hooks.words)
         : undefined;
+  }
+
+  #startHeartbeat(): void {
+    clearInterval(this.#heartbeat);
     this.#heartbeat = setInterval(() => {
       Atomics.add(this.#ctrl, HEARTBEAT, 1);
     }, WORKER_HEARTBEAT_INTERVAL_MS);
@@ -3626,7 +4248,10 @@ class TransportWorker {
     const corr = frame.header.corr | 0;
     // A failed claim means main abandoned the call at its deadline: a late
     // reply, discarded whatever its size.
-    if (Atomics.compareExchange(ctrl, BLOCKING, corr, 0) !== corr) return;
+    if (Atomics.compareExchange(ctrl, BLOCKING, corr, 0) !== corr) {
+      clearInterval(this.#heartbeat);
+      return;
+    }
     if (typeof KELD_KIPC_RELEASE === "undefined" && this.#words !== undefined) {
       Atomics.store(this.#words, WORKER_LINK_TEST_WORDS.CLAIMED, 1);
       Atomics.notify(this.#words, WORKER_LINK_TEST_WORDS.CLAIMED);
@@ -3669,6 +4294,7 @@ class TransportWorker {
       Atomics.store(ctrl, REPLY_READY, 1);
       Atomics.add(ctrl, SEQ, 1);
       Atomics.notify(ctrl, SEQ);
+      clearInterval(this.#heartbeat);
     } catch (err) {
       this.#end(
         STATE_WORKER_LOST,
@@ -3680,8 +4306,8 @@ class TransportWorker {
   /** Appends one admitted frame as a ring record, or fails closed with 26 (§4.7). */
   #append(frame: DecodedFrame): void {
     const ctrl = this.#ctrl;
-    const len = frame.payload.byteLength;
-    const envelope = HEADER_LEN + len;
+    const envelope = recordBytes(frame.header);
+    const detached = isDetached(frame.header);
     const w = Atomics.load(ctrl, W_BYTES) >>> 0;
     const free =
       this.#ringBytes - ((w - (Atomics.load(ctrl, R_BYTES) >>> 0)) >>> 0);
@@ -3701,6 +4327,20 @@ class TransportWorker {
       );
       return;
     }
+    // Checked on every record: positions wrap at 2^32, so the comparison holds
+    // only while the two are less than half of that apart.
+    if (
+      this.#detachedEnd !== undefined &&
+      ((Atomics.load(ctrl, R_BYTES) - this.#detachedEnd) | 0) >= 0
+    )
+      this.#detachedEnd = undefined;
+    if (detached && this.#detachedEnd !== undefined) {
+      this.#end(
+        STATE_OVERFLOW,
+        "a second document-sized EVENT arrived before the first was released",
+      );
+      return;
+    }
     const view = this.#headerView;
     const header = frame.header;
     this.#header.set(MAGIC_BYTES, 0);
@@ -3711,7 +4351,16 @@ class TransportWorker {
     view.setUint32(8, header.corr, true);
     view.setUint32(12, header.len, true);
     this.#ringWrite(w, this.#header);
-    this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
+    if (detached) {
+      // Posted before W_BYTES publishes the record, as a cause is before STATE.
+      // FrameReader allocated this payload at its exact size and nothing in the
+      // Worker reads it again, so its buffer moves to main without a copy.
+      const { payload } = frame;
+      this.#causePort.postMessage(payload, [payload.buffer as ArrayBuffer]);
+      this.#detachedEnd = (w + envelope) >>> 0;
+    } else {
+      this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
+    }
     Atomics.store(ctrl, W_BYTES, (w + envelope) | 0);
     Atomics.store(ctrl, W_RECS, (wRecs + 1) | 0);
     this.#kick();
@@ -3781,6 +4430,7 @@ class TransportWorker {
           );
           return;
         }
+        if (message.blocking) this.#startHeartbeat();
         this.#pending.set(message.corr, {
           channel: message.channel,
           blocking: message.blocking,
@@ -3810,6 +4460,7 @@ class TransportWorker {
       case "abandon": {
         const entry = this.#pending.get(message.corr);
         if (entry === undefined || entry.abandoned) return; // already answered or discarded
+        if (entry.blocking) clearInterval(this.#heartbeat);
         entry.abandoned = true;
         this.#abandoned += 1;
         if (this.#abandoned > MAX_ABANDONED_CALLS) {

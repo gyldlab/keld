@@ -1,6 +1,9 @@
 //! Loader integration proof for a same-volume DOS-device directory alias.
 
-#![allow(unsafe_code)] // Test-only temporary DOS mapping, removed by exact target.
+#![allow(
+    unsafe_code,
+    reason = "Test-only temporary DOS mapping, removed by exact target"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::path::Path;
@@ -39,9 +42,9 @@ impl Mapping {
             .encode_utf16()
             .chain([0])
             .collect();
-        // SAFETY: both inputs are owned NUL-terminated UTF-16; the exact local fixture
-        // target is retained for removal. No existing DOS mapping was selected.
         assert_ne!(
+            // SAFETY: both inputs are owned NUL-terminated UTF-16; the exact local fixture
+            // target is retained for removal. No existing DOS mapping was selected.
             unsafe {
                 DefineDosDeviceW(
                     DDD_RAW_TARGET_PATH | DDD_NO_BROADCAST_SYSTEM,
