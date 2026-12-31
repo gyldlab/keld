@@ -1,9 +1,9 @@
 //! Pure Windows Open/Save mapping. Showing the real COM dialog is a native-run gate.
 
 use super::{
-    FileKind, HWND, ShowStatus, WindowsFileDialog, check_reply, dismiss, filter_pattern,
-    hint_parts, installs_file_types, map_show_hresult, open_flags, path_in_group, save_flags,
-    selected_group, supports_hint, supports_open, supports_save, wide,
+    FileKind, HWND, ShowStatus, WindowsFileDialog, check_reply, default_type, dismiss,
+    filter_pattern, hint_parts, installs_file_types, map_show_hresult, open_flags, path_in_group,
+    save_flags, selected_group, supports_hint, supports_open, supports_save, wide,
 };
 use crate::dialog::SaveDialogOptions;
 use crate::dialog::{DialogReplyV1, FileDialogFilter, OpenDialogOptions, OpenProperty};
@@ -127,6 +127,18 @@ fn filter_index_selects_one_group() {
     assert!(!path_in_group(model, svg_group, "C:\\d\\a.xml"));
     assert!(path_in_group(model, selected_group(1), "C:\\d\\a.xml"));
     assert!(!path_in_group(model, selected_group(3), "C:\\d\\a.xml"));
+}
+
+#[test]
+fn the_default_type_is_the_first_group_that_is_not_all_files() {
+    // Pinned Electron: SetFileTypeIndex(i + 1) and SetDefaultExtension of the
+    // first extension, without the dot, for the first non-`*.*` group.
+    let xml_text = &[group("XML", &["xml", "svg"]), group("Text", &["txt"])];
+    assert_eq!(default_type(xml_text), Some((1, "xml")));
+    let all_first = &[group("All Files", &["*"]), group("XML", &["xml"])];
+    assert_eq!(default_type(all_first), Some((2, "xml")));
+    assert_eq!(default_type(&[group("All Files", &["*"])]), None);
+    assert_eq!(default_type(&[]), None);
 }
 
 #[test]
