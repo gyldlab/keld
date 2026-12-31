@@ -697,8 +697,8 @@ class ExecutorTests(SelectionTests):
         checked = {entry.split(":", 1)[0] for entry in observed if entry.endswith(":run typecheck")}
         self.assertSetEqual(declared, checked)
         self.assertEqual(observed, [
-            "api:install --frozen-lockfile", "api:run typecheck", "api:test",
             "kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
+            "api:install --frozen-lockfile", "api:run typecheck", "api:test",
             "electron:install --frozen-lockfile", "electron:run typecheck", "electron:test",
             "electron-updater:install --frozen-lockfile", "electron-updater:run typecheck",
             "electron-updater:test",
@@ -709,7 +709,8 @@ class ExecutorTests(SelectionTests):
             with self.subTest(failure=failure):
                 result, observed = self.run_production_typescript(failure)
                 self.assertEqual(result.returncode, 37, result.stderr)
-                expected = ["api:install --frozen-lockfile", "api:run typecheck"]
+                expected = ["kipc:install --frozen-lockfile", "kipc:run typecheck", "kipc:test",
+                            "api:install --frozen-lockfile", "api:run typecheck"]
                 if failure == "test":
                     expected.append("api:test")
                 self.assertEqual(observed, expected)

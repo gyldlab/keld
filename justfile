@@ -71,14 +71,13 @@ mermaid-ci:
 mermaid-full: mermaid-test mermaid-check mermaid-render-check
 
 # Verify the package compiler and runtime contracts from one frozen dependency graph.
-# The tests of kipc import api, so api comes first, as in hosted CI.
 typescript:
-    cd packages/@keld/api && bun install --frozen-lockfile
-    cd packages/@keld/api && bun run typecheck
-    cd packages/@keld/api && bun test
     cd packages/@keld/kipc && bun install --frozen-lockfile
     cd packages/@keld/kipc && bun run typecheck
     cd packages/@keld/kipc && bun test
+    cd packages/@keld/api && bun install --frozen-lockfile
+    cd packages/@keld/api && bun run typecheck
+    cd packages/@keld/api && bun test
     cd packages/@keld/electron && bun install --frozen-lockfile
     cd packages/@keld/electron && bun run typecheck
     cd packages/@keld/electron && bun test
