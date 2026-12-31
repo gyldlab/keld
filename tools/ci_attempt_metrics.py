@@ -50,6 +50,27 @@ def _elapsed(start, end):
     return round((end - start).total_seconds(), 3)
 
 
+def _active_wall_seconds(jobs):
+    """Union of observed execution intervals, not the workflow critical path."""
+    intervals = sorted(
+        (_timestamp(job["started_at"], "job.started_at"),
+         _timestamp(job["completed_at"], "job.completed_at"))
+        for job in jobs
+    )
+    if not intervals:
+        return None
+    start, end = intervals[0]
+    total = dt.timedelta()
+    for next_start, next_end in intervals[1:]:
+        if next_start <= end:
+            end = max(end, next_end)
+        else:
+            total += end - start
+            start, end = next_start, next_end
+    total += end - start
+    return round(total.total_seconds(), 3)
+
+
 def _ordered_timestamps(record, prefix):
     created = _timestamp(record.get("created_at"), f"{prefix}.created_at")
     started = _timestamp(record.get("started_at"), f"{prefix}.started_at")
@@ -149,6 +170,8 @@ def _complete_jobs(attempt, pages, run_id, head_sha):
     jobs = []
     ids = set()
     for page in pages:
+        if not isinstance(page, dict):
+            raise ValueError(f"attempt {attempt}: jobs page must be an object")
         count = page.get("total_count")
         if type(count) is not int or count < 0:
             raise ValueError(f"attempt {attempt}: invalid total_count")
@@ -160,6 +183,8 @@ def _complete_jobs(attempt, pages, run_id, head_sha):
         if not isinstance(rows, list):
             raise ValueError(f"attempt {attempt}: jobs must be an array")
         for job in rows:
+            if not isinstance(job, dict):
+                raise ValueError(f"attempt {attempt}: job must be an object")
             jid = _positive_int(job.get("id"), "job.id")
             if jid in ids:
                 raise ValueError(f"attempt {attempt}: duplicate job id {jid}")
@@ -232,6 +257,7 @@ def _attempt_summary(number, pages, run_id, head_sha, seen_before,
             for job in jobs
         ),
         "observed_parallel_wall_seconds": wall,
+        "observed_runner_active_wall_seconds": _active_wall_seconds(valid),
         "observed_queued_seconds": round(
             sum(item["queued_seconds"] for item in valid), 3
         ),
@@ -251,6 +277,10 @@ def analyse_run(run, jobs_pages_by_attempt):
     All attempts and all jobs pages must be provided; missing evidence refuses
     calculation rather than silently changing which attempt is first.
     """
+    if not isinstance(run, dict):
+        raise ValueError("run must be an object")
+    if not isinstance(jobs_pages_by_attempt, dict):
+        raise ValueError("jobs pages by attempt must be an object")
     run_id = _positive_int(run.get("id"), "run.id")
     maximum = _positive_int(run.get("run_attempt"), "run.run_attempt")
     head_sha = run.get("head_sha")
@@ -324,6 +354,9 @@ def analyse_run(run, jobs_pages_by_attempt):
             "jobs API lacks the complete workflow dependency graph; observed "
             "parallel wall time is NOT a proven critical-path DAG",
             "sum of observed runner execution seconds is NOT billed runner-minutes",
+            "runner active wall time is the union of observed execution intervals; "
+            "it excludes gaps without observed execution, not the queue of every job, "
+            "and is not a proven critical path",
             "timestamp-inconsistent rerun records are retained but excluded "
             "from that attempt's work/queue totals; attribution unknown",
             "jobs created before the latest rerun or with unavailable rerun "
@@ -358,13 +391,13 @@ def main(argv=None):
                 json.loads(pathlib.Path(path_text).read_text(encoding="utf-8"))
             )
         report = analyse_run(run, pages)
+        encoded = json.dumps(report, sort_keys=True, indent=2) + "\n"
+        if args.output:
+            args.output.write_text(encoded, encoding="utf-8")
+        else:
+            sys.stdout.write(encoded)
     except (OSError, ValueError, TypeError) as exc:
         parser.error(str(exc))
-    encoded = json.dumps(report, sort_keys=True, indent=2) + "\n"
-    if args.output:
-        args.output.write_text(encoded, encoding="utf-8")
-    else:
-        sys.stdout.write(encoded)
     return 0
 
 
