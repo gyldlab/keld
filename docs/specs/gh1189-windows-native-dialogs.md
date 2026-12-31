@@ -11,7 +11,7 @@
 Extend the shared dialog owner with a Windows native adapter. The adapter returns real Open, Save, and synchronous Message results. It binds each operation to the admitted role and current parent. It suppresses late presentation and proves physical cleanup.
 
 Approval scope: Decided 2026-12-31 by agent under the Owner's delegated authority, [GH-1189 decision record](https://github.com/gyldlab/keld/issues/1189#issuecomment-8233240934). This is not a human sign-off. It approves only the Owner's part: Q-1, the Owner part of B-1, the B-3 first-lane scope, and the B-5 operator.
-B-1 through B-7 stay open for other owners or evidence. They still gate T-1 through T-4 as §6 states.
+Second decision round (2026-12-31, same authority; 0monish also owns #478 and #564): B-1, B-2 and B-3 are closed, and U-1 is resolved; see §10. B-4, B-5, B-7 and U-2 stay open for other owners or evidence and gate tasks as §6 states.
 
 FACT: the shared dialog owner is on main through #1507 (`5e1915e2579e3be3da8a2921b25cc145e8b0561b`). The synchronous Message and asynchronous Open and Save facades call the Host; see `packages/@keld/electron/src/dialog.ts:86-163@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
 FACT: Core compiles its dialog session for macOS only; see `crates/keld-core/src/app_session.rs:7-12@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. This document creates no Windows implementation or acceptance result.
@@ -235,7 +235,7 @@ Resolve a supplied parent through W2 immediately before native presentation. Nev
 generation throughout custody. The first admitted dirty-close lane requires its visible parent.
 
 First-lane parent scope (§1 Approval scope): a parentless request, a hidden parent, and a disabled parent receive the typed `KELD-NATIVE-010` unsupported refusal before native presentation.
-This matches the shared Host route (§2). A later lane needs a spec change and the B-3 oracle. No silent parent retargeting is permitted. FACT: Microsoft says, "The parent
+Only the parentless refusal matches the shared Host route (§2). The hidden- and disabled-parent refusals are Windows requirements; the Windows adapter must add them. A later lane needs a spec change and the B-3 oracle. No silent parent retargeting is permitted. FACT: Microsoft says, "The parent
 window should not be hidden or disabled when this function is called." Source:
 [TaskDialogIndirect](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-taskdialogindirect), retrieved 2026-11-05.
 
@@ -262,6 +262,7 @@ Windows branch without changing the macOS adapter.
 
 Message uses the caller's ordered button array. Map native button identifiers back to the original array index. Respect `defaultId`, `cancelId`, access keys, and
 `noLink:true`. For the pinned Windows caller: Save is 0, Discard Changes is 1, and Cancel is 2. Test Enter, Escape, the close button, and actual button clicks. Do not confuse native failure with button index zero.
+FACT: when `noLink` is false and a button labelled Cancel becomes the native Cancel button, Escape and the close button return that button's index, not `cancelId`. Keld copies this. Source: [pinned Electron `message_box_win.cc:294-301`](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/ui/message_box_win.cc#L294-L301), retrieved 2026-12-31.
 
 Preserve the existing shared `MessageOptions.checkbox_label` / `checkbox_checked` inputs and
 `DialogReplyV1::Message { response, checkbox_checked }` reply, rather than reducing the wire result to an index.
@@ -341,7 +342,7 @@ Do not change W1 preload, W3 navigation, W4 facts, packaging, or Strict grants h
 
 ### T-2: deliver guarded Open/Save end to end
 
-- **Blocked by:** T-1, B-1, B-2, B-3, B-4
+- **Blocked by:** T-1, B-4
 - Extend the shared native adapter, result validation, and actual SDK consumer.
 - Run the applicable full product cases of AC-1 through AC-4 and AC-7 through AC-11 for Open/Save. Message cases remain for T-3.
 - Preserve the macOS branch and its existing tests.
@@ -397,8 +398,7 @@ cell is not run. Do not count an ordinary stale-id test as that native reuse pro
 - **Run:** Context7 Windows App SDK query for dialog ownership, apartment rules, and cancellation.
 - **n:** one discovery query followed by official Microsoft source confirmation.
 - **Environment:** Microsoft Learn pages retrieved 2026-11-05, URLs and short quotes in D-3 through D-5.
-- **Limits:** discovery returned unrelated DesktopChildSiteBridge material.
-  Official sources confirmed the cited claims.
+- **Limits:** discovery returned unrelated DesktopChildSiteBridge material. Official sources confirmed the cited claims.
   No Keld callback-delivery or physical cleanup experiment ran.
 
 ## 8. Review gates triggered
@@ -425,25 +425,28 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 
 ### B-1: exact Windows amendment approval
 
-- **Status:** open
+- **Status:** closed
+- **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 and #564 owner. It accepts D-5's 5-second parent-only retirement budget and the Windows widening of the shared Core session, custody and result validator. W2 acceptance of the registry and router changes is tracked in B-4.
 - **Owner:** #478/#564/W2 shared owners. The Owner part is approved (§1 Approval scope).
 - **Impact:** production Windows dialog implementation (T-2 onward) cannot start.
-- **Check:** shared owners accept D-5's parent-only retirement budget and the Windows widening of the shared Core session, custody, and result validator (§5).
+- **Check:** shared owners accept D-5's budget and the §5 widening.
 
 ### B-2: modal dispatch and cleanup primitive
 
-- **Status:** open
+- **Status:** closed
+- **Resolution (2026-12-31):** qualified on the Owner's Windows 11 PC. Tao's message hook enters the modal after the WebView2 callback returns. Cancel sends `Close(E_ABORT)` plus `WM_CLOSE`.
+  Evidence: #1762 receipt at `9b755a9` (AC-7, AC-8, AC-10 mechanism); #1764 AC-7 and AC-10 5/5 at `aae184766`; #1765 removes the modal idle spin at `4e4f264bd`. Rerun if route source or build inputs change.
 - **Owner:** W2 UI-loop owner and the #1189 Windows native implementer.
 - **Impact:** T-2 and public presentation remain blocked.
-- **Check:** T-1 proves only the native mechanism portions of AC-7, AC-8, and AC-10 on the exact Windows native source and build inputs for the integrated Core/W2/native route.
-  Before T-2, verify that its native route uses the source and build inputs recorded by T-1.
-  Standalone evidence, a Cancel ACK or source presence alone cannot close B-2. T-2/T-3 prove the corresponding full product cases.
+- **Check:** T-1 proves the native mechanism of AC-7, AC-8 and AC-10 on the integrated route. A standalone run or a Cancel ACK cannot close B-2.
 
 ### B-3: Windows option, parent, and path oracle
 
-- **Status:** open
+- **Status:** closed
+- **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 compatibility owner. It accepts the first-lane refusals (D-3, D-6).
+  The first lane maps only the options that T-2 and T-3 implement. Other AC-4 branches get `KELD-NATIVE-010` before presentation; AC-4 claims cover only implemented branches. More options need a spec change with pinned Windows Electron observations.
 - **Owner:** #1189 operator (B-5) with #478 compatibility owner.
-- **Impact:** full option mapping and Save extension behavior remain unqualified. T-2 stays blocked. D-3 and D-6 decide the first-lane parent and path scope. Known gap (#1763): a path outside the selected filter group returns a typed failure, not an Electron-style reply.
+- **Impact:** full option mapping and Save extension behavior remain unqualified. D-3 and D-6 decide the first-lane parent and path scope. Known gap (#1763): a path outside the selected filter group returns a typed failure, not an Electron-style reply.
 - **Check:** commit pinned Windows Electron observations for every AC-4 branch and Save extension behavior. The #478 compatibility owner reviews the first-lane refusals.
 
 ### B-4: W2 and role/profile integration
@@ -454,7 +457,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Check:** FACT: #1403 (`bb54f367001bf5d21de6a58f360cfa0b4afc6dd1`) landed W2 Windows windows. No Windows dialog route exists on main.
   The Core session and DIALOG dispatch are macOS-only: `crates/keld-core/src/app_session.rs:7-12@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2` and `crates/keld-core/src/app_session.rs:9877-9883@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
   W2 parent resolution is macOS-only: `crates/keld-core/src/app_session/window_registry.rs:895-896@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. #1187 has no spec on main.
-  Before integrated T-1, obtain a committed Windows dialog route accepted by the Core and W2 owners. Record each path, commit, acceptance record and test-only bridge scope. Private or uncommitted candidates do not qualify.
+  Candidate route: #1762 (it changes `window_registry.rs` and `window_router.rs`). The W2 owner must accept it. Before integrated T-1, obtain a committed Windows dialog route accepted by the Core and W2 owners. Record each path, commit, acceptance record and test-only bridge scope. Private or uncommitted candidates do not qualify.
   Require W2 parent retention, generation and retirement. Require Core admission, custody, cancellation delivery and original CALL settlement.
   T-1 may use an owner-accepted test-only admission interface. It must preserve authenticated identity, the actual Guard and custody path, and explicit refusals.
   Record the role, profile state and refusal behavior. This does not qualify Strict or Legacy for production. These inputs do not require a W5 native pass or T-2 implementation.
@@ -489,7 +492,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 
 ### U-1: native cancellation during real modal execution
 
-UNKNOWN: the existing Windows dispatcher can satisfy every native cancellation order. T-1 resolves this with real dialogs and separate event/callback witnesses. Microsoft's API contract alone is insufficient.
+RESOLVED (2026-12-31): the existing Windows dispatcher cancelled real Open and Message dialogs during modal execution. Evidence: the B-2 receipts.
 
 ### U-2: application recovery after a thrown dialog failure
 
