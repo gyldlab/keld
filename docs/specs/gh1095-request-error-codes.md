@@ -1,17 +1,14 @@
 # Spec: request error codes split by dispatch proof (KEL-142 §7 revision)
 
-Status: approved — the owner approved revision r2 at `60280baa`
-([approval](https://github.com/gyldlab/keld/pull/1096#issuecomment-6364741222)),
-after `d1801f97`. r2 changes only the two items in "Revision r2" below.
+Status: approved, r2 at `60280baa`
+([owner approval](https://github.com/gyldlab/keld/pull/1096#issuecomment-6364741222)).
 Linear: GH-1095 (#517; tracker of record; linked from KEL-143) · Revises: KEL-142 §7 ·
 Owner: repository owner · Updated: 2026-10-23
 
 Code citations are at `origin/main` `516644b0`. Evidence for the current
-behaviour comes from the never-merge experiment PR #1082 (issue #1081). This
-draft authorizes no production change. Implementation starts only after the
-exact content is approved.
+behaviour comes from the never-merge experiment PR #1082 (issue #1081).
 
-## Revision r2 (2026-10-23, docs only; needs a new owner approval)
+## Revision r2 (2026-10-23, docs only)
 
 The implementation review of PR #1105 found two defects in the approved
 content. Owner decision 3 authorized drafting this revision.

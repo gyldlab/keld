@@ -6,11 +6,7 @@ import {
   FrameKind,
   MAX_FRAME_LEN,
 } from "@keld/kipc";
-import {
-  channels,
-  dispatchApplicationCall,
-  echoChannel,
-} from "./channels.ts";
+import { channels, dispatchApplicationCall, echoChannel } from "./channels.ts";
 import { resolveEchoCall } from "./echo-call.ts";
 import type { EchoCallHandler } from "./types/channels.ts";
 
