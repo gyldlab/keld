@@ -148,11 +148,11 @@ A reporter script can change startup time. Measure it in a registered hidden-win
 
 ### Q-1: Event source
 
-[GH-394](https://github.com/gyldlab/keld/issues/394) is open. Options: a host-owned double-`requestAnimationFrame` reporter, or load finish as a divergence. Recommendation: run the GH-394 hidden-paint experiment first. If the reporter does not fire while hidden, take the divergence. A frame callback is not proof of a composited frame.
+[GH-394](https://github.com/gyldlab/keld/issues/394) is open. Options: a host-owned double-`requestAnimationFrame` reporter, or load finish as a divergence. Decision (2027-01-01, delegated by @0monish): run the GH-394 hidden-paint experiment first. If the reporter does not fire while hidden, take the divergence. A frame callback is not proof of a composited frame.
 
 ### Q-2: Reporter binding
 
-Approve the reporter lifetime and its source binding. This applies only to the reporter option.
+Open until the Q-1 experiment ends. If the reporter wins, its lifetime and source binding need approval.
 
 ### B-1: Window cells do not exist
 - **Status:** open

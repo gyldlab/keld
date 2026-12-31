@@ -157,15 +157,15 @@ Constructor-time work only. Measure the effect on the first visible frame before
 
 At v44.4.5, a non-normal `titleBarStyle` makes the window frameless ([source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/native_window.cc#L104)).
 macOS then keeps the window buttons ([source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/native_window_mac.mm#L291)).
-An unknown style string reads as normal. Recommendation: follow Electron, give no refusal, and take `trafficLightPosition` from the window's top left.
+An unknown style string reads as normal. Decision (2027-01-01, delegated by @0monish): follow Electron, give no refusal, and take `trafficLightPosition` from the window's top left.
 
 ### Q-2: skipTaskbar
 
-At v44.4.5, macOS `SetSkipTaskbar` has an empty body ([source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/native_window_mac.mm#L1021)). GH-456 asks to map it, and no divergence completes that request. Recommendation: the owner changes GH-456 so that macOS accepts the option with no effect, which is parity. Until then the option stays open.
+At v44.4.5, macOS `SetSkipTaskbar` has an empty body ([source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/native_window_mac.mm#L1021)). Decision (2027-01-01, delegated by @0monish): macOS accepts the option with no effect. That is parity, and it completes the GH-456 request.
 
 ### Q-3: Create-schema fields
 
-Approve the new create-schema fields and the level request.
+Decision (2027-01-01, delegated by @0monish): add the create-schema fields and the level request. The public API and wire gates still need their review in the implementing PR.
 
 ### U-1: API availability
 
