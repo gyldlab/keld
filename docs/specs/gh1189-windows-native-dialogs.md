@@ -299,7 +299,7 @@ click. FACT: `TDM_CLICK_BUTTON` "Simulates the action of a button click in a tas
 Use the shared 600-second interaction deadline. Keep the 10-second live-link timeout cleanup requirement. Keep the 5-second Host-observed role/link retirement cleanup
 requirement. FACT: #1308 records these approved design bounds at `docs/specs/gh478-guarded-macos-dialog-broker.md:853@526c504dbdbcbc383649d6243cec047c7b1f39da`.
 FACT: main sets the 600-second deadline at `crates/keld-core/src/app_session/dialog_session.rs:30@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. These bounds are Windows acceptance targets, not measured Windows results. For parent-only retirement (destruction or replacement of the original parent generation while the role and link remain live),
-this Windows amendment proposes the same 5-second cleanup budget from Host observation of that retirement. B-1 must approve this mapping with the shared owners before T-2.
+B-1 records acceptance of this Windows amendment’s 5-second cleanup budget. B-4 and current route qualification remain separate prerequisites.
 Use the existing cleanup owner and clocks; do not add a timer or extend existing Host, IPC, or shutdown clocks.
 
 A healthy link gets independent Cancel and original terminal frames. A dead link gets native cleanup without fabricated delivery. Do not retry an original dialog after an
@@ -428,14 +428,14 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Status:** closed
 - **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 and #564 owner. It accepts D-5's 5-second parent-only retirement budget and the Windows widening of the shared Core session, custody and result validator. W2 acceptance of the registry and router changes is tracked in B-4.
 - **Owner:** #478/#564/W2 shared owners. The Owner part is approved (§1 Approval scope).
-- **Impact:** production Windows dialog implementation (T-2 onward) cannot start.
+- **Impact (historical):** B-1 blocked T-2 onward before its recorded acceptance. Other open gates still apply.
 - **Check:** shared owners accept D-5's budget and the §5 widening.
 
 ### B-2: modal dispatch and cleanup primitive
 
-- **Status:** closed
-- **Resolution (2026-12-31):** qualified on the Owner's Windows 11 PC. Tao's message hook enters the modal after the WebView2 callback returns. Cancel sends `Close(E_ABORT)` plus `WM_CLOSE`.
-  Evidence: #1762 receipt at `9b755a9` (AC-7, AC-8, AC-10 mechanism); #1764 AC-7 and AC-10 5/5 at `aae184766`; #1765 removes the modal idle spin at `4e4f264bd`. Rerun if route source or build inputs change.
+- **Status:** open (current route qualification pending)
+- **Historical observation (2026-12-31):** tested on the Owner's Windows 11 PC. Tao's message hook enters the modal after the WebView2 callback returns. Cancel sends `Close(E_ABORT)` plus `WM_CLOSE`.
+  Historical evidence: [#1762 `9b755a9`](https://github.com/gyldlab/keld/pull/1762#issuecomment-8235542045) did not run cases 6–7. [#1764](https://github.com/gyldlab/keld/pull/1764) records AC-10 at `1ed40a7db` plus its test fix, earlier AC-7, and AC-9 plus T-3 results on `aae184766`. Current integrated-route evidence remains pending.
 - **Owner:** W2 UI-loop owner and the #1189 Windows native implementer.
 - **Impact:** T-2 and public presentation remain blocked.
 - **Check:** T-1 proves the native mechanism of AC-7, AC-8 and AC-10 on the integrated route. A standalone run or a Cancel ACK cannot close B-2.
@@ -469,7 +469,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Status:** closed
 - **Resolution (2026-12-31):** independent agent reviews approve the unsafe, public API and dependency gates of #1762 (comment 8249268941), #1763, #1764 and #1765. They are not a human sign-off; maintainer merge still applies.
 - **Owner:** independent native-safety reviewer. The Owner designated the operator (§1 Approval scope).
-- **Impact:** no native build or run of T-1's test-only fixture, and no native production calls.
+- **Impact (historical):** pre-approval fixture build/run restriction. Only the recorded scope applies; no production authorization is inferred.
 - **Check:** Operator: the Owner's Windows 11 PC (Home 10.0.26300), with a fresh GH-1189 claim and an exclusive device slot.
   An independent review approves the exact source, manifest, Cargo features, unsafe calls, process custody and FFI plan, as `crates/keld-wv/examples/AGENTS.md` requires.
 
@@ -478,7 +478,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Status:** closed
 - **Resolution (2026-12-31):** 0monish, #564 author, accepted Windows use of the facade and owns T-3 (#564 comment).
 - **Owner:** #564 and the existing API/WorkerLink owners.
-- **Impact:** no Windows synchronous compatibility result can be claimed. T-3 cannot start.
+- **Impact (historical):** B-6 blocked T-3 before the recorded decision. Current qualification remains separate.
 - **Check:** FACT: the existing-link facade is on main: `packages/@keld/api/src/app.ts:1081-1094@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
   #564 owners accept its Windows use and designate the implementation owner before T-3.
   T-3 produces AC-5, AC-6, and AC-9 evidence afterward. Those results gate claims, not task entry.
@@ -492,7 +492,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 
 ### U-1: native cancellation during real modal execution
 
-RESOLVED (2026-12-31): the existing Windows dispatcher cancelled real Open and Message dialogs during modal execution. Evidence: the B-2 receipts.
+HISTORICAL EVIDENCE (2026-12-31): Open and Message cancellation was reported on earlier revisions. Current integrated-route acceptance remains pending under B-2 and B-4.
 
 ### U-2: application recovery after a thrown dialog failure
 
