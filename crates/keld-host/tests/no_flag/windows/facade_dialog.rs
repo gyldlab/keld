@@ -1,6 +1,6 @@
-//! GH-1189 T-1/T-2: the test-gated Windows Open and Save routes through the
-//! real Electron facade, Core custody and the Common Item Dialog, with
-//! independent Win32 witnesses.
+//! GH-1189 T-1/T-2/T-3: the test-gated Windows Open, Save and Message routes
+//! through the real Electron facade, Core custody, the Common Item Dialog and
+//! the task dialog, with independent Win32 witnesses.
 //! Operator receipt only: run on the designated device with `--ignored
 //! --test-threads=1` and the facade Host features.
 
@@ -9,7 +9,7 @@ use crate::support::process::{
     assert_process_signaled, open_process_for_wait, terminate_test_process,
 };
 use crate::support::window::app_top_level_windows;
-use crate::{PRODUCT_DEADLINE, ui_end_kill_switch};
+use crate::{PRODUCT_DEADLINE, PRODUCT_TITLE, ui_end_kill_switch};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -18,9 +18,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, EnumChildWindows, FindWindowExW, GW_OWNER, GetClassNameW, GetDlgItem, GetParent,
-    GetWindow, IDCANCEL, IDOK, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
-    SetForegroundWindow, WM_GETTEXT, WM_SETTEXT,
+    BM_CLICK, EnumChildWindows, FindWindowExW, GUITHREADINFO, GW_OWNER, GetClassNameW, GetDlgItem,
+    GetGUIThreadInfo, GetParent, GetWindow, GetWindowThreadProcessId, IDCANCEL, IDOK, IsWindow,
+    IsWindowVisible, PostMessageW, SC_CLOSE, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetForegroundWindow, WM_GETTEXT, WM_KEYDOWN, WM_SETTEXT, WM_SYSCOMMAND,
 };
 
 /// Tao's class for a Keld window.
@@ -140,6 +141,14 @@ fn wait_gone(run: &FacadeRun, hwnd: isize, since: Instant) -> Duration {
 }
 
 fn send(hwnd: HWND, message: u32, lparam: isize) {
+    send_message(hwnd, message, 0, lparam);
+}
+
+fn send_wparam(hwnd: HWND, message: u32, wparam: usize) {
+    send_message(hwnd, message, wparam, 0);
+}
+
+fn send_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize) {
     let mut result = 0_usize;
     assert_ne!(
         // SAFETY: a message to a live control of the test-owned Host's dialog.
@@ -149,7 +158,7 @@ fn send(hwnd: HWND, message: u32, lparam: isize) {
             SendMessageTimeoutW(
                 hwnd,
                 message,
-                0,
+                wparam,
                 lparam,
                 SMTO_ABORTIFHUNG,
                 SEND_TIMEOUT_MS,
@@ -718,6 +727,94 @@ fn windows_t1_browser_exit_while_modal_closes_the_dialog() {
     dialogs.close();
 }
 
+/// T-1 AC-8 timeout: the role-local deadline of an admitted Open expires
+/// while its dialog is visible. The link abandons the original (KELD-IPC-006)
+/// and sends a fresh Cancel; the Host closes the dialog with the parent alive
+/// and writes the original's terminal, which drains the abandoned slot. The
+/// same link and parent then select an Open path.
+#[test]
+#[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
+fn windows_t1_open_deadline_while_modal_closes_the_dialog() {
+    const ROLE_DEADLINE_MS: u64 = 2000;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    run.send(&format!("CYCLE {id} deadline {ROLE_DEADLINE_MS} open"));
+    assert_eq!(run.read("CYCLE_SENT")["token"], "deadline");
+    let dialog = wait_dialog(&mut run, parent);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent), "a timeout must not destroy the parent");
+    let polls = cycle_drained(&mut run, "deadline");
+    assert_eq!(self::dialogs(run.pid()), [], "a late dialog appeared");
+    println!(
+        "KELD_GH1189_T1_DEADLINE visible_to_gone_ms={} drain_polls={polls}",
+        elapsed.as_millis()
+    );
+    select(
+        &mut run,
+        id,
+        parent,
+        &dialogs.file("known.txt"),
+        "after-deadline",
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-1 AC-7: caller cancellation wins before the Open presentation barrier
+/// opens. The parent's keyboard move loop (`SC_MOVE`) holds Tao's outer hook,
+/// the only modal entry, so the admitted Open waits queued while its role
+/// deadline sends Cancel. After the loop ends no dialog appears, Core drains
+/// the original, and the same link and parent select an Open path.
+#[test]
+#[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
+fn windows_t1_cancel_before_presentation_shows_no_late_open() {
+    const SC_MOVE: usize = 0xF010;
+    const ROLE_DEADLINE_MS: u64 = 750;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    // SAFETY: a posted system command with no pointers to the live parent.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_SYSCOMMAND, SC_MOVE, 0) };
+    assert_ne!(posted, 0, "post SC_MOVE");
+    wait_move_size(parent, true);
+
+    run.send(&format!("CYCLE {id} early {ROLE_DEADLINE_MS} manual open"));
+    assert_eq!(run.read("CYCLE_SENT")["token"], "early");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "CYCLE_ERROR", "{value}");
+    assert_eq!(value["code"], "KELD-IPC-006", "{value}");
+    assert!(
+        in_move_size(parent),
+        "the barrier hold ended before the cancellation"
+    );
+    assert_eq!(self::dialogs(run.pid()), [], "a dialog appeared while held");
+
+    // SAFETY: a posted key-down with no pointers; the move loop reads it.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_KEYDOWN, VK_ESCAPE, 0) };
+    assert_ne!(posted, 0, "post Escape");
+    wait_move_size(parent, false);
+    run.send("DRAIN early");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "CYCLE_DRAINED", "custody never drained: {value}");
+    assert_eq!(self::dialogs(run.pid()), [], "a late dialog appeared");
+    println!("KELD_GH1189_T1_EARLY_CANCEL {value}");
+
+    select(
+        &mut run,
+        id,
+        parent,
+        &dialogs.file("known.txt"),
+        "after-early-cancel",
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
 /// T-2: a typed Save location is returned and never created; then a Cancel.
 #[test]
 #[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
@@ -896,6 +993,979 @@ fn windows_t2_open_directory_with_filters_picks_a_folder_then_cancel() {
     assert_eq!(value["canceled"], true);
     assert_eq!(value["filePaths"], serde_json::json!([]));
     super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// `VK_ESCAPE` and `TDM_CLICK_VERIFICATION` (`WM_USER + 113`); their
+/// features are not on this test line.
+const VK_ESCAPE: usize = 0x1B;
+const TDM_CLICK_VERIFICATION: u32 = 0x0400 + 113;
+
+unsafe extern "system" fn visit_button(hwnd: HWND, state: LPARAM) -> i32 {
+    // SAFETY: `labelled_button` passes one exclusive slot, valid through this
+    // synchronous enumeration; the callback is not retained.
+    let found = unsafe { &mut *(state as *mut Vec<(isize, String)>) };
+    if class_of(hwnd) == "Button" {
+        found.push((hwnd as isize, window_text(hwnd)));
+    }
+    1
+}
+
+/// The task dialog's own `Button` window labelled `label`, found among its
+/// descendants (`DirectUIHWND` > `CtrlNotifySink` > `Button`).
+fn labelled_button(dialog: isize, label: &str) -> HWND {
+    let mut found = Vec::<(isize, String)>::new();
+    // SAFETY: the callback borrows only this stack slot for this call; the
+    // parent is the live, non-null dialog just observed.
+    unsafe { EnumChildWindows(dialog as HWND, Some(visit_button), &raw mut found as LPARAM) };
+    let matches: Vec<isize> = found
+        .iter()
+        .filter(|(_, text)| text == label)
+        .map(|(hwnd, _)| *hwnd)
+        .collect();
+    let [button] = matches.as_slice() else {
+        panic!("expected one button {label:?}, found {found:?}");
+    };
+    *button as HWND
+}
+
+/// A real click on the task dialog's button or checkbox, by its label.
+fn click(dialog: isize, label: &str) {
+    let button = labelled_button(dialog, label);
+    // SAFETY: activation of the test-owned Host's dialog; BM_CLICK needs it.
+    unsafe { SetForegroundWindow(dialog as HWND) };
+    send(button, BM_CLICK, 0);
+}
+
+/// Set the verification checkbox with `TDM_CLICK_VERIFICATION`. The task
+/// dialog draws that checkbox itself (`DirectUIHWND`, no `Button` window), so
+/// it has no window to click; this is its documented click message.
+fn click_verification(dialog: isize, checked: bool) {
+    send_wparam(dialog as HWND, TDM_CLICK_VERIFICATION, usize::from(checked));
+}
+
+/// Escape as the dialog's thread reads it: a key-down posted to its focused
+/// control, which the dialog's own loop turns into `IDCANCEL`.
+fn escape(dialog: isize) {
+    // SAFETY: activation of the test-owned Host's dialog.
+    unsafe { SetForegroundWindow(dialog as HWND) };
+    let mut info = GUITHREADINFO {
+        cbSize: u32::try_from(size_of::<GUITHREADINFO>()).expect("struct size"),
+        ..Default::default()
+    };
+    // SAFETY: reads the dialog thread's id into nothing else, then its GUI
+    // state into this local, sized structure.
+    let focus = unsafe {
+        let thread = GetWindowThreadProcessId(dialog as HWND, std::ptr::null_mut());
+        assert_ne!(
+            GetGUIThreadInfo(thread, &raw mut info),
+            0,
+            "GUI thread info"
+        );
+        info.hwndFocus
+    };
+    let target = if focus.is_null() {
+        dialog as HWND
+    } else {
+        focus
+    };
+    // SAFETY: a posted key-down with no pointers, to a live window of the
+    // test-owned dialog's thread.
+    let posted = unsafe { PostMessageW(target, WM_KEYDOWN, VK_ESCAPE, 0) };
+    assert_ne!(posted, 0, "post Escape");
+}
+
+/// The title-bar close button, as the system menu sends it.
+fn close_button(dialog: isize) {
+    // SAFETY: a posted system command with no pointers to the live dialog.
+    let posted = unsafe { PostMessageW(dialog as HWND, WM_SYSCOMMAND, SC_CLOSE as usize, 0) };
+    assert_ne!(posted, 0, "post SC_CLOSE");
+}
+
+/// The pinned draw.io dirty-close Message through `showMessageBoxSync`.
+fn message_sync(run: &mut FacadeRun, id: u64, parent: isize, token: &str) -> isize {
+    run.send(&format!("MESSAGE {id} {token} drawio"));
+    let dialog = wait_dialog(run, parent);
+    println!("KELD_GH1189_T3_VISIBLE token={token} dialog={dialog} owner={parent}");
+    dialog
+}
+
+fn message_async(run: &mut FacadeRun, id: u64, parent: isize, token: &str, mode: &str) -> isize {
+    run.send(&format!("MESSAGE_ASYNC {id} {token} {mode}"));
+    assert_eq!(run.read("MESSAGE_SENT")["token"], token);
+    let dialog = wait_dialog(run, parent);
+    println!("KELD_GH1189_T3_VISIBLE token={token} dialog={dialog} owner={parent}");
+    dialog
+}
+
+fn message_settled(run: &mut FacadeRun, token: &str) -> (String, Value) {
+    let (kind, value) = run.next();
+    assert!(
+        kind == "MESSAGE_RESULT" || kind == "MESSAGE_ERROR",
+        "unexpected record {kind} {value}"
+    );
+    assert_eq!(value["token"], token);
+    (kind, value)
+}
+
+/// A user stimulus on the shown draw.io Message, then its settled record.
+fn answer(
+    run: &mut FacadeRun,
+    dialog: isize,
+    parent: isize,
+    token: &str,
+    stimulus: impl FnOnce(isize),
+) -> Value {
+    stimulus(dialog);
+    let elapsed = wait_gone(run, dialog, Instant::now());
+    assert!(live(parent));
+    let (kind, value) = message_settled(run, token);
+    println!(
+        "KELD_GH1189_T3_ANSWER token={token} gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(kind, "MESSAGE_RESULT", "{value}");
+    value
+}
+
+/// T-3 AC-5: each draw.io button returns its Windows index (Save 0, Discard
+/// Changes 1, Cancel 2) as a primitive before the caller's next statement;
+/// Escape and the close button return `cancelId` 2.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_sync_message_returns_each_windows_index_and_cancel_id() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    for (token, label, expected) in [
+        ("save", Some("&Save"), 0),
+        ("discard", Some("&Discard Changes"), 1),
+        ("cancel", Some("Cancel"), 2),
+        ("escape", None, 2),
+        ("close-button", None, 2),
+    ] {
+        let dialog = message_sync(&mut run, id, parent, token);
+        let value = answer(&mut run, dialog, parent, token, |dialog| match label {
+            Some(label) => click(dialog, label),
+            None if token == "escape" => escape(dialog),
+            None => close_button(dialog),
+        });
+        assert_eq!(value["response"], expected, "{token}");
+        assert_eq!(value["primitive"], true, "{token}");
+    }
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-5 (B): the reply holds the checkbox's final native state, in both
+/// transition directions and when left alone.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_message_checkbox_returns_its_final_state_both_ways() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    for (token, mode, set_to, button, response, final_state) in [
+        (
+            "off-to-on",
+            "checkbox-off",
+            Some(true),
+            "&Discard Changes",
+            1,
+            true,
+        ),
+        ("on-to-off", "checkbox-on", Some(false), "&Save", 0, false),
+        ("on-kept", "checkbox-on", None, "Cancel", 2, true),
+        ("off-kept", "checkbox-off", None, "&Save", 0, false),
+    ] {
+        let dialog = message_async(&mut run, id, parent, token, mode);
+        let value = answer(&mut run, dialog, parent, token, |dialog| {
+            if let Some(state) = set_to {
+                click_verification(dialog, state);
+            }
+            click(dialog, button);
+        });
+        assert_eq!(value["response"], response, "{token}");
+        assert_eq!(value["checkboxChecked"], final_state, "{token}");
+    }
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-8: the app destroys the parent while the Message is modal. The task
+/// dialog closes first, the original fails typed, and a Message on a new
+/// parent of the same Host returns the clicked index.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_parent_destroy_while_message_modal_closes_it_first() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let dialog = message_async(&mut run, id, parent, "destroy", "drawio");
+    let sent = Instant::now();
+    run.send(&format!("DESTROY {id}"));
+    let elapsed = wait_gone(&run, dialog, sent);
+    let mut original = None;
+    let mut finished = None;
+    while original.is_none() || finished.is_none() {
+        let (kind, value) = run.next();
+        match kind.as_str() {
+            "MESSAGE_RESULT" | "MESSAGE_ERROR" => original = Some((kind, value)),
+            "DESTROY_FINISHED" => finished = Some(value),
+            "CLOSED" | "DESTROY_RETURN" => {}
+            _ => panic!("unexpected record {kind} {value}"),
+        }
+    }
+    let (kind, value) = original.expect("original settled");
+    println!(
+        "KELD_GH1189_T3_PARENT_DESTROY gone_ms={} original={kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(kind, "MESSAGE_ERROR", "cleanup became a click: {value}");
+    let code = value["code"].as_str().expect("typed code");
+    assert!(
+        ["KELD-NATIVE-012", "KELD-NATIVE-016"].contains(&code),
+        "{value}"
+    );
+    assert_eq!(finished.expect("destroy finished")["closed"], 1);
+    assert!(!live(parent), "the parent must still be destroyed");
+
+    let (replacement, replacement_hwnd) = create(&mut run);
+    let dialog = message_sync(&mut run, replacement, replacement_hwnd, "replacement");
+    let value = answer(
+        &mut run,
+        dialog,
+        replacement_hwnd,
+        "replacement",
+        |dialog| {
+            click(dialog, "&Discard Changes");
+        },
+    );
+    assert_eq!(value["response"], 1);
+    super::destroy(&mut run, replacement);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-8/AC-10: Host Quit while the Message is modal closes it before its
+/// parent, never as a click, and the Host exits cleanly.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    let dialog = message_async(&mut run, id, parent, "quit", "drawio");
+    run.retain_descendants();
+    let sent = Instant::now();
+    run.send("QUIT_RAW");
+    let elapsed = wait_gone(&run, dialog, sent);
+    // The fixture reports the original's own outcome before it ends control,
+    // so this reads on past QUIT_ACCEPTED until both are seen.
+    let mut original = None;
+    let mut accepted = false;
+    while original.is_none() || !accepted {
+        let (kind, value) = run.next();
+        match kind.as_str() {
+            "MESSAGE_RESULT" | "MESSAGE_ERROR" => original = Some((kind, value)),
+            "QUIT_ACCEPTED" => accepted = true,
+            _ => panic!("unexpected record {kind} {value}"),
+        }
+    }
+    let (kind, value) = original.expect("original settled");
+    println!(
+        "KELD_GH1189_T3_QUIT gone_ms={} original={kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(
+        kind, "MESSAGE_ERROR",
+        "Quit cleanup became a click: {value}"
+    );
+    run.finish_quit();
+    dialogs.close();
+}
+
+/// AC-6: parent moves while the sync Message parks the Bun thread. The 16-byte
+/// kipc header alone puts this many Bounds facts past 8 KiB.
+const STREAM_MOVES: usize = 1000;
+const STREAM_MIN_FACTS: u64 = 8 * 1024 / 16;
+
+/// T-3 AC-6: while `showMessageBoxSync` parks the Bun main thread, the test
+/// moves the parent. At the statement after the call the mirror already holds
+/// the last Bounds and no fact listener or user `move` listener has run; they
+/// all run afterwards, in order.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_sync_message_parks_the_event_stream_until_return() {
+    use crate::support::window::native_control::{PhysicalCoordinates, move_by};
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    run.send(&format!("STREAM {id} stream"));
+    let dialog = wait_dialog(&mut run, parent);
+    let hwnd = usize::try_from(parent).expect("HWND");
+    {
+        let _physical = PhysicalCoordinates::enter();
+        for _ in 0..STREAM_MOVES {
+            move_by(hwnd, run.pid(), 1, 0);
+        }
+    }
+    // The independent witness: the parent's final native frame, read after
+    // the last move and before the Message returns.
+    let native = super::initial::capture_native(hwnd, run.pid());
+    let _ = answer_stream(&mut run, dialog, parent, &native);
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+fn answer_stream(
+    run: &mut FacadeRun,
+    dialog: isize,
+    parent: isize,
+    native: &crate::support::window::native_control::NativeState,
+) -> Value {
+    click(dialog, "&Save");
+    let elapsed = wait_gone(run, dialog, Instant::now());
+    assert!(live(parent));
+    let value = run.read("STREAM_RESULT");
+    println!(
+        "KELD_GH1189_T3_STREAM gone_ms={} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(value["response"], 0);
+    assert_eq!(value["atReturn"]["delivered"], 0, "a fact ran in the park");
+    assert_eq!(value["atReturn"]["moves"], 0, "a listener ran in the park");
+    // Bounds are logical; the native outer frame is physical (1 px slack, as
+    // the initial-geometry receipt allows).
+    let mirror_x = value["atReturn"]["mirrorX"].as_f64().expect("mirror X");
+    assert!(
+        (mirror_x * native.scale - f64::from(native.window.outer_rect[0])).abs() <= 1.0,
+        "the mirror lacked the last native position at return: {value} native={native:?}"
+    );
+    assert_eq!(
+        value["atReturn"]["mirrorX"], value["lastX"],
+        "the delivered stream did not end at the mirror's Bounds"
+    );
+    let delivered = value["delivered"].as_u64().expect("delivered count");
+    assert!(
+        delivered >= STREAM_MIN_FACTS,
+        "stream under 8 KiB: {delivered} facts"
+    );
+    assert_eq!(value["moves"], delivered);
+    for witness in ["increasing", "returnFirst", "interleaved"] {
+        assert_eq!(value[witness], true, "{witness}: {value}");
+    }
+    value
+}
+
+/// One timed-out CYCLE settles: its original fails KELD-IPC-006 (never a
+/// Busy 013), then Core answers the repeated Cancel `AlreadyCompleted`, which
+/// it writes only after freeing custody and writing the original terminal.
+/// Returns how many Cancel calls that took.
+fn cycle_drained(run: &mut FacadeRun, token: &str) -> u64 {
+    let (kind, value) = run.next();
+    assert_ne!(
+        value["code"], "KELD-NATIVE-013",
+        "{token}: Core refused the Message as Busy"
+    );
+    assert_eq!(kind, "CYCLE_ERROR", "{token}: {value}");
+    assert_eq!(value["token"], token);
+    assert_eq!(value["code"], "KELD-IPC-006", "{token}: {value}");
+    let (kind, value) = run.next();
+    assert_eq!(
+        kind, "CYCLE_DRAINED",
+        "{token}: custody never drained: {value}"
+    );
+    assert_eq!(value["token"], token);
+    value["polls"].as_u64().expect("drain polls")
+}
+
+/// T-3 AC-9: 257 admitted Messages each hit the role-local deadline. The
+/// link abandons the original and sends a fresh Cancel; the Host closes the
+/// dialog and still writes the original's terminal, which drains the
+/// abandoned slot. Without that terminal the 257th abandon passes the
+/// transport's 256 cap and the link closes. Afterwards the same link and
+/// parent still show a Message and select an Open path.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_257_cancel_cycles_keep_one_link_healthy() {
+    const CYCLES: usize = 257;
+    const ROLE_DEADLINE_MS: u64 = 2000;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let mut slowest = Duration::ZERO;
+    for cycle in 0..CYCLES {
+        let token = format!("c{cycle}");
+        run.send(&format!("CYCLE {id} {token} {ROLE_DEADLINE_MS}"));
+        assert_eq!(run.read("CYCLE_SENT")["token"], token.as_str());
+        let probe = Instant::now() + Duration::from_secs(5);
+        while self::dialogs(run.pid()).is_empty() && Instant::now() < probe {
+            thread::park_timeout(Duration::from_millis(5));
+        }
+        if self::dialogs(run.pid()).is_empty() {
+            let (kind, value) = run.next();
+            assert_ne!(
+                value["code"], "KELD-NATIVE-013",
+                "cycle {cycle}: Core refused the Message as Busy; the previous \
+                 cycle's custody was not drained before this one"
+            );
+            panic!("cycle {cycle}: no dialog appeared; next record {kind} {value}");
+        }
+        let dialog = wait_dialog(&mut run, parent);
+        let elapsed = wait_gone(&run, dialog, Instant::now());
+        assert!(live(parent));
+        slowest = slowest.max(elapsed);
+        let polls = cycle_drained(&mut run, &token);
+        println!(
+            "KELD_GH1189_T3_CYCLE {cycle} visible_to_gone_ms={} drain_polls={polls}",
+            elapsed.as_millis()
+        );
+    }
+    println!(
+        "KELD_GH1189_T3_CYCLES n={CYCLES} slowest_visible_to_gone_ms={}",
+        slowest.as_millis()
+    );
+    let dialog = message_sync(&mut run, id, parent, "after-cycles");
+    let value = answer(&mut run, dialog, parent, "after-cycles", |dialog| {
+        click(dialog, "&Discard Changes");
+    });
+    assert_eq!(value["response"], 1);
+    select(
+        &mut run,
+        id,
+        parent,
+        &dialogs.file("known.txt"),
+        "after-cycles-open",
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// Real key presses through `SendInput` to the foreground task dialog.
+fn keys(sequence: &[(u16, bool)]) {
+    use crate::support::window::user32_input::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    };
+    let inputs: Vec<INPUT> = sequence
+        .iter()
+        .map(|&(key, down)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+                    ..Default::default()
+                },
+            },
+        })
+        .collect();
+    // SAFETY: a local, initialized INPUT array of the given count and size.
+    let sent = unsafe {
+        SendInput(
+            u32::try_from(inputs.len()).expect("input count"),
+            inputs.as_ptr(),
+            i32::try_from(size_of::<INPUT>()).expect("INPUT size"),
+        )
+    };
+    assert_eq!(
+        sent as usize,
+        inputs.len(),
+        "SendInput: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// Fail clearly when a shell notification toast holds the foreground: it
+/// blocks activation, so keyboard and focus receipts cannot run. The test
+/// never dismisses it or changes notification settings.
+fn assert_no_notification_foreground() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: a read of the current foreground window handle.
+    let foreground = unsafe { GetForegroundWindow() };
+    if foreground.is_null() {
+        return;
+    }
+    assert!(
+        !(class_of(foreground) == "Windows.UI.Core.CoreWindow"
+            && window_text(foreground) == "New notification"),
+        "ShellExperienceHost \"New notification\" holds the foreground; an \
+         operator must dismiss it before this receipt can run"
+    );
+}
+
+/// Meet `SetForegroundWindow`'s documented rule after an unattended stretch,
+/// such as the 257-cycle receipt: a zero mouse move makes this process the one
+/// that "received the last input event", and it then lets the Host process
+/// `host` alone take the foreground as an operator's input would.
+/// <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setforegroundwindow>
+fn claim_foreground_right(host: u32) {
+    use crate::support::window::user32_input::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: MOUSEEVENTF_MOVE,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one local, initialized INPUT of the given size; a zero move.
+    let sent = unsafe {
+        SendInput(
+            1,
+            &raw const input,
+            i32::try_from(size_of::<INPUT>()).expect("INPUT size"),
+        )
+    };
+    assert_eq!(sent, 1, "SendInput: {}", std::io::Error::last_os_error());
+    // SAFETY: a process-id-only call with no pointers.
+    let allowed = unsafe { AllowSetForegroundWindow(host) };
+    assert_ne!(
+        allowed,
+        0,
+        "AllowSetForegroundWindow: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// Make the dialog foreground, so `SendInput` reaches it; refuse otherwise.
+fn foreground_dialog(dialog: isize, host: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    claim_foreground_right(host);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        // SAFETY: activation of, then a read about, the test-owned dialog.
+        let foreground = unsafe {
+            SetForegroundWindow(dialog as HWND);
+            GetForegroundWindow()
+        };
+        if foreground as isize == dialog {
+            return;
+        }
+        assert_no_notification_foreground();
+        assert!(
+            Instant::now() < deadline,
+            "the dialog never became foreground: {foreground:?}"
+        );
+        thread::park_timeout(Duration::from_millis(10));
+    }
+}
+
+/// T-3 AC-5 (B) by keyboard: typed input only, in one `SendInput` batch so
+/// the dialog reads it in order. The checkbox's access key (Alt+R) toggles it,
+/// as a Win32 check box access key does (a following Space toggles it back),
+/// and Alt+D (`&Discard Changes`) answers. Both directions.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_message_checkbox_toggles_from_the_keyboard() {
+    use crate::support::window::user32_input::VK_MENU;
+    const KEY_R: u16 = 0x52;
+    const KEY_D: u16 = 0x44;
+    let alt = |key: u16| [(VK_MENU, true), (key, true), (key, false), (VK_MENU, false)];
+    let sequence: Vec<(u16, bool)> = alt(KEY_R).into_iter().chain(alt(KEY_D)).collect();
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let host = run.pid();
+    for (token, mode, final_state) in [
+        ("key-off-to-on", "checkbox-key-off", true),
+        ("key-on-to-off", "checkbox-key-on", false),
+    ] {
+        let dialog = message_async(&mut run, id, parent, token, mode);
+        let value = answer(&mut run, dialog, parent, token, |dialog| {
+            foreground_dialog(dialog, host);
+            keys(&sequence);
+        });
+        assert_eq!(value["response"], 1, "{token}");
+        assert_eq!(value["checkboxChecked"], final_state, "{token}");
+    }
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// Whether the task dialog's button `label` is a command link: its
+/// `BS_TYPEMASK` bits are `BS_COMMANDLINK` or, for the default button,
+/// `BS_DEFCOMMANDLINK` (`CommCtrl.h`).
+fn is_command_link(dialog: isize, label: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW};
+    const BS_TYPEMASK: i32 = 0xF;
+    const BS_COMMANDLINK: i32 = 0xE;
+    const BS_DEFCOMMANDLINK: i32 = 0xF;
+    // SAFETY: reads the style of a live button of the test-owned dialog.
+    let style = unsafe { GetWindowLongW(labelled_button(dialog, label), GWL_STYLE) };
+    matches!(style & BS_TYPEMASK, BS_COMMANDLINK | BS_DEFCOMMANDLINK)
+}
+
+/// T-3 AC-5 by keyboard and layout: Enter selects `defaultId`, an access key
+/// selects its button, `noLink: false` makes custom buttons command links
+/// (Cancel stays a common button) and `noLink: true` keeps push buttons, and
+/// an untitled Message takes the app name as Electron does.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_message_enter_access_key_links_and_title() {
+    use crate::support::window::user32_input::VK_MENU;
+    const VK_RETURN: u16 = 0x0D;
+    const KEY_S: u16 = 0x53;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let host = run.pid();
+
+    let dialog = message_async(&mut run, id, parent, "enter", "default-1");
+    let value = answer(&mut run, dialog, parent, "enter", |dialog| {
+        foreground_dialog(dialog, host);
+        keys(&[(VK_RETURN, true), (VK_RETURN, false)]);
+    });
+    assert_eq!(value["response"], 1, "Enter selects defaultId 1");
+
+    let dialog = message_async(&mut run, id, parent, "access-key", "drawio");
+    assert_eq!(window_text(dialog as HWND), "Confirm");
+    assert!(!is_command_link(dialog, "&Save"));
+    assert!(!is_command_link(dialog, "&Discard Changes"));
+    let value = answer(&mut run, dialog, parent, "access-key", |dialog| {
+        foreground_dialog(dialog, host);
+        keys(&[
+            (VK_MENU, true),
+            (KEY_S, true),
+            (KEY_S, false),
+            (VK_MENU, false),
+        ]);
+    });
+    assert_eq!(value["response"], 0, "Alt+S selects &Save");
+
+    let dialog = message_async(&mut run, id, parent, "links", "links");
+    assert!(is_command_link(dialog, "&Save"));
+    assert!(is_command_link(dialog, "&Discard Changes"));
+    assert!(!is_command_link(dialog, "Cancel"));
+    let value = answer(&mut run, dialog, parent, "links", |dialog| {
+        click(dialog, "&Discard Changes");
+    });
+    assert_eq!(value["response"], 1, "a command link keeps its index");
+
+    let dialog = message_async(&mut run, id, parent, "untitled", "untitled");
+    assert_eq!(window_text(dialog as HWND), PRODUCT_TITLE, "the app name");
+    let value = answer(&mut run, dialog, parent, "untitled", |dialog| {
+        click(dialog, "Cancel");
+    });
+    assert_eq!(value["response"], 2);
+
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-8 role loss: the Bun generation exits while the Message is modal.
+/// Core retires the role and the dialog closes with the parent alive; the
+/// same Host's replacement link gets the clicked index of a new Message.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_role_loss_while_message_modal_closes_it() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    let dialog = message_async(&mut run, id, parent, "role-loss", "drawio");
+    let old_bun = open_process_for_wait(run.bun_pid, false);
+    run.send("CRASH");
+    run.read("CRASHING");
+    assert_process_signaled(&old_bun, "crashed Bun generation");
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent), "role loss must not destroy the parent");
+    println!(
+        "KELD_GH1189_T3_ROLE_LOSS gone_ms_after_bun_exit={}",
+        elapsed.as_millis()
+    );
+
+    let ready = dialogs.fixture.reconnect(&mut run);
+    let replay = ready["windows"].as_array().expect("Ready replay");
+    assert_eq!(replay.len(), 1, "{ready}");
+    assert_eq!(replay[0]["id"], id);
+    assert_eq!(parents(run.pid()), [parent]);
+    run.retain_descendants();
+    let dialog = message_async(&mut run, id, parent, "replacement-link", "drawio");
+    let value = answer(&mut run, dialog, parent, "replacement-link", |dialog| {
+        click(dialog, "&Discard Changes");
+    });
+    assert_eq!(value["response"], 1);
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3: the shipped `keld-host` embeds the Common Controls 6 dependency that
+/// `TaskDialogIndirect` needs (`build.rs`). The linker writes the manifest
+/// into the image's resources as plain XML, so its bytes hold the identity.
+#[test]
+fn windows_host_exe_embeds_the_common_controls_6_dependency() {
+    let image = fs::read(env!("CARGO_BIN_EXE_keld-host")).expect("keld-host image");
+    let text = String::from_utf8_lossy(&image);
+    let dependency = text
+        .find("name=\"Microsoft.Windows.Common-Controls\"")
+        .or_else(|| text.find("name='Microsoft.Windows.Common-Controls'"))
+        .map(|at| &text[at..text.len().min(at + 200)]);
+    let dependency = dependency.expect("keld-host manifest names Common Controls");
+    assert!(
+        dependency.contains("6.0.0.0") && dependency.contains("6595b64144ccf1df"),
+        "{dependency}"
+    );
+}
+
+/// Whether `window`'s UI thread is in a move or size loop (`GUI_INMOVESIZE`).
+fn in_move_size(window: isize) -> bool {
+    const GUI_INMOVESIZE: u32 = 0x2;
+    let mut info = GUITHREADINFO {
+        cbSize: u32::try_from(size_of::<GUITHREADINFO>()).expect("struct size"),
+        ..Default::default()
+    };
+    // SAFETY: reads the window's thread id, then that thread's GUI state into
+    // this local, sized structure.
+    let read = unsafe {
+        let thread = GetWindowThreadProcessId(window as HWND, std::ptr::null_mut());
+        GetGUIThreadInfo(thread, &raw mut info)
+    };
+    assert_ne!(read, 0, "GUI thread info");
+    info.flags & GUI_INMOVESIZE != 0
+}
+
+fn wait_move_size(window: isize, inside: bool) {
+    let deadline = Instant::now() + PRODUCT_DEADLINE;
+    while in_move_size(window) != inside {
+        assert!(Instant::now() < deadline, "move loop never became {inside}");
+        thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
+/// T-3 AC-7: caller cancellation wins before the presentation barrier opens.
+/// The parent's keyboard move loop (`SC_MOVE`) is a nested pump, so Tao's
+/// outer hook, the only modal entry, cannot run: the admitted Message waits
+/// queued while its role deadline sends Cancel. After the loop ends no panel
+/// appears, Core drains the original, and the same link and parent show the
+/// next Message and return its index.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_cancel_before_presentation_shows_no_late_message() {
+    const SC_MOVE: usize = 0xF010;
+    const ROLE_DEADLINE_MS: u64 = 750;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    // The move loop reads posted messages from its own thread's queue, so it
+    // needs no foreground activation. SAFETY: a posted system command with no
+    // pointers to the live parent.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_SYSCOMMAND, SC_MOVE, 0) };
+    assert_ne!(posted, 0, "post SC_MOVE");
+    wait_move_size(parent, true);
+
+    run.send(&format!("CYCLE {id} early {ROLE_DEADLINE_MS} manual"));
+    assert_eq!(run.read("CYCLE_SENT")["token"], "early");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "CYCLE_ERROR", "{value}");
+    assert_eq!(value["code"], "KELD-IPC-006", "{value}");
+    assert!(
+        in_move_size(parent),
+        "the barrier hold ended before the cancellation"
+    );
+    assert_eq!(self::dialogs(run.pid()), [], "a panel appeared while held");
+
+    // SAFETY: a posted key-down with no pointers; the move loop reads it.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_KEYDOWN, VK_ESCAPE, 0) };
+    assert_ne!(posted, 0, "post Escape");
+    wait_move_size(parent, false);
+    run.send("DRAIN early");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "CYCLE_DRAINED", "custody never drained: {value}");
+    assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");
+    println!("KELD_GH1189_T3_EARLY_CANCEL {value}");
+
+    let dialog = message_async(&mut run, id, parent, "after-early-cancel", "drawio");
+    let value = answer(&mut run, dialog, parent, "after-early-cancel", |dialog| {
+        click(dialog, "&Discard Changes");
+    });
+    assert_eq!(value["response"], 1);
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-10: a Message requested from inside a `focus` listener, whose fact
+/// a `WebView2` controller `GotFocus` callback produced, becomes visible only
+/// after that callback returned. A first Message takes focus from the parent;
+/// clicking it away gives focus back and fires the listener. Every native
+/// modal entry records `WebView2` callback depth 0.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    assert_no_notification_foreground();
+    run.send(&format!("FOCUS_MESSAGE {id} ac10"));
+    assert_eq!(run.read("FOCUS_ARMED")["token"], "ac10");
+
+    let trigger = message_async(&mut run, id, parent, "focus-trigger", "drawio");
+    // The Host reactivates the parent when the trigger closes.
+    claim_foreground_right(run.pid());
+    click(trigger, "Cancel");
+    // The focus listener's dialog may appear as soon as the trigger settles,
+    // so wait for the trigger HWND alone, not for an empty dialog set.
+    let since = Instant::now();
+    while live(trigger) {
+        assert!(
+            since.elapsed() < CLEANUP_BOUND,
+            "trigger {trigger} still live"
+        );
+        thread::park_timeout(Duration::from_millis(5));
+    }
+    let elapsed = since.elapsed();
+    assert!(live(parent));
+    let (mut trigger_done, mut sent) = (false, false);
+    while !(trigger_done && sent) {
+        let (kind, value) = run.next();
+        match kind.as_str() {
+            "MESSAGE_RESULT" if value["token"] == "focus-trigger" => {
+                assert_eq!(value["response"], 2, "{value}");
+                trigger_done = true;
+            }
+            "FOCUS_MESSAGE_SENT" => sent = true,
+            _ => panic!("unexpected record {kind} {value}"),
+        }
+    }
+    let dialog = wait_dialog(&mut run, parent);
+    println!(
+        "KELD_GH1189_T3_FOCUS_ORIGIN trigger_gone_ms={} dialog={dialog}",
+        elapsed.as_millis()
+    );
+    click(dialog, "&Discard Changes");
+    wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent));
+    let (kind, value) = run.next();
+    assert_eq!(kind, "FOCUS_MESSAGE_RESULT", "{value}");
+    assert_eq!(value["response"], 1);
+
+    let trace = run.trace();
+    let entries: Vec<&str> = trace
+        .lines()
+        .filter(|line| line.starts_with("KELD_GH1189_MODAL_ENTRY "))
+        .collect();
+    assert_eq!(
+        entries, ["KELD_GH1189_MODAL_ENTRY callback_depth=0"; 2],
+        "every modal entry is outside WebView2 callbacks"
+    );
+    let second_entry = trace
+        .match_indices("KELD_GH1189_MODAL_ENTRY")
+        .nth(1)
+        .map(|(at, _)| at)
+        .expect("second entry");
+    let first_entry = trace.find("KELD_GH1189_MODAL_ENTRY").expect("first entry");
+    assert!(
+        trace[first_entry..second_entry]
+            .lines()
+            .any(|line| line.starts_with("FOCUS_SAMPLED ") && line.ends_with("active=true")),
+        "the focus fact came from the WebView2 controller callback"
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-7, parent retirement: the parent is destroyed while its admitted
+/// Message waits behind the presentation barrier (held by the parent's
+/// keyboard move loop). A second request's Busy refusal proves the first is
+/// reserved before the destroy. No panel ever appears, the original fails
+/// typed, and a Message on a replacement parent of the same Host returns
+/// its index.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_parent_retired_before_presentation_shows_no_late_message() {
+    const SC_MOVE: usize = 0xF010;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    // SAFETY: a posted system command with no pointers to the live parent.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_SYSCOMMAND, SC_MOVE, 0) };
+    assert_ne!(posted, 0, "post SC_MOVE");
+    wait_move_size(parent, true);
+
+    run.send(&format!("MESSAGE_ASYNC {id} queued drawio"));
+    assert_eq!(run.read("MESSAGE_SENT")["token"], "queued");
+    run.send(&format!("MESSAGE_ASYNC {id} busy-probe drawio"));
+    assert_eq!(run.read("MESSAGE_SENT")["token"], "busy-probe");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "MESSAGE_ERROR", "{value}");
+    assert_eq!(value["token"], "busy-probe");
+    assert_eq!(
+        value["code"], "KELD-NATIVE-013",
+        "the first is not reserved: {value}"
+    );
+    assert!(in_move_size(parent), "the barrier hold ended early");
+    assert_eq!(self::dialogs(run.pid()), [], "a panel appeared while held");
+
+    run.send(&format!("DESTROY {id}"));
+    let mut original = None;
+    let mut finished = None;
+    while original.is_none() || finished.is_none() {
+        let (kind, value) = run.next();
+        match kind.as_str() {
+            "MESSAGE_RESULT" | "MESSAGE_ERROR" => original = Some((kind, value)),
+            "DESTROY_FINISHED" => finished = Some(value),
+            "CLOSED" | "DESTROY_RETURN" => {}
+            _ => panic!("unexpected record {kind} {value}"),
+        }
+        assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");
+    }
+    let (kind, value) = original.expect("original settled");
+    println!("KELD_GH1189_T3_RETIRED_BEFORE_PRESENTATION {kind} {value}");
+    assert_eq!(
+        kind, "MESSAGE_ERROR",
+        "a retired request became a click: {value}"
+    );
+    assert!(
+        value["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("KELD-"))
+    );
+    assert_eq!(finished.expect("destroy finished")["closed"], 1);
+    assert!(!live(parent), "the parent must be destroyed");
+    assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");
+
+    let (replacement, replacement_hwnd) = create(&mut run);
+    let dialog = message_async(
+        &mut run,
+        replacement,
+        replacement_hwnd,
+        "replacement",
+        "drawio",
+    );
+    let value = answer(
+        &mut run,
+        dialog,
+        replacement_hwnd,
+        "replacement",
+        |dialog| {
+            click(dialog, "&Discard Changes");
+        },
+    );
+    assert_eq!(value["response"], 1);
+    super::destroy(&mut run, replacement);
     quit(run);
     dialogs.close();
 }

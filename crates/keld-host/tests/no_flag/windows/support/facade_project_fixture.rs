@@ -58,9 +58,11 @@ impl FacadeFixture {
         };
         let source = format!(
             "import {{ app, BrowserWindow, dialog }} from {};\n\
-             import {{ app as hostApp, getWindowSnapshots, getDispatchedPendingWindowCloses, invokeWindow, invokeWindowBlocking, onWindowFactApplied }} from {};\nconst lastWindowAction: string = {};\nconst closeHoldRoot: string = {};\nconst closeHoldDeadlineMs = {};\n{}",
+             import {{ app as hostApp, getWindowSnapshots, getDispatchedPendingWindowCloses, invokeWindow, invokeWindowBlocking, onWindowFactApplied }} from {};\n\
+             import {{ WorkerLink }} from {};\nconst lastWindowAction: string = {};\nconst closeHoldRoot: string = {};\nconst closeHoldDeadlineMs = {};\n{}",
             import("packages/@keld/electron/src/index.ts"),
             import("packages/@keld/api/src/app.ts"),
+            import("packages/@keld/kipc/src/transport.ts"),
             serde_json::to_string(action.as_str()).expect("fixed fixture last-window action"),
             serde_json::to_string(&project.project.join("close-hold"))
                 .expect("owned fixture close hold"),

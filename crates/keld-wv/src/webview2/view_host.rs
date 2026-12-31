@@ -233,6 +233,8 @@ pub(super) fn install_controller_focus(
     for gained in [true, false] {
         let proxy = proxy.clone();
         let handler = FocusChangedEventHandler::create(Box::new(move |_, _| {
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            let _callback = super::callback_depth::Callback::enter();
             proxy
                 .send_event(WindowsLoopEvent::ControllerFocus(id))
                 .map_err(|_| windows::core::Error::from(E_UNEXPECTED))

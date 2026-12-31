@@ -17,6 +17,9 @@ pub mod macos_message;
 /// GH-1189 Windows Common Item Open and Save dialogs; Core keeps them test-gated.
 #[cfg(windows)]
 pub mod windows_file;
+/// GH-1189 Windows Message task dialog; Core keeps it test-gated.
+#[cfg(windows)]
+pub mod windows_message;
 
 use std::collections::HashSet;
 use std::fmt;
