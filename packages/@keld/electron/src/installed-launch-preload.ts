@@ -20,8 +20,8 @@ installMainProcessFacts(process, {
 });
 
 // Bun looks for a package in every folder above the importer. Electron stops
-// that search at its resources folder (lib/common/init.ts), and so does this
-// rule. Code outside the application, such as an extension in the user's data,
+// that search for require() at its resources folder (lib/node/init.ts). This
+// rule does the same, and also for import. Code outside the application, such as an extension in the user's data,
 // keeps its own packages. A path or a file: URL is the application's choice.
 const applicationFiles = `${hostLaunchFacts.resourcesRoot}/`;
 // Bun calls this rule again for a name with a dot that the rule itself resolves.
@@ -52,7 +52,12 @@ Bun.plugin({
           new Error(
             `Cannot find package "${path}" in this application. ${found} is outside it. Add the package to the application and build it again.`,
           ),
-          { code: "MODULE_NOT_FOUND" },
+          // The code that Bun gives for a package that is missing.
+          {
+            code: kind.startsWith("require")
+              ? "MODULE_NOT_FOUND"
+              : "ERR_MODULE_NOT_FOUND",
+          },
         );
       },
     );
