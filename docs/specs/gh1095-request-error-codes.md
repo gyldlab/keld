@@ -1,7 +1,8 @@
 # Spec: request error codes split by dispatch proof (KEL-142 §7 revision)
 
-Status: draft — **revision r2, pending fresh owner approval.** The owner approved
-the content at `d1801f97`. r2 changes only the two items in "Revision r2" below.
+Status: approved — the owner approved revision r2 at `60280baa`
+([approval](https://github.com/gyldlab/keld/pull/1096#issuecomment-6364741222)),
+after `d1801f97`. r2 changes only the two items in "Revision r2" below.
 Linear: GH-1095 (#517; tracker of record; linked from KEL-143) · Revises: KEL-142 §7 ·
 Owner: repository owner · Updated: 2026-10-23
 
@@ -74,7 +75,8 @@ Non-goals:
   (all rejected, §4.1);
 - a reply deadline for a hung Bun (§4.7; liveness, not classification);
 - Windows or Linux renderer bridges (none exist; §4.6);
-- new KIPC codes for Bun-side outbound calls (§4.5).
+- new KIPC codes for Bun-side outbound calls (§4.5);
+- the `ipcRenderer.send` and preload paths in `compat_router.rs`, which keep `KELD-WV-011`.
 
 ## 2. Spec refs
 

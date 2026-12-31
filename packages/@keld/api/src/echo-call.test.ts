@@ -6,6 +6,11 @@ import {
   FrameKind,
   MAX_FRAME_LEN,
 } from "@keld/kipc";
+import {
+  channels,
+  dispatchApplicationCall,
+  echoChannel,
+} from "./channels.ts";
 import { resolveEchoCall } from "./echo-call.ts";
 import type { EchoCallHandler } from "./types/channels.ts";
 
@@ -54,5 +59,29 @@ describe("Echo CALL answers", () => {
     const reply = await resolveEchoCall(ECHO_CHANNEL, PAYLOAD, handler);
     expect(reply.kind).toBe(FrameKind.Err);
     expect(decodeCallError(reply.payload).code).toBe("KELD-API-001");
+  });
+
+  test("only an empty registry answers KELD-API-002", async () => {
+    const code = async () => {
+      const reply = await resolveEchoCall(
+        ECHO_CHANNEL,
+        PAYLOAD,
+        dispatchApplicationCall,
+      );
+      return decodeCallError(reply.payload).code;
+    };
+    expect(await code()).toBe("KELD-API-002");
+    let effects = 0;
+    const unsubscribe = channels.handle(echoChannel, () => {
+      effects += 1;
+      throw new Error("after the effect");
+    });
+    try {
+      expect(await code()).toBe("KELD-API-001");
+      expect(effects).toBe(1);
+    } finally {
+      unsubscribe();
+    }
+    expect(await code()).toBe("KELD-API-002");
   });
 });
