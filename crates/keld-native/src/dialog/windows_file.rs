@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use super::windows_idle::IdleQuiet;
 use keld_ipc::IpcError;
 /// The owner window type of [`WindowsFileDialog::show`].
 pub use windows::Win32::Foundation::HWND;
@@ -610,11 +611,13 @@ impl WindowsFileDialog {
         reason = "GH1189 IModalWindow::Show on the owning STA thread"
     )]
     pub fn show(&self, owner: HWND) -> Result<WindowsFileOutcome, IpcError> {
+        let quiet = IdleQuiet::install(owner);
         // SAFETY: the dialog is live on its creating STA thread. `owner` is
         // passed by value; Show retains no Rust memory and returns only after the
         // dialog ends. The caller holds no lock or RefCell borrow across it.
         // https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-imodalwindow-show
         let shown = unsafe { self.dialog.base().Show(Some(owner)) };
+        drop(quiet);
         let kind = self.dialog.kind();
         match map_show_hresult(shown.map_or_else(|error| error.code(), |()| S_OK), kind) {
             ShowStatus::Accepted => Ok(WindowsFileOutcome::Reply(self.accepted()?)),
