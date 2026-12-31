@@ -971,6 +971,7 @@ fn a_system_quit_asks_every_window_and_ends_an_app_without_windows() {
         .current_dir(staged.root())
         .env("KELD_T1B_CONTROL", &listener_path)
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
