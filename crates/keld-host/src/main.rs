@@ -905,9 +905,11 @@ fn guardian_bun_command(
         .arg(root.join(entry))
         .current_dir(root)
         .env("KELD_APP_LINK", app_link)
-        .env_remove(keld_runtime::primary::BUN_OPTIONS_ENV)
         .env_remove(keld_core::app_session::DEV_STAGE_ID_ENV)
         .stdin(Stdio::null());
+    for name in keld_runtime::primary::BUN_PRELOAD_ENV {
+        command.env_remove(name);
+    }
     Ok(command)
 }
 
@@ -1329,6 +1331,7 @@ mod tests {
             command.get_args().collect::<Vec<_>>(),
             [
                 "--define=process.env.KELD_NATIVE_WINDOW_FACADE:\"1\"".as_ref(),
+                "--no-install".as_ref(),
                 "--define=__KELD_HOST_LAUNCH_FACTS__:undefined".as_ref(),
                 "run".as_ref(),
                 entry.as_os_str()
@@ -1354,10 +1357,11 @@ mod tests {
             "--define=process.env.KELD_NATIVE_WINDOW_FACADE:\"1\""
         );
         assert_eq!(args[1], format!("--preload={}", sidecar.display()).as_str());
-        assert_eq!(args[2], "--define=__KELD_HOST_LAUNCH_FACTS__:undefined");
-        assert_eq!(args[3], "run");
-        assert_eq!(args[4], entry.as_os_str());
-        assert_eq!(args.len(), 5);
+        assert_eq!(args[2], "--no-install");
+        assert_eq!(args[3], "--define=__KELD_HOST_LAUNCH_FACTS__:undefined");
+        assert_eq!(args[4], "run");
+        assert_eq!(args[5], entry.as_os_str());
+        assert_eq!(args.len(), 6);
         assert_eq!(command.get_current_dir(), Some(temp.path()));
         // Bun config can replace a CLI preload. Qualify every generation,
         // including recovery after a previously absent config appears.
@@ -1411,6 +1415,7 @@ mod tests {
                 if with_sidecar {
                     expected.push(format!("--preload={}", sidecar.display()).into());
                 }
+                expected.push("--no-install".into());
                 expected.push("--define=__KELD_HOST_LAUNCH_FACTS__:undefined".into());
                 expected.extend(["run".into(), entry.as_os_str().to_owned()]);
                 assert_eq!(command.get_args().collect::<Vec<_>>(), expected);
@@ -1736,29 +1741,35 @@ mod tests {
             "console.log('ORIGINAL_ENTRY_EXECUTED');\n",
         )
         .expect("independent original entry marker");
-        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
-            .args([
-                "--exact",
-                "tests::guardian_inherited_preload_child",
-                "--nocapture",
-            ])
-            .env("KELD_GUARDIAN_PRELOAD_FIXTURE", temp.path())
-            .env(
-                "BUN_OPTIONS",
-                format!("--preload={}", temp.path().join("injected.ts").display()),
-            )
-            .output()
-            .expect("isolated inherited-environment child");
-        assert!(
-            output.status.success(),
-            "Bun command child failed: {output:?}"
-        );
-        let stdout = String::from_utf8(output.stdout).expect("marker output");
-        assert!(
-            stdout.contains("QUALIFIED_CAPTURE\nORIGINAL_ENTRY_EXECUTED\n"),
-            "{stdout}"
-        );
-        assert!(!stdout.contains("INHERITED_PRELOAD_EXECUTED"), "{stdout}");
+        let injected = temp.path().join("injected.ts").display().to_string();
+        for (name, value) in [
+            ("BUN_OPTIONS", format!("--preload={injected}")),
+            ("BUN_INSPECT_PRELOAD", injected),
+        ] {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "tests::guardian_inherited_preload_child",
+                    "--nocapture",
+                ])
+                .env("KELD_GUARDIAN_PRELOAD_FIXTURE", temp.path())
+                .env(name, value)
+                .output()
+                .expect("isolated inherited-environment child");
+            assert!(
+                output.status.success(),
+                "Bun command child failed: {output:?}"
+            );
+            let stdout = String::from_utf8(output.stdout).expect("marker output");
+            assert!(
+                stdout.contains("QUALIFIED_CAPTURE\nORIGINAL_ENTRY_EXECUTED\n"),
+                "{name}: {stdout}"
+            );
+            assert!(
+                !stdout.contains("INHERITED_PRELOAD_EXECUTED"),
+                "{name}: {stdout}"
+            );
+        }
     }
 
     #[test]
