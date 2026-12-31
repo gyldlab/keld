@@ -161,7 +161,7 @@ No steady-state cost. A losing start waits for one admission reply.
 
 ### Q-1: Are 64 records and 64 KiB the limits?
 
-Recommendation: yes. They are proposed product limits, not measured capacities. Electron
+Decision (2027-01-01, delegated by @0monish): yes. They are proposed product limits, not measured capacities. Electron
 allows 32 MB, so record the smaller limit as a divergence.
 
 ### B-1: No authenticated ingress between Hosts

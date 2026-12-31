@@ -136,7 +136,7 @@ none
 
 ### Q-1: Must lock admission also evaluate ACLs?
 
-FACT: admission checks owner and mode bits, not ACLs. Recommendation: no. The lock is
+FACT: admission checks owner and mode bits, not ACLs. Decision (2027-01-01, delegated by @0monish): no. The lock is
 cooperative, and no ACL failure is shown. Add the check with the first such failure.
 
 ### U-1: Two real installed processes

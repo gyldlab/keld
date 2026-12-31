@@ -189,7 +189,7 @@ none
 
 ### Q-1: Which codes does `app.exit` accept?
 
-Recommendation: a signed 32-bit integer, passed unchanged to the OS. POSIX shells show the
+Decision (2027-01-01, delegated by @0monish): a signed 32-bit integer, passed unchanged to the OS. POSIX shells show the
 low 8 bits. Reject other values. Coercion would hide an application error.
 
 ### B-1: Lifecycle amendment and wire allocation
