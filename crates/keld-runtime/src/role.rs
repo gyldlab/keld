@@ -37,9 +37,9 @@ const RECOVERY_DENIED: u8 = 2;
 const RECOVERY_POLL: Duration = Duration::from_millis(10);
 const STAGED_LAUNCH_PHASE: &str = "staged Bun launch admission";
 
-/// Bun prepends this variable's arguments to its own, so an inherited preload
-/// would run before the qualified canonical capture. Every staged launch removes it.
-pub const BUN_OPTIONS_ENV: &str = "BUN_OPTIONS";
+/// Each of these variables can make Bun run an inherited preload before the
+/// qualified canonical capture. Every staged launch removes them.
+pub const BUN_PRELOAD_ENV: [&str; 2] = ["BUN_OPTIONS", "BUN_INSPECT_PRELOAD"];
 
 fn staged_launch_refusal(detail: String) -> RuntimeError {
     RuntimeError::Lifecycle {
@@ -129,7 +129,7 @@ pub fn admit_staged_transport_sidecar(root: &Path) -> Result<Option<PathBuf>, Ru
 /// The literal define carries `native_facade`, the validated boot kind, because the
 /// transport's mode expression is that define and never the live environment. The
 /// preload follows [`admit_staged_transport_sidecar`]. The caller also removes
-/// [`BUN_OPTIONS_ENV`] and places these arguments before Bun's `run` subcommand.
+/// [`BUN_PRELOAD_ENV`] and places these arguments before Bun's `run` subcommand.
 ///
 /// # Errors
 ///
@@ -701,7 +701,7 @@ impl RoleConfig {
     ///
     /// Each generation re-runs [`staged_bun_launch_args`] over `root` before anything
     /// is provisioned, puts its result before the configured arguments and removes
-    /// [`BUN_OPTIONS_ENV`], so a stage changed between generations is refused like a
+    /// [`BUN_PRELOAD_ENV`], so a stage changed between generations is refused like a
     /// stage refused at first launch. `native_facade` is the validated boot kind.
     #[must_use]
     pub fn staged_bun_launch(mut self, root: impl Into<PathBuf>, native_facade: bool) -> Self {
@@ -1010,7 +1010,10 @@ impl ChildPreparer for RolePreparer {
         }
         let mut command = Command::new(&self.config.program);
         if let Some(args) = staged_launch {
-            command.args(args).env_remove(BUN_OPTIONS_ENV);
+            command.args(args);
+            for name in BUN_PRELOAD_ENV {
+                command.env_remove(name);
+            }
         }
         command.args(&self.config.args);
         if let Some(current_dir) = &self.config.current_dir {
