@@ -57,6 +57,26 @@ describe("Echo CALL answers", () => {
     expect(decodeCallError(reply.payload).code).toBe("KELD-API-001");
   });
 
+  test("an undecodable request is KELD-API-001 and runs no handler", async () => {
+    let calls = 0;
+    const unsubscribe = channels.handle(echoChannel, (request) => {
+      calls += 1;
+      return request;
+    });
+    try {
+      const reply = await resolveEchoCall(
+        ECHO_CHANNEL,
+        new Uint8Array([0x05, 0x61]),
+        dispatchApplicationCall,
+      );
+      expect(reply.kind).toBe(FrameKind.Err);
+      expect(decodeCallError(reply.payload).code).toBe("KELD-API-001");
+      expect(calls).toBe(0);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   test("only an empty registry answers KELD-API-002", async () => {
     const code = async () => {
       const reply = await resolveEchoCall(

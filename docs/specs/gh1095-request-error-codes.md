@@ -2,6 +2,8 @@
 
 Status: approved, r2 at `60280baa`
 ([owner approval](https://github.com/gyldlab/keld/pull/1096#issuecomment-6364741222)).
+r3 (2027-01-01) awaits owner approval: the last non-goal of §1, the TypeScript
+line of §4.8 and the deferred tests of §7. No outcome or code changes.
 Linear: GH-1095 (#517; tracker of record; linked from KEL-143) · Revises: KEL-142 §7 ·
 Owner: repository owner · Updated: 2026-10-23
 
@@ -14,18 +16,11 @@ The implementation review of PR #1105 found two defects in the approved
 content. Owner decision 3 authorized drafting this revision.
 
 1. **§4.7's premise was unreachable.** A host `navigate()` cannot run while
-   the app runs. `run_app_until_quit` holds `&mut self` and moves the views
-   and bridges into the event loop (`wkwebview/mod.rs:302`, `:391` on #1105),
-   and `AppWindowCommand` has no navigate command. So "a bridge reset without a
-   commit" cannot happen today. r2 revises criterion 7, §4.7 and AT-S arm (d)
-   to match. Exactly-once now applies to every navigation that can actually
-   occur, and the uncommitted host-navigation case is deferred to its future
-   owner (#459).
-2. **Criteria 10 and 13 conflicted.** The host prefixing rule
-   (`app_session.rs:5789` on #1105) changes the message bytes when a Bun
-   message starts with its code but not with `"<code>: "`. r2 picks one
-   precise prefix rule with one owner (§4.9). It states exactly which messages
-   keep their bytes and which gain the prefix.
+   the app runs, so "a bridge reset without a commit" cannot happen. r2 revises
+   criterion 7, §4.7 and AT-S arm (d). Exactly-once applies to every navigation
+   that can occur. The uncommitted host navigation is deferred to #459.
+2. **Criteria 10 and 13 conflicted** on a Bun message that starts with its code
+   but not with `"<code>: "`. r2 picks one prefix rule with one owner (§4.9).
 
 ## 1. Goal & non-goals
 
@@ -627,9 +622,9 @@ its `Quit`. Owner decision Q3 (§10) applies:
     - `BridgeState::navigation_started` returns `Option<PendingRequest>`;
   - no public Rust type changes. `RendererBridgeRequest` and
     `RendererBridgeOutcome` are unchanged.
-- **TypeScript:** `dispatchApplicationCall` throws a typed no-handler error,
-  and `resolveEchoCall` maps it to `KELD-API-002`. Every other throw still maps
-  to `KELD-API-001`.
+- **TypeScript:** `resolveEchoCall` reads the handler registry before it
+  dispatches. An empty registry maps to `KELD-API-002`. Every throw maps to
+  `KELD-API-001`, because an error class cannot prove that no app code ran.
 - **Capabilities and manifest:** none.
 - **Wire and protocol:**
   - KIPC: no frame, field or version change. New *values* travel in existing
@@ -819,6 +814,9 @@ Every hosted arm prints its raw census with `--success-output immediate`.
 | AT-S | 7, 12 | settlement | macOS unit (keld-wv, keld-core) + hosted macOS | deterministic (unit); 10 (hosted) | (a) late reply after retirement refused; (b) facade result after `pagehide` ignored, and native result for a stale `(navigation, request)` dropped; (c) a stale-document invoke refused after the successor binds, while the successor has a pending call with the same request id → the successor's call settles only from its own result; (d, r2) handler held at `entered`, then a **page-initiated** main-frame navigation that commits (`location.href` to a fixture page) → the original document settles exactly once with `KELD-WV-013` (from `pagehide`, counted by a beacon carrying the original document's nonce); census 1; the successor records 0 settlements; the later host outcome is dropped. The uncommitted host-`navigate()` arm moves to #459. T1 pins today's behaviour (c may cross); T3 flips c to the target | (a) remove the corr/attempt check → second settlement observed; (c) remove the `document` check in `__keldBridgeNativeResult` → the successor settles with the stale WV-011; (d) the same harness with no navigation → the call settles once with its real reply, census 1 (the WV-013 comes from the navigation); mutation: make the successor accept a result without the `document` check → the successor records a settlement and the arm fails |
 | AT-SP | 11 | S10b | macOS unit (keld-core; fake Bun peer on `socketpair`) | deterministic | Bun ERR `code = "KELD-WV-012"` (and `"KELD-WV-011"`) → renderer outcome `KELD-WV-013`; the frame was written (`KIPC_CALL` emitted) | Bun ERR `code = "KELD-API-002"` → forwarded unchanged (the rewrite is scoped to `KELD-WV-*`); mutation: remove the rewrite → the page sees `KELD-WV-012` and the test fails |
 | AT-EC | 10, 13 | every invoke rejection | macOS keld-wv unit + hosted macOS | deterministic (unit); 10 per code (hosted) | the hosted page reports `{code: err.code, message: err.message}` for WV-011 (`opts` given), WV-012 (AT-12a), WV-013 (AT-13b) and API-002 (AT-API2b): `err.code` is a string equal to the message prefix; `message` is byte-equal to today's format; `err instanceof Error`; `Object.keys(err)` includes `"code"` (intended, §4.9). Prefix rule (r2), keld-core and keld-wv units: the host forwards `CallError.message` unchanged; a Bun ERR message `KELD-API-001: x` → page message unchanged; `KELD-API-001 failed` → `KELD-API-001: KELD-API-001 failed`; a detail that starts with a *different* code is prefixed and never re-coded: a `KELD-WV-013` rejection whose detail is `KELD-API-001: x` → message `KELD-WV-013: KELD-API-001: x` with `err.code === "KELD-WV-013"`, and a Bun ERR `code = KELD-API-002` with message `KELD-API-001: x` → `KELD-API-002: KELD-API-001: x` with `err.code === "KELD-API-002"` (`code` always comes from the code field, never from the detail); a host refusal with a bare detail → prefixed once (the rule is idempotent). Unit: `PAGE_FACADE_SCRIPT` builds every rejection through its one coded-error helper (exactly one `new Error(` in the script) | the observer run against a plain `new Error("KELD-WV-011: x")` reports `code` undefined (the oracle detects absence); mutation: drop the `code` definition in the helper → every hosted arm fails |
+
+Deferred by r3, tracked in GH-1095: the hosted arms AT-12a, 12c, 12d, 13b, 13c, 13d,
+API2b and AT-S (d), and AT-13a's byte positions. Unit tests cover S8 to S11 and S16.
 
 Anti-flake:
 

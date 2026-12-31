@@ -239,7 +239,12 @@ const PAGE_FACADE_SCRIPT: &str = r#"
   const coded = (code, detail) => {
     const prefix = code + ": ";
     const error = new Error(detail.startsWith(prefix) ? detail : prefix + detail);
-    define(error, "code", { value: code, enumerable: true });
+    define(error, "code", {
+      value: code,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
     return error;
   };
   const fail = (detail) => Promise.reject(coded("KELD-WV-011", detail));
@@ -2710,8 +2715,11 @@ mod tests {
             const window = { postMessage() {}, addEventListener(kind, run) { on[kind] = run; } };
             new Function("window", PAGE)(window);
             const invoke = () => window.keld.invoke(1, new Uint8Array([1]));
-            const report = (call) => call.catch((e) =>
-              console.log(`${e.code}|${Object.keys(e)}|${e.message}`));
+            const report = (call) => call.catch((e) => {
+              const { writable, configurable } = Object.getOwnPropertyDescriptor(e, "code");
+              if (!writable || !configurable) throw new Error("the page cannot wrap this error");
+              console.log(`${e.code}|${Object.keys(e)}|${e.message}`);
+            });
             const answer = (request, code, detail) => on.message(
               { source: window, data: { __keldRelay: "result-v1", request, ok: false, code, detail } });
             report(window.keld.invoke(0, new Uint8Array()));
