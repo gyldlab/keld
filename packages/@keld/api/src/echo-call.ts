@@ -1,14 +1,10 @@
 import {
+  encodeCallError,
   FrameKind,
   MAX_FRAME_LEN,
-  encodeCallError,
   type WorkerCallReply,
-} from "../../kipc/src/transport.ts";
-
-export type EchoCallHandler = (
-  channel: number,
-  payload: Uint8Array,
-) => Promise<Uint8Array>;
+} from "@keld/kipc";
+import type { EchoCallHandler } from "./types/channels.ts";
 
 /**
  * The answer rule for one host Echo CALL (KEL-142; GH-527 §4.6): the
