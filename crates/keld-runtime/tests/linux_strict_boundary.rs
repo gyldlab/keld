@@ -1,9 +1,19 @@
 //! Real-Linux KEL-78/T4 strict-profile acceptance.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#![allow(unsafe_code)] // hostile test invokes denied Linux syscalls directly
-#![allow(clippy::expect_used, clippy::panic)] // OS/process observations are assertion oracles
-#![allow(clippy::zombie_processes)] // host-death fixture deliberately leaves its enrolled descendant live for the external reaper
+#![allow(
+    unsafe_code,
+    reason = "hostile test invokes denied Linux syscalls directly"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "OS/process observations are assertion oracles"
+)]
+#![allow(
+    clippy::zombie_processes,
+    reason = "host-death fixture deliberately leaves its enrolled descendant live for the external reaper"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -201,6 +211,40 @@ fn strict_profile_constructs_only_from_an_unprivileged_launcher_and_private_root
 }
 
 #[test]
+fn strict_spawn_distinguishes_target_exit_from_exec_failure() {
+    let role = owner_private_tempdir();
+    let target = Path::new("/usr/bin/false");
+    let profile = strict_profile_for_program(role.path(), target);
+    let mut child = profile
+        .command(target, &[], &[])
+        .expect("normal target command")
+        .spawn()
+        .expect("ordinary nonzero target must start")
+        .into_child();
+    assert_eq!(
+        child.wait().expect("ordinary target status").code(),
+        Some(1)
+    );
+
+    let missing_interpreter = role.path().join("missing-interpreter");
+    fs::write(&missing_interpreter, b"#!/not-installed/interpreter\n")
+        .expect("write script with unavailable interpreter");
+    fs::set_permissions(&missing_interpreter, fs::Permissions::from_mode(0o500))
+        .expect("mark script executable");
+    let error = profile
+        .command(&missing_interpreter, &[], &[])
+        .expect("missing-interpreter command")
+        .spawn()
+        .expect_err("a failed exec must not return a child");
+    assert!(
+        error
+            .to_string()
+            .contains("launcher could not exec the target"),
+        "{error}"
+    );
+}
+
+#[test]
 fn strict_profile_rejects_writable_descendant_of_private_ancestor() {
     let parent = tempfile::tempdir_in("/tmp").expect("private stage ancestor");
     fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).expect("private mode");
@@ -376,7 +420,7 @@ fn pinned_bun_starts_and_writes_only_inside_the_strict_role_root() {
         .output()
         .expect("Bun version");
     assert!(version.status.success());
-    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.4.4");
+    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.5.0");
     fs::write(
         role.path().join("main.ts"),
         "await Bun.write('/app/bun-strict-ok', 'bun-strict-ok\\n');\nconsole.log('KEL78_BUN_STRICT_PASS');\n",
@@ -408,7 +452,7 @@ fn pinned_bun_starts_and_writes_only_inside_the_strict_role_root() {
         b"bun-strict-ok\n"
     );
     eprintln!(
-        "KELD_LINUX_T4_BUN version=1.4.4 artifact_sha256={} status=passed",
+        "KELD_LINUX_T4_BUN version=1.5.0 artifact_sha256={} status=passed",
         file_sha256(&bun)
     );
 }
@@ -917,7 +961,7 @@ fn find_bun() -> std::path::PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
         .map(|directory| directory.join("bun"))
         .find(|candidate| candidate.is_file())
-        .expect("pinned Bun 1.4.4 on PATH")
+        .expect("pinned Bun 1.5.0 on PATH")
 }
 
 fn runtime_dependencies(program: &Path) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
@@ -1038,9 +1082,9 @@ fn assert_namespace_escape_denied() {
     // only acceptable result is the seccomp-owned EPERM checked immediately.
     assert_eq!(unsafe { unshare(CLONE_NEWUSER) }, -1);
     assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(1));
-    // SAFETY: null clone_args with size zero and invalid setns fd are inert
-    // negative controls; seccomp must reject both before argument validation.
     assert_eq!(
+        // SAFETY: null clone_args with size zero and invalid setns fd are inert
+        // negative controls; seccomp must reject both before argument validation.
         unsafe { syscall(SYS_CLONE3, std::ptr::null::<u8>(), 0_usize) },
         -1
     );
@@ -1051,9 +1095,9 @@ fn assert_namespace_escape_denied() {
 }
 
 fn assert_scm_rights_denied() {
-    // SAFETY: invalid fd and null msghdr are inert; an EPERM result proves the
-    // seccomp layer rejected ancillary-message receive before argument use.
     assert_eq!(
+        // SAFETY: invalid fd and null msghdr are inert; an EPERM result proves the
+        // seccomp layer rejected ancillary-message receive before argument use.
         unsafe { syscall(SYS_RECVMSG, -1_i32, std::ptr::null::<u8>(), 0_i32) },
         -1
     );
@@ -1165,7 +1209,9 @@ fn print_strict_evidence() {
     let profile_material = format!(
         "keld-linux-strict/v1|bwrap={bwrap_sha}|launcher={launcher_sha}|seccompiler=0.5.0|landlock=0.4.7|max-abi=9|net-abi=4|namespaces=user,mount,pid,net|seccomp=two-filter|mount=empty-root|fd=stdio+3+4-preexec"
     );
-    let profile_sha = format!("{:x}", Sha256::digest(profile_material.as_bytes()));
+    let profile_sha = Sha256::digest(profile_material.as_bytes())
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     eprintln!(
         "KELD_LINUX_T4_STRICT kernel={kernel} bwrap={bwrap_version} bwrap_sha256={bwrap_sha} launcher_sha256={launcher_sha} artifact_sha256={artifact_sha} profile_sha256={profile_sha} landlock_net_abi=4 layers=mount,landlock,seccomp cleanup=pid-namespace"
     );
@@ -1173,7 +1219,9 @@ fn print_strict_evidence() {
 
 fn file_sha256(path: &Path) -> String {
     let bytes = fs::read(path).expect("evidence artifact read");
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
 }
 
 fn host_namespace(name: &str) -> OsString {

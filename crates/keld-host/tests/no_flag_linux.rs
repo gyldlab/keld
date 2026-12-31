@@ -1,7 +1,11 @@
 //! Real-Linux KEL-96/T4 no-flag host acceptance.
 
 #![cfg(target_os = "linux")]
-#![allow(clippy::expect_used, clippy::panic)] // process and filesystem observations are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "process and filesystem observations are assertion oracles"
+)]
 
 fn dev_stage_id(root: &std::path::Path) -> String {
     use std::os::unix::fs::MetadataExt as _;

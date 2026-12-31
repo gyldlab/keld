@@ -1,11 +1,24 @@
 //! KEL-96/T1b real-macOS no-flag host/window/session acceptance.
 #![cfg(target_os = "macos")]
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: assertions are the oracle
-#![allow(clippy::zombie_processes)] // cleanup owns host plus the enrolled Bun process group
-#![allow(unsafe_code)] // test-only macOS kill(2) group cleanup; local SAFETY proof is at the call
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: assertions are the oracle"
+)]
+#![allow(
+    clippy::zombie_processes,
+    reason = "cleanup owns host plus the enrolled Bun process group"
+)]
+#![allow(
+    unsafe_code,
+    reason = "test-only macOS kill(2) group cleanup; local SAFETY proof is at the call"
+)]
 
 #[path = "no_flag/macos/boot_admission.rs"]
 mod boot_admission;
+#[cfg(target_arch = "aarch64")]
+#[path = "no_flag/macos/compiled_main.rs"]
+mod compiled_main;
 #[path = "no_flag/macos/descriptor_attribution.rs"]
 mod descriptor_attribution;
 #[path = "no_flag/macos/descriptor_liveness.rs"]
@@ -16,6 +29,9 @@ mod dev_lifecycle;
 mod facade_ready;
 #[path = "no_flag/macos/facade_window.rs"]
 mod facade_window;
+#[cfg(target_arch = "aarch64")]
+#[path = "no_flag/macos/installed_bundle.rs"]
+mod installed_bundle;
 #[path = "no_flag/macos/lifecycle.rs"]
 mod lifecycle;
 #[cfg(feature = "profile-test-hooks")]
