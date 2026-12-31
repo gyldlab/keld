@@ -77,7 +77,7 @@ impl<P> OriginalCallQueue<P> {
                 #[cfg(windows)]
                 let request = {
                     let mut request = request;
-                    request.role_witness = call.original_role_witness().cloned();
+                    request.role_witness = call.role_witness().cloned();
                     request
                 };
                 if Self::enqueue_control(endpoint, request)? {

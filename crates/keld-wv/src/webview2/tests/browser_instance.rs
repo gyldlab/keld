@@ -10,8 +10,10 @@ use super::{
     WvError, browser_exit_receipt, process_failed_handler, profile_failure_with,
     queue_process_failed,
 };
+use crate::webview2::BROWSER_EXIT_WAKE_UNREGISTERED;
 use crate::webview2::tests::{alive_process_handle, exited_process_handle};
 use std::cell::{Cell, RefCell};
+use std::os::windows::io::AsRawHandle;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -349,6 +351,33 @@ fn unidentified_controller_preserves_an_abnormal_receipt_queued_during_its_build
             .contains("the host browser process failed or exited abnormally")
     );
     assert!(!release.binding.load().is_bound());
+}
+
+#[test]
+fn startup_wake_registration_failure_restores_the_same_process() {
+    let (_sender, release) = owner(A, Some(alive_process_handle()));
+    let old_handle = release.process.borrow().as_ref().expect("old handle").raw();
+    let result = release.install_loop_wake_with(|process| {
+        assert_eq!(process.as_raw_handle(), old_handle.0);
+        assert!(release.process.borrow().is_none());
+        Err((
+            profile_failure_with(
+                ProfileErrorKind::LifecycleUnproven,
+                BROWSER_EXIT_WAKE_UNREGISTERED,
+            ),
+            process,
+        ))
+    });
+    assert!(
+        result
+            .expect_err("registration must stay failed")
+            .to_string()
+            .contains(BROWSER_EXIT_WAKE_UNREGISTERED)
+    );
+    assert!(matches!(
+        release.process.borrow().as_ref(),
+        Some(BrowserProcess::Polled(process)) if process.as_raw_handle() == old_handle.0
+    ));
 }
 
 #[test]
