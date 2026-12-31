@@ -11,7 +11,7 @@
 Extend the shared dialog owner with a Windows native adapter. The adapter returns real Open, Save, and synchronous Message results. It binds each operation to the admitted role and current parent. It suppresses late presentation and proves physical cleanup.
 
 Approval scope: Decided 2026-12-31 by agent under the Owner's delegated authority, [GH-1189 decision record](https://github.com/gyldlab/keld/issues/1189#issuecomment-8233240934). This is not a human sign-off. It approves only the Owner's part: Q-1, the Owner part of B-1, the B-3 first-lane scope, and the B-5 operator.
-Second decision round (2026-12-31, same authority; 0monish also owns #478 and #564): B-1, B-2, B-3 and B-5 are closed, and U-1 is resolved; see §10. B-4, B-7 and U-2 stay open for other owners or evidence and gate tasks as §6 states.
+Second decision round (2026-12-31, same authority; 0monish also owns #478 and #564): B-1, B-3 and B-5 are closed; see §10. B-2, B-4, B-7, U-1 and U-2 stay open for other owners or evidence and gate tasks as §6 states.
 
 FACT: the shared dialog owner is on main through #1507 (`5e1915e2579e3be3da8a2921b25cc145e8b0561b`). The synchronous Message and asynchronous Open and Save facades call the Host; see `packages/@keld/electron/src/dialog.ts:86-163@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
 FACT: Core compiles its dialog session for macOS only; see `crates/keld-core/src/app_session.rs:7-12@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. This document creates no Windows implementation or acceptance result.
@@ -426,16 +426,17 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 ### B-1: exact Windows amendment approval
 
 - **Status:** closed
-- **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 and #564 owner. It accepts D-5's 5-second parent-only retirement budget and the Windows widening of the shared Core session, custody and result validator. W2 acceptance of the registry and router changes is tracked in B-4.
+- **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 and #564 owner. It accepts D-5's parent-only budget and the §5 Core widening. W2 acceptance is in B-4.
 - **Owner:** #478/#564/W2 shared owners. The Owner part is approved (§1 Approval scope).
-- **Impact (historical):** B-1 blocked T-2 onward before its recorded acceptance. Other open gates still apply.
+- **Impact:** (historical) B-1 blocked T-2 onward before its recorded acceptance. Other open gates still apply.
 - **Check:** shared owners accept D-5's budget and the §5 widening.
 
 ### B-2: modal dispatch and cleanup primitive
 
-- **Status:** open (current route qualification pending)
+- **Status:** open
 - **Historical observation (2026-12-31):** tested on the Owner's Windows 11 PC. Tao's message hook enters the modal after the WebView2 callback returns. Cancel sends `Close(E_ABORT)` plus `WM_CLOSE`.
   Historical evidence: [#1762 `9b755a9`](https://github.com/gyldlab/keld/pull/1762#issuecomment-8235542045) did not run cases 6–7. [#1764](https://github.com/gyldlab/keld/pull/1764) records AC-10 at `1ed40a7db` plus its test fix, earlier AC-7, and AC-9 plus T-3 results on `aae184766`. Current integrated-route evidence remains pending.
+  Current receipt: #1765 `0850ad846` (has #1762 `f333ca0b1`, #1763 `ceed7b2fb`, #1764 `dd09538a5`) passes windows_t1–t3 and idle, 23/23. T-1 cases 6–7 have no route.
 - **Owner:** W2 UI-loop owner and the #1189 Windows native implementer.
 - **Impact:** T-2 and public presentation remain blocked.
 - **Check:** T-1 proves the native mechanism of AC-7, AC-8 and AC-10 on the integrated route. A standalone run or a Cancel ACK cannot close B-2.
@@ -443,8 +444,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 ### B-3: Windows option, parent, and path oracle
 
 - **Status:** closed
-- **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 compatibility owner. It accepts the first-lane refusals (D-3, D-6).
-  The first lane maps only the options that T-2 and T-3 implement. Other AC-4 branches get `KELD-NATIVE-010` before presentation; AC-4 claims cover only implemented branches. More options need a spec change with pinned Windows Electron observations.
+- **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 compatibility owner. It accepts the first-lane refusals (D-3, D-6). The first lane maps only options that T-2 and T-3 implement; other AC-4 branches get `KELD-NATIVE-010`. More options need a spec change with pinned Electron observations.
 - **Owner:** #1189 operator (B-5) with #478 compatibility owner.
 - **Impact:** full option mapping and Save extension behavior remain unqualified. D-3 and D-6 decide the first-lane parent and path scope. Known gap (#1763): a path outside the selected filter group returns a typed failure, not an Electron-style reply.
 - **Check:** commit pinned Windows Electron observations for every AC-4 branch and Save extension behavior. The #478 compatibility owner reviews the first-lane refusals.
@@ -469,7 +469,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Status:** closed
 - **Resolution (2026-12-31):** independent agent reviews approve the unsafe, public API and dependency gates of #1762 (comment 8249268941), #1763, #1764 and #1765. They are not a human sign-off; maintainer merge still applies.
 - **Owner:** independent native-safety reviewer. The Owner designated the operator (§1 Approval scope).
-- **Impact (historical):** pre-approval fixture build/run restriction. Only the recorded scope applies; no production authorization is inferred.
+- **Impact:** (historical) pre-approval fixture build/run restriction. Only the recorded scope applies; no production authorization is inferred.
 - **Check:** Operator: the Owner's Windows 11 PC (Home 10.0.26300), with a fresh GH-1189 claim and an exclusive device slot.
   An independent review approves the exact source, manifest, Cargo features, unsafe calls, process custody and FFI plan, as `crates/keld-wv/examples/AGENTS.md` requires.
 
@@ -478,7 +478,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Status:** closed
 - **Resolution (2026-12-31):** 0monish, #564 author, accepted Windows use of the facade and owns T-3 (#564 comment).
 - **Owner:** #564 and the existing API/WorkerLink owners.
-- **Impact (historical):** B-6 blocked T-3 before the recorded decision. Current qualification remains separate.
+- **Impact:** (historical) B-6 blocked T-3 before the recorded decision. Current qualification remains separate.
 - **Check:** FACT: the existing-link facade is on main: `packages/@keld/api/src/app.ts:1081-1094@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
   #564 owners accept its Windows use and designate the implementation owner before T-3.
   T-3 produces AC-5, AC-6, and AC-9 evidence afterward. Those results gate claims, not task entry.
