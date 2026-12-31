@@ -10,7 +10,7 @@ use crate::app_session::dialog_session::{DialogFault, DialogWorkOptions};
 use crate::app_session::{CorrelationId, PrimaryLinkIdentity};
 use keld_ipc::IpcError;
 use keld_ipc::window::{WindowGeneration, WindowId, WindowRef};
-use keld_native::dialog::windows_file::{HWND, WindowsOpenOutcome};
+use keld_native::dialog::windows_file::{HWND, WindowsFileOutcome};
 use keld_native::dialog::{DialogReplyV1, OpenDialogOptions, OpenProperty};
 use keld_wv::{AppWindowEvent, MacDialogUiOutcome, WebviewId};
 use std::cell::{Cell, RefCell};
@@ -46,8 +46,8 @@ fn open_file() -> DialogWorkOptions {
     })
 }
 
-fn user_cancel() -> WindowsOpenOutcome {
-    WindowsOpenOutcome::Reply(DialogReplyV1::Open {
+fn user_cancel() -> WindowsFileOutcome {
+    WindowsFileOutcome::Reply(DialogReplyV1::Open {
         canceled: true,
         file_paths: Vec::new(),
     })
@@ -159,7 +159,7 @@ struct StandIn<'a> {
     closes: &'a Rc<Cell<u32>>,
     during: &'a dyn Fn(),
     accepts: bool,
-    outcome: RefCell<Option<WindowsOpenOutcome>>,
+    outcome: RefCell<Option<WindowsFileOutcome>>,
 }
 
 impl OpenPanel for StandIn<'_> {
@@ -171,7 +171,7 @@ impl OpenPanel for StandIn<'_> {
         counting_close(self.closes)
     }
 
-    fn show(&self, owner: HWND) -> Result<WindowsOpenOutcome, IpcError> {
+    fn show(&self, owner: HWND) -> Result<WindowsFileOutcome, IpcError> {
         self.shown.borrow_mut().push(owner);
         (self.during)();
         self.outcome.borrow_mut().take().ok_or(IpcError::Protocol {
@@ -187,7 +187,7 @@ fn present(
     parent: &mut dyn FnMut(WebviewId) -> Option<HWND>,
     accepts: bool,
     during: &dyn Fn(),
-    outcome: WindowsOpenOutcome,
+    outcome: WindowsFileOutcome,
 ) -> (Vec<HWND>, u32) {
     let shown = RefCell::new(Vec::new());
     let closes = Rc::new(Cell::new(0));
@@ -360,7 +360,7 @@ fn keld_close_is_a_dismissal_and_never_a_user_cancel() {
         CleanupCause::ParentGone,
         CleanupCause::Deadline,
     ] {
-        for shown in [user_cancel(), WindowsOpenOutcome::Cleanup] {
+        for shown in [user_cancel(), WindowsFileOutcome::Cleanup] {
             assert_eq!(
                 native_outcome(Ok(shown), Some(cleanup)),
                 (MacDialogUiOutcome::Dismissed, None)
@@ -368,7 +368,7 @@ fn keld_close_is_a_dismissal_and_never_a_user_cancel() {
         }
     }
     assert_eq!(
-        native_outcome(Ok(WindowsOpenOutcome::Cleanup), None),
+        native_outcome(Ok(WindowsFileOutcome::Cleanup), None),
         (MacDialogUiOutcome::Failed, None)
     );
     assert_eq!(

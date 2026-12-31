@@ -105,13 +105,6 @@ pub(super) struct DialogWork {
 pub(super) enum DialogWorkOptions {
     Message(MessageOptions),
     Open(OpenDialogOptions),
-    #[cfg_attr(
-        windows,
-        allow(
-            dead_code,
-            reason = "GH-1189 T-1 refuses Windows Save before reservation"
-        )
-    )]
     Save(SaveDialogOptions),
 }
 

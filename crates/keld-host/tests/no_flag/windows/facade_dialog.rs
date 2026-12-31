@@ -1,5 +1,6 @@
-//! GH-1189 T-1: the test-gated Windows Open route through the real Electron
-//! facade, Core custody and `IFileOpenDialog`, with independent Win32 witnesses.
+//! GH-1189 T-1/T-2: the test-gated Windows Open and Save routes through the
+//! real Electron facade, Core custody and the Common Item Dialog, with
+//! independent Win32 witnesses.
 //! Operator receipt only: run on the designated device with `--ignored
 //! --test-threads=1` and the facade Host features.
 
@@ -15,10 +16,11 @@ use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_CLICK, FindWindowExW, GW_OWNER, GetDlgItem, GetWindow, IDCANCEL, IDOK, IsWindow,
-    SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetForegroundWindow, WM_SETTEXT,
+    BM_CLICK, EnumChildWindows, FindWindowExW, GW_OWNER, GetClassNameW, GetDlgItem, GetParent,
+    GetWindow, IDCANCEL, IDOK, IsWindow, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetForegroundWindow, WM_GETTEXT, WM_SETTEXT,
 };
 
 /// Tao's class for a Keld window.
@@ -27,6 +29,8 @@ const PARENT_CLASS: &str = "Window Class";
 const DIALOG_CLASS: &str = "#32770";
 /// The file name combo box (`cmb13`) of the Common Item Open dialog.
 const FILE_NAME_COMBO: i32 = 0x47C;
+/// The folder picker's "Folder:" edit, a direct child of the dialog.
+const FOLDER_NAME_EDIT: i32 = 0x480;
 /// Spec D-5: Host-observed role/link and parent-only retirement cleanup.
 const CLEANUP_BOUND: Duration = Duration::from_secs(5);
 /// A missed message to the live dialog is a failure, never a retry.
@@ -168,8 +172,8 @@ fn press(dialog: isize, id: i32) {
     send(button, BM_CLICK, 0);
 }
 
-/// Enter `path` in the dialog's file name box.
-fn enter_file_name(dialog: isize, path: &Path) {
+/// The Open dialog's file name box: the `Edit` in its file name combo box.
+fn open_file_name_edit(dialog: isize) -> HWND {
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let (combo_class, edit_class) = (wide("ComboBox"), wide("Edit"));
     // SAFETY: read-only lookups under the live dialog; each class buffer is
@@ -192,8 +196,115 @@ fn enter_file_name(dialog: isize, path: &Path) {
         )
     };
     assert!(!edit.is_null(), "file name edit missing");
-    let text = wide(path.to_str().expect("UTF-8 sentinel path"));
-    send(edit, WM_SETTEXT, text.as_ptr() as isize);
+    edit
+}
+
+/// Enter `path` in the Open dialog's file name box.
+fn enter_file_name(dialog: isize, path: &Path) {
+    let text = path
+        .to_str()
+        .expect("UTF-8 sentinel path")
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<u16>>();
+    send(
+        open_file_name_edit(dialog),
+        WM_SETTEXT,
+        text.as_ptr() as isize,
+    );
+}
+
+/// A control's text, read with a bounded `WM_GETTEXT`.
+fn window_text(hwnd: HWND) -> String {
+    let mut text = [0_u16; 1024];
+    let mut copied = 0_usize;
+    assert_ne!(
+        // SAFETY: WM_GETTEXT into this local buffer, whose length in UTF-16
+        // units is `wparam`; the system marshals it and the timeout bounds a
+        // hung UI thread.
+        unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_GETTEXT,
+                text.len(),
+                text.as_mut_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                SEND_TIMEOUT_MS,
+                &raw mut copied,
+            )
+        },
+        0,
+        "WM_GETTEXT {hwnd:?}: {}",
+        std::io::Error::last_os_error()
+    );
+    String::from_utf16_lossy(&text[..copied.min(text.len())])
+}
+
+unsafe extern "system" fn visit_toolbar(hwnd: HWND, state: LPARAM) -> i32 {
+    // SAFETY: `toolbars` passes one exclusive slot, valid through this
+    // synchronous enumeration; the callback is not retained.
+    let found = unsafe { &mut *(state as *mut Vec<isize>) };
+    if class_of(hwnd) == "ToolbarWindow32" {
+        found.push(hwnd as isize);
+    }
+    1
+}
+
+/// The texts of the dialog's toolbars; the breadcrumb bar names the current
+/// folder ("Address: C:\..." on an English desktop).
+fn toolbar_texts(dialog: isize) -> Vec<String> {
+    let mut found = Vec::<isize>::new();
+    // SAFETY: the callback borrows only this stack slot for this call; the
+    // parent is the live, non-null dialog just observed.
+    unsafe {
+        EnumChildWindows(
+            dialog as HWND,
+            Some(visit_toolbar),
+            &raw mut found as LPARAM,
+        )
+    };
+    found
+        .into_iter()
+        .map(|hwnd| window_text(hwnd as HWND))
+        .collect()
+}
+
+fn class_of(hwnd: HWND) -> String {
+    let mut class = [0_u16; 256];
+    // SAFETY: a read-only query; the local buffer outlives the call.
+    let copied = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), 256) };
+    String::from_utf16_lossy(&class[..usize::try_from(copied).unwrap_or(0)])
+}
+
+unsafe extern "system" fn visit_save_name(hwnd: HWND, state: LPARAM) -> i32 {
+    // SAFETY: `save_file_name_edit` passes one exclusive slot, valid through
+    // this synchronous enumeration; the callback is not retained.
+    let found = unsafe { &mut *(state as *mut Vec<isize>) };
+    // SAFETY: read-only queries of the child passed by EnumChildWindows.
+    let (visible, parent) = unsafe { (IsWindowVisible(hwnd) != 0, GetParent(hwnd)) };
+    if visible && class_of(hwnd) == "Edit" && class_of(parent) == "ComboBox" {
+        found.push(hwnd as isize);
+    }
+    1
+}
+
+/// The Save dialog's file name box: its one visible `Edit` hosted by a
+/// `ComboBox` (the type list has no edit; the address edit is hidden).
+fn save_file_name_edit(dialog: isize) -> HWND {
+    let mut found = Vec::<isize>::new();
+    // SAFETY: the callback borrows only this stack slot for this call; the
+    // parent is the live, non-null dialog just observed.
+    unsafe {
+        EnumChildWindows(
+            dialog as HWND,
+            Some(visit_save_name),
+            &raw mut found as LPARAM,
+        )
+    };
+    let [edit] = found.as_slice() else {
+        panic!("expected one Save file name edit, found {found:?}");
+    };
+    *edit as HWND
 }
 
 /// Grant `app.system: ["dialog"]` in the staged policy and pin its digest in
@@ -232,7 +343,11 @@ impl Dialogs {
     fn new() -> Self {
         let fixture = FacadeFixture::new();
         grant_dialog(fixture.stage.root());
-        let files = tempfile::tempdir().expect("sentinel directory");
+        // A space in every sentinel path: a hint must reach the dialog whole.
+        let files = tempfile::Builder::new()
+            .prefix("keld dialog ")
+            .tempdir()
+            .expect("sentinel directory");
         for name in ["known.txt", "second.txt", "third.txt"] {
             fs::write(files.path().join(name), name).expect("sentinel file");
         }
@@ -316,6 +431,58 @@ fn select(run: &mut FacadeRun, id: u64, parent: isize, path: &Path, token: &str)
         "KELD_GH1189_T1_SELECTED token={token} gone_ms={} {value}",
         elapsed.as_millis()
     );
+}
+
+/// Spec T-2: Save without and with filter groups.
+fn save(run: &mut FacadeRun, id: u64, parent: isize, token: &str, filtered: bool) -> isize {
+    let mode = if filtered { "filtered" } else { "plain" };
+    run.send(&format!("SAVE {id} {token} {mode}"));
+    assert_eq!(run.read("SAVE_SENT")["token"], token);
+    let dialog = wait_dialog(run, parent);
+    println!("KELD_GH1189_T2_VISIBLE token={token} dialog={dialog} owner={parent}");
+    dialog
+}
+
+fn save_settled(run: &mut FacadeRun, token: &str) -> (String, Value) {
+    let (kind, value) = run.next();
+    assert!(
+        kind == "SAVE_RESULT" || kind == "SAVE_ERROR",
+        "unexpected record {kind} {value}"
+    );
+    assert_eq!(value["token"], token);
+    (kind, value)
+}
+
+/// Type `path` into a Save dialog and accept it. Returns the settled record.
+fn save_as(
+    run: &mut FacadeRun,
+    id: u64,
+    parent: isize,
+    path: &Path,
+    token: &str,
+    filtered: bool,
+) -> (String, Value) {
+    let dialog = save(run, id, parent, token, filtered);
+    let text = path
+        .to_str()
+        .expect("UTF-8 sentinel path")
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<u16>>();
+    send(
+        save_file_name_edit(dialog),
+        WM_SETTEXT,
+        text.as_ptr() as isize,
+    );
+    press(dialog, IDOK);
+    let elapsed = wait_gone(run, dialog, Instant::now());
+    let settled = save_settled(run, token);
+    println!(
+        "KELD_GH1189_T2_SAVED token={token} gone_ms={} {}",
+        elapsed.as_millis(),
+        settled.1
+    );
+    settled
 }
 
 /// Quit with the descendants retained at the start of the run. A second
@@ -548,5 +715,187 @@ fn windows_t1_browser_exit_while_modal_closes_the_dialog() {
     // retained descendants were asserted signaled by `finish`.
     assert!(!status.success(), "an abnormal browser exit is fatal");
     assert!(trace.contains("KELD-WV-009"), "{trace}");
+    dialogs.close();
+}
+
+/// T-2: a typed Save location is returned and never created; then a Cancel.
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_save_returns_a_location_without_creating_it_then_cancel() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let target = dialogs.file("new-output.xml");
+    let (kind, value) = save_as(&mut run, id, parent, &target, "save", false);
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    assert_eq!(value["canceled"], false);
+    assert_eq!(value["filePath"], target.to_str().expect("UTF-8 sentinel"));
+    assert!(!target.exists(), "Save must not create the file");
+
+    let dialog = save(&mut run, id, parent, "save-cancel", false);
+    press(dialog, IDCANCEL);
+    wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent));
+    let (kind, value) = save_settled(&mut run, "save-cancel");
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    assert_eq!(value["canceled"], true);
+    assert_eq!(value["filePath"], "");
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-2: the selected group (the first, XML) alone admits a location, never a
+/// union of every group; a Text location under it fails typed, not as a reply;
+/// a name without a suffix gets `.xml`.
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_save_admits_only_the_selected_filter_group() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let xml = dialogs.file("grouped.xml");
+    let (kind, value) = save_as(&mut run, id, parent, &xml, "group-xml", true);
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    assert_eq!(value["filePath"], xml.to_str().expect("UTF-8 sentinel"));
+
+    let text = dialogs.file("grouped.txt");
+    let (kind, value) = save_as(&mut run, id, parent, &text, "group-txt", true);
+    assert_eq!(
+        kind, "SAVE_ERROR",
+        "a path outside the group was replied: {value}"
+    );
+
+    // A name typed without a suffix gets the selected group's default
+    // extension, as pinned Electron's SetDefaultExtension gives it.
+    let bare = dialogs.file("grouped-bare");
+    let (kind, value) = save_as(&mut run, id, parent, &bare, "group-bare", true);
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    let suffixed = dialogs.file("grouped-bare.xml");
+    assert_eq!(
+        value["filePath"],
+        suffixed.to_str().expect("UTF-8 sentinel")
+    );
+    assert!(
+        !xml.exists() && !text.exists() && !suffixed.exists(),
+        "Save must not create files"
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-2: Open with a filter group and a drive-rooted default path. The dialog
+/// opens in that folder with that name, and a selection outside the selected
+/// group fails typed.
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
+    let dialogs = Dialogs::new();
+    for name in ["hinted.xml", "hinted.txt"] {
+        fs::write(dialogs.file(name), name).expect("sentinel file");
+    }
+    let hint = dialogs.file("hinted.xml");
+    let hint_text = hint.to_str().expect("UTF-8 sentinel");
+    let folder = dialogs.files.path().to_str().expect("UTF-8 folder");
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+
+    run.send(&format!("OPEN {id} hinted {hint_text}"));
+    assert_eq!(run.read("OPEN_SENT")["token"], "hinted");
+    let dialog = wait_dialog(&mut run, parent);
+    let name = window_text(open_file_name_edit(dialog));
+    let toolbars = toolbar_texts(dialog);
+    println!("KELD_GH1189_T2_HINT name={name:?} toolbars={toolbars:?}");
+    assert_eq!(name, "hinted.xml", "the default file name");
+    assert!(
+        toolbars.iter().any(|text| text.ends_with(folder)),
+        "the default folder {folder} is not current: {toolbars:?}"
+    );
+    // Accept the proposed name as is: it resolves in the current folder.
+    press(dialog, IDOK);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    let (kind, value) = settled(&mut run, "hinted");
+    println!(
+        "KELD_GH1189_T2_HINTED gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
+    assert_eq!(value["filePaths"], serde_json::json!([hint_text]));
+
+    let text = dialogs.file("hinted.txt");
+    run.send(&format!("OPEN {id} outside {hint_text}"));
+    assert_eq!(run.read("OPEN_SENT")["token"], "outside");
+    let dialog = wait_dialog(&mut run, parent);
+    enter_file_name(dialog, &text);
+    press(dialog, IDOK);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    let (kind, value) = settled(&mut run, "outside");
+    println!(
+        "KELD_GH1189_T2_OUTSIDE gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(
+        kind, "OPEN_ERROR",
+        "a path outside the group was replied: {value}"
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_open_directory_with_filters_picks_a_folder_then_cancel() {
+    let dialogs = Dialogs::new();
+    let folder = dialogs.files.path().to_str().expect("UTF-8 folder");
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+
+    run.send(&format!("OPEN {id} folder folder"));
+    assert_eq!(run.read("OPEN_SENT")["token"], "folder");
+    let dialog = wait_dialog(&mut run, parent);
+    // SAFETY: read-only lookup of a child of the live dialog just observed.
+    let accept = window_text(unsafe { GetDlgItem(dialog as HWND, IDOK) });
+    println!("KELD_GH1189_T2_FOLDER_PICKER accept={accept:?}");
+    // The folder picker has no file name combo: its "Folder:" box is a plain
+    // Edit child of the dialog.
+    // SAFETY: read-only lookup of a child of the live dialog just observed.
+    let edit = unsafe { GetDlgItem(dialog as HWND, FOLDER_NAME_EDIT) };
+    assert!(!edit.is_null(), "folder name edit missing");
+    let path = folder.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    send(edit, WM_SETTEXT, path.as_ptr() as isize);
+    press(dialog, IDOK);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent));
+    let (kind, value) = settled(&mut run, "folder");
+    println!(
+        "KELD_GH1189_T2_FOLDER gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
+    assert_eq!(value["canceled"], false);
+    assert_eq!(value["filePaths"], serde_json::json!([folder]));
+
+    run.send(&format!("OPEN {id} folder-cancel folder"));
+    assert_eq!(run.read("OPEN_SENT")["token"], "folder-cancel");
+    let dialog = wait_dialog(&mut run, parent);
+    press(dialog, IDCANCEL);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent));
+    let (kind, value) = settled(&mut run, "folder-cancel");
+    println!(
+        "KELD_GH1189_T2_FOLDER_CANCEL gone_ms={} {kind} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
+    assert_eq!(value["canceled"], true);
+    assert_eq!(value["filePaths"], serde_json::json!([]));
+    super::destroy(&mut run, id);
+    quit(run);
     dialogs.close();
 }
