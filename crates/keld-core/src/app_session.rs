@@ -4439,6 +4439,7 @@ fn run_direct_app_session(
                 dialog_session::DialogModalOwner::new(
                     Arc::clone(session),
                     window_events_tx.clone(),
+                    inputs.name,
                 ),
             ));
         }

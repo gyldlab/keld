@@ -15,11 +15,11 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use keld_ipc::IpcError;
-use keld_native::dialog::DialogReplyV1;
 use keld_native::dialog::windows_file::{
     HWND, WindowsFileDialog, WindowsFileOutcome, owner_accepts_input,
 };
 use keld_native::dialog::windows_message::WindowsMessageDialog;
+use keld_native::dialog::{DialogReplyV1, MessageOptions};
 use keld_wv::WvError;
 use keld_wv::webview2::{ModalParent, NativeModalOwner};
 
@@ -120,13 +120,15 @@ struct ActiveModal {
 pub(crate) struct DialogModalOwner {
     session: Arc<DialogSession>,
     events: Sender<AppWindowEvent>,
+    /// The app's name: a Message without a title shows it, as Electron does.
+    app_name: String,
     // `present` sets and clears it around Show; `service` borrows it briefly
     // from the re-entered handler. Neither keeps a borrow across a native call.
     active: RefCell<Option<ActiveModal>>,
 }
 
 /// Build the native panel for admitted work.
-fn prepare_panel(options: &DialogWorkOptions) -> Result<WindowsPanel, IpcError> {
+fn prepare_panel(options: &DialogWorkOptions, app_name: &str) -> Result<WindowsPanel, IpcError> {
     match options {
         DialogWorkOptions::Open(open) => {
             WindowsFileDialog::prepare_open(open).map(WindowsPanel::File)
@@ -135,9 +137,19 @@ fn prepare_panel(options: &DialogWorkOptions) -> Result<WindowsPanel, IpcError> 
             WindowsFileDialog::prepare_save(save).map(WindowsPanel::File)
         }
         DialogWorkOptions::Message(message) => {
-            WindowsMessageDialog::prepare(message).map(WindowsPanel::Message)
+            WindowsMessageDialog::prepare(&titled(message, app_name)).map(WindowsPanel::Message)
         }
     }
+}
+
+/// Electron titles an untitled Windows message box with the app name
+/// (`message_box_win.cc`, Electron 694f458).
+fn titled(message: &MessageOptions, app_name: &str) -> MessageOptions {
+    let mut titled = message.clone();
+    if titled.title.as_deref().is_none_or(str::is_empty) {
+        titled.title = Some(app_name.to_owned());
+    }
+    titled
 }
 
 fn loop_error(error: &HostAppError) -> WvError {
@@ -194,10 +206,15 @@ fn native_outcome(
 }
 
 impl DialogModalOwner {
-    pub(crate) fn new(session: Arc<DialogSession>, events: Sender<AppWindowEvent>) -> Self {
+    pub(crate) fn new(
+        session: Arc<DialogSession>,
+        events: Sender<AppWindowEvent>,
+        app_name: &str,
+    ) -> Self {
         Self {
             session,
             events,
+            app_name: app_name.to_owned(),
             active: RefCell::new(None),
         }
     }
@@ -376,8 +393,13 @@ impl NativeModalOwner for DialogModalOwner {
         stopping: bool,
         arm: &dyn Fn(),
     ) -> Result<(), WvError> {
-        self.present_work(prepare_panel, parent, stopping, arm)
-            .map_err(|error| loop_error(&error))
+        self.present_work(
+            |options| prepare_panel(options, &self.app_name),
+            parent,
+            stopping,
+            arm,
+        )
+        .map_err(|error| loop_error(&error))
     }
 
     fn pending(&self) -> bool {

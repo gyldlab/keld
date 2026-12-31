@@ -290,10 +290,10 @@ impl std::fmt::Debug for WindowsDialogCloser {
 /// window when it exists. A settled dialog ignores an `S_OK` Close, so the
 /// message is always sent too (Qt does the same). `Ok` means one path was
 /// delivered, not that the dialog has gone; only `Show` returning proves that.
-fn dismiss(
+fn dismiss<W>(
     close: impl FnOnce() -> bool,
-    window: impl FnOnce() -> Option<HWND>,
-    post: impl FnOnce(HWND) -> bool,
+    window: impl FnOnce() -> Option<W>,
+    post: impl FnOnce(W) -> bool,
 ) -> Result<(), IpcError> {
     let closed = close();
     let posted = window().is_some_and(post);
@@ -327,7 +327,7 @@ impl WindowsDialogCloser {
                 unsafe { self.dialog.Close(E_ABORT) }.is_ok()
             },
             || self.dialog_window(),
-            post_close,
+            |window| post_close(&window),
         )
     }
 
@@ -337,7 +337,7 @@ impl WindowsDialogCloser {
         unsafe_code,
         reason = "GH1189 IOleWindow::GetWindow of the shown dialog"
     )]
-    fn dialog_window(&self) -> Option<HWND> {
+    fn dialog_window(&self) -> Option<LiveWindow> {
         // `cast` is windows-rs's safe QueryInterface; an AddRef'd IOleWindow.
         let window: IOleWindow = self.dialog.cast().ok()?;
         // SAFETY: `window` is a live interface on its creating STA thread;
@@ -348,13 +348,18 @@ impl WindowsDialogCloser {
     }
 }
 
+/// A window that `own_live_window` found live and owned by the calling
+/// thread. Only `own_live_window` builds one, so holding it is the proof
+/// `post_close` relies on.
+pub(super) struct LiveWindow(HWND);
+
 /// `handle` if it is a live window owned by the calling thread. A dialog
 /// window of this thread cannot be destroyed before a same-thread post.
 #[allow(
     unsafe_code,
     reason = "GH1189 IsWindow and owner thread of a shown dialog window"
 )]
-pub(super) fn own_live_window(handle: HWND) -> Option<HWND> {
+pub(super) fn own_live_window(handle: HWND) -> Option<LiveWindow> {
     // SAFETY: IsWindow takes the handle by value and only reads window
     // state.
     // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindow
@@ -368,19 +373,22 @@ pub(super) fn own_live_window(handle: HWND) -> Option<HWND> {
     // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid
     let owner = unsafe { GetWindowThreadProcessId(handle, None) };
     // SAFETY: as above; reads the calling thread's id only.
-    (owner != 0 && owner == unsafe { GetCurrentThreadId() }).then_some(handle)
+    (owner != 0 && owner == unsafe { GetCurrentThreadId() }).then_some(LiveWindow(handle))
 }
 
 #[allow(
     unsafe_code,
     reason = "GH1189 PostMessageW(WM_CLOSE) to the shown dialog"
 )]
-pub(super) fn post_close(window: HWND) -> bool {
-    // SAFETY: `window` is a live dialog window that `own_live_window` just
-    // checked on, and found owned by, this thread. WM_CLOSE carries no pointers (both parameters
-    // are zero) and the message is posted, so nothing runs re-entrantly here.
+pub(super) fn post_close(window: &LiveWindow) -> bool {
+    // SAFETY: a `LiveWindow` exists only from `own_live_window`, which found
+    // the handle live and owned by this thread; it is not Send, so the post
+    // happens on that thread. Even if the window were destroyed since, a
+    // posted message to a dead handle fails with an error, never a memory
+    // access. WM_CLOSE carries no pointers (both parameters are zero) and the
+    // message is posted, so nothing runs re-entrantly here.
     // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-postmessagew
-    unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
+    unsafe { PostMessageW(Some(window.0), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
 }
 
 /// UTF-16 with a terminating NUL, for one borrowed `PCWSTR` argument.

@@ -9,7 +9,7 @@ use crate::support::process::{
     assert_process_signaled, open_process_for_wait, terminate_test_process,
 };
 use crate::support::window::app_top_level_windows;
-use crate::{PRODUCT_DEADLINE, ui_end_kill_switch};
+use crate::{PRODUCT_DEADLINE, PRODUCT_TITLE, ui_end_kill_switch};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -971,21 +971,15 @@ fn escape(dialog: isize) {
     };
     // SAFETY: a posted key-down with no pointers, to a live window of the
     // test-owned dialog's thread.
-    assert_ne!(
-        unsafe { PostMessageW(target, WM_KEYDOWN, VK_ESCAPE, 0) },
-        0,
-        "post Escape"
-    );
+    let posted = unsafe { PostMessageW(target, WM_KEYDOWN, VK_ESCAPE, 0) };
+    assert_ne!(posted, 0, "post Escape");
 }
 
 /// The title-bar close button, as the system menu sends it.
 fn close_button(dialog: isize) {
     // SAFETY: a posted system command with no pointers to the live dialog.
-    assert_ne!(
-        unsafe { PostMessageW(dialog as HWND, WM_SYSCOMMAND, SC_CLOSE as usize, 0) },
-        0,
-        "post SC_CLOSE"
-    );
+    let posted = unsafe { PostMessageW(dialog as HWND, WM_SYSCOMMAND, SC_CLOSE as usize, 0) };
+    assert_ne!(posted, 0, "post SC_CLOSE");
 }
 
 /// The pinned draw.io dirty-close Message through `showMessageBoxSync`.
@@ -1194,4 +1188,339 @@ fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
     }
     run.finish_quit();
     dialogs.close();
+}
+
+/// AC-6: parent moves while the sync Message parks the Bun thread. The 16-byte
+/// kipc header alone puts this many Bounds facts past 8 KiB.
+const STREAM_MOVES: usize = 1000;
+const STREAM_MIN_FACTS: u64 = 8 * 1024 / 16;
+
+/// T-3 AC-6: while `showMessageBoxSync` parks the Bun main thread, the test
+/// moves the parent. At the statement after the call the mirror already holds
+/// the last Bounds and no fact listener or user `move` listener has run; they
+/// all run afterwards, in order.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_sync_message_parks_the_event_stream_until_return() {
+    use crate::support::window::native_control::{PhysicalCoordinates, move_by};
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    run.send(&format!("STREAM {id} stream"));
+    let dialog = wait_dialog(&mut run, parent);
+    {
+        let _physical = PhysicalCoordinates::enter();
+        for _ in 0..STREAM_MOVES {
+            move_by(usize::try_from(parent).expect("HWND"), run.pid(), 1, 0);
+        }
+    }
+    let _ = answer_stream(&mut run, dialog, parent);
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+fn answer_stream(run: &mut FacadeRun, dialog: isize, parent: isize) -> Value {
+    click(dialog, "&Save");
+    let (elapsed, parent_live) = wait_gone(run, dialog, parent, Instant::now());
+    assert!(parent_live);
+    let value = run.read("STREAM_RESULT");
+    println!(
+        "KELD_GH1189_T3_STREAM gone_ms={} {value}",
+        elapsed.as_millis()
+    );
+    assert_eq!(value["response"], 0);
+    assert_eq!(value["atReturn"]["delivered"], 0, "a fact ran in the park");
+    assert_eq!(value["atReturn"]["moves"], 0, "a listener ran in the park");
+    assert_eq!(
+        value["atReturn"]["mirrorX"], value["lastX"],
+        "the mirror lacked the last Bounds at return"
+    );
+    let delivered = value["delivered"].as_u64().expect("delivered count");
+    assert!(
+        delivered >= STREAM_MIN_FACTS,
+        "stream under 8 KiB: {delivered} facts"
+    );
+    assert_eq!(value["moves"], delivered);
+    for witness in ["increasing", "returnFirst", "interleaved"] {
+        assert_eq!(value[witness], true, "{witness}: {value}");
+    }
+    value
+}
+
+/// T-3 AC-9: 257 admitted Messages each hit the role-local deadline. The
+/// link abandons the original and sends a fresh Cancel; the Host closes the
+/// dialog and still writes the original's terminal, which drains the
+/// abandoned slot. Without that terminal the 257th abandon passes the
+/// transport's 256 cap and the link closes. Afterwards the same link and
+/// parent still show a Message and select an Open path.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_257_cancel_cycles_keep_one_link_healthy() {
+    const CYCLES: usize = 257;
+    const ROLE_DEADLINE_MS: u64 = 2000;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    let mut slowest = Duration::ZERO;
+    for cycle in 0..CYCLES {
+        let token = format!("c{cycle}");
+        run.send(&format!("CYCLE {id} {token} {ROLE_DEADLINE_MS}"));
+        assert_eq!(run.read("CYCLE_SENT")["token"], token.as_str());
+        let probe = Instant::now() + Duration::from_secs(5);
+        while self::dialogs(run.pid()).is_empty() && Instant::now() < probe {
+            thread::park_timeout(Duration::from_millis(5));
+        }
+        if self::dialogs(run.pid()).is_empty() {
+            let record = run.next();
+            panic!("cycle {cycle}: no dialog appeared; next record {record:?}");
+        }
+        let dialog = wait_dialog(&mut run, parent);
+        let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
+        assert!(parent_live);
+        slowest = slowest.max(elapsed);
+        let (kind, value) = run.next();
+        assert_eq!(kind, "CYCLE_ERROR", "cycle {cycle}: {value}");
+        assert_eq!(value["token"], token.as_str());
+        assert_eq!(value["code"], "KELD-IPC-006", "cycle {cycle}: {value}");
+        println!(
+            "KELD_GH1189_T3_CYCLE {cycle} visible_to_gone_ms={}",
+            elapsed.as_millis()
+        );
+    }
+    println!(
+        "KELD_GH1189_T3_CYCLES n={CYCLES} slowest_visible_to_gone_ms={}",
+        slowest.as_millis()
+    );
+    let dialog = message_sync(&mut run, id, parent, "after-cycles");
+    let value = answer(&mut run, dialog, parent, "after-cycles", |dialog| {
+        click(dialog, "&Discard Changes");
+    });
+    assert_eq!(value["response"], 1);
+    select(
+        &mut run,
+        id,
+        parent,
+        &dialogs.file("known.txt"),
+        "after-cycles-open",
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// Real key presses through `SendInput` to the foreground task dialog.
+fn keys(sequence: &[(u16, bool)]) {
+    use crate::support::window::user32_input::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    };
+    let inputs: Vec<INPUT> = sequence
+        .iter()
+        .map(|&(key, down)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: key,
+                    dwFlags: if down { 0 } else { KEYEVENTF_KEYUP },
+                    ..Default::default()
+                },
+            },
+        })
+        .collect();
+    // SAFETY: a local, initialized INPUT array of the given count and size.
+    let sent = unsafe {
+        SendInput(
+            u32::try_from(inputs.len()).expect("input count"),
+            inputs.as_ptr(),
+            i32::try_from(size_of::<INPUT>()).expect("INPUT size"),
+        )
+    };
+    assert_eq!(
+        sent as usize,
+        inputs.len(),
+        "SendInput: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// Make the dialog foreground, so `SendInput` reaches it; refuse otherwise.
+fn foreground_dialog(dialog: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        // SAFETY: activation of, then a read about, the test-owned dialog.
+        let foreground = unsafe {
+            SetForegroundWindow(dialog as HWND);
+            GetForegroundWindow()
+        };
+        if foreground as isize == dialog {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the dialog never became foreground: {foreground:?}"
+        );
+        thread::park_timeout(Duration::from_millis(10));
+    }
+}
+
+/// T-3 AC-5 (B) by keyboard: typed input only, in one `SendInput` batch so
+/// the dialog reads it in order. The checkbox's access key (Alt+R) toggles it,
+/// as a Win32 check box access key does (a following Space toggles it back),
+/// and Alt+D (`&Discard Changes`) answers. Both directions.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_message_checkbox_toggles_from_the_keyboard() {
+    use crate::support::window::user32_input::VK_MENU;
+    const KEY_R: u16 = 0x52;
+    const KEY_D: u16 = 0x44;
+    let alt = |key: u16| [(VK_MENU, true), (key, true), (key, false), (VK_MENU, false)];
+    let sequence: Vec<(u16, bool)> = alt(KEY_R).into_iter().chain(alt(KEY_D)).collect();
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    for (token, mode, final_state) in [
+        ("key-off-to-on", "checkbox-key-off", true),
+        ("key-on-to-off", "checkbox-key-on", false),
+    ] {
+        let dialog = message_async(&mut run, id, parent, token, mode);
+        let value = answer(&mut run, dialog, parent, token, |dialog| {
+            foreground_dialog(dialog);
+            keys(&sequence);
+        });
+        assert_eq!(value["response"], 1, "{token}");
+        assert_eq!(value["checkboxChecked"], final_state, "{token}");
+    }
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// Whether the task dialog's button `label` is a command link: its
+/// `BS_TYPEMASK` bits are `BS_COMMANDLINK` or, for the default button,
+/// `BS_DEFCOMMANDLINK` (`CommCtrl.h`).
+fn is_command_link(dialog: isize, label: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW};
+    const BS_TYPEMASK: i32 = 0xF;
+    const BS_COMMANDLINK: i32 = 0xE;
+    const BS_DEFCOMMANDLINK: i32 = 0xF;
+    // SAFETY: reads the style of a live button of the test-owned dialog.
+    let style = unsafe { GetWindowLongW(labelled_button(dialog, label), GWL_STYLE) };
+    matches!(style & BS_TYPEMASK, BS_COMMANDLINK | BS_DEFCOMMANDLINK)
+}
+
+/// T-3 AC-5 by keyboard and layout: Enter selects `defaultId`, an access key
+/// selects its button, `noLink: false` makes custom buttons command links
+/// (Cancel stays a common button) and `noLink: true` keeps push buttons, and
+/// an untitled Message takes the app name as Electron does.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_message_enter_access_key_links_and_title() {
+    use crate::support::window::user32_input::VK_MENU;
+    const VK_RETURN: u16 = 0x0D;
+    const KEY_S: u16 = 0x53;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+
+    let dialog = message_async(&mut run, id, parent, "enter", "default-1");
+    let value = answer(&mut run, dialog, parent, "enter", |dialog| {
+        foreground_dialog(dialog);
+        keys(&[(VK_RETURN, true), (VK_RETURN, false)]);
+    });
+    assert_eq!(value["response"], 1, "Enter selects defaultId 1");
+
+    let dialog = message_async(&mut run, id, parent, "access-key", "drawio");
+    assert_eq!(window_text(dialog as HWND), "Confirm");
+    assert!(!is_command_link(dialog, "&Save"));
+    assert!(!is_command_link(dialog, "&Discard Changes"));
+    let value = answer(&mut run, dialog, parent, "access-key", |dialog| {
+        foreground_dialog(dialog);
+        keys(&[
+            (VK_MENU, true),
+            (KEY_S, true),
+            (KEY_S, false),
+            (VK_MENU, false),
+        ]);
+    });
+    assert_eq!(value["response"], 0, "Alt+S selects &Save");
+
+    let dialog = message_async(&mut run, id, parent, "links", "links");
+    assert!(is_command_link(dialog, "&Save"));
+    assert!(is_command_link(dialog, "&Discard Changes"));
+    assert!(!is_command_link(dialog, "Cancel"));
+    let value = answer(&mut run, dialog, parent, "links", |dialog| {
+        click(dialog, "&Discard Changes");
+    });
+    assert_eq!(value["response"], 1, "a command link keeps its index");
+
+    let dialog = message_async(&mut run, id, parent, "untitled", "untitled");
+    assert_eq!(window_text(dialog as HWND), PRODUCT_TITLE, "the app name");
+    let value = answer(&mut run, dialog, parent, "untitled", |dialog| {
+        click(dialog, "Cancel");
+    });
+    assert_eq!(value["response"], 2);
+
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-8 role loss: the Bun generation exits while the Message is modal.
+/// Core retires the role and the dialog closes with the parent alive; the
+/// same Host's replacement link gets the clicked index of a new Message.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_role_loss_while_message_modal_closes_it() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    let dialog = message_async(&mut run, id, parent, "role-loss", "drawio");
+    let old_bun = open_process_for_wait(run.bun_pid, false);
+    run.send("CRASH");
+    run.read("CRASHING");
+    assert_process_signaled(&old_bun, "crashed Bun generation");
+    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
+    assert!(parent_live, "role loss must not destroy the parent");
+    println!(
+        "KELD_GH1189_T3_ROLE_LOSS gone_ms_after_bun_exit={}",
+        elapsed.as_millis()
+    );
+
+    let ready = dialogs.fixture.reconnect(&mut run);
+    let replay = ready["windows"].as_array().expect("Ready replay");
+    assert_eq!(replay.len(), 1, "{ready}");
+    assert_eq!(replay[0]["id"], id);
+    assert_eq!(parents(run.pid()), [parent]);
+    run.retain_descendants();
+    let dialog = message_async(&mut run, id, parent, "replacement-link", "drawio");
+    let value = answer(&mut run, dialog, parent, "replacement-link", |dialog| {
+        click(dialog, "&Discard Changes");
+    });
+    assert_eq!(value["response"], 1);
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3: the shipped `keld-host` embeds the Common Controls 6 dependency that
+/// `TaskDialogIndirect` needs (`build.rs`). The linker writes the manifest
+/// into the image's resources as plain XML, so its bytes hold the identity.
+#[test]
+fn windows_host_exe_embeds_the_common_controls_6_dependency() {
+    let image = fs::read(env!("CARGO_BIN_EXE_keld-host")).expect("keld-host image");
+    let text = String::from_utf8_lossy(&image);
+    let dependency = text
+        .find("name=\"Microsoft.Windows.Common-Controls\"")
+        .or_else(|| text.find("name='Microsoft.Windows.Common-Controls'"))
+        .map(|at| &text[at..text.len().min(at + 200)]);
+    let dependency = dependency.expect("keld-host manifest names Common Controls");
+    assert!(
+        dependency.contains("6.0.0.0") && dependency.contains("6595b64144ccf1df"),
+        "{dependency}"
+    );
 }

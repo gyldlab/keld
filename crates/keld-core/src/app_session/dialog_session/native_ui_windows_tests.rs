@@ -73,7 +73,7 @@ fn session() -> Session {
     let (session, wake, temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
     let (events, received) = mpsc::channel();
     Session {
-        modal: Rc::new(DialogModalOwner::new(Arc::new(session), events)),
+        modal: Rc::new(DialogModalOwner::new(Arc::new(session), events, "Keld App")),
         events: received,
         _wake: wake,
         _temp: temp,
@@ -637,6 +637,27 @@ fn a_message_closed_for_each_cleanup_cause_keeps_that_cause() {
             fixture.terminal(),
             (MacDialogUiOutcome::Dismissed, Err(terminal)),
             "{cause:?}"
+        );
+    }
+}
+
+#[test]
+fn an_untitled_message_takes_the_app_name_and_a_titled_one_keeps_its_own() {
+    let message = crate::app_session::dialog_session::tests::options();
+    assert_eq!(super::titled(&message, "Keld App"), message);
+    for untitled in [None, Some(String::new())] {
+        let message = keld_native::dialog::MessageOptions {
+            title: untitled,
+            ..message.clone()
+        };
+        let titled = super::titled(&message, "Keld App");
+        assert_eq!(titled.title.as_deref(), Some("Keld App"));
+        assert_eq!(
+            keld_native::dialog::MessageOptions {
+                title: message.title.clone(),
+                ..titled
+            },
+            message
         );
     }
 }

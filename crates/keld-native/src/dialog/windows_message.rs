@@ -57,7 +57,7 @@ pub fn supports_message(options: &MessageOptions) -> bool {
 /// when `defaultId` is 0 with several buttons, else 0, unless a button is
 /// labelled `cancel` or `no`. Windows leaves access keys untouched.
 #[must_use]
-pub fn cancel_index(options: &MessageOptions) -> u32 {
+fn cancel_index(options: &MessageOptions) -> u32 {
     options.cancel_id.unwrap_or_else(|| {
         options
             .buttons
@@ -93,27 +93,27 @@ fn custom_id(index: usize) -> Option<i32> {
 
 /// The native buttons of one Message, as Electron builds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ButtonPlan {
+struct ButtonPlan {
     /// `dwCommonButtons`; empty under `noLink`.
-    pub common: TASKDIALOG_COMMON_BUTTON_FLAGS,
+    common: TASKDIALOG_COMMON_BUTTON_FLAGS,
     /// Native common id to caller index; a repeated label keeps the last.
-    pub common_index: Vec<(i32, u32)>,
+    common_index: Vec<(i32, u32)>,
     /// Custom buttons: native id and caller index, in caller order.
-    pub custom: Vec<(i32, usize)>,
+    custom: Vec<(i32, usize)>,
     /// `nDefaultButton`, or 0 for the native default.
-    pub default_button: i32,
+    default_button: i32,
     /// Custom buttons become command links unless `noLink`.
-    pub command_links: bool,
+    command_links: bool,
     /// Every id the dialog may end with; any other click is ignored.
-    pub allowed: Vec<i32>,
+    allowed: Vec<i32>,
     /// The index returned for any id that is not a declared button.
-    pub cancel: u32,
+    cancel: u32,
 }
 
 /// Map the caller's ordered labels to native buttons (Electron
 /// `ShowTaskDialogWstr`). The index count is bounded by the shared limit.
 #[must_use]
-pub fn button_plan(options: &MessageOptions) -> ButtonPlan {
+fn button_plan(options: &MessageOptions) -> ButtonPlan {
     let mut common = TASKDIALOG_COMMON_BUTTON_FLAGS(0);
     let mut common_index: Vec<(i32, u32)> = Vec::new();
     let mut custom = Vec::new();
@@ -162,7 +162,7 @@ impl ButtonPlan {
     /// button's index, a custom button's index, else the cancel index (Esc,
     /// the close button, the implicit OK).
     #[must_use]
-    pub fn response(&self, id: i32) -> u32 {
+    fn response(&self, id: i32) -> u32 {
         if let Some((_, index)) = self.common_index.iter().find(|(known, _)| *known == id) {
             return *index;
         }
@@ -177,7 +177,7 @@ impl ButtonPlan {
     /// the close button, `WM_CLOSE`) always may; other ids must be declared,
     /// so a foreign message with a colliding id cannot dismiss it.
     #[must_use]
-    pub fn admits_click(&self, id: i32) -> bool {
+    fn admits_click(&self, id: i32) -> bool {
         id == IDCANCEL.0 || self.allowed.contains(&id)
     }
 
@@ -207,7 +207,7 @@ fn main_icon(kind: MessageKind) -> PCWSTR {
 /// The shown reply: the caller index of the id and the final checkbox
 /// state, `false` when no checkbox was shown.
 #[must_use]
-pub fn message_reply(plan: &ButtonPlan, id: i32, checkbox: bool, checked: BOOL) -> DialogReplyV1 {
+fn message_reply(plan: &ButtonPlan, id: i32, checkbox: bool, checked: BOOL) -> DialogReplyV1 {
     DialogReplyV1::Message {
         response: plan.response(id),
         checkbox_checked: checkbox && checked.as_bool(),
@@ -340,7 +340,7 @@ impl WindowsMessageCloser {
             .map(|handle| HWND(handle as *mut _))
             .and_then(own_live_window)
             .ok_or(invalid("native Message window is not live"))?;
-        if post_close(window) {
+        if post_close(&window) {
             Ok(())
         } else {
             Err(invalid("native Message refused WM_CLOSE"))

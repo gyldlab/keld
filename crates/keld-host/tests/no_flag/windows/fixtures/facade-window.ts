@@ -571,7 +571,20 @@ try {
               checkboxLabel: "Remember my choice",
               checkboxChecked: mode === "checkbox-on",
             }
-          : drawio;
+          : mode === "checkbox-key-off" || mode === "checkbox-key-on"
+            ? {
+                ...drawio,
+                // An access key, so the keyboard can reach the checkbox.
+                checkboxLabel: "&Remember my choice",
+                checkboxChecked: mode === "checkbox-key-on",
+              }
+            : mode === "untitled"
+              ? { ...drawio, title: "" }
+              : mode === "links"
+                ? { ...drawio, noLink: false }
+                : mode === "default-1"
+                  ? { ...drawio, defaultId: 1 }
+                  : drawio;
       if (verb === "MESSAGE") {
         try {
           const response = dialog.showMessageBoxSync(value.win, options);
@@ -597,6 +610,110 @@ try {
           (error) => report("MESSAGE_ERROR", { token, code: code(error) }),
         );
       }
+    } else if (verb === "STREAM") {
+      // GH-1189 T-3 AC-6: the sync Message parks this thread while the test
+      // moves the parent. The mirror must hold the last Bounds at return;
+      // delivered facts and user `move` listeners must all run afterwards,
+      // in order. `delivered` counts dispatched facts (onWindowFactApplied).
+      const value = item(first);
+      const token = second;
+      const order: string[] = [];
+      const xs: number[] = [];
+      let moves = 0;
+      const stop = onWindowFactApplied((fact) => {
+        if (
+          fact.variant === "Bounds" &&
+          fact.window.id === value.ref.id &&
+          fact.window.incarnation === value.ref.incarnation
+        ) {
+          xs.push(fact.bounds.x);
+          order.push("fact");
+        }
+      });
+      const onMove = () => {
+        moves += 1;
+        order.push("move");
+      };
+      value.win.on("move", onMove);
+      const mirrorX = () =>
+        getWindowSnapshots().find(
+          (candidate) =>
+            candidate.window.id === value.ref.id &&
+            candidate.window.incarnation === value.ref.incarnation,
+        )?.state.bounds.x ?? null;
+      const response = dialog.showMessageBoxSync(value.win, {
+        type: "question",
+        buttons: ["&Save", "&Discard Changes", "Cancel"],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+        title: "Confirm",
+        message: "AC-6 parked stream",
+      });
+      // The statement after the call: nothing user-visible may have run.
+      const atReturn = {
+        mirrorX: mirrorX(),
+        delivered: xs.length,
+        moves,
+      };
+      order.push("return");
+      // Barrier: the delivered stream reaches the mirror's final Bounds.
+      const deadline = performance.now() + closeHoldDeadlineMs;
+      while (xs.at(-1) !== atReturn.mirrorX || moves < xs.length) {
+        if (performance.now() >= deadline)
+          throw new Error("parked stream was never delivered");
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      stop();
+      value.win.removeListener("move", onMove);
+      report("STREAM_RESULT", {
+        token,
+        response,
+        atReturn,
+        delivered: xs.length,
+        moves,
+        lastX: xs.at(-1) ?? null,
+        increasing: xs.every((x, index) => index === 0 || x > xs[index - 1]),
+        returnFirst: order[0] === "return",
+        // One `move` per delivered fact, alternating (the facade's own
+        // listener runs before this fixture's).
+        interleaved: order
+          .slice(1)
+          .every((entry, index, rest) => index === 0 || entry !== rest[index - 1]),
+      });
+    } else if (verb === "CYCLE") {
+      // GH-1189 T-3 AC-9: an admitted async Message whose role-local
+      // deadline expires, so the real link.ts timeout path abandons the
+      // original and sends a fresh Cancel CALL. Only the transport deadline
+      // of the 600 s dialog CALL is shortened, for this one call.
+      const value = item(first);
+      const token = second;
+      const original = WorkerLink.prototype.call;
+      WorkerLink.prototype.call = function (
+        this: InstanceType<typeof WorkerLink>,
+        channel: number,
+        payload: Uint8Array,
+        deadlineMs: number,
+      ) {
+        if (deadlineMs !== 600_000)
+          return original.call(this, channel, payload, deadlineMs);
+        WorkerLink.prototype.call = original;
+        return original.call(this, channel, payload, Number(mode));
+      };
+      const pending = dialog.showMessageBox(value.win, {
+        type: "question",
+        buttons: ["&Save", "&Discard Changes", "Cancel"],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+        title: "Confirm",
+        message: "AC-9 cycle " + token,
+      });
+      report("CYCLE_SENT", { token });
+      void pending.then(
+        (result) => report("CYCLE_RESULT", { token, response: result.response }),
+        (error) => report("CYCLE_ERROR", { token, code: code(error) }),
+      );
     } else if (verb === "CRASH") {
       await new Promise<void>((resolve, reject) =>
         control.write(

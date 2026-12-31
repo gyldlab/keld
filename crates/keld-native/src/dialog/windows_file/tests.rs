@@ -194,7 +194,7 @@ fn every_close_attempt_also_posts_wm_close_to_a_live_dialog_window() {
     // Either path alone is a delivered attempt; neither is a refusal.
     assert!(dismiss(|| false, || Some(dialog), |_| true).is_ok());
     assert!(dismiss(|| false, || Some(dialog), |_| false).is_err());
-    assert!(dismiss(|| false, || None, |_| true).is_err());
+    assert!(dismiss(|| false, || None, |_: HWND| true).is_err());
 }
 
 #[test]
