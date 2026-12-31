@@ -10,8 +10,8 @@
 
 Extend the shared dialog owner with a Windows native adapter. The adapter returns real Open, Save, and synchronous Message results. It binds each operation to the admitted role and current parent. It suppresses late presentation and proves physical cleanup.
 
-Approval scope: Decided 2026-12-31 by agent under the Owner's delegated authority, [GH-1189 decision record](https://github.com/gyldlab/keld/issues/1189#issuecomment-8233240934). This is not a human sign-off. It approves only the Owner's part: Q-1, the Owner part of B-1, the B-3 first-lane scope, and the B-5 operator.
-Second decision round (2026-12-31, same authority; 0monish also owns #478 and #564): B-1, B-3 and B-5 are closed; see §10. B-2, B-4, B-7, U-1 and U-2 stay open for other owners or evidence and gate tasks as §6 states.
+Approval scope: [GH-1189 decision](https://github.com/gyldlab/keld/issues/1189#issuecomment-8233240934), 2026-12-31, agent under delegated Owner authority, not human sign-off. Owner approval covers Q-1, Owner part of B-1, B-3 first-lane scope and B-5 operator.
+Second round (2026-12-31, same authority; 0monish owns #478/#564): B-1, B-3, B-5 closed (§10). B-2, B-4, B-7, B-8, U-1, U-2 remain open (§6).
 
 FACT: the shared dialog owner is on main through #1507 (`5e1915e2579e3be3da8a2921b25cc145e8b0561b`). The synchronous Message and asynchronous Open and Save facades call the Host; see `packages/@keld/electron/src/dialog.ts:86-163@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`.
 FACT: Core compiles its dialog session for macOS only; see `crates/keld-core/src/app_session.rs:7-12@2c3f87012d1c66c0ecc6dd1c4473785a0c71d0a2`. This document creates no Windows implementation or acceptance result.
@@ -88,9 +88,9 @@ An app patch must appear in that artifact record.
 
 ### AC-4: Windows option branches match their oracle
 
-- **Given:** valid options exercise default file mode, directory mode, combined flags, multiple selections, and selected filters. The compatibility owner records the exact applicable first-lane cases within B-3's accepted scope before T-2.
-- **When:** an applicable first-lane request reaches a real Windows picker.
-- **Then:** the selected kind and path list match the pinned Windows Electron observation. Each other listed branch follows B-3's documented refusal. Record the corresponding negative-control evidence for each refused branch before qualification. The full option mapping remains an expansion requirement.
+- **Given:** valid default file, directory, combined flags, multiple selection and filter options. First-lane cases are recorded under B-3.
+- **When:** an applicable request reaches a real Windows picker.
+- **Then:** kind and paths match pinned Windows Electron. Other listed branches follow B-3 refusals. Record negative controls for each refused branch. Full mapping requires expansion.
 - **Negative control:**
   - **Single fault:** force file mode when both file and directory flags are present.
   - **At-risk precondition:** the combined-flags fixture attempts its expected directory selection.
@@ -309,7 +309,7 @@ ambiguous outcome. A cleanup failure enters the existing fatal/custody path.
 
 Preserve the selected Windows spelling as data. Reject embedded NUL, malformed conversion, relative paths, and over-limit results. Do not use lossy UTF-16 conversion. A raw spelling cannot bypass the shared result validator.
 First-lane path scope (§1 Approval scope): accept drive-qualified absolute paths, including mapped network drives.
-The shared validator refuses UNC, extended-length, device, and shell-namespace forms with its typed refusal. AC-11 covers the admitted drive-qualified paths, including mapped network drives. Other network path forms remain outside this lane.
+The shared validator refuses UNC, extended-length, device and shell-namespace forms (typed refusal). AC-11 covers the drive-qualified forms above, including mapped drives.
 
 Dialog selection mints no filesystem grant, handle, bookmark, or scope. A guarded file operation still needs its independently approved permission. Legacy does not bypass the
 Host guard. The role's ambient filesystem authority remains the profile owner's separate disclosure.
@@ -338,13 +338,13 @@ Do not change W1 preload, W3 navigation, W4 facts, packaging, or Strict grants h
 - Exercise only the native mechanism portions of AC-7, AC-8, and AC-10. Keep product dispatch disabled.
   Verify visible UI where applicable, physical quiescence and separate settlement of the original CALL.
   Verify the same-Host native follow-ups in AC-7 and AC-8. Require independent witnesses for the applicable negative controls.
-- This test-only evidence may confirm Q-1 and close B-2. It does not approve the exact adapter contract. Record shared-owner approval of that contract before T-2. B-1 records its accepted decisions. B-4 retains W2 acceptance.
+- Test-only evidence may confirm Q-1 and close B-2. B-8 still requires exact adapter-contract approval before T-2.
 
 ### T-2: deliver guarded Open/Save end to end
 
-- **Blocked by:** T-1, B-2, B-4, and the exact adapter-contract approval required by T-1.
+- **Blocked by:** T-1, B-2, B-4, B-8
 - Extend the shared native adapter, result validation, and actual SDK consumer.
-- Run the applicable full product cases of AC-1 through AC-4 and AC-7 through AC-11 for Open/Save. Use the recorded AC-4 first-lane case list, including its refusal cases. Message cases remain for T-3.
+- Run applicable full product cases AC-1–4 and AC-7–11 for Open/Save, including B-3's AC-4 refusal cases. T-3 owns Message cases.
 - Preserve the macOS branch and its existing tests.
 
 ### T-3: deliver the synchronous Message consumer
@@ -426,17 +426,17 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 ### B-1: exact Windows amendment approval
 
 - **Status:** closed
-- **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 and #564 owner. It accepts D-5's parent-only budget and the §5 Core widening. W2 acceptance is in B-4.
+- **Resolution (2026-12-31):** agent under 0monish's delegated #478/#564 authority accepts D-5's parent-only budget and §5 Core widening. W2 acceptance is B-4.
 - **Owner:** #478/#564/W2 shared owners. The Owner part is approved (§1 Approval scope).
-- **Impact:** (historical) B-1 blocked T-2 onward before its recorded acceptance. Other open gates still apply.
+- **Impact:** historically blocked T-2 onward; other open gates apply.
 - **Check:** shared owners accept D-5's budget and the §5 widening.
 
 ### B-2: modal dispatch and cleanup primitive
 
 - **Status:** open
 - **Historical observation (2026-12-31):** tested on the Owner's Windows 11 PC. Tao's message hook enters the modal after the WebView2 callback returns. Cancel sends `Close(E_ABORT)` plus `WM_CLOSE`.
-  Historical evidence: [#1762 `9b755a9`](https://github.com/gyldlab/keld/pull/1762#issuecomment-8235542045) did not run cases 6–7. [#1764](https://github.com/gyldlab/keld/pull/1764) records AC-10 at `1ed40a7db` plus its test fix, earlier AC-7, and AC-9 plus T-3 results on `aae184766`. W2 owner acceptance and any required current-head evidence remain pending.
-  Reported receipt at tested revision: #1765 `0850ad846` (has #1762 `f333ca0b1`, #1763 `ceed7b2fb`, #1764 `dd09538a5`) passes windows_t1–t3 and idle, 23/23. #1764 `520a95ac3` adds Open cases 6–7 (deadline, pre-Show cancel), 3/3 each.
+  Historical: [#1762 `9b755a9`](https://github.com/gyldlab/keld/pull/1762#issuecomment-8235542045) omitted cases 6–7. [#1764](https://github.com/gyldlab/keld/pull/1764) reports AC-10 on `1ed40a7db` plus test fix, earlier AC-7, and AC-9/T-3 at `aae184766`. W2 acceptance and required current-head evidence remain pending.
+  Reported: #1765 `0850ad846` (contains #1762 `f333ca0b1`, #1763 `ceed7b2fb`, #1764 `dd09538a5`), windows_t1–t3 + idle 23/23. #1764 `520a95ac3` Open cases 6–7: deadline, pre-Show cancel, 3/3 each.
 - **Owner:** W2 UI-loop owner and the #1189 Windows native implementer.
 - **Impact:** T-2 and public presentation remain blocked.
 - **Check:** T-1 proves the native mechanism of AC-7, AC-8 and AC-10 on the integrated route. A standalone run or a Cancel ACK cannot close B-2.
@@ -444,10 +444,10 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 ### B-3: Windows option, parent, and path oracle
 
 - **Status:** closed
-- **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 compatibility owner. It accepts the first-lane refusals (D-3, D-6). The first lane maps only options that T-2 and T-3 implement; other AC-4 branches get `KELD-NATIVE-010`. More options need a spec change with pinned Electron observations.
+- **Resolution (2026-12-31):** agent under 0monish's delegated #478 authority accepts D-3/D-6 first-lane refusals. Map only T-2/T-3 implemented options. Other AC-4 branches return `KELD-NATIVE-010`. Expansion needs a spec change and pinned Electron observations.
 - **Owner:** #1189 operator (B-5) with #478 compatibility owner.
-- **Impact:** full option mapping and Save extension behavior remain unqualified. D-3 and D-6 decide the first-lane parent and path scope. Known gap (#1763): a path outside the selected filter group returns a typed failure, not an Electron-style reply.
-- **Check:** the #478 compatibility owner records and reviews the first-lane AC-4 case list and refusals before T-2. Before expanding compatibility, commit pinned Windows Electron observations for every AC-4 branch and Save extension behavior.
+- **Impact:** full options/Save extension unqualified. D-3/D-6 fix first-lane parent/path scope. #1763 gap: outside selected filter group, typed failure instead of Electron-style reply.
+- **Check:** #478 compatibility owner records and reviews first-lane AC-4 cases/refusals before T-2. Expansion needs pinned Windows Electron observations for every AC-4 branch and Save extension.
 
 ### B-4: W2 and role/profile integration
 
@@ -489,6 +489,13 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Owner:** #1183 artifact owner and #1184/#1185 IPC/navigation owners.
 - **Impact:** T-4 cannot qualify the real save/close path from isolated dialog tests.
 - **Check:** bind the approved Windows artifact and working save/draft result path before the app run.
+
+### B-8: exact adapter-contract approval
+
+- **Status:** open
+- **Owner:** B-1 shared owners.
+- **Impact:** blocks T-2.
+- **Check:** record shared-owner approval of the exact adapter contract.
 
 ### U-1: native cancellation during real modal execution
 
