@@ -24,30 +24,37 @@ installMainProcessFacts(process, {
 // rule. Code outside the application, such as an extension in the user's data,
 // keeps its own packages. A path or a file: URL is the application's choice.
 const applicationFiles = `${hostLaunchFacts.resourcesRoot}/`;
+// Bun calls this rule again for a name with a dot that the rule itself resolves.
+let resolving = false;
 Bun.plugin({
   name: "keld-application-packages",
   setup(build) {
-    build.onResolve({ filter: /^(?!file:)[^./]/ }, ({ path, importer }) => {
-      if (!importer.startsWith(applicationFiles)) return undefined;
-      let found: string;
-      try {
-        found = Bun.resolveSync(path, importer);
-      } catch {
+    build.onResolve(
+      { filter: /^(?!file:)[^./]/ },
+      ({ path, importer, kind }) => {
+        if (resolving || !importer.startsWith(applicationFiles))
+          return undefined;
+        let found: string;
+        resolving = true;
         try {
-          // A package can have an entry for require() only.
-          found = createRequire(importer).resolve(path);
+          // A package can give require() and import different files.
+          found = kind.startsWith("require")
+            ? createRequire(importer).resolve(path)
+            : Bun.resolveSync(path, importer);
         } catch {
           return undefined; // Bun reports the missing package.
+        } finally {
+          resolving = false;
         }
-      }
-      if (!found.startsWith("/") || found.startsWith(applicationFiles))
-        return undefined;
-      throw Object.assign(
-        new Error(
-          `Cannot find package "${path}" in this application. ${found} is outside it. Add the package to the application and build it again.`,
-        ),
-        { code: "MODULE_NOT_FOUND" },
-      );
-    });
+        if (!found.startsWith("/") || found.startsWith(applicationFiles))
+          return undefined;
+        throw Object.assign(
+          new Error(
+            `Cannot find package "${path}" in this application. ${found} is outside it. Add the package to the application and build it again.`,
+          ),
+          { code: "MODULE_NOT_FOUND" },
+        );
+      },
+    );
   },
 });

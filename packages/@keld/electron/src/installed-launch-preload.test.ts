@@ -194,6 +194,7 @@ test.skipIf(process.platform === "win32")(
     const extension = join(folder, "user-data/extension.cjs");
     try {
       write("node_modules/outside/index.js", "module.exports = 'outside';");
+      write("node_modules/outside/sub.js", "module.exports = 'outside';");
       write("node_modules/outside-cjs/package.json", requireOnly);
       write("node_modules/outside-cjs/index.js", "module.exports = 'outside';");
       write("user-data/node_modules/own/index.js", "module.exports = 'own';");
@@ -202,10 +203,23 @@ test.skipIf(process.platform === "win32")(
         `${app}/node_modules/inside/index.js`,
         "module.exports = 'inside';",
       );
+      write(
+        `${app}/node_modules/inside.js/index.js`,
+        "module.exports = 'inside.js';",
+      );
       write(`${app}/node_modules/inside-cjs/package.json`, requireOnly);
       write(
         `${app}/node_modules/inside-cjs/index.js`,
         "module.exports = 'inside';",
+      );
+      write(
+        `${app}/package.json`,
+        JSON.stringify({
+          imports: {
+            "#import-outside": { import: "outside", require: "inside" },
+            "#require-outside": { import: "inside", require: "outside" },
+          },
+        }),
       );
       write(`${app}/static.mjs`, "import 'outside'; console.log('LOADED');");
       write(
@@ -220,7 +234,21 @@ const load = async (name, run) => {
   await load("createRequire", () => require("node:module").createRequire(__filename)("outside"));
   await load("resolve", () => require.resolve("outside"));
   await load("import", async () => (await import("outside")).default);
+  for (const name of ["#import-outside", "#require-outside"]) {
+    await load("require " + name, () => require(name));
+    await load("import " + name, async () => (await import(name)).default);
+  }
   await load("missing", () => require("no-such-package"));
+  await load("missingDotted", () => require("no-such-package.js"));
+  await load("missingDottedImport", () => import("no-such-package.js"));
+  await load("outsideDotted", () => require("outside/sub.js"));
+  await load("insideDotted", () => require("inside.js"));
+  const resolve = Bun.resolveSync;
+  let calls = 0;
+  Bun.resolveSync = (...input) => (calls++, resolve(...input));
+  await load("insideDottedImport", async () => (await import("inside.js")).default);
+  Bun.resolveSync = resolve;
+  seen.resolverCalls = calls;
   await load("inside", () => require("inside"));
   await load("insideRequireOnly", () => require("inside-cjs"));
   await load("builtin", () => typeof require("fs").readFileSync);
@@ -254,7 +282,18 @@ const load = async (name, run) => {
         createRequire: "MODULE_NOT_FOUND",
         resolve: "MODULE_NOT_FOUND",
         import: "MODULE_NOT_FOUND",
+        "require #import-outside": "inside",
+        "import #import-outside": "MODULE_NOT_FOUND",
+        "require #require-outside": "MODULE_NOT_FOUND",
+        "import #require-outside": "inside",
         missing: "MODULE_NOT_FOUND",
+        missingDotted: "MODULE_NOT_FOUND",
+        missingDottedImport: "ERR_MODULE_NOT_FOUND",
+        outsideDotted: "MODULE_NOT_FOUND",
+        insideDotted: "inside.js",
+        insideDottedImport: "inside.js",
+        // More calls mean that the rule calls itself for a name with a dot.
+        resolverCalls: 1,
         inside: "inside",
         insideRequireOnly: "inside",
         builtin: "function",
