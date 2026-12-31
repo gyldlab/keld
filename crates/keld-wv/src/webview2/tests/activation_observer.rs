@@ -353,3 +353,23 @@ fn the_hook_dispatches_the_message_in_hand_before_entering_a_pending_modal() {
     assert!(entry.enter_from_hook(dispatch));
     assert_eq!(*owner.order.borrow(), ["dispatch", "present"]);
 }
+
+/// GH-1189 AC-10: the hook enters the modal at `WebView2` callback depth 0.
+/// The mutant that enters it inside a callback body records depth 1, so the
+/// depth-0 check is red for it.
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+#[test]
+fn the_modal_is_entered_outside_every_webview2_callback() {
+    use super::super::callback_depth::{Callback, last_modal_entry};
+    let Bound { entry, owner, .. } = bound();
+    owner.pending.set(true);
+    assert!(entry.enter_from_hook(|| ()));
+    assert_eq!(last_modal_entry(), Some(0), "product: outer hook only");
+
+    // Mutant: the modal entered from inside a WebView2 event handler.
+    {
+        let _callback = Callback::enter();
+        assert!(entry.enter_from_hook(|| ()));
+    }
+    assert_eq!(last_modal_entry(), Some(1), "the witness sees the callback");
+}
