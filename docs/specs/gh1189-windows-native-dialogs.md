@@ -241,8 +241,8 @@ only after that route demonstrably fails. Such a thread would need a separate ha
 Preserve the existing shared option envelope and count limits. Do not grow those limits to accommodate a Windows adapter. Handle absent options and present-`undefined` through
 the shared normalization owner. Reject unsupported keys before allocation.
 
-Open consumes the existing file, directory, and multiselection variants. Use the selected filter group, not a union of every filter. Save returns a location without creating
-or truncating the selected application file. Do not synthesize an extension without the accepted Windows oracle.
+Open consumes the existing file, directory, and multiselection variants. List the selected filter group, not a union of every filter; return the selection as pinned Electron does. Save returns a location
+without creating or truncating the selected application file. Do not synthesize an extension without the accepted Windows oracle.
 
 FACT: pinned Electron documentation treats combined file/directory selection differently on Windows. Its example states: "the directory selector will be shown". Source:
 [pinned Electron dialog](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#L168-L179), retrieved 2026-11-05. Apply that
