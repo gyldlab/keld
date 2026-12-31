@@ -195,7 +195,9 @@ impl OriginalBridge {
                     .state
                     .try_borrow_mut()
                     .map_err(|_| failure("registration state borrowed"))?;
-                let State { startup, binding, .. } = &mut *state;
+                let State {
+                    startup, binding, ..
+                } = &mut *state;
                 match startup {
                     Some(startup) => startup.register(
                         binding,

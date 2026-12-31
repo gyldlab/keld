@@ -102,7 +102,9 @@ impl<P> OriginalCallQueue<P> {
             #[cfg(windows)]
             let request = {
                 let mut request = request;
-                request.role_witness = pending.queued.role_witness.clone();
+                request
+                    .role_witness
+                    .clone_from(&pending.queued.role_witness);
                 request
             };
             if Self::enqueue_control(endpoint, request)?
@@ -159,7 +161,7 @@ impl<P> OriginalCallQueue<P> {
             #[cfg(windows)]
             let request = {
                 let mut request = request;
-                request.role_witness = record.queued.role_witness.clone();
+                request.role_witness.clone_from(&record.queued.role_witness);
                 request
             };
             if Self::enqueue_control(endpoint, request)?

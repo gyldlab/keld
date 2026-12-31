@@ -87,7 +87,7 @@ fn registration_cannot_settle_startup_at_or_after_its_deadline() {
     let qualified = Instant::now();
     let deadline = qualified + RECEIPT_BOUND;
     for (now, accepted) in [
-        (deadline - Duration::from_nanos(1), true),
+        (deadline.checked_sub(Duration::from_nanos(1)).unwrap(), true),
         (deadline, false),
         (deadline + Duration::from_nanos(1), false),
     ] {
@@ -97,10 +97,7 @@ fn registration_cannot_settle_startup_at_or_after_its_deadline() {
         if accepted {
             assert_eq!(result, Ok(()));
         } else {
-            assert_eq!(
-                result,
-                Err("actual document binding receipt timed out")
-            );
+            assert_eq!(result, Err("actual document binding receipt timed out"));
         }
         assert_eq!(h.binding.registered(), accepted);
         assert_eq!(h.binding.registration_notice().is_some(), accepted);

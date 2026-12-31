@@ -109,6 +109,13 @@ impl Fixture {
         let owned = tempfile::tempdir().expect("private graph fixture");
         let root = owned.path().join("copied-app");
         fs::create_dir(&root).expect("owned copied app");
+        // Hosted Windows TEMP can be an 8.3 alias (RUNNER~1). The Host derives
+        // the long normalized name from the retained handle, so every fixture
+        // spelling starts from the same long ordinary root.
+        #[cfg(windows)]
+        let root = keld_runtime::primary::strip_verbatim_prefix(
+            &root.canonicalize().expect("long fixture root"),
+        );
         for (name, bytes) in [
             (MAIN, b"// Inert app source; never execute.\n".as_slice()),
             (
@@ -551,6 +558,9 @@ fn core_prepares_windows_source_and_selected_preload_from_the_same_graph_owner()
         String::from("fixture"),
         String::from("1"),
     )]));
+    // Encode the test-owned Windows file root, not the already-escaped query.
+    // A literal % or space in the runner TEMP directory is path data, never
+    // a URI escape or authorization to choose another entry.
     let uri = format!(
         "file:///{}/client/assets/nested/editor.html?queryObj=%257b",
         fixture
@@ -558,6 +568,9 @@ fn core_prepares_windows_source_and_selected_preload_from_the_same_graph_owner()
             .to_str()
             .expect("fixture UTF8")
             .replace('\\', "/")
+            .replace('%', "%25")
+            .replace(' ', "%20")
+            .replace('#', "%23")
     );
     assert_eq!(
         selection
