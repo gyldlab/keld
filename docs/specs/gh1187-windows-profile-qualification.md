@@ -240,6 +240,8 @@ AC-6 starts its grandchild after the membership witness.
 
 ```mermaid
 flowchart TD
+  accTitle: Windows primary profile admission
+  accDescr: No profile starts and reports Unverified. Legacy writes the forfeit, then starts. Strict starts contained only with complete LPAC proof, otherwise it refuses with no child.
   A[Verified boot and permissions] --> B{Declared profile}
   B -->|none| U[Start existing launch, report Unverified]
   B -->|legacy| L[Write forfeit, start, record Legacy]
