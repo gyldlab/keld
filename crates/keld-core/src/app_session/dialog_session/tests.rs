@@ -6,6 +6,8 @@ use keld_ipc::window::{WindowGeneration, WindowId, WindowRef};
 use sha2::{Digest as _, Sha256};
 use std::sync::mpsc;
 
+// The primary-reader fixtures below use Unix socket pairs and macOS sessions.
+#[cfg(target_os = "macos")]
 #[path = "publication_tests.rs"]
 mod publication;
 
@@ -80,19 +82,20 @@ fn dialog_guard_denial_never_allocates_or_wakes_native_owner() {
 // Removing either the channel registration or its reader dispatch arm must fail
 // the correlated Guard ERR; direct handler tests cannot prove that connection.
 // The paired-stream fixture proves routing, not Runtime admission or native UI.
+#[cfg(any(target_os = "macos", windows))]
 fn native_guard_denial_through_primary_reader(channel: keld_ipc::ChannelId) {
     use crate::app_session as app;
     use keld_ipc::codec::{decode, encode};
     use keld_ipc::echo::{EchoRequest, EchoResponse};
     use keld_ipc::frame::FrameKind;
     use keld_ipc::link::{AppLinkDeadlines as _, read_frame, write_frame};
-    use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
     let (source, _source_wake, _temp) = with_manifest(r#"{"app":{"system":[]}}"#);
     let snapshot = app::GuardSnapshot::prepare(source.verified.clone())
         .expect("prepare the existing immutable Guard snapshot");
-    let (server, mut peer) = UnixStream::pair().expect("actual primary socket pair");
+    // A Unix socket pair, or an authenticated named-pipe pair on Windows.
+    let (server, mut peer) = app::tests::primary_test_stream_pair();
     peer.set_app_link_deadlines(Some(Duration::from_secs(3)))
         .expect("bounded wire observations");
     let (window_tx, window_rx) = mpsc::channel();
@@ -172,11 +175,16 @@ fn native_guard_denial_through_primary_reader(channel: keld_ipc::ChannelId) {
     );
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn primary_reader_routes_dialog_guard_denial_and_keeps_link_healthy() {
+    // Windows constructs the dialog owner only behind its test gate.
+    #[cfg(windows)]
+    crate::app_session::TEST_ADMIT_WINDOWS_DIALOG.with(|admit| admit.set(true));
     native_guard_denial_through_primary_reader(keld_ipc::channel_table::DIALOG.id());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn primary_reader_routes_menu_guard_denial_and_keeps_link_healthy() {
     native_guard_denial_through_primary_reader(keld_ipc::channel_table::MENU.id());
@@ -529,4 +537,17 @@ fn generation_retirement_claims_cancel_and_original_before_the_begin_receipt() {
             .is_none()
     );
     assert!(session.fully_drained());
+}
+
+#[test]
+fn native_callback_time_arbitrates_at_the_original_deadline() {
+    use std::time::{Duration, Instant};
+    let before = Instant::now();
+    let deadline = before + Duration::from_millis(1);
+    let after = deadline + Duration::from_millis(1);
+    assert!(!super::deadline_elapsed(before, deadline, None));
+    assert!(super::deadline_elapsed(deadline, deadline, None));
+    assert!(!super::deadline_elapsed(after, deadline, Some(before)));
+    assert!(super::deadline_elapsed(after, deadline, Some(deadline)));
+    assert!(super::deadline_elapsed(after, deadline, Some(after)));
 }

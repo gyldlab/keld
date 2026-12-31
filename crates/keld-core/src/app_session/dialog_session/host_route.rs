@@ -67,6 +67,14 @@ impl PrimaryRouterHandle {
             // CFRunLoop contract; never run a blocking AppKit modal loop here.
             return write_error(active, correlation, &DialogFault::Unsupported.call_error());
         };
+        // GH-1189 T-1 implements only a default Windows Open. Message, Save,
+        // filters and path hints get the typed refusal before any reservation.
+        #[cfg(windows)]
+        if !matches!(&options, DialogWorkOptions::Open(open)
+            if keld_native::dialog::windows_file::supports(open))
+        {
+            return write_error(active, correlation, &DialogFault::Unsupported.call_error());
+        }
         let owner = WindowOwner::new(active.identity, active.attempt);
         let view = match self.dialog_parent_view(owner, parent) {
             Ok(view) => view,
@@ -344,6 +352,74 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    fn default_open() -> keld_native::dialog::OpenDialogOptions {
+        keld_native::dialog::OpenDialogOptions {
+            default_path: None,
+            filters: Vec::new(),
+            properties: vec![keld_native::dialog::OpenProperty::OpenFile],
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_unimplemented_dialogs_with_010_before_reservation() {
+        let (router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
+        let (dialog, wake, _manifest) =
+            super::super::tests::with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+        peer.set_app_link_deadlines(Some(Duration::from_secs(5)))
+            .expect("bounded observation");
+        let filtered = keld_native::dialog::OpenDialogOptions {
+            filters: vec![keld_native::dialog::FileDialogFilter {
+                name: "Diagrams".to_owned(),
+                extensions: vec!["drawio".to_owned()],
+            }],
+            ..default_open()
+        };
+        let save = keld_native::dialog::SaveDialogOptions {
+            default_path: None,
+            filters: Vec::new(),
+            security_scoped_bookmarks: false,
+        };
+        for (corr, options) in [
+            (
+                711,
+                DialogWorkOptions::Message(super::super::tests::options()),
+            ),
+            (712, DialogWorkOptions::Save(save)),
+            (713, DialogWorkOptions::Open(filtered)),
+        ] {
+            {
+                let mut current = router.current.lock().expect("current generation");
+                let active = current.as_mut().expect("active writer");
+                router
+                    .admit_dialog_effect(
+                        active,
+                        &dialog,
+                        CorrelationId(corr),
+                        super::super::tests::next_operation_sequence(),
+                        Some(WindowRef {
+                            id: WindowId(1),
+                            incarnation: WindowGeneration(1),
+                        }),
+                        options,
+                    )
+                    .expect("correlated refusal");
+                assert_eq!(active.dialog_nonce_high_water, 0);
+            }
+            let (header, body) = read_frame(&mut peer).expect("actual refusal");
+            assert_eq!(
+                (header.kind, header.corr),
+                (FrameKind::Err, CorrelationId(corr))
+            );
+            assert_eq!(
+                decode::<CallError>(&body).expect("typed refusal").code,
+                "KELD-NATIVE-010"
+            );
+        }
+        assert!(dialog.fully_drained());
+        assert!(wake.try_recv().is_err());
+    }
+
     #[test]
     fn invalid_supplied_parent_returns_011_without_reserving_dialog() {
         let (mut router, mut peer, _guardian, _window) = initial_ready_router_with_window_loop();
@@ -366,7 +442,12 @@ mod tests {
                         id: WindowId(1),
                         incarnation: WindowGeneration(1),
                     }),
-                    DialogWorkOptions::Message(super::super::tests::options()),
+                    // Windows T-1 refuses Message before the parent check.
+                    if cfg!(windows) {
+                        DialogWorkOptions::Open(default_open())
+                    } else {
+                        DialogWorkOptions::Message(super::super::tests::options())
+                    },
                 )
                 .expect("correlated refusal");
             assert_eq!(active.dialog_nonce_high_water, 0);

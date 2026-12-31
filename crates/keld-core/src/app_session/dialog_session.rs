@@ -15,7 +15,7 @@ use keld_native::dialog::{
     CancelDisposition, DialogReplyV1, MessageOptions, OpenDialogOptions, SaveDialogOptions,
 };
 use keld_wv::WebviewId;
-use keld_wv::wkwebview::{AppWindowCommand, AppWindowEvent, MacDialogUiOutcome};
+use keld_wv::{AppWindowCommand, AppWindowEvent, MacDialogUiOutcome};
 
 use super::dialog_custody::{CancelResult, DialogCustody, DialogOwner, ReserveError, TerminalKind};
 use super::window_registry::WindowOwner;
@@ -61,7 +61,7 @@ impl DialogFault {
                 "Use a positive, increasing dialog nonce and bounded, source-exact options."
             }
             Self::Unsupported => {
-                "Use a qualified macOS window-backed native dialog; parentless presentation is not yet admitted."
+                "Pass a live, visible parent window and only the dialog options this platform admits; parentless presentation is not yet admitted."
             }
             Self::InvalidParent => {
                 "Pass one live, authentic BrowserWindow from the same role; never pass a numeric window id."
@@ -79,7 +79,7 @@ impl DialogFault {
                 "The original dialog was canceled; do not interpret dismissal as a button click."
             }
             Self::NativeFailure => {
-                "The macOS native presentation or callback failed; inspect the Host-owned native error and retry only as a new user action."
+                "The native presentation or callback failed; inspect the Host-owned native error and retry only as a new user action."
             }
         }
     }
@@ -105,6 +105,13 @@ pub(super) struct DialogWork {
 pub(super) enum DialogWorkOptions {
     Message(MessageOptions),
     Open(OpenDialogOptions),
+    #[cfg_attr(
+        windows,
+        allow(
+            dead_code,
+            reason = "GH-1189 T-1 refuses Windows Save before reservation"
+        )
+    )]
     Save(SaveDialogOptions),
 }
 
@@ -402,6 +409,7 @@ impl DialogSession {
             .is_ok_and(|state| state.custody.active_owner().is_none())
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     pub(super) fn fully_drained(&self) -> bool {
         self.state
             .lock()
@@ -415,6 +423,15 @@ impl DialogSession {
             .map_err(|_| app_detail("native dialog queue", "custody lock poisoned"))?
             .pending
             .take())
+    }
+
+    /// Queued work waits for the UI owner. A poisoned lock reads as work, so
+    /// the owner's next step surfaces the failure.
+    #[cfg(windows)]
+    fn has_work(&self) -> bool {
+        self.state
+            .lock()
+            .map_or(true, |state| state.pending.is_some())
     }
 
     fn may_present(&self, owner: DialogOwner) -> Result<bool, HostAppError> {
@@ -460,8 +477,20 @@ impl DialogSession {
         Ok(())
     }
 
-    /// The Tao owner invokes this only after observing the actual `AppKit`
-    /// callback and physical sheet invisibility. Commit the terminal *before*
+    /// Commit the D-3 refusal for a hidden or disabled parent before `Show`.
+    /// An earlier Cancel, expiry or retirement keeps its own cause.
+    #[cfg(windows)]
+    fn refuse_parent(&self, owner: DialogOwner) -> Result<(), HostAppError> {
+        self.state
+            .lock()
+            .map_err(|_| app_detail("native dialog parent", "custody lock poisoned"))?
+            .custody
+            .commit_unsupported(owner);
+        Ok(())
+    }
+
+    /// The UI owner invokes this only after observing the actual native
+    /// callback and physical panel invisibility. Commit the terminal *before*
     /// posting its event to the Core coordinator. Otherwise a later Cancel
     /// could overtake a click already observed on the main thread while the
     /// event receiver was temporarily descheduled. This creates no new nonce
@@ -563,6 +592,8 @@ impl DialogSession {
                     }
                     (TerminalKind::Cancelled, _) => Err(DialogFault::Cancelled),
                     (TerminalKind::Expired, _) => Err(DialogFault::Expired),
+                    #[cfg(windows)]
+                    (TerminalKind::Unsupported, _) => Err(DialogFault::Unsupported),
                     (TerminalKind::NativeFailure | TerminalKind::NativeResult, _) => {
                         Err(DialogFault::NativeFailure)
                     }
@@ -581,12 +612,48 @@ impl DialogSession {
         let _ = self.wake.send(AppWindowCommand::MacDialogWake);
         Ok(terminal)
     }
+
+    /// Commit the native outcome, then post its event to the Core coordinator.
+    /// The one UI-owner path to a terminal on every platform.
+    fn publish_native_outcome(
+        &self,
+        events: &Sender<AppWindowEvent>,
+        owner: DialogOwner,
+        outcome: MacDialogUiOutcome,
+        file_result: Option<DialogReplyV1>,
+    ) -> Result<(), HostAppError> {
+        self.record_native_outcome(owner, outcome, file_result)?;
+        events
+            .send(AppWindowEvent::MacDialogFinished {
+                attempt: owner.attempt,
+                nonce: owner.nonce,
+                outcome,
+            })
+            .map_err(|_| {
+                app_detail(
+                    "native dialog terminal",
+                    "Core event coordinator unavailable",
+                )
+            })
+    }
+}
+
+/// An answer observed before the deadline survives a later UI drain; a late
+/// answer cannot beat it. `callback_at` is the native callback time, if any.
+fn deadline_elapsed(now: Instant, deadline: Instant, callback_at: Option<Instant>) -> bool {
+    now >= deadline && callback_at.is_none_or(|at| at >= deadline)
 }
 
 mod host_route;
 
+#[cfg(target_os = "macos")]
 mod native_ui;
+#[cfg(target_os = "macos")]
 pub(super) use native_ui::DialogMainOwner;
+#[cfg(windows)]
+mod native_ui_windows;
+#[cfg(windows)]
+pub(super) use native_ui_windows::DialogModalOwner;
 
 #[cfg(test)]
 mod tests;

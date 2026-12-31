@@ -66,7 +66,8 @@ pub use managed_test_control::{
     TEST_WINDOWS_PAGE_READBACK_ENV, TEST_WINDOWS_WITHHOLD_LATER_GENERATION_RECEIPT_ENV,
 };
 
-use activation_observer::{ActivationObserver, EngineEventLoop};
+use activation_observer::{ActivationObserver, EngineEventLoop, ModalEntry};
+pub use activation_observer::{ModalParent, NativeModalOwner};
 use browser_instance::{BrowserBinding, BrowserExitReceipt, browser_exit_receipt};
 #[cfg(test)]
 use browser_instance::{BrowserExitSource, BrowserInstance};
@@ -3488,6 +3489,8 @@ pub struct WebView2Engine {
     page_readback: Option<managed_test_control::PageReadback>,
     /// The loop hook owns no native resources; its managed binding is weak.
     activation_observer: Rc<ActivationObserver>,
+    /// GH-1189 T-1 modal-entry slot run by the same outer message hook.
+    modal_entry: Rc<ModalEntry>,
     /// Present until the run loop starts; consumed by `run_until_closed`.
     event_loop: Option<EventLoop<WindowsLoopEvent>>,
     /// Last field: all owned COM interfaces and windows drop before this count.
@@ -3616,9 +3619,11 @@ impl WebView2Engine {
         let EngineEventLoop {
             native: event_loop,
             observer: activation_observer,
+            modal: modal_entry,
         } = event_loop;
         Self {
             activation_observer,
+            modal_entry,
             _com: com,
             event_loop: Some(event_loop),
             environment,
@@ -3889,6 +3894,13 @@ impl WebView2Engine {
         result
     }
 
+    /// Installs Core's native dialog owner (GH-1189 T-1, test-gated by Core)
+    /// before [`Self::run_app_until_quit`]. A facade loop enters its modal only
+    /// from the outer message hook and holds App commands while it presents.
+    pub fn install_native_modal_owner(&mut self, owner: Rc<dyn NativeModalOwner>) {
+        self.modal_entry.install(owner);
+    }
+
     /// Runs the Windows UI loop until Quit or a fatal app-session command.
     ///
     /// Commands cross tao's [`EventLoopProxy`], so I/O threads never mutate
@@ -4003,8 +4015,11 @@ impl WebView2Engine {
             self.managed_test_control.take(),
         )));
         if facade {
+            self.modal_entry
+                .attach(&managed, proxy.clone(), Arc::clone(&terminal_intent))?;
             self.activation_observer.attach(&managed, &release, proxy)?;
         }
+        let modal_in_loop = Rc::clone(&self.modal_entry);
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         let mut page_readback = self.page_readback.take();
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -4023,6 +4038,15 @@ impl WebView2Engine {
             // The hook runs only between outer message dispatches. This is the
             // existing sole mutable owner for each backend callback.
             let mut managed = managed.borrow_mut();
+            // A native modal entered from the outer hook re-enters here. Service
+            // it first and hold App commands until it returns (GH-1189 T-1).
+            let stopping = exit_requested || terminal_intent_in_loop.load(Ordering::Acquire)
+                || release_in_loop.fault().is_some();
+            let Some(event) = modal_in_loop.admit(event, &|view| managed.has_view(view), stopping)
+            else {
+                modal_in_loop.schedule(control_flow);
+                return;
+            };
             #[cfg(all(feature = "media-acceptance", test))]
             let native_probe_point = media_acceptance::host_window_probe::Point::capture(&event);
             if first_loop_turn {
@@ -4036,14 +4060,14 @@ impl WebView2Engine {
             {
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
 
             // Failure-first release owner remains authoritative. A normal
             // receipt never conceals an abnormal receipt arriving behind it.
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -4060,7 +4084,7 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             // U7 consumes on a later callback through the real staging owner.
@@ -4069,7 +4093,7 @@ impl WebView2Engine {
             managed.consume_deferred_destroyed();
             managed.expire(&release_in_loop, Instant::now());
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -4094,7 +4118,7 @@ impl WebView2Engine {
             let initial_renderer = crate::engine::initial_renderer_pending(facade, exit_requested);
             if navigation_failed.load(Ordering::Acquire) && initial_renderer {
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             *control_flow = ControlFlow::Wait;
@@ -4107,7 +4131,7 @@ impl WebView2Engine {
                         .deadline_elapsed();
                     navigation_timed_out_in_loop.store(true, Ordering::Release);
                     stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                        &release_in_loop, &fatal_in_loop);
+                        &release_in_loop, &fatal_in_loop, &modal_in_loop);
                     exit_requested = true;
                 } else if !exit_requested {
                     *control_flow = ControlFlow::WaitUntil(navigation_deadline);
@@ -4132,7 +4156,7 @@ impl WebView2Engine {
                         fatal_in_loop.store(true, Ordering::Release);
                     }
                     stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                        &release_in_loop, &fatal_in_loop);
+                        &release_in_loop, &fatal_in_loop, &modal_in_loop);
                     // Read the real barrier transition: dequeuing Quit alone
                     // cannot claim that its release barrier was armed.
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -4150,7 +4174,7 @@ impl WebView2Engine {
                     } else {
                         refused_in_loop.store(true, Ordering::Release);
                         stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                            &release_in_loop, &fatal_in_loop);
+                            &release_in_loop, &fatal_in_loop, &modal_in_loop);
                         exit_requested = true;
                         Ok(())
                     }
@@ -4187,7 +4211,7 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             if release_in_loop.abnormal_stop.defer(release_in_loop.fault()) {
@@ -4215,11 +4239,11 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_PAGE_READBACK_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -4239,6 +4263,7 @@ impl WebView2Engine {
                 managed.schedule(control_flow,
                     exit_requested || terminal_intent_in_loop.load(Ordering::Acquire)
                         || release_in_loop.fault().is_some());
+                modal_in_loop.schedule(control_flow);
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                 if let Some(deadline) = page_readback.as_ref()
                     .and_then(managed_test_control::PageReadback::next_deadline)
@@ -4258,7 +4283,7 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_DEFERRED_DESTROYED_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
         });
@@ -4325,7 +4350,12 @@ fn stop_app_views(
     stop: Option<&PersistentStopTransition>,
     release: &ProfileReleaseWait,
     fatal: &AtomicBool,
+    modal: &ModalEntry,
 ) {
+    // A native modal's parent must outlive its `Show` (GH-1189 T-1).
+    if modal.defer_stop(fatal.load(Ordering::Acquire)) {
+        return;
+    }
     // Terminal and operation-error callers use this same owner. They must
     // not bypass the abnormal receipt's native-stack boundary.
     if release.abnormal_stop.defer(release.fault()) {
@@ -4350,9 +4380,10 @@ fn poll_app_receipts(
     stop: Option<&PersistentStopTransition>,
     release: &ProfileReleaseWait,
     fatal: &AtomicBool,
+    modal: &ModalEntry,
 ) -> bool {
     release.poll_host_receipts_with(|| {
-        stop_app_views(views, managed, stop, release, fatal);
+        stop_app_views(views, managed, stop, release, fatal, modal);
     })
 }
 
