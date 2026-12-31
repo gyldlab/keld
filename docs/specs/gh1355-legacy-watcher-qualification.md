@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1355
 - Owner: Monish Khandelwal; runtime and Zettlr evidence owners retain their scope
-- Updated: 2026-11-06
-- Keld source: `0eb3ce203187f35c5276a4237189c906a5220d5a`
+- Updated: 2026-12-31
+- Pin: 9ad098959dd9c3c22a873b9de3b0af2e51772305
 
 ## 1. Goal & non-goals
 
@@ -73,8 +73,10 @@ not yet run. It is not a completed real-DocumentManager result.
 - **When:** the driver starts each reference, bare-Bun or Host-supervised arm.
 - **Then:** observed executable/version/configuration match that arm's manifest.
   A mismatch produces an explicit failed admission; no operation receives a pass.
-- **Negative control:** substitute a different Bun executable while retaining the expected
-  record. The independent executable/version comparison must fail before filesystem probes.
+- **Negative control:**
+  - **Single fault:** substitute a different Bun executable while keeping the expected record.
+  - **At-risk precondition:** the driver admits arms by manifest record.
+  - **Expected RED:** the executable and version comparison fails before filesystem probes.
 
 ### AC-2: Prove a real watch is active before scoring events
 
@@ -82,8 +84,10 @@ not yet run. It is not a completed real-DocumentManager result.
 - **When:** add the path, observe initial readiness and perform a distinct canary write.
 - **Then:** the actual watch census contains the path and the canary produces its expected
   real filesystem event. An ignored permission error or an unwatched path cannot pass.
-- **Negative control:** omit the real `watchPath`/add call while keeping registration logs.
-  The canary event is absent and the driver fails the same expectation used by the positive arm.
+- **Negative control:**
+  - **Single fault:** omit only the real `watchPath` add call while keeping registration logs.
+  - **At-risk precondition:** the canary write runs after registration.
+  - **Expected RED:** the canary event is absent and the shared missing-event check fails.
 
 ### AC-3: Deliver add, in-place change and unlink from real filesystem operations
 
@@ -93,8 +97,10 @@ not yet run. It is not a completed real-DocumentManager result.
 - **Then:** the observer records the corresponding path and event category.
   Independent file reads/digests and final absence establish the actual effects.
   In the FSAL integration arm, its descriptor/change or unlink consumer also observes them.
-- **Negative control:** drop only the change forwarding callback after the canary.
-  The independent change expectation fails although add/unlink and filesystem writes still work.
+- **Negative control:**
+  - **Single fault:** drop only the change forwarding callback after the canary.
+  - **At-risk precondition:** add, unlink and the disk writes still work.
+  - **Expected RED:** the independent change expectation fails.
 
 ### AC-4: Self-save suppression does not hide the next external edit
 
@@ -104,8 +110,10 @@ not yet run. It is not a completed real-DocumentManager result.
 - **Then:** the self-save consumes its intended suppression entry.
   The later external change reaches the original handler and the expected reload or prompt.
   Missing underlying events cannot count as successful suppression.
-- **Negative control:** retain the suppression entry instead of consuming it.
-  The later external edit then lacks its required handler/app outcome and the test fails.
+- **Negative control:**
+  - **Single fault:** keep the suppression entry instead of consuming it.
+  - **At-risk precondition:** a later external edit differs in bytes and modtime.
+  - **Expected RED:** the later edit lacks its handler and app outcome.
 
 ### AC-5: Watched-path changes reach the correct application document
 
@@ -114,8 +122,10 @@ not yet run. It is not a completed real-DocumentManager result.
 - **Then:** the changed file's content or prompt is attributed to its full path.
   Its unlink closes that file in every affected leaf and removes it from the document set.
   The other file retains its bytes and open state; the watch census follows the live set.
-- **Negative control:** route the event to the other same-basename path.
-  The expected file remains stale or open and the neighbouring document changes incorrectly.
+- **Negative control:**
+  - **Single fault:** route the event to the other same-basename path.
+  - **At-risk precondition:** two same-basename files are open in distinct leaves.
+  - **Expected RED:** the target file stays stale or open, and the neighbour changes.
 
 ### AC-6: Optional write-stability mode is qualified without inventing a backend fallback
 
@@ -124,8 +134,10 @@ not yet run. It is not a completed real-DocumentManager result.
 - **Then:** record the resolved options and actual events separately.
   The stability arm uses the selected `awaitWriteFinish` parameters and eventually exposes
   the final bytes. Report `usePolling` and backend attribution independently.
-- **Negative control:** replace only the stability branch with the default options.
-  The option-record comparison fails even if a fast final write happens to produce the same event.
+- **Negative control:**
+  - **Single fault:** replace only the stability branch with the default options.
+  - **At-risk precondition:** a fast final write can produce the same event.
+  - **Expected RED:** the option-record comparison fails.
 - The default arm is required first. An unrun optional arm stays unknown and is not advertised
   as a qualified recovery path.
 
@@ -135,8 +147,10 @@ not yet run. It is not a completed real-DocumentManager result.
 - **When:** invoke the original `shutdown()`, await completion and stop test-owned observers.
 - **Then:** a parent observer records natural child exit before its fixed deadline.
   Forced termination, an unawaited close or a process still alive is failure.
-- **Negative control:** omit the underlying `close()` while retaining the live persistent watch.
-  The natural-exit expectation must fail; a forced cleanup is recorded only as cleanup.
+- **Negative control:**
+  - **Single fault:** omit only the underlying `close()` while keeping the live persistent watch.
+  - **At-risk precondition:** AC-2 proved the watch is live.
+  - **Expected RED:** the natural-exit expectation fails. A forced cleanup is recorded only as cleanup.
 - Product shutdown additionally inventories each actual watcher owner. Closing the
   DocumentManager watcher alone does not prove the FSAL root watcher set was retired.
 
@@ -147,8 +161,10 @@ not yet run. It is not a completed real-DocumentManager result.
 - **Then:** each result retains exact runtime/source/configuration, operation, mode and observations.
   A bare-runtime record has no invented Legacy receipt. Missing product, backend or optional-mode
   evidence stays unknown. No watcher pass fills an installation or unrelated product cell.
-- **Negative control:** relabel the bare-runtime record as declared Legacy without a trusted
-  Host admission witness. The consuming evidence validation must reject that promotion.
+- **Negative control:**
+  - **Single fault:** relabel the bare-runtime record as declared Legacy without a trusted Host admission witness.
+  - **At-risk precondition:** a bare-runtime success record exists.
+  - **Expected RED:** the consuming evidence validation accepts the promotion.
 
 ## 4. Design
 
@@ -251,7 +267,7 @@ An upstream workaround is an explicit divergence, not a hidden test-only substit
 
 ### T-1: Freeze fixtures, expectations and observation interfaces
 
-- **Blocked by:** B-1.
+- **Blocked by:** B-1
 - Pin runtime/dependency/source identities and selected mode/settings.
 - Commit independently authored expected paths/content/state and the same missing-event check
   used by positive and negative arms. Preserve the historical scratch claim as a distinct lead.
@@ -260,7 +276,7 @@ An upstream workaround is an explicit divergence, not a hidden test-only substit
 
 ### T-2: Qualify the real isolated watcher on macOS
 
-- **Blocked by:** T-1 and B-2.
+- **Blocked by:** T-1, B-2
 - Execute AC-1/AC-2/AC-3/AC-6/AC-7 against actual files and the real wrapper.
 - Record natural exit, no-op/drop/close mutants and every failure.
 - Produce a bounded mechanism result. Do not wait for the full Zettlr app to qualify first.
@@ -268,7 +284,7 @@ An upstream workaround is an explicit divergence, not a hidden test-only substit
 
 ### T-3: Qualify the actual Zettlr consumers under declared Legacy
 
-- **Blocked by:** T-2 and B-3.
+- **Blocked by:** T-2, B-3
 - Through the existing product lane, exercise real self-save, external edit, same-basename unlink,
   watch-set maintenance and shutdown. Verify AC-4/AC-5 and applicable AC-1 through AC-8.
 - Preserve framework, application and watcher failures as separate observations.
@@ -276,7 +292,8 @@ An upstream workaround is an explicit divergence, not a hidden test-only substit
 
 ### T-4: Record dispositions and qualify any selected shipping revision
 
-- **Blocked by:** T-2; product claims additionally require T-3.
+- **Blocked by:** T-2
+- Product claims also need T-3.
 - Validate exact version/profile/mode evidence through the existing consumer.
 - Rerun the same applicable cases for a different selected Bun revision; do not transfer passes.
 - Record supported, divergent or unknown outcomes and each required follow-up.
@@ -331,7 +348,7 @@ Any polling workaround needs measured CPU/resource impact and its own accepted t
 
 ### B-1: Exact specification and fixture ownership approval
 
-- **Status:** open.
+- **Status:** open
 - **Owner:** Monish Khandelwal with GH1355/GH1354 runtime, application and test owners.
 - **Impact:** blocks fixture implementation and any new experiment under this draft.
 - **Check:** approve exact text, test locations, selected runtime arms, limits and native scope.
@@ -339,7 +356,7 @@ Any polling workaround needs measured CPU/resource impact and its own accepted t
 
 ### B-2: Actual macOS experiment environment
 
-- **Status:** open.
+- **Status:** open
 - **Owner:** separately claimed macOS operator.
 - **Impact:** blocks T-2 and native mechanism claims, not this planning document.
 - **Check:** retain exact runtime/dependency artifacts, writable owned fixtures and independent
@@ -347,7 +364,7 @@ Any polling workaround needs measured CPU/resource impact and its own accepted t
 
 ### B-3: Real product prerequisites and observability
 
-- **Status:** open.
+- **Status:** open
 - **Owner:** GH1354/GH1358 with GH547 and the shared profile/loader/lifecycle owners.
 - **Impact:** blocks T-3 and Zettlr product claims, not isolated watcher qualification.
 - **Check:** provide a runnable explicit-Legacy stage and real open/save/invoke consumers plus

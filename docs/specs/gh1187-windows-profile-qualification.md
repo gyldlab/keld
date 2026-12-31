@@ -392,7 +392,10 @@ D-8 records the scope decision. Approval of the amendment stays with its reviewe
 - **Status:** open
 - **Owner:** GH-587 owner (0monish, assignee)
 - **Impact:** T-5 cannot publish product evidence. Mechanism evidence from T-3 can proceed.
-- **Check:** the GH-587 collector rejects forged Bun output and accepts authentic Host evidence.
+- **Check:** an approved GH-587 cell spec, plus a merged collector that rejects a Bun-printed receipt line and accepts the Host record of the same run.
+
+FACT: no collector exists at the pin. `crates/keld-compat/src` has no receipt code, the GH-587 spec is unapproved,
+and receipt-validation PR #1147 is open. A decision cannot replace a missing design, so B-4 stays open.
 
 ### B-5: Installed Legacy scope
 
