@@ -15,7 +15,8 @@ use sha2::{Digest as _, Sha256};
 use super::tests::fixture;
 use super::{
     BootCompileError, PERMISSIONS_FILE, ProjectOwnershipError, ProjectPermissionsSource,
-    ensure_unix_metadata_owned_by, stage_dev_boot,
+    ProjectSourceRoot, ensure_current_principal_owns_open_file, ensure_unix_metadata_owned_by,
+    stage_dev_boot,
 };
 
 fn assert_failed_stage_is_empty(project: &Path) {
@@ -150,6 +151,27 @@ fn selected_root_and_leaf_stay_owned_after_root_path_replacement() {
     assert_ne!((held.dev(), held.ino()), (replaced.dev(), replaced.ino()));
     assert_eq!(
         source.capture().expect("retained capture"),
+        b"selected root bytes\n"
+    );
+}
+
+#[test]
+fn staged_policy_comes_from_the_retained_project_root() {
+    let (_temp, project, _host) = fixture();
+    fs::write(project.join(PERMISSIONS_FILE), b"selected root bytes\n").expect("source");
+    let sources = ProjectSourceRoot::open_with_owner_check(
+        project.clone(),
+        &mut ensure_current_principal_owns_open_file,
+    )
+    .expect("retained project root");
+    fs::rename(&project, project.with_file_name("retired-project")).expect("retire root pathname");
+    fs::create_dir(&project).expect("replacement root");
+    fs::write(project.join(PERMISSIONS_FILE), b"different root bytes\n").expect("replacement");
+    assert_eq!(
+        sources
+            .permissions()
+            .and_then(ProjectPermissionsSource::capture)
+            .expect("retained capture"),
         b"selected root bytes\n"
     );
 }

@@ -8,6 +8,9 @@
 
 /// Authentication contracts; the guarded runtime broker is being implemented.
 pub mod auth;
+/// The retained `keld dev` stage directory.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub mod dev_stage;
 /// Typed, bounded native dialog wire contracts.
 pub mod dialog;
 pub mod fs;

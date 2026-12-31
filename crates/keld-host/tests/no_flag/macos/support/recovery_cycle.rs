@@ -58,8 +58,12 @@ pub(crate) struct RecoveryEvidence {
 impl RecoveryCycle {
     pub(crate) fn launch(fixture: &ProductFixture, name: &str) -> Self {
         Self::launch_host(fixture, name, || {
-            let mut command = Command::new(fixture.stage().host());
-            command.env("KELD_DEV_LEASE", "stdin-v1");
+            let stage = fixture.stage();
+            let mut command = Command::new(stage.host());
+            command.env("KELD_DEV_LEASE", "stdin-v1").env(
+                keld_core::app_session::DEV_STAGE_ID_ENV,
+                crate::dev_stage_id(stage.root()),
+            );
             command
         })
     }

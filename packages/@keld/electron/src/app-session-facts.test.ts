@@ -1,6 +1,5 @@
 /**
- * GH-452 T1: the fail-closed half of the `app` session-facts contract
- * (`docs/specs/gh452-app-session-facts.md` §3 criteria 1–9).
+ * The fail-closed half of the `app` session-facts contract (GH-452).
  *
  * The corpus-mapped today-tests live in `app-surface.test.ts`; this file holds
  * the module contract: the pinned `getPath` name list, the three typed codes,
@@ -135,6 +134,7 @@ describe("fail-closed typed refusal (criteria 1–6)", () => {
       expect(typed.message).toContain(call);
       expect(typed.message).toContain(`"${fact}"`);
       expect(typed.message).toContain("GH-452");
+      expect(typed.message.includes("keld.config.ts")).toBe(fact === "version");
       expect(typed.message).toContain("HOME");
       expect(typed.message).toContain("LC_*");
       expect(typed.message).toContain("package.json");
