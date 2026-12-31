@@ -4209,7 +4209,10 @@ impl WebView2Engine {
                     }
                 }
                 Event::UserEvent(WindowsLoopEvent::DeferredBuildWake) => {
-                    managed.deferred_wake(target, &release_in_loop, ending)
+                    // A build pumps messages, so under `Show` it would delay
+                    // Cancel and Quit. It stays queued until `Show` returns.
+                    managed.deferred_wake(target, &release_in_loop,
+                        ending || modal_in_loop.presenting())
                 }
                 Event::UserEvent(WindowsLoopEvent::ControllerFocus(id)) => {
                     managed.controller_focus(id)
@@ -4293,7 +4296,7 @@ impl WebView2Engine {
                 release_in_loop.schedule(control_flow);
                 managed.schedule(control_flow,
                     exit_requested || terminal_intent_in_loop.load(Ordering::Acquire)
-                        || release_in_loop.fault().is_some());
+                        || release_in_loop.fault().is_some() || modal_in_loop.presenting());
                 modal_in_loop.schedule(control_flow);
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                 if let Some(deadline) = page_readback.as_ref()

@@ -249,7 +249,7 @@ fn modal_entry_waits_for_held_commands_and_resolves_the_parent_each_time() {
     parent.set(Some(hwnd(2)));
     entry.enter();
     assert_eq!(*owner.presented.borrow(), [Some(hwnd(1)), Some(hwnd(2))]);
-    assert_eq!(wakes.get(), 2, "one arm wake per presentation");
+    assert_eq!(wakes.get(), 4, "an arm and a return wake per presentation");
     assert!(!entry.gate.borrow().presenting);
 
     // A failed presentation ends the loop as Fatal once Show is off the stack.
@@ -259,7 +259,7 @@ fn modal_entry_waits_for_held_commands_and_resolves_the_parent_each_time() {
         entry.gate.borrow().held.iter().copied().collect::<Vec<_>>(),
         [AppWindowCommand::Fatal]
     );
-    assert_eq!(wakes.get(), 4, "arm plus the replay wake");
+    assert_eq!(wakes.get(), 6);
 }
 
 #[test]

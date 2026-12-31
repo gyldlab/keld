@@ -270,11 +270,9 @@ impl ModalEntry {
             eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
             gate.held.push_back(AppWindowCommand::Fatal);
         }
-        let replay = !gate.held.is_empty();
         drop(gate);
-        if replay {
-            (binding.wake)();
-        }
+        // The next loop turn replays held commands and schedules a queued build.
+        (binding.wake)();
     }
 
     /// Whether a native modal's `Show` is on the stack.
