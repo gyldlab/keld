@@ -8,8 +8,8 @@ use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, HWND_MESSAGE, SendMessageW, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ENTERIDLE, WM_USER,
+    CreateWindowExW, DestroyWindow, HWND_MESSAGE, IsWindow, SendMessageW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ENTERIDLE, WM_USER,
 };
 use windows::core::w;
 
@@ -119,6 +119,17 @@ fn the_guard_swallows_only_enter_idle_and_is_removed_on_every_exit() {
     });
     assert!(unwound.is_err());
     assert_eq!(owner.deliver(), (1, 1), "unwinding removes the guard");
+}
+
+#[test]
+fn destroying_the_owner_under_a_live_guard_then_dropping_it_is_harmless() {
+    let owner = Owner::new();
+    let quiet = IdleQuiet::install(owner.0).expect("same-thread owner");
+    // SAFETY: this thread's window; `quiet` removes itself at WM_NCDESTROY.
+    unsafe { DestroyWindow(owner.0) }.expect("destroy the owner");
+    // SAFETY: a read of a handle value this test created.
+    assert!(!unsafe { IsWindow(Some(owner.0)) }.as_bool());
+    drop(quiet);
 }
 
 #[test]

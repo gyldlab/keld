@@ -2017,7 +2017,9 @@ fn cpu_while_open(run: &FacadeRun, dialog: isize, window: Duration) -> u64 {
 /// GH-1189: an open native dialog sends `WM_ENTERIDLE` to its Tao owner each
 /// time its queue empties; without the owner guard, Tao's answer wakes the
 /// loop again and the UI thread spins a full core. Held open for 2 s, a
-/// Message and an Open dialog each stay under 15% of one core.
+/// Message and an Open dialog each stay under 15% of one core. Designated PC,
+/// whole Host process: fixed 0-125 ms (n=5), unfixed 1781-2078 ms (n=4), so
+/// 300 ms sits above every fixed run and far below every unfixed one.
 #[test]
 #[ignore = "GH-1189 operator receipt: real dialogs on the designated device"]
 fn windows_open_dialogs_leave_the_ui_thread_idle() {
