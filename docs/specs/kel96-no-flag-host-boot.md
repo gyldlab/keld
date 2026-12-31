@@ -265,9 +265,9 @@ the no-flag host never evaluates TypeScript source.
 }
 ```
 
-The parser rejects duplicate keys and unknown fields, so it never drops
-authority-relevant data silently. `name` must be a non-empty string. The optional
-`version` (GH #452) is data for `app.getVersion()`, 1 to 4096 bytes.
+The parser rejects duplicate keys and unknown fields, so a new field requires a
+decision. GH #452 added the optional `version`, 1 to 4096 bytes, which only
+`keld dev` writes. `name` must be a non-empty string.
 `entry` and `renderer` are relative lexical paths meeting AC3;
 the host resolves and containment-checks them under the canonical app root
 before use. The host opens the sidecar and renderer with no-follow semantics,
