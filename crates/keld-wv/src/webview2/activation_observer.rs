@@ -7,8 +7,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use tao::event::Event;
@@ -165,7 +163,10 @@ struct ModalBinding {
     owner: Rc<dyn NativeModalOwner>,
     parent: Box<dyn Fn(WebviewId) -> Option<HWND>>,
     wake: Box<dyn Fn()>,
-    terminal_intent: Arc<AtomicBool>,
+    /// The loop is ending: terminal intent or a release fault. A dispatch that
+    /// records a browser failure keeps the parent alive until it returns, so
+    /// the entry after it must still see the stop.
+    stopping: Box<dyn Fn() -> bool>,
 }
 
 /// The one modal-entry slot. Empty unless Core installed an owner, so the
@@ -190,7 +191,7 @@ impl ModalEntry {
         &self,
         windows: &Rc<RefCell<ManagedWindows>>,
         wake: EventLoopProxy<WindowsLoopEvent>,
-        terminal_intent: Arc<AtomicBool>,
+        stopping: Box<dyn Fn() -> bool>,
     ) -> Result<(), WvError> {
         let Some(owner) = self.owner.borrow_mut().take() else {
             return Ok(());
@@ -210,7 +211,7 @@ impl ModalEntry {
                 // Delivery is a prompt only; Core's custody state is authoritative.
                 let _ = wake.send_event(WindowsLoopEvent::App(AppWindowCommand::MacDialogWake));
             }),
-            terminal_intent,
+            stopping,
         })
     }
 
@@ -259,7 +260,7 @@ impl ModalEntry {
         super::callback_depth::modal_entry();
         let result = binding.owner.present(
             &mut |view| (binding.parent)(view),
-            binding.terminal_intent.load(Ordering::Acquire),
+            (binding.stopping)(),
             &*binding.wake,
         );
         self.next_service.set(None);

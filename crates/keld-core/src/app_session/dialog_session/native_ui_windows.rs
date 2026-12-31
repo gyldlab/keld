@@ -266,6 +266,11 @@ impl DialogModalOwner {
                 return self.finish(owner, MacDialogUiOutcome::Failed, None);
             }
         };
+        // Preparation can cross the deadline; the macOS owner checks again here too.
+        if deadline_elapsed(Instant::now(), work.deadline, None) {
+            self.session.expire(owner)?;
+            return self.finish(owner, MacDialogUiOutcome::Dismissed, None);
+        }
         // Show blocks for the whole modal, so the presentation barrier opens
         // before it: a later Cancel gets its reply at once and wakes `service`.
         if !self.session.claim_presentation(owner)? {

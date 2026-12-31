@@ -128,7 +128,12 @@ fn wait_gone(run: &FacadeRun, hwnd: isize, since: Instant) -> Duration {
     let pid = run.pid();
     loop {
         if !live(hwnd) && dialogs(pid).is_empty() {
-            return since.elapsed();
+            let elapsed = since.elapsed();
+            assert!(
+                elapsed <= CLEANUP_BOUND,
+                "dialog {hwnd} disappeared after {elapsed:?}, beyond {CLEANUP_BOUND:?}"
+            );
+            return elapsed;
         }
         assert!(
             since.elapsed() < CLEANUP_BOUND,
@@ -324,10 +329,9 @@ fn grant_dialog(stage: &Path) {
     fs::write(&policy, DIALOG_POLICY).expect("staged dialog policy");
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(format!(
-            "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower()",
-            policy.display()
-        ))
+        // The path goes through the environment: a quote in it cannot end a literal.
+        .arg("(Get-FileHash -Algorithm SHA256 -LiteralPath $env:KELD_POLICY_PATH).Hash.ToLower()")
+        .env("KELD_POLICY_PATH", &policy)
         .output()
         .expect("hash staged policy");
     assert!(output.status.success(), "policy hash: {output:?}");
@@ -568,17 +572,20 @@ fn windows_t1_role_loss_while_modal_closes_the_dialog() {
     let dialog = open(&mut run, id, parent, "role-loss");
     let visible = settle();
     let old_bun = open_process_for_wait(run.bun_pid, false);
+    // The clock starts before the stimulus: the Host may retire the link
+    // while this test still waits for Bun to exit.
+    let sent = Instant::now();
     run.send("CRASH");
     run.read("CRASHING");
     assert_process_signaled(&old_bun, "crashed Bun generation");
-    let elapsed = wait_gone(&run, dialog, Instant::now());
+    let elapsed = wait_gone(&run, dialog, sent);
     println!(
         "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
         visible.elapsed().as_millis()
     );
     assert!(live(parent), "role loss must not destroy the parent");
     println!(
-        "KELD_GH1189_T1_ROLE_LOSS gone_ms_after_bun_exit={}",
+        "KELD_GH1189_T1_ROLE_LOSS gone_ms_after_crash={}",
         elapsed.as_millis()
     );
 
@@ -672,22 +679,25 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
         "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
         visible.elapsed().as_millis()
     );
+    // The fixture reports the original's own outcome before it ends control,
+    // so this reads on past QUIT_ACCEPTED until both are seen. Any typed error
+    // passes, including the KELD-IPC-022 link close.
     let mut original = None;
-    loop {
+    let mut accepted = false;
+    while original.is_none() || !accepted {
         let (kind, value) = run.next();
         match kind.as_str() {
             "OPEN_RESULT" | "OPEN_ERROR" => original = Some((kind, value)),
-            "QUIT_ACCEPTED" => break,
+            "QUIT_ACCEPTED" => accepted = true,
             _ => panic!("unexpected record {kind} {value}"),
         }
     }
+    let (kind, value) = original.expect("original settled");
     println!(
-        "KELD_GH1189_T1_QUIT gone_ms={} original={original:?}",
+        "KELD_GH1189_T1_QUIT gone_ms={} original={kind} {value}",
         elapsed.as_millis()
     );
-    if let Some((kind, value)) = &original {
-        assert_ne!(kind, "OPEN_RESULT", "Quit cleanup became a reply: {value}");
-    }
+    assert_eq!(kind, "OPEN_ERROR", "Quit cleanup became a reply: {value}");
     run.finish_quit();
     dialogs.close();
 }
@@ -1682,13 +1692,16 @@ fn windows_t3_role_loss_while_message_modal_closes_it() {
     let (id, parent) = create(&mut run);
     let dialog = message_async(&mut run, id, parent, "role-loss", "drawio");
     let old_bun = open_process_for_wait(run.bun_pid, false);
+    // The clock starts before the stimulus: the Host may retire the link
+    // while this test still waits for Bun to exit.
+    let sent = Instant::now();
     run.send("CRASH");
     run.read("CRASHING");
     assert_process_signaled(&old_bun, "crashed Bun generation");
-    let elapsed = wait_gone(&run, dialog, Instant::now());
+    let elapsed = wait_gone(&run, dialog, sent);
     assert!(live(parent), "role loss must not destroy the parent");
     println!(
-        "KELD_GH1189_T3_ROLE_LOSS gone_ms_after_bun_exit={}",
+        "KELD_GH1189_T3_ROLE_LOSS gone_ms_after_crash={}",
         elapsed.as_millis()
     );
 

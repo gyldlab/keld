@@ -443,6 +443,53 @@ fn a_hidden_or_disabled_parent_is_refused_with_010_before_show() {
 }
 
 #[test]
+fn a_deadline_crossed_during_preparation_expires_with_no_panel() {
+    let fixture = session();
+    fixture.queue();
+    let deadline = Instant::now() + Duration::from_millis(200);
+    if let Some(work) = fixture
+        .modal
+        .session
+        .state
+        .lock()
+        .expect("custody")
+        .pending
+        .as_mut()
+    {
+        work.deadline = deadline;
+    }
+    let shown = RefCell::new(Vec::new());
+    let closes = Rc::new(Cell::new(0));
+    let panel = StandIn {
+        shown: &shown,
+        closes: &closes,
+        during: &|| {},
+        accepts: true,
+        outcome: RefCell::new(Some(user_cancel())),
+    };
+    fixture
+        .modal
+        .present_work(
+            |_| {
+                // Preparation outlives the deadline that the first check passed.
+                while Instant::now() < deadline {
+                    std::hint::spin_loop();
+                }
+                Ok(panel)
+            },
+            &mut |_| Some(window(1)),
+            false,
+            &|| {},
+        )
+        .expect("present");
+    assert_eq!(shown.into_inner(), Vec::<HWND>::new(), "Show never runs");
+    assert_eq!(
+        fixture.terminal(),
+        (MacDialogUiOutcome::Dismissed, Err(DialogFault::Expired))
+    );
+}
+
+#[test]
 fn a_cancel_committed_before_show_wins_with_no_panel() {
     let fixture = session();
     let owner = fixture.queue();

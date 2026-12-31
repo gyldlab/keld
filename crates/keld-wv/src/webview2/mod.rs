@@ -4029,8 +4029,20 @@ impl WebView2Engine {
             self.managed_test_control.take(),
         )));
         if facade {
-            self.modal_entry
-                .attach(&managed, proxy.clone(), Arc::clone(&terminal_intent))?;
+            // The handler's stop test less its local exit flag: the other stops
+            // run `stop_app_views`, which closes the parents in the same dispatch.
+            // Weak: the release wait must be solely owned when the loop returns.
+            let (intent, release_wait) = (Arc::clone(&terminal_intent), Rc::downgrade(&release));
+            self.modal_entry.attach(
+                &managed,
+                proxy.clone(),
+                Box::new(move || {
+                    intent.load(Ordering::Acquire)
+                        || release_wait
+                            .upgrade()
+                            .is_some_and(|release| release.fault().is_some())
+                }),
+            )?;
             self.activation_observer.attach(&managed, &release, proxy)?;
         }
         let modal_in_loop = Rc::clone(&self.modal_entry);
