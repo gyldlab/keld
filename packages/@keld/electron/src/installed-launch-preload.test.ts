@@ -80,7 +80,7 @@ test("installed preload supplies immutable process facts before an entry depende
         value: record.resourcesRoot,
         writable: false,
         enumerable: true,
-        configurable: false,
+        configurable: true,
       },
     },
     isPackaged: true,

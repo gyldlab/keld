@@ -79,3 +79,24 @@ describe("GH-466 source listener registry; native acceptance remains pending", (
     }
   });
 });
+
+test("ipcMain keeps one invoke handler per channel and reports a second before a bad type", () => {
+  const channel = "gh466-handler";
+  const handler = () => 1;
+  try {
+    // The methods are own properties, so an application can destructure them.
+    const { handle } = ipcMain;
+    handle(channel, handler);
+    expect(() => ipcMain.handle(channel, 42 as never)).toThrow(
+      "KELD-COMPAT-098",
+    );
+    ipcMain.removeHandler(channel);
+    expect(() => ipcMain.handle(channel, 42 as never)).toThrow(
+      "KELD-COMPAT-099",
+    );
+    ipcMain.handleOnce(channel, handler);
+    expect(() => ipcMain.handle(channel, handler)).toThrow("KELD-COMPAT-098");
+  } finally {
+    ipcMain.removeHandler(channel);
+  }
+});

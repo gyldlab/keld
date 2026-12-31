@@ -1,0 +1,52 @@
+import { expect, test } from "bun:test";
+import { installMainProcessFacts } from "./process-facts.ts";
+
+const resourcesPath = "/Applications/Demo.app/Contents/Resources";
+const describe = (owner: object) => Object.getOwnPropertyDescriptors(owner);
+const readOnly = (value: unknown, configurable: boolean) => ({
+  value,
+  writable: false,
+  enumerable: true,
+  configurable,
+});
+
+test("only defaultApp is non-configurable, as in Electron", () => {
+  const target = { versions: {} };
+  installMainProcessFacts(target, { resourcesPath });
+  installMainProcessFacts(target, { resourcesPath });
+  expect(describe(target)).toMatchObject({
+    type: readOnly("browser", true),
+    defaultApp: readOnly(true, false),
+    resourcesPath: readOnly(resourcesPath, true),
+  });
+  expect(describe(target.versions)).toEqual({
+    electron: readOnly("0.0.1", true),
+  });
+});
+
+test("a conflict never runs code of the application's value and writes nothing", () => {
+  const value = {
+    toString() {
+      throw new Error("application code ran");
+    },
+  };
+  for (const foreign of [value, Object.assign(() => {}, value)]) {
+    const target = { versions: { electron: foreign } };
+    expect(() => installMainProcessFacts(target)).toThrow(
+      `KELD-COMPAT-014: process.versions.electron is already an application ${typeof foreign}`,
+    );
+    expect(Object.keys(target)).toEqual(["versions"]);
+  }
+});
+
+test("a writable fact that cannot be redefined is refused with the typed error", () => {
+  const target = { versions: {} };
+  Object.defineProperty(target, "type", {
+    value: "browser",
+    writable: true,
+    enumerable: true,
+    configurable: false,
+  });
+  expect(() => installMainProcessFacts(target)).toThrow("KELD-COMPAT-014");
+  expect(Object.keys(target.versions)).toEqual([]);
+});

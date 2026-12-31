@@ -20,8 +20,10 @@
  * would be a lie). `resourcesPath` is supplied only from the closed Host
  * launch-facts record; this owner never derives a path from the role.
  *
- * Descriptors are Electron's: enumerable, non-writable, non-configurable
- * (`default_app/main.ts:92-96`; `node_bindings.cc` `SetReadOnly`). This module
+ * Descriptors are Electron's: enumerable and non-writable. Only `defaultApp` is
+ * non-configurable (`default_app/main.ts:92-96`); `SetReadOnly` in
+ * `node_bindings.cc` leaves the others configurable, so an application test can
+ * redefine them. This module
  * imports nothing from kipc or the facade, so a Host-selected preload (spec T2)
  * can install the facts before the app entry evaluates; the facade import that
  * follows finds identical descriptors and writes nothing.
@@ -52,32 +54,32 @@ interface Fact {
   readonly label: string;
   readonly name: string;
   readonly value: FactValue;
+  readonly configurable: boolean;
 }
 
 interface Plan {
   readonly fact: Fact;
-  /** `false` when the frozen fact is already in place. */
+  /** `false` when the fact is already in place. */
   readonly write: boolean;
 }
 
-function frozenDescriptor(value: FactValue): PropertyDescriptor {
-  return { value, writable: false, enumerable: true, configurable: false };
-}
-
-function isInstalled(existing: PropertyDescriptor, value: FactValue): boolean {
+/** True when `fact` reads as in Electron. A stricter descriptor is accepted. */
+function isInstalled(existing: PropertyDescriptor, fact: Fact): boolean {
   return (
-    existing.value === value &&
+    existing.value === fact.value &&
     existing.writable === false &&
     existing.enumerable === true &&
-    existing.configurable === false
+    (existing.configurable === false || fact.configurable)
   );
 }
 
 function show(existing: PropertyDescriptor): string {
   if (!("value" in existing)) return "an accessor";
-  return typeof existing.value === "string"
-    ? JSON.stringify(existing.value)
-    : String(existing.value);
+  const { value } = existing;
+  // String() would run code of an application object.
+  if (typeof value === "function" || (typeof value === "object" && value))
+    return `an application ${typeof value}`;
+  return typeof value === "string" ? JSON.stringify(value) : String(value);
 }
 
 const FIX =
@@ -103,23 +105,22 @@ function plan(fact: Fact): Plan {
       `KELD-COMPAT-014: ${fact.label} is already ${show(existing)}; a second owner defined it before @keld/electron. ${FIX}`,
     );
   }
-  // A non-configurable property keeps its enumerability, so only an enumerable
-  // one can still become Electron's frozen enumerable fact.
-  if (existing.configurable !== true && existing.enumerable !== true) {
+  const write = !isInstalled(existing, fact);
+  if (write && existing.configurable !== true) {
     throw new Error(
-      `KELD-COMPAT-014: ${fact.label} is already ${show(existing)} but non-configurable and non-enumerable, so it cannot become Electron's frozen enumerable fact. ${FIX}`,
+      `KELD-COMPAT-014: ${fact.label} is already ${show(existing)} but cannot change to Electron's read-only enumerable fact. ${FIX}`,
     );
   }
-  return { fact, write: !isInstalled(existing, fact.value) };
+  return { fact, write };
 }
 
 /**
  * Installs `type`, `defaultApp` and `versions.electron` on `target` (default:
- * this process) with Electron's frozen descriptors.
+ * this process) with Electron's read-only descriptors.
  *
  * Idempotent: a repeat call, or the facade import after a preload already
  * installed the facts, writes nothing. A same-value definition that is still
- * configurable is adopted and frozen.
+ * configurable is adopted.
  *
  * @throws Error `KELD-COMPAT-014` when a fact has a conflicting definition,
  * cannot be frozen, or is absent on a non-extensible owner. A preflight
@@ -135,18 +136,21 @@ export function installMainProcessFacts(
       label: "process.type",
       name: "type",
       value: MAIN_PROCESS_TYPE,
+      configurable: true,
     },
     {
       owner: target,
       label: "process.defaultApp",
       name: "defaultApp",
       value: true,
+      configurable: false,
     },
     {
       owner: target.versions,
       label: "process.versions.electron",
       name: "electron",
       value: ELECTRON_VERSION_SHIM,
+      configurable: true,
     },
   ];
   if (supplied.resourcesPath !== undefined) {
@@ -155,16 +159,18 @@ export function installMainProcessFacts(
       label: "process.resourcesPath",
       name: "resourcesPath",
       value: supplied.resourcesPath,
+      configurable: true,
     });
   }
   const plans = facts.map(plan);
   for (const { fact, write } of plans) {
     if (write) {
-      Object.defineProperty(
-        fact.owner,
-        fact.name,
-        frozenDescriptor(fact.value),
-      );
+      Object.defineProperty(fact.owner, fact.name, {
+        value: fact.value,
+        writable: false,
+        enumerable: true,
+        configurable: fact.configurable,
+      });
     }
   }
 }
