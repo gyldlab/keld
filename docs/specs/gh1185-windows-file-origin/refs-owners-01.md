@@ -62,8 +62,9 @@ Deviations this spec records (all land in **T0**, the PR that approves this spec
   header round-trip payloads allocate on the same loop. T0 records these as one named,
   measured exception (not a kipc path), bounded by E8–E10, the B10 instruction wording and
 §4.11's resource bounds.
-- `crates/keld-wv/AGENTS.md` L5–6 ("platform handles MUST NOT be touched on I/O/pool
-  threads"; the only sanctioned pool callback posts via the tao `EventLoopProxy`): §4.5
+- `crates/keld-wv/AGENTS.md` (`crates/keld-wv/AGENTS.md:6@9ad098959dd9c3c22a873b9de3b0af2e51772305`: "Pool callback only posts
+  EventLoopProxy"; `crates/keld-wv/AGENTS.md:14@9ad098959dd9c3c22a873b9de3b0af2e51772305`: "no AppKit/WebKit handles on I/O/pool
+  threads". FACT: the line no longer names WebView2 or COM handles; B10 owns the wording): §4.5
   fits the design to that rule (a worker touches only a Host-served response's file handle;
   subresource verification runs synchronously on the STA; every COM object —
   args, deferral, stream — stays on the STA). Arm (c) of §9 (stream created on a worker)
@@ -71,12 +72,12 @@ Deviations this spec records (all land in **T0**, the PR that approves this spec
   (§10 B10).
 - KEL-254 AC-7/KEL-254 AC-8: the owner decision extends the ACL read-back from the root to the
   per-file DACL of every in-root file whose link count is > 1, and adds a write-denial
-  control per role token for those files. T0 records that extension in KEL-254 §3 (its
-  owner signs, §10 B6).
+  control per role token for those files. The owner accepted it (§10 B6, closed). T0 records
+  it in KEL-254 §3.
 - `keld-guard` KEL-53 T3 FFI sanction (`crates/keld-guard/AGENTS.md`, trigger
   `validate_windows_package_paths`): the two NLS calls (`NormalizeString`,
   `CompareStringOrdinal`) exist today only as locals inside that function
-  (`lib.rs:981-1053`). The parser needs them for R7/R8 and therefore relocates them into
+  (`crates/keld-guard/src/lib.rs:1151-1222@9ad098959dd9c3c22a873b9de3b0af2e51772305`). The parser needs them for R7/R8 and therefore relocates them into
   shared private helpers with the same bounds; no new FFI function, but the sanction's
   trigger line gains `file_url_root_relative` (unsafe gate, §8).
 - `crates/keld-update/AGENTS.md` production-unsafe list ("handle kind/listing"): r17 adds one
@@ -91,7 +92,7 @@ Original table columns: Existing owner (reuse, no duplicate) · Exactly what thi
 - **Exactly what this spec consumes:** §4.2 `NativeDocumentPhase`, checked `u32`, +1 on real replacement commit, +1 **before** a trusted Host load (L110), **+0 on renderer provisional start/cancel** (L107) and same-document changes; §4.4 eligibility = verified resource identity; §4.5 "stale evaluation completion … never delivers to a new document";
   N15 Bun recovery keeps the document; N16 one generation; N21 Windows UNKNOWN; L145 four bounded CONTROL records per role.
 - **Decision / divergence:** Reused as the only generation and phase model; W3 is its Windows oracle. Page-initiated navigations stay page-attributed (+0 on cancel, +1 at commit); W3 issues no Host load for them, so no #1192 amendment is needed for navigation (r13: the Host never re-issues a navigation, its own attempt included; an attempt that
-  cannot be attributed fails to its caller, §4.6 rule 1). W3 needs #1192 T1 as a platform-neutral module (§10 B2).
+  cannot be attributed fails to its caller, §4.6 rule 1). The phase model is written once: the first of #1192 T-2 and W3 T-2 lands it platform-neutral (§10 B2, closed).
 
 - **Existing owner (reuse, no duplicate):** `RoleGeneration` (`role.rs:189`) and the app-link retirement owner (KEL-75/KEL-143)
 - **Exactly what this spec consumes:** Per-role generation; retirement of role-bound correlations on recovery.
@@ -99,8 +100,8 @@ Original table columns: Existing owner (reuse, no duplicate) · Exactly what thi
 
 - **Existing owner (reuse, no duplicate):** [#1190 GH-544 codec](https://github.com/gyldlab/keld/pull/1190) (**open draft**, `115af9ac`)
 - **Exactly what this spec consumes:** One Host-opaque codec (V7); V3 synchronous refusal of functions; **V4: accessor properties fail typed with getter counter 0** (accessors are never invoked); V6: "Proxy traps can run before returning"; the 4096-byte bound it claims for `executeJavaScript` results (L9–12).
-- **Decision / divergence:** Reused as the only codec for its domain and decoder ownership. The 4096-byte bound is falsified as an eval-result bound (D4). **V4 is not met by the chosen transport (v)**: CDP deep serialization invokes own enumerable getters and drops symbol/non-enumerable keys (§4.7); whether that is accepted for eval results
-  (Electron's structured clone also runs getters) is the codec owner's decision (§10 B3/Q15).
+- **Decision / divergence:** Reused as the only codec for its domain and decoder ownership. The 4096-byte bound is falsified as an eval-result bound (D4). **V4 is not met by the chosen transport (v)**: CDP deep serialization invokes own enumerable getters and drops symbol/non-enumerable keys (§4.7); the codec owner accepted that departure
+  for eval results only (§10 B3, closed).
 
 - **Existing owner (reuse, no duplicate):** [#1307 W1 preload facade spec](https://github.com/gyldlab/keld/pull/1307) (revised in parallel)
 - **Exactly what this spec consumes:** §4.4 Source rule step 3, §4.5 lifecycle (`ContentLoading` mints/revokes; allowed `NavigationId`), §4.6 navigation policy keys (`web.navigation.allow`, `onLoss`), §4.6a loading-path requirement, blocker B6; #1307 AC-10 (the application document survives a vetoed navigation).
@@ -114,7 +115,7 @@ Original table columns: Existing owner (reuse, no duplicate) · Exactly what thi
 
 - **Existing owner (reuse, no duplicate):** [#541 GH-541 spec](https://github.com/gyldlab/keld/pull/1123) and #460/KEL-79
 - **Exactly what this spec consumes:** "no new web.navigate schema" (`gh541` L252 at `57280204`); full navigation policy is #460/KEL-79 (L258); first-proof eligibility from "boot/resource containment and native navigation evidence" (L126).
-- **Decision / divergence:** W3 provides that evidence for `file:` documents and nothing for other schemes (§4.8). The `will-navigate` rule in §4.6 is allowlist-first and needs no new grammar; the allowlist derivation by `keld migrate` is recorded for that owner (§10 B4).
+- **Decision / divergence:** W3 provides that evidence for `file:` documents and nothing for other schemes (§4.8). The `will-navigate` rule in §4.6 is allowlist-first and needs no new grammar; the owner accepted rules 1–5 and the `keld migrate` writer (§10 B4, closed).
 
 - **Existing owner (reuse, no duplicate):** [KEL-254 installed-root boot](../kel254-windows-installed-root-boot.md) (approved) and `keld_update::ActivePackageSelection` (`crates/keld-update/src/windows_baseline.rs:207-216`: retains `_roots`, `_version: Dir` **and `tree: Dir`**; exposes `tree_root() -> &Path`, `:238`)
 - **Exactly what this spec consumes:** Admission of the installed root; KEL-254 AC-7/KEL-254 AC-8 access profiles; KEL-254 AC-13 Legacy refusal.

@@ -29,7 +29,7 @@ Original row: 451.
   by that counter); no on-wire terminal is required once the role's link is gone. (b) Admission before retirement: the fence sequence orders the admission first; the original-link first-socket-write counter reads complete, or the write is lost mid-way; the write completes on the original link and only the original caller may observe the G₁ value,
   **or** the ledger ends `OutcomeUnknown` — both pass, a claimed rollback does not. In both: the successor's frame count and effect counter read 0, nothing is relabelled or redirected, no duplicate frame, no credit refund before quiescence, no automatic replay. Forged, duplicate and wrong-role terminals: refused, zero socket writes, ledger and
   credit unchanged. DATA full: the value-bearing record is never admitted on CONTROL (CONTROL readback unchanged by it), and a retirement terminal progresses on reserved CONTROL or the link retires fail-closed; a freed DATA credit re-runs the fence as in (viii) `Full`. Zero-byte, partial and after-write loss: `OutcomeUnknown`, never
-  `NotDispatched`; the link is poisoned and retired, nothing replayed, charges kept until quiescence; the caller-visible code is the error-registry owner's (B5), not asserted to be WV-013 on the broken socket. (viii) `Full` on a value-bearing record: not admitted; first socket write none, ledger terminal none, the reservation readback back at its
+  `NotDispatched`; the link is poisoned and retired, nothing replayed, charges kept until quiescence; the caller-visible code is the one T-3 registers (B-5), not asserted to be WV-013 on the broken socket. (viii) `Full` on a value-bearing record: not admitted; first socket write none, ledger terminal none, the reservation readback back at its
   pre-attempt value inside the same fence sequence, the entry still `Settled`, CONTROL readback unchanged; a writer-drain wake re-runs the whole fence for the same ticket, giving one frame and one terminal, or, with a G-change injected instead, whose fence update wakes it, one `DocumentReplaced` and no G₁ value, or, with the role retired, (vii)
   (a), woken by the retirement with no drain. `Full` on a framework terminal: no wait; the link retires fail-closed and the retirement is not dropped. `Disconnected`: no socket write of this frame, one route-retired `NotDispatched` outcome, the link retired fail-closed, no successor frame, credit readback bounded. (ix) One logical terminal per
   correlation, and a `Settled` record offered after `Destroy` is refused at the fence. At-risk 1 per run and cell.
@@ -101,10 +101,10 @@ Original row: 454.
 
 - **Given:** A result inside the codec owner's admitted domain and at the bound; one byte over
 - **When:** Deliver in-domain, exact-bound and over-bound results.
-- **Then:** Delivered bit-exact / typed `CodecLimit` rejection, never a hang. **Blocked on §10 B3.**
+- **Then:** Delivered bit-exact / typed `CodecLimit` rejection, never a hang. The bound is the codec's 8,388,608 bytes, depth 16 and 256 nodes (§10 B3, closed).
 - **Negative control:** Deliver truncated → RED.
   - **Single fault:** Deliver a truncated result.
-  - **At-risk precondition:** The value is at the bound or one byte over, once B3 is resolved.
+  - **At-risk precondition:** The value is at the byte, depth or node bound, or one unit over.
   - **Expected RED:** The result is truncated rather than bit-exact or the typed refusal.
 
 ### AC-15: App-declared response headers (S1: documents and `fetch`/XHR)

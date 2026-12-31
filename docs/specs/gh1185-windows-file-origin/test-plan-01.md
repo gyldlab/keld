@@ -80,7 +80,7 @@ Original table columns: Test · AC · Shape and anti-flake
 
 - **Test:** `codec_eval_domain` (owner's)
 - **AC:** AC-14
-- **Shape and anti-flake:** Lands with B3.
+- **Shape and anti-flake:** Lands with T3 (B3 closed).
 
 - **Test:** P1 harness (`keld-benches`)
 - **AC:** AC-20

@@ -13,82 +13,139 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
 
 - **Status:** open
 - **Owner:** @amishabenramani
-- **Impact:** T0 waits for exact-content C3(g), two-owner and C4 approval.
-- **Check:** Exact-content approval on #1185 naming this head.
+- **Impact:** T-0 waits for exact-content approval of the relayed 2026-10-30 decisions listed in the check.
+- **Check:** One comment on #1185 names the spec head and approves or edits each item below.
 
-- **B1 Owner approval of C3 (g), the two-owner rule and the C4 binding** — @amishabenramani:
-  exact-content approval on #1185 naming this head.
+- **B1 Owner approval** (sharpened 2026-12-31). FACT: these items say "owner decision relayed
+  2026-10-30, to be recorded on #1185 with B1", or depend on that record:
+  1. C2 `hso` serving (§4.2 C2, §4.5 "Serving").
+  2. C3 option (g), the one no-follow opener (§4.3 "Decision: (g)").
+  3. C4 hardlink binding (§4.2 C4). B-6 now records the KEL-254 side.
+  4. The two-owner rule: the `file:` parser and the URL-scope matcher stay separate owners.
+     T-0 adds both owners to arch 03 §2 (§2).
+  5. Environment option (r) and its rules (1) and (2) (§4.5, §9).
+  6. Q-1 (`Share::Served`) and Q-2 (dev-stage grammar check).
+
+  A reply of "approve 1–6" at a named head closes B-1. An edit to one item reopens only that
+  item's sections.
+
 ### B-2: #1192 T1 as a platform-neutral module; Windows mapping (N21)
 
-- **Status:** open
-- **Owner:** #1192 owner
-- **Impact:** T0 waits for the section 5 amendment; T2's merge waits for the module.
-- **Check:** Amend section 5 and name W3 as the Windows oracle.
+- **Status:** closed
+- **Owner:** @0monish (#1192 owner)
+- **Impact:** None for T-0. T-2 lands the checked phase model if #1192 T-2 has not landed it.
+- **Check:** Closed 2026-12-31 by the decision below. Its follow-up edit to #1192 does not gate W3.
 
-- **B2 #1192 T1 as a platform-neutral module; Windows mapping (N21)** — #1192 owner: §5
-  amended; W3 named as the Windows oracle. No page-attributed-attempt amendment is needed
-  (no replay).
+- **B2 decision** — agent decision under 0monish's delegated authority, as the #1192 owner
+  (#1192 `docs/specs/gh542-native-document-dual-world-binding/index.md:5@e0dd5ea6e2e8dd6dbdd8e5c6e696ab5a697f6593`:
+  "Owner: 0monish / GYLDLAB").
+  - FACT: #1192 at that head puts its mint in the macOS bridge
+    (#1192 `docs/specs/gh542-native-document-dual-world-binding/delivery.md:14@e0dd5ea6e2e8dd6dbdd8e5c6e696ab5a697f6593`).
+    It defers Windows "to their existing owners"
+    (#1192 `docs/specs/gh542-native-document-dual-world-binding/delivery.md:78@e0dd5ea6e2e8dd6dbdd8e5c6e696ab5a697f6593`).
+  - Decision 1: W3 is the Windows oracle for #1192's phase model. W3 §4.7 step 1 owns the
+    WebView2 G-change set.
+  - Decision 2: the checked phase model is written once. The first of #1192 T-2 and W3 T-2 to
+    merge lands it platform-neutral in `keld-wv`. The other task reuses it.
+  - Decision 3: #1192's §5 needs no amendment before W3 T-0. The #1192 owner edits §5 to name
+    W3 when #1192 next changes.
+  - Decision 4: W1 #1307 B-3 asks this owner for the Windows oracle and non-entry eligibility.
+    The oracle is W3's served-document identity, qualified by W1 T-2. Every Host-served in-root
+    regular top-level document is eligible, as W1 proposes
+    (#1307 `docs/specs/gh1184-windows-preload-facade/10-blockers-01.md:135@baa618d3a93662b0fb3127dadd2546f10389b2db`).
+    Rule 2 still cancels page-initiated `file:` targets until B-19 resolves.
 ### B-3: Eval-result domain, bound and transport
 
-- **Status:** open
-- **Owner:** GH-544/GH-540 owners with #539
-- **Impact:** T0 waits for the eval domain, bound and transport; AC-14 remains blocked.
-- **Check:** Recorded decision on transport/domain and bound; AC-14 unblocked.
+- **Status:** closed
+- **Owner:** @0monish (#540 owner and #544 codec owner, #1190 author)
+- **Impact:** None for T-0. AC-14 runs against the landed codec limits in T-3.
+- **Check:** Closed 2026-12-31 by the decision below and the codec on main.
 
-- **B3 Eval-result domain, bound and transport** — GH-544/GH-540 owners with #539: accept
-  transport (v) (deep-serialized value, Host-opaque, decoded in the facade by the codec
-  owner's decoder) with its stated V4 departures — own enumerable getters run, symbol and
-  non-enumerable keys dropped, cycles/aliases represented, typed arrays/ArrayBuffer/Error
-  type-only — or name which are typed refusals; the depth bound passed as `maxDepth`; a
-  byte bound tied to `MAX_FRAME_LEN`. #540 §4.10 already requires the `executeJavaScript`-result
-  consumer to refuse cycles and shared-reference identity explicitly in v0 (`gh540` L636–642 at
-  `d9211a96`), so the decoder refuses what CDP's deep serializer represents unless the owners
-  change that text. Check: recorded decision; AC-14 unblocked.
+- **B3 decision** — agent decision under 0monish's delegated authority. 0monish owns #540
+  ([6532409232](https://github.com/gyldlab/keld/pull/1311#issuecomment-6532409232)) and
+  authored the #544 codec spec #1190.
+  - FACT: #540 fixes the eval-result domain
+    (#540 `docs/specs/gh540-compat-ipc.md:636-643@ffd6d16811d684305abd3c17fdbf5c868965ede1`).
+  - FACT: the #544 codec is on main. Its limits are 8,388,608 bytes, depth 16 and 256 nodes
+    (`packages/@keld/kipc/src/endpoint-value-codec.ts:31-33@9ad098959dd9c3c22a873b9de3b0af2e51772305`). It refuses a cycle or shared identity (`packages/@keld/kipc/src/endpoint-value-codec.ts:474@9ad098959dd9c3c22a873b9de3b0af2e51772305`) and an enumerable
+    accessor (`packages/@keld/kipc/src/endpoint-value-codec.ts:646@9ad098959dd9c3c22a873b9de3b0af2e51772305`). It carries `Error` name, message and stack (`packages/@keld/kipc/src/endpoint-value-codec.ts:480@9ad098959dd9c3c22a873b9de3b0af2e51772305`).
+  - Decision 1: W3 adds no codec and no second bound. The facade decodes transport (v), a
+    Host-opaque DATA value, into that codec's domain.
+  - Decision 2: the byte bound is `ENDPOINT_VALUE_LIMIT`, not `MAX_FRAME_LEN`. T-3 passes a
+    `maxDepth` that keeps decoded depth at 16 or less. Over a limit gives `CodecLimit`.
+  - Decision 3: a cycle or an alias in the CDP form gives `MalformedValue`. Typed arrays and
+    `ArrayBuffer` give `UnsupportedValue`.
+  - Decision 4: for eval results only, CDP runs own enumerable getters in the page and drops
+    symbol and non-enumerable keys. This is a stated departure from the codec's accessor
+    refusal. INFERRED: the getter runs as page code in its own realm, with no Host authority.
+  - Decision 5: CDP gives an `Error` value as its type only (§4.7, INFERRED from V8 source). An
+    `Error` inside an eval result gives `UnsupportedValue` in v0. A throw or rejection still
+    uses `exceptionDetails`.
 ### B-4: Allowlist-first `will-navigate` and the `keld migrate` derivation
 
-- **Status:** open
-- **Owner:** Navigation-policy owner (#541/#460)
-- **Impact:** T0 and T4 depend on the allowlist-first policy; T6 depends on the accepted writer.
-- **Check:** Accept section 4.6 rules 1–5 and the writer with GH-497 output row.
+- **Status:** closed
+- **Owner:** @0monish (navigation-policy owner: #541 assignee, #460 and GH-497 planning owner)
+- **Impact:** None. The writer's output row stays blocked by B-22 (c).
+- **Check:** Closed 2026-12-31 by the decision below.
 
-- **B4 Allowlist-first `will-navigate` and the `keld migrate` derivation** — navigation-policy
-  owner (#541/#460; W1 §4.6): accept §4.6 rules 1–5 and the `web.navigation.allow` writer
-  (whose output row is GH-497's, B22 (c)).
+- **B4 decision** — agent decision under 0monish's delegated authority.
+  - Decision 1: §4.6 rules 1–5 are accepted for Windows WebView2.
+  - Decision 2: the one key is `windows.<w>.web.navigation.allow`. FACT: no navigation key
+    exists on main (`git grep "web.navigat"` at `9ad098959dd9c3c22a873b9de3b0af2e51772305`
+    finds none). #460's planning name `web.navigate` is not used.
+  - Decision 3: #460 plans "guard ∧ app" with a hook that "can only deny". On Windows the hook
+    is a notification (rule 3). Rule 5 carries an app's deny into the allowlist as `none`.
+    This is a recorded divergence. INFERRED: a Bun listener cannot answer `NavigationStarting`
+    synchronously.
+  - Decision 4: rule 5's writer is accepted. Its GH-497 output row stays B-22 (c).
+  - Rule 2 matches #1307
+    [6546139287](https://github.com/gyldlab/keld/pull/1307#issuecomment-6546139287) decision 1.
+    No page-derived input selects `<w>`.
 ### B-5: Error-registry codes
 
-- **Status:** open
-- **Owner:** Error-registry owner
-- **Impact:** T0 waits for the specified error codes.
-- **Check:** Record the registry codes for the named errors and diagnostics.
+- **Status:** closed
+- **Owner:** Error-registry owner (`docs/engineering/keld-error-codes.md`)
+- **Impact:** None for T-0. Each task registers the codes that it emits.
+- **Check:** Closed 2026-12-31 from the registry rules below.
 
-- **B5 Error-registry codes** — registry owner: capability refusal, `DocumentReplaced`,
-  `NoDocumentContext`, and (r17) the case-identity refusal, the Host-attempt start failure, the
-  `PendingTopLevel` cancel and the capacity diagnostics.
+- **B5 evidence** — FACT: the registry fails a heading that no source emits
+  (`docs/engineering/keld-error-codes.md:18@9ad098959dd9c3c22a873b9de3b0af2e51772305`).
+  A new code takes "the next free number in that area"
+  (`docs/engineering/keld-error-codes.md:26@9ad098959dd9c3c22a873b9de3b0af2e51772305`).
+  So T-0 cannot reserve codes. The task that first emits each code registers it in the same
+  PR. T-2 registers the capability refusal, the case-identity refusal, the Host-attempt start
+  failure, the `PendingTopLevel` cancel and the capacity diagnostics. T-3 registers
+  `DocumentReplaced`, `NoDocumentContext` and the link-loss caller code of AC-11 (vii).
 ### B-6: KEL-254 AC-7/KEL-254 AC-8 extension
 
-- **Status:** open
-- **Owner:** KEL-254 owner
-- **Impact:** T0 waits for the KEL-254 AC-7/KEL-254 AC-8 extension.
-- **Check:** Record the extension in KEL-254 section 3 and obtain its owner's signature.
+- **Status:** closed
+- **Owner:** @0monish (KEL-254 owner, GYLDLAB)
+- **Impact:** None for T-0 approval. T-0 still writes the accepted text into KEL-254 §3.
+- **Check:** Closed 2026-12-31 by the decision below.
 
-- **B6 KEL-254 AC-7/KEL-254 AC-8 extension** — KEL-254 owner.
+- **B6 decision** — agent decision under 0monish's delegated authority, as the KEL-254 owner
+  (`docs/specs/kel254-windows-installed-root-boot.md:3@9ad098959dd9c3c22a873b9de3b0af2e51772305`:
+  "Owner: GYLDLAB"). The extension of §2 is accepted. Each in-root file with link count above 1
+  gets a per-file DACL read-back. It also gets a write-denial control per admitted role token.
+  Legacy prints its forfeiture and claims nothing (AC-17). T-0 adds this text to KEL-254 §3.
 ### B-7: W1 alignment
 
 - **Status:** open
-- **Owner:** W1 owner
-- **Impact:** T0 waits for W1 alignment; unresolved eligibility and generation ownership remain gated.
-- **Check:** Re-check the twelve alignment items at approval, including B12 and B22.
+- **Owner:** @amishabenramani (W1 #1307 owner)
+- **Impact:** T-0 and T-7 wait for W1 to restate items (v), (ix) and (xii) at a new head.
+- **Check:** At a new #1307 head, W1 records B-2 decision 4, updates its Q2 quote, and decides (ix).
 
 - **B7 W1 alignment** — W1 owner (published head `9bc56726`, re-read for r15; at `043170ca`
-  items (ii)–(iv) were open): (i) the Source rule matches (`gh1184` L467–468); (ii) **met**:
+  items (ii)–(iv) were open; re-read 2026-12-31 at #1307 `baa618d3`): (i) the Source rule matches (`gh1184` L467–468); (ii) **met**:
   the identity text (L593–600) states W3's identity — the served record's in-root components,
   bytes as currently present (owner Q2); (iii) **met**: the parser row (L139) describes §4.4's
   parser (R6 collapse, `validate_fs_component` root); (iv) **met**: W1 restates the A″ rule
   (§4.6, L687–716; its B6 binds to it, L1260–1263), adopts the exported component equality
   for eligibility and runs the app preload in every Host-served `file:` top-level non-error
   document (L281, L392); (v) eligibility
-  for **non-entry in-root documents** (allowed by `in-root:**` or a literal) is decided
-  together with B12 — entry-only eligibility would send every in-root page navigation to
+  for **non-entry in-root documents** (allowed by `in-root:**` or a literal) is **decided by
+  B-2 decision 4** (every Host-served in-root regular top-level document is eligible); W1 must
+  record it in its B-3 — entry-only eligibility would send every in-root page navigation to
   FailedClosed and `onLoss` (W1 caps reload-entry at 3 then closes the window), which makes
   multi-page `file://` applications unusable; (vi) W1's Source rule inherits R10 (`.lnk` → the
   new public `FileUrlRefusal::ShellLink`), so a `.lnk` source is refused there too; (vii) r13's
@@ -99,8 +156,8 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
   W1 an ineligible commit; (ix) W1 r9's lifecycle table maps three more WebView2 events onto a
   #1192 +1 — `ProcessFailed`, `NavigationCompleted` with no `ContentLoading`, and the
   navigation bound (L631–633) — which #1192's table at `cd30f997` does not list (L104–118);
-  W3's one G-change set (§4.7 step 1) and hold retirement take them only once #1192's owner
-  admits them (B2), and until then a value-bearing record whose ticket carries a superseded `G`
+  B-2 makes W3 §4.7 step 1 the owner of the Windows G-change set, so the W1 and W3 owner adds
+  or rejects them there; until then a value-bearing record whose ticket carries a superseded `G`
   is suppressed at the writer (fail-closed); (x) r17: `file_url_root_relative` returns
   `ParsedFileUrl`; W1's `.is_ok()` call (`gh1184` `eae63da8` L627) is unaffected, `root_spelling`
   is W3's alone, and W1's citations of W3's T2, T3 and T4 keep their numbers; (xi) r17, met by W1 `e9b95d0c`: W1's
@@ -109,7 +166,8 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
   filling the Host-wide budget; (xii) r18, W1 `6ab2dc9d`: W1's output table marks the window
   entry BLOCKED and quotes r17's "generated entry resource in W1's window mapping" (L1746), and
   its §10 Q2 asks W3 to narrow rule 2 (L2679–2687); r18 drops that citation (B22 (a)) and keeps
-  rule 2 (B22 (b)), so W1's quote and Q2 need the W1 owner's update; every reused
+  rule 2 (B22 (b)), so W1's quote and Q2 need the W1 owner's update — at `baa618d3` W1 Q2 still
+  cites the r17 flat file (`10-questions-01.md` L49); every reused
   contract is still an open draft
   (re-checked at approval).
 ### B-8: P1 report — reopened (E14)
@@ -151,7 +209,7 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
 - **Check:** Record the stated file-handle/STA and bounded-allocation exceptions.
 
 - **B10 `keld-wv` threading instruction** — instruction owner through `.agents/instructions.md`:
-  `crates/keld-wv/AGENTS.md` L5–6 must state that a worker may read a **file** handle while
+  `crates/keld-wv/AGENTS.md` (L6 and L14 at `9ad098959dd9c3c22a873b9de3b0af2e51772305`) must state that a worker may read a **file** handle while
   every COM/platform handle stays on the STA (arm (b) for Host-served responses and arm (f) depend on that reading; this
   spec interprets the current text and cannot rely on its own interpretation), and that the
   per-request directory chain, per-Host-served-response buffer (bounded by §4.11), navigation-signal, eval-settle and header round-trip payloads are the

@@ -335,7 +335,7 @@ raw but stayed MATCH).
 
 **Decision: (L1).** Recorded divergence (T1); AC-3 parser cells.
 
-**Threading (A7, A23; fits `keld-wv` AGENTS L5–6).** The handler runs on the engine STA.
+**Threading (A7, A23; fits `crates/keld-wv/AGENTS.md:6,14@9ad098959dd9c3c22a873b9de3b0af2e51772305`).** The handler runs on the engine STA.
 Pass-through verification is **synchronous on the STA** (parser + walk + attribute
 read-back; no deferral, no response object): E9 per-request STA median 218.9 µs, verification
 p95 302.3 µs; STA occupancy 4.1 ms (`v`) and 6.9 ms (`hs`, E10) per load. The hold's handles are

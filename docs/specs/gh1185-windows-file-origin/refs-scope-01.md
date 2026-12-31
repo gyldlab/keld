@@ -98,4 +98,4 @@ policy, so every Host `file:` attempt in it is a typed refusal at +0 (§4.6 rule
 binds a schema-1 view's policy too (r18r): until it is recorded, from T4 every page-initiated
 navigation in that view, `https:` included, is cancelled at +0, and its boot `Navigate` and `onLoss`
 reload-entry keep the entry exemption only if B22 (a) confirms the descriptor's `renderer` path.
-`executeJavaScript` additionally waits on B3, B14, B17 and B21 (§6 T3).
+`executeJavaScript` additionally waits on B14, B17 and B21 (§6 T3).

@@ -53,7 +53,7 @@ Flow (Windows): Bun `webContents.executeJavaScript(code, userGesture)` → facad
    or `executionContextsCleared` for the bound `ctx`, and **every member of the one
    G-change set** — page replacement commit (#1192 L108), the Host load's +1 before the
    engine call (L110), that attempt's commit (L111), an uncorrelated replacement (L114), and
-   any further +1 #1192's owner admits for Windows (W1 r9 proposes three, B7 ix) —
+   any further +1 W3 admits for Windows (B2 decision 1; W1 r9 proposes three, B7 ix) —
    clear the pair; it is complete again only after the next `ContentLoading`/created
    pairing. The same set drives step 4's retirement, so a back/forward-cache restore that
    re-creates `ctx₁` cannot pair with a stale G (the pair was cleared at the commit that
@@ -269,7 +269,7 @@ Flow (Windows): Bun `webContents.executeJavaScript(code, userGesture)` → facad
      quiescence (#540 §4.8: "No replay, optimistic refund or unhandled internal rejection"; its
      error table, `gh540` L605: "WV-013 outcome unknown; retire poisoned stream; no replay").
      WV-013's uncertainty meaning is kept where the approved eval error surface can represent
-     it; otherwise the canonical IPC link-loss terminal and the error-registry owner (B5)
+     it; otherwise the canonical IPC link-loss terminal and the code T3 registers (B5)
      determine the caller-visible typed code. WV-013 itself is **not** promised to be sendable on
      a broken socket.
    - A full CONTROL lane never silently drops an authoritative retirement; #540's fail-closed
@@ -382,11 +382,10 @@ during deep serialization"`), symbol-keyed and non-enumerable keys are silently 
 (`ONLY_ENUMERABLE | SKIP_SYMBOLS`), cycles and aliases are represented rather than refused,
 and `maxDepth` defaults to `kMaxInt` (`v8-runtime-agent-impl.cc` L301) — hence the
 explicit `maxDepth` in step 3. Electron's structured clone also runs getters, so this is a
-fidelity argument the codec owner weighs (B3/Q15), not a W3 waiver of V4. The codec owner
-decides the decoder (deep-serialized → the #1190
-decoded domain), the domain gaps to accept (typed arrays/ArrayBuffer/Error type-only) and a
-bound tied to `MAX_FRAME_LEN` (16 MiB) rather than 4096 bytes (§10 B3). AC-10(g) is the
-falsifier that separates (v) from (ii). Until recorded, AC-14 is blocked.
+fidelity argument, not a W3 waiver of V4. The codec owner decided it (§10 B3, closed): the
+facade decodes into the landed codec's domain, its 8,388,608-byte, depth-16 and 256-node limits
+apply, getters are a stated departure for eval results, and typed arrays, `ArrayBuffer` and
+`Error` values give `UnsupportedValue`. AC-10(g) is the falsifier that separates (v) from (ii).
 
 **Capability self-test (A13, AC-13)** runs in `create` after the controller exists and before
 that webview's first `Navigate` (W2's factored controller build; `navigate_initial` for

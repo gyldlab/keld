@@ -81,6 +81,7 @@ Owns: Original lines 2687–2857; Original questions and unknowns
     non-enumerable keys silently dropped, cycles/aliases represented, type-only kinds
     (typed arrays, `ArrayBuffer`, `Error` fields) — and which are typed refusals; the
     `maxDepth` value (default `kMaxInt`, `v8-runtime-agent-impl.cc` L301).
+    Answered 2026-12-31 by §10 B3 decisions 1–5.
 ### Q-16: (KEL-75/KEL-143 owner)
 
 16. **Q16 (KEL-75/KEL-143 owner):** confirm that role retirement already retires eval

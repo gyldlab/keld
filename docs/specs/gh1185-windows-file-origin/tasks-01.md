@@ -15,19 +15,18 @@ AC-7–AC-9 cell dispatches an eval, and their page oracles read CDP in the harn
 The dependency fields index the original task's gates; they do not move a merge-only or cell-only gate to implementation admission. P3, P4 and P5 retain their original prose and correspond to Q-10, Q-5 and Q-13. The original execution order and external owner conditions govern.
 ### T-0: this spec + architecture deviations
 
-- **Blocked by:** B-1, B-2, B-3, B-4, B-5, B-6, B-7, B-9, B-10, B-11, Q-1, Q-2, Q-3
+- **Blocked by:** B-1, B-7, B-9, B-10, B-11, Q-1, Q-2, Q-3
 
 - [ ] **T0 — this spec + architecture deviations** (owner: @amishabenramani). Blocks only on
   items completable before implementation (r16, review 4428004695), each with its owner: B1
-  (@amishabenramani), B2's §5 amendment (#1192 owner; the module itself gates T2's merge), B3
-  (GH-544/GH-540 owners with #539), B4 (#541/#460 navigation-policy owner), B5 (error-registry
-  owner), B6 (KEL-254 owner), B7 (W1 owner), B9 (Windows operator; keld-research PR #38
+  (@amishabenramani), B7 (W1 owner), B9 (Windows operator; keld-research PR #38
   merged), B10 (instruction owner), B11 (#540 owner), Q1 and Q2 (the #1185 owner, recorded with
   B1) and Q3 (#539/#459 with #464/#567/#537). **B8 is not a T0 gate:** only T2's own AC-20
   device cells clear it, so a T0 edge on it would point backwards (T0 → T1 → T2 is the order).
   B8 stays a mandatory pre-T2-merge gate: no T2 feature is marked complete, merged or
   release-qualified while B8 is failed or unmeasured, and no pre-T0 proof or waiver route is
-  named.
+  named. B2, B3, B4, B5 and B6 closed on 2026-12-31 (§10). T0 writes B6's accepted extension
+  into KEL-254 §3.
 ### T-1: conformance entries first
 
 - **Blocked by:** T-0
@@ -51,7 +50,7 @@ The dependency fields index the original task's gates; they do not move a merge-
   coalesced signals of cancelled navigations under a page's storm (§4.11). Blocks on T0.
 ### T-2: one opener, admitted root, loading path, containment
 
-- **Blocked by:** T-1, B-2, B-8, B-16, B-18, B-19, B-20, Q-29, AC-20, AC-30, AC-31
+- **Blocked by:** T-1, B-8, B-16, B-18, B-19, B-20, Q-29, AC-20, AC-30, AC-31
 
 - [ ] **T2 — one opener, admitted root, loading path, containment** (Windows W3 implementer):
   parser + goldens (AC-5), `open_regular_beneath` + `tree()` + `open_pinned_leaf` migration
@@ -77,19 +76,19 @@ The dependency fields index the original task's gates; they do not move a merge-
   mandatory T2 gates)**, and B8, B16, B18, B19, B20, the
   issue-scoped `crates/keld-wv/AGENTS.md` sanction for the registry calls and
   `crates/keld-update/AGENTS.md` update for the case-flag read, each with its unsafe gate,
-  public API + permission gates, the `keld-guard` unsafe-trigger line, #1192 T1 (B2).
+  public API + permission gates, the `keld-guard` unsafe-trigger line. T2 lands the checked phase model unless #1192 T-2 landed it first (B2 decision 2).
 ### T-3: settled eval
 
-- **Blocked by:** T-4, B-2, B-3, B-5, B-14, B-17, B-21, AC-11
+- **Blocked by:** T-4, B-14, B-17, B-21, AC-11
 
 - [ ] **T3 — settled eval** (same, with #539 for the facade's `executeJavaScript`, its load wait
   and the `(G, s)` wake-up): `WebEngine::eval` destination form, self-test, context
-  tracking, the one `Pending → Retired | Settled` machine, per-correlation object groups, role correlation (AC-10–AC-13); AC-14 after B3. The final admission
+  tracking, the one `Pending → Retired | Settled` machine, per-correlation object groups, role correlation (AC-10–AC-13) and AC-14 against the codec limits (B3, closed). The final admission
   fence lands once, with the first of W1 T2b (`6ab2dc9d` §6) or this task to merge, and the other
   extends it (W1 §4.4); W1 landing it clears no B21 item for the eval use. The Bun facade half of AC-10 (i) and AC-12 reads
   blocked until B13 and T7 re-runs it. Blocks
   on **T4 (r17: the native `did-stop-loading` producer and `isLoadingMainFrame()` of AC-10 (i), and
-  rule 2's allowlisted `https:` replacements of AC-11 and AC-12)**, B2, B3, B5, B14 (`Runtime.enable` from create: a written waiver or a design change before
+  rule 2's allowlisted `https:` replacements of AC-11 and AC-12)**, B14 (`Runtime.enable` from create: a written waiver or a design change before
   T3), B17, B21 (owner decisions recorded r16; still blocking: `try_admit_eval_settle`
   implemented and reviewed, the wire/error-owner integration, real-Windows AC-11 (v)–(viii)
   receipts, the owner's confirmation of the (iv)/(v) order — T3 is DO NOT MERGE until all four), the control kinds and the eval record kind
@@ -97,13 +96,13 @@ The dependency fields index the original task's gates; they do not move a merge-
   native AC-11 (i), (ii) and (v)–(viii) negative-control receipts (r14, Q25, r16).
 ### T-4: navigation signals and `will-navigate`
 
-- **Blocked by:** T-2, B-4, B-12, B-18, Q-10, B-11
+- **Blocked by:** T-2, B-12, B-18, Q-10, B-11
 
 - [ ] **T4 — navigation signals and `will-navigate`** (same, with #539): §4.6 mapping,
   error-code table, rule 2's allow forms beyond B19's cancel, rule 4's pre-check and entry
   exemption for the application's Host attempts with the Host side of `HostLoad`, the per-view
   policy rule 2 reads (AC-8 (o)), and the notification (AC-7–AC-9, and AC-8 (l)/(m)/(n) re-run through `HostLoad`; rule 1, its deadline and B19's cancel
-  landed in T2). Blocks on T2, B4, B12, B18, P3 and the navigation-signal and `HostLoad` control
+  landed in T2). Blocks on T2, B12, B18, P3 and the navigation-signal and `HostLoad` control
   kinds with the §4.11 signal FIFO (wire gate, B11);
   AC-8 (g)/(h) and the Bun facade half of AC-7–AC-9 read blocked until B13, and AC-7–AC-9's Electron
   differential reads blocked until #537's recorded cells exist (#494/#495); T7 re-runs both. T4 lands
@@ -123,11 +122,11 @@ The dependency fields index the original task's gates; they do not move a merge-
   typed, §4.5).
 ### T-6: `keld migrate` allowlist derivation
 
-- **Blocked by:** B-4, B-12, B-22
+- **Blocked by:** B-12, B-22
 
 - [ ] **T6 — `keld migrate` allowlist derivation** (`keld-cli`/KEL-17 owner): §4.6 rule 5,
   fixtures (veto-all, literal-conditional, unprovable), corpus run. Blocks on KEL-17 admitting
-  the slice (W1 Q9), B4 (the policy owner accepts the writer), B12 (the `file:` allow forms
+  the slice (W1 Q9), B12 (the `file:` allow forms
   it writes) and B22 (c) (a GH-497 output row for `windows.<w>.web.navigation.allow`, r18).
 ### T-7: Windows qualification receipt
 

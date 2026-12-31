@@ -3,7 +3,7 @@
 - Status: draft
 - Tracker: GH-1185
 - Owner: @amishabenramani (real Windows operator)
-- Updated: 2026-10-31
+- Updated: 2026-12-31
 - Pin: 457a9c3b37f71179f167bd1f8c706c461cc4c479
 
 ## 1. Goal & non-goals
@@ -45,11 +45,6 @@ historical shorthand and foreign-owner references retain their meaning; the sour
 ## Current blockers
 
 - B-1
-- B-2
-- B-3
-- B-4
-- B-5
-- B-6
 - B-7
 - B-8
 - B-9
