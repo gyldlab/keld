@@ -350,18 +350,13 @@ struct DevStageCleanup {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 impl DevStageCleanup {
     fn remove(self) -> Result<(), String> {
-        self.directory
-            .remove()
-            .map_err(|source| dev_stage_cleanup_error(&self.path, &source.to_string()))
+        self.directory.remove().map_err(|source| {
+            format!(
+                "KELD-CORE-037: dev-stage cleanup failed for `{}` — {source}. Remove that owner-private nonce directory before relaunching.",
+                self.path.display()
+            )
+        })
     }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn dev_stage_cleanup_error(root: &std::path::Path, detail: &str) -> String {
-    format!(
-        "KELD-CORE-037: dev-stage cleanup failed for `{}` — {detail}. Remove that owner-private nonce directory before relaunching.",
-        root.display()
-    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -405,7 +400,13 @@ fn dev_stage_cleanup_root_for(
     else {
         return Ok(None);
     };
-    let refuse = |detail: &str| dev_stage_cleanup_error(root, detail);
+    // Do not advise deletion here: the directory may hold someone else's data.
+    let refuse = |detail: &str| {
+        format!(
+            "KELD-CORE-037: dev-stage cleanup refused for `{}` — {detail}. Nothing was deleted. Check what is in that directory, then relaunch through `keld dev`.",
+            root.display()
+        )
+    };
     let directory = keld_core::app_session::DevStageDir::open(root)
         .map_err(|source| refuse(&source.to_string()))?;
     let identity = directory
@@ -1969,7 +1970,7 @@ mod stage_cleanup_tests {
                 Some(&original_identity),
             )
             .expect_err("replaced stage")
-            .contains("KELD-CORE-037"),
+            .contains("Nothing was deleted"),
             "Host must refuse a valid replacement created before handle capture"
         );
         assert_eq!(
