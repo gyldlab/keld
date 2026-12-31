@@ -1,30 +1,18 @@
 import {
-  ECHO_CHANNEL,
-  LIFECYCLE_CHANNEL,
   decodePostcardStringAt,
   decodeVarint,
+  ECHO_CHANNEL,
   encodePostcardString,
   encodeVarint,
-} from "../../kipc/src/transport.ts";
+  LIFECYCLE_CHANNEL,
+} from "@keld/kipc";
 import type { EchoRequest, EchoResponse } from "./echo.generated.ts";
-import type { Unsubscribe } from "./app.ts";
-
-export interface AppChannel<Request, Response> {
-  readonly id: number;
-  decodeRequest(payload: Uint8Array): Request;
-  encodeResponse(value: Response): Uint8Array;
-}
-
-export type AppChannelHandler<Request, Response> = (
-  request: Request,
-) => Response | Promise<Response>;
-
-export interface Channels {
-  handle<Request, Response>(
-    channel: AppChannel<Request, Response>,
-    handler: AppChannelHandler<Request, Response>,
-  ): Unsubscribe;
-}
+import type { Unsubscribe } from "./types/app.ts";
+import type {
+  AppChannel,
+  AppChannelHandler,
+  Channels,
+} from "./types/channels.ts";
 
 function apiError(detail: string): Error {
   return new Error(`KELD-API-001: ${detail}`);

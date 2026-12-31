@@ -16,7 +16,10 @@
 //! elevated `runas` launch (KEL-53 §4 "Helper launch and self-anchor") within
 //! the existing crate's KEL-270 FFI whitelist.
 
-#![allow(unsafe_code)] // isolated Win32 Job/loader/shell ABI; every call has a local handle/pointer proof
+#![allow(
+    unsafe_code,
+    reason = "isolated Win32 Job/loader/shell ABI; every call has a local handle/pointer proof"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::io;
@@ -987,7 +990,10 @@ impl WindowsLaunchedProcess {
     /// released candidate but a suspended process this record still owns, so
     /// the record drops with the refusal and terminates it, as it does on every
     /// other unwind today. That check reads the spent resume, not the type.
-    #[allow(clippy::needless_pass_by_value)] // the witness is spent by the move: through a reference one census would admit any number of detaches
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the witness is spent by the move: through a reference one census would admit any number of detaches"
+    )]
     pub fn detach(
         self,
         census: WindowsExitCensus,
@@ -2018,6 +2024,24 @@ impl WindowsProcessJob {
         query_job_active_processes(self.handle.as_raw_handle().cast())
     }
 
+    /// Returns one kernel snapshot of (active processes, lifetime total).
+    ///
+    /// The total includes exited processes, nested child Jobs and associations
+    /// rejected by Job limits; it is activity history, not process identity.
+    /// Keeping this
+    /// existing owner alive preserves history after its Host exits; querying
+    /// grants no assignment, termination, release or profile authority.
+    ///
+    /// <https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information>
+    /// <https://learn.microsoft.com/windows/win32/procthread/nested-jobs>
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the native accounting query fails.
+    pub fn process_accounting(&self) -> Result<(u32, u32), WindowsHostJobError> {
+        query_job_process_accounting(self.handle.as_raw_handle().cast())
+    }
+
     fn terminate(&self) -> Result<(), WindowsHostJobError> {
         // SAFETY: the owning Job handle is live through the call; Keld's launcher
         // or host owner is the sole authority responsible for this process family.
@@ -2657,6 +2681,10 @@ fn create_job_completion_port(raw_job: HANDLE) -> Result<OwnedHandle, WindowsHos
 }
 
 fn query_job_active_processes(raw_job: HANDLE) -> Result<u32, WindowsHostJobError> {
+    query_job_process_accounting(raw_job).map(|(active, _total)| active)
+}
+
+fn query_job_process_accounting(raw_job: HANDLE) -> Result<(u32, u32), WindowsHostJobError> {
     let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
     let bytes = u32::try_from(std::mem::size_of_val(&accounting)).map_err(|_| {
         WindowsHostJobError::contract(
@@ -2678,14 +2706,14 @@ fn query_job_active_processes(raw_job: HANDLE) -> Result<u32, WindowsHostJobErro
     {
         return Err(WindowsHostJobError::new("attempt Job accounting query"));
     }
-    Ok(accounting.ActiveProcesses)
+    Ok((accounting.ActiveProcesses, accounting.TotalProcesses))
 }
 
 mod process_id_snapshot;
 #[cfg(test)]
 use self::process_id_snapshot::{
     JOB_PROCESS_ID_LIST_GROWTH_LIMIT, JOB_PROCESS_ID_LIST_HEADER_WORDS,
-    JOB_PROCESS_ID_LIST_INITIAL_IDS,
+    JOB_PROCESS_ID_LIST_INITIAL_IDS, JOB_PROCESS_ID_LIST_MAX_IDS,
 };
 use self::process_id_snapshot::{WindowsJobProcessIdSnapshot, list_job_process_ids};
 #[cfg(test)]
@@ -3036,9 +3064,13 @@ impl std::error::Error for WindowsHostJobError {
     }
 }
 
+mod primary_families;
+pub(crate) use primary_families::WindowsGenerationEnrollment;
+pub use primary_families::WindowsPrimaryFamilies;
+
 mod host_death_census;
 pub use host_death_census::WindowsExitCensus;
-use host_death_census::{exit_census, open_census_member};
+use host_death_census::{exit_census, observe_census, open_census_member};
 
 /// The host's own host-death Job, held as a capability (KEL-53 §4 "Candidate
 /// release after commit", *Handle ownership*; Architecture 06 §1).
@@ -3087,6 +3119,70 @@ impl WindowsHostDeathJob {
         self.observation
     }
 
+    /// Waits for a settled census with no listed non-family members.
+    ///
+    /// GH1188 D7: every primary generation contributes its own retained family
+    /// Job, including retired generations whose descendants may still be alive.
+    /// Callers must stop admitting new resources before this bounded observation.
+    /// The family owners remain borrowed for the entire call. Verified member
+    /// handles remain open through the confirming settled snapshot. This does not
+    /// terminate any member, clear kill-on-close, or produce an updater detach
+    /// capability. Success is one census observation, not a future liveness lease.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unregistered family, a family containing this host, any failed
+    /// member/membership query, or expiry of the absolute deadline.
+    ///
+    /// ```no_run
+    /// use keld_runtime::windows_job::{WindowsHostDeathJob, WindowsHostJobError};
+    /// fn observe_only(host: &WindowsHostDeathJob) -> Result<(), WindowsHostJobError> {
+    ///     host.observe_non_family_exit(
+    ///         &[], std::time::Instant::now() + std::time::Duration::from_secs(1),
+    ///     )
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use keld_runtime::windows_job::{WindowsHostDeathJob, WindowsLaunchedProcess};
+    /// fn not_an_updater_proof(host: &WindowsHostDeathJob, launch: WindowsLaunchedProcess) {
+    ///     let observation = host.observe_non_family_exit(
+    ///         &[], std::time::Instant::now() + std::time::Duration::from_secs(1),
+    ///     ).expect("observation");
+    ///     let _ = launch.detach(observation);
+    /// }
+    /// ```
+    pub fn observe_non_family_exit(
+        &self,
+        families: &[&WindowsProcessJob],
+        deadline: Instant,
+    ) -> Result<(), WindowsHostJobError> {
+        let mut family_jobs = Vec::with_capacity(families.len());
+        // SAFETY: this pseudo handle names this calling process for the duration
+        // of these synchronous membership checks; it is neither owned nor closed.
+        let current_process = unsafe { GetCurrentProcess() };
+        for family in families {
+            if !family.host_assigned {
+                return Err(WindowsHostJobError::contract(
+                    "host-death census family registration",
+                    "a retained family must have a verified direct launch",
+                ));
+            }
+            let raw = family.handle.as_raw_handle().cast();
+            if process_in_job(current_process, raw, "host-death census family scope")? {
+                return Err(WindowsHostJobError::contract(
+                    "host-death census family scope",
+                    "the host itself must not belong to an excluded family",
+                ));
+            }
+            family_jobs.push(raw);
+        }
+        let host_job = self.handle.as_raw_handle().cast();
+        observe_census(host_job, &family_jobs, deadline, || {
+            list_job_process_ids(host_job, "host-death observation process-ID census")
+        })
+    }
+
     /// The census, then the host-death clear: steps 6 and 7 of the
     /// `PerUserDirect` accept order (KEL-53 §4 "Candidate release after commit",
     /// *Order* and *Census and policy*). Consumes the capability and never closes
@@ -3099,8 +3195,10 @@ impl WindowsHostDeathJob {
     /// by `IsProcessInJob` against this Job (not in it: the ID was reused, so a
     /// new snapshot) and then against the released attempt (in it: family);
     /// terminates every member outside the family through the handle it opened,
-    /// waits for it, and takes a new snapshot, until a snapshot shows only the
-    /// host and the family or `deadline` passes. The family covers the candidate,
+    /// waits for it, and takes a new snapshot. A clean round retains verified
+    /// family handles through a confirming settled snapshot whose IDs must all
+    /// be the host or those retained members, under the same `deadline`.
+    /// The family covers the candidate,
     /// everything it starts and, by construction, its console host; outside it
     /// are the host's Bun primary and any descendant it left, a `WebView2` process
     /// past the `BrowserProcessExited` barrier, and a console host that a member
@@ -3222,8 +3320,15 @@ pub use updater_helper::{
 };
 
 #[cfg(test)]
-#[allow(unsafe_code)] // test-only Job, COM, loader and process-handle probes, each with a local ABI proof
-#[allow(clippy::expect_used, clippy::panic)] // subprocess contract failures abort the proof
+#[allow(
+    unsafe_code,
+    reason = "test-only Job, COM, loader and process-handle probes, each with a local ABI proof"
+)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "subprocess contract failures abort the proof"
+)]
 mod tests {
     use super::*;
     use crate::windows_lpac::{WindowsLpacProfile, WindowsLpacStdio};
@@ -3270,8 +3375,8 @@ mod tests {
     fn pipe_peer_observation_pins_exact_process_and_rejects_wrong_session() {
         let process_id = std::process::id();
         let mut session_id = 0_u32;
-        // SAFETY: `process_id` is this live test process and the output is writable.
         assert_ne!(
+            // SAFETY: `process_id` is this live test process and the output is writable.
             unsafe { ProcessIdToSessionId(process_id, &raw mut session_id) },
             0
         );
@@ -3292,8 +3397,8 @@ mod tests {
     fn pipe_peer_observation_rejects_an_exited_process() {
         let mut child = spawn_blocked_child();
         let mut session_id = 0_u32;
-        // SAFETY: child is live and its PID came from std::process::Child.
         assert_ne!(
+            // SAFETY: child is live and its PID came from std::process::Child.
             unsafe { ProcessIdToSessionId(child.id(), &raw mut session_id) },
             0
         );
@@ -3344,8 +3449,8 @@ mod tests {
 
         let mut coordinator = spawn_blocked_child();
         let mut coordinator_session = 0_u32;
-        // SAFETY: coordinator is live and the session output is writable.
         assert_ne!(
+            // SAFETY: coordinator is live and the session output is writable.
             unsafe { ProcessIdToSessionId(coordinator.id(), &raw mut coordinator_session) },
             0
         );
@@ -3378,8 +3483,8 @@ mod tests {
         let endpoint = listener.endpoint().to_owned();
         let server_pid = std::process::id();
         let mut server_session = 0_u32;
-        // SAFETY: this live keeper PID and writable session output are valid.
         assert_ne!(
+            // SAFETY: this live keeper PID and writable session output are valid.
             unsafe { ProcessIdToSessionId(server_pid, &raw mut server_session) },
             0
         );
@@ -3561,8 +3666,8 @@ mod tests {
             .expect("assign child before keeper transfer");
         let mut coordinator = spawn_blocked_child();
         let mut session_id = 0_u32;
-        // SAFETY: the spawned coordinator is live and the output is writable.
         assert_ne!(
+            // SAFETY: the spawned coordinator is live and the output is writable.
             unsafe { ProcessIdToSessionId(coordinator.id(), &raw mut session_id) },
             0
         );
@@ -3598,9 +3703,9 @@ mod tests {
         );
 
         let mut full_access = std::ptr::null_mut();
-        // SAFETY: this test duplicates the exact original Job into itself to
-        // verify that adoption attenuates an accidentally broad incoming handle.
         assert_ne!(
+            // SAFETY: this test duplicates the exact original Job into itself to
+            // verify that adoption attenuates an accidentally broad incoming handle.
             unsafe {
                 DuplicateHandle(
                     GetCurrentProcess(),
@@ -3772,7 +3877,7 @@ mod tests {
         std::process::exit(72);
     }
 
-    fn spawn_blocked_child() -> Child {
+    fn blocked_child_command() -> Command {
         let mut command = Command::new(std::env::current_exe().expect("current test executable"));
         command
             .args([
@@ -3785,7 +3890,13 @@ mod tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        command.spawn().expect("spawn assignment-gate child")
+        command
+    }
+
+    fn spawn_blocked_child() -> Child {
+        blocked_child_command()
+            .spawn()
+            .expect("spawn assignment-gate child")
     }
 
     /// Spawns one parked occupant of this binary with no console. A console
@@ -3850,9 +3961,9 @@ mod tests {
     /// A query-only duplicate of one Job handle, for independent flag read-backs.
     fn job_query_duplicate(job: HANDLE) -> OwnedHandle {
         let mut duplicate = std::ptr::null_mut();
-        // SAFETY: the source Job handle is retained by its owner through the
-        // call; the duplicate is non-inheritable and receives only query rights.
         assert_ne!(
+            // SAFETY: the source Job handle is retained by its owner through the
+            // call; the duplicate is non-inheritable and receives only query rights.
             unsafe {
                 DuplicateHandle(
                     GetCurrentProcess(),
@@ -3880,11 +3991,11 @@ mod tests {
     /// §7 d5, taken on each side of the one detach.
     fn own_handle_count() -> u32 {
         let mut count = 0_u32;
-        // SAFETY: the pseudo-handle from `GetCurrentProcess` is always valid and
-        // carries full access, which covers the `PROCESS_QUERY_INFORMATION`
-        // right `GetProcessHandleCount` needs; the count is writable storage
-        // for the call.
         assert_ne!(
+            // SAFETY: the pseudo-handle from `GetCurrentProcess` is always valid and
+            // carries full access, which covers the `PROCESS_QUERY_INFORMATION`
+            // right `GetProcessHandleCount` needs; the count is writable storage
+            // for the call.
             unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) },
             0,
             "count this process's handles: {}",
@@ -4174,7 +4285,10 @@ mod tests {
     /// record included, drops.
     #[test]
     #[ignore = "private subprocess entry point"]
-    #[allow(clippy::too_many_lines)] // one host fixture whose modes share launch and reporting
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one host fixture whose modes share launch and reporting"
+    )]
     fn release_host_fixture() {
         assert_eq!(
             std::env::var(HELPER_ENV).as_deref(),
@@ -4554,7 +4668,7 @@ mod tests {
         );
         let census = host.report.next("CENSUS ");
         assert!(report_count(&census, "family") >= 1, "{census}");
-        assert!(report_count(&census, "snapshots") >= 1, "{census}");
+        assert!(report_count(&census, "snapshots") >= 2, "{census}");
         let flags = host.report.next("FLAGS ");
         assert_eq!(report_flags(&flags, "attempt"), 0, "{flags}");
         assert_eq!(report_flags(&flags, "host"), 0, "{flags}");
@@ -4698,7 +4812,7 @@ mod tests {
         let census = host.report.next("CENSUS ");
         assert!(report_count(&census, "family") >= 1, "{census}");
         assert_eq!(report_count(&census, "terminated"), 0, "{census}");
-        assert!(report_count(&census, "snapshots") >= 2, "{census}");
+        assert!(report_count(&census, "snapshots") >= 3, "{census}");
         let flags = host.report.next("FLAGS ");
         assert_eq!(report_flags(&flags, "attempt"), 0, "{flags}");
         assert_eq!(report_flags(&flags, "host"), 0, "{flags}");
@@ -4765,7 +4879,7 @@ mod tests {
         let census = host.report.next("CENSUS ");
         assert_eq!(report_count(&census, "terminated"), 1, "{census}");
         assert!(report_count(&census, "family") >= 1, "{census}");
-        assert!(report_count(&census, "snapshots") >= 2, "{census}");
+        assert!(report_count(&census, "snapshots") >= 3, "{census}");
         assert!(
             descendant.exited_now(),
             "the census must have waited for the descendant it terminated"
@@ -5015,6 +5129,9 @@ mod tests {
         assert!(again.to_string().contains("not released"), "{again}");
     }
 
+    mod census_observe;
+    mod primary_families;
+    mod process_accounting;
     mod process_id_list;
 
     /// Two plain Jobs, `outer` standing for the host-death Job and `inner` for the
@@ -5027,9 +5144,9 @@ mod tests {
         let occupants: Vec<Child> = (0..2).map(|_| spawn_blocking_descendant()).collect();
         for occupant in &occupants {
             for job in [&outer, &inner] {
-                // SAFETY: both handles are live; the occupant is a test-owned
-                // fixture assigned to test-owned Jobs for the duration of the test.
                 assert_ne!(
+                    // SAFETY: both handles are live; the occupant is a test-owned
+                    // fixture assigned to test-owned Jobs for the duration of the test.
                     unsafe {
                         AssignProcessToJobObject(
                             job.handle.as_raw_handle().cast(),
@@ -5043,6 +5160,56 @@ mod tests {
             }
         }
         (outer, inner, occupants)
+    }
+
+    #[test]
+    fn an_expired_census_cannot_issue_a_clean_release_proof() {
+        let outer = WindowsProcessJob::create().expect("create the host Job stand-in");
+        let inner = WindowsProcessJob::create().expect("create the family Job stand-in");
+        let refusal = exit_census(
+            outer.handle.as_raw_handle().cast(),
+            inner.handle.as_raw_handle().cast(),
+            Instant::now()
+                .checked_sub(Duration::from_millis(1))
+                .expect("the test clock has a one-millisecond past"),
+            || {
+                Ok(WindowsJobProcessIdSnapshot {
+                    ids: Vec::new(),
+                    assigned: 0,
+                })
+            },
+            open_census_member,
+        )
+        .expect_err("an expired observation must not mint a release proof");
+        assert!(refusal.to_string().contains("deadline"), "{refusal}");
+    }
+
+    #[test]
+    fn an_unsettled_census_is_paced_instead_of_busy_spinning() {
+        let outer = WindowsProcessJob::create().expect("create the host Job stand-in");
+        let inner = WindowsProcessJob::create().expect("create the family Job stand-in");
+        let mut snapshots = 0_u32;
+        let refusal = exit_census(
+            outer.handle.as_raw_handle().cast(),
+            inner.handle.as_raw_handle().cast(),
+            Instant::now() + Duration::from_millis(200),
+            || {
+                snapshots += 1;
+                Ok(WindowsJobProcessIdSnapshot {
+                    ids: Vec::new(),
+                    assigned: 1,
+                })
+            },
+            open_census_member,
+        )
+        .expect_err("an incomplete kernel snapshot cannot prove release");
+        assert!(refusal.to_string().contains("in transition"), "{refusal}");
+        // GH1188 D7: a 25 ms retake interval bounds this 200 ms observation.
+        // One initial and one final snapshot are allowed around the eight waits.
+        assert!(
+            snapshots <= 10,
+            "unsettled census busy-spun: {snapshots} snapshots"
+        );
     }
 
     #[test]
@@ -5069,7 +5236,7 @@ mod tests {
             open_census_member,
         )
         .expect("a member in transition must not refuse the census");
-        assert_eq!(census.snapshots(), 2, "{census:?}");
+        assert_eq!(census.snapshots(), 3, "{census:?}");
         assert_eq!(census.family(), 2, "{census:?}");
         assert_eq!(census.terminated(), 0, "{census:?}");
         for occupant in &mut occupants {
@@ -5241,8 +5408,8 @@ mod tests {
     /// connected pipe reports.
     fn claimant_by_pid(process_id: u32) -> WindowsProcessPeer {
         let mut session_id = 0_u32;
-        // SAFETY: the PID names a live test-owned process; the output is writable.
         assert_ne!(
+            // SAFETY: the PID names a live test-owned process; the output is writable.
             unsafe { ProcessIdToSessionId(process_id, &raw mut session_id) },
             0,
             "query claimant session: {}",
