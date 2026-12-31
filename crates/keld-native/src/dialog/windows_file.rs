@@ -83,7 +83,7 @@ pub enum FileKind {
 
 /// What `IModalWindow::Show` returned, before any selection is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ShowStatus {
+pub(crate) enum ShowStatus {
     /// The user accepted a selection; read it from the dialog.
     Accepted,
     /// A genuine user Cancel, `HRESULT_FROM_WIN32(ERROR_CANCELLED)`.
@@ -98,7 +98,7 @@ pub enum ShowStatus {
 /// Classify `Show`'s result. A programmatic close returns the `E_ABORT` that
 /// Keld passed to `Close`; only `ERROR_CANCELLED` is a user Cancel (spec D-5).
 #[must_use]
-pub fn map_show_hresult(result: HRESULT, kind: FileKind) -> ShowStatus {
+pub(crate) fn map_show_hresult(result: HRESULT, kind: FileKind) -> ShowStatus {
     if result == S_OK {
         ShowStatus::Accepted
     } else if result == ERROR_CANCELLED.to_hresult() {
@@ -122,7 +122,7 @@ pub fn map_show_hresult(result: HRESULT, kind: FileKind) -> ShowStatus {
 /// Native Open flags. The pinned Electron Windows branch shows the directory
 /// picker when both file and directory selection are requested (spec D-4).
 #[must_use]
-pub fn open_flags(
+pub(crate) fn open_flags(
     current: FILEOPENDIALOGOPTIONS,
     properties: &[OpenProperty],
 ) -> FILEOPENDIALOGOPTIONS {
