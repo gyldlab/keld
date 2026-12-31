@@ -1386,9 +1386,48 @@ fn assert_no_notification_foreground() {
     );
 }
 
+/// Meet `SetForegroundWindow`'s documented rule after an unattended stretch,
+/// such as the 257-cycle receipt: a zero mouse move makes this process the one
+/// that "received the last input event", and `ASFW_ANY` then lets the Host
+/// take the foreground as an operator's input would.
+/// <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setforegroundwindow>
+fn claim_foreground_right() {
+    use crate::support::window::user32_input::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: MOUSEEVENTF_MOVE,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one local, initialized INPUT of the given size; a zero move.
+    let sent = unsafe {
+        SendInput(
+            1,
+            &raw const input,
+            i32::try_from(size_of::<INPUT>()).expect("INPUT size"),
+        )
+    };
+    assert_eq!(sent, 1, "SendInput: {}", std::io::Error::last_os_error());
+    // SAFETY: a flag-only call with no pointers.
+    let allowed = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    assert_ne!(
+        allowed,
+        0,
+        "AllowSetForegroundWindow: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
 /// Make the dialog foreground, so `SendInput` reaches it; refuse otherwise.
 fn foreground_dialog(dialog: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    claim_foreground_right();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         // SAFETY: activation of, then a read about, the test-owned dialog.
@@ -1662,6 +1701,8 @@ fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
     assert_eq!(run.read("FOCUS_ARMED")["token"], "ac10");
 
     let trigger = message_async(&mut run, id, parent, "focus-trigger", "drawio");
+    // The Host reactivates the parent when the trigger closes.
+    claim_foreground_right();
     click(trigger, "Cancel");
     // The focus listener's dialog may appear as soon as the trigger settles,
     // so wait for the trigger HWND alone, not for an empty dialog set.
