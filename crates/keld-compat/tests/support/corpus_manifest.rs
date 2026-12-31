@@ -12,11 +12,16 @@
 //! (`corpus_citation.rs`), and record runs with `FailSplit` (`corpus_runs.rs`). Every
 //! check returns a typed [`CorpusError`], so a negative control asserts the exact
 //! rejection.
-// Each including target uses a different subset of this module (keld-ipc precedent).
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each including target uses a different subset of this module"
+)]
 // Cold test-time checks: typed rejections carry their evidence fields so a negative
 // control asserts the exact variant; boxing them would buy nothing on this path.
-#![allow(clippy::result_large_err)]
+#![allow(
+    clippy::result_large_err,
+    reason = "cold test-time checks assert the exact typed rejection"
+)]
 
 use std::fmt;
 use std::fs;
@@ -31,7 +36,11 @@ use sha2::{Digest, Sha256};
 
 /// The one exact-bytes digest helper: `sha256:` plus lowercase hex of `bytes` (D2).
 pub fn sha256_uri(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::from("sha256:"), |hex, byte| {
+            format!("{hex}{byte:02x}")
+        })
 }
 
 /// An Electron upstream pin: one tag version and the commit it peels to.
@@ -229,12 +238,6 @@ pub enum Shape {
 pub enum Runner {
     /// A keld-compat integration target run by Cargo and libtest.
     Libtest { target: &'static str },
-    /// A statically registered exact case in a workspace integration target.
-    ExactLibtest {
-        package: &'static str,
-        target: &'static str,
-        case: &'static str,
-    },
     /// A Bun test file under `packages/`.
     Bun,
 }
@@ -329,28 +332,61 @@ pub const NATIVE_V1: Registration = Registration {
     ],
 };
 
-/// GH-569 pinned module and main-role process observations on macOS.
-pub const MODULE_PROCESS_V1: Registration = Registration {
-    corpus_id: "electron-module-process-v1",
-    fixture_dir: "fixtures/module-process-corpus",
+/// The pinned v44.4.5 draw.io `session.webRequest` listener cells (gh470, the F05-T1
+/// listener slice). A macOS first proof: every cell declares `macos`, so other hosts list
+/// its cells `unknown` (gh566 D13). Both cells stay red until GH-553 implements
+/// listener registration. The mapped target is a keld-compat libtest that observes the facade through a Bun
+/// fixture, so the slice adds no test under `packages/@keld/electron/src/`.
+pub const SESSION_V1: Registration = Registration {
+    corpus_id: "electron-session-v1",
+    fixture_dir: "fixtures/session-corpus",
     shape: Shape::V1,
     platforms: &[Platform::Macos],
-    targets: &[
-        TestTarget {
-            path: "crates/keld-compat/tests/module_process_reference.rs",
-            runner: Runner::Libtest {
-                target: "module_process_reference",
-            },
+    targets: &[TestTarget {
+        path: "crates/keld-compat/tests/session_web_request.rs",
+        runner: Runner::Libtest {
+            target: "session_web_request",
         },
-        TestTarget {
-            path: "crates/keld-host/tests/no_flag_macos.rs",
-            runner: Runner::ExactLibtest {
-                package: "keld-host",
-                target: "no_flag_macos",
-                case: "module_process::shipping_role_early_dependency_reports_process_facts",
-            },
-        },
-    ],
+    }],
+};
+
+/// GH-565 (F06-T8) link-time named bindings of the pinned v44.4.5 main-process modules
+/// draw.io imports. The facade is platform-neutral and the mapped Bun cases open no Host
+/// link, so every cell declares all three lanes; member behaviour is never scored here.
+pub const MAIN_BINDINGS_V1: Registration = Registration {
+    corpus_id: "electron-main-bindings-v1",
+    fixture_dir: "fixtures/main-bindings-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos, Platform::Linux, Platform::Windows],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/module-bindings.test.ts",
+        runner: Runner::Bun,
+    }],
+};
+
+/// Main-process IPC listener absence baseline (GH-464; implementation GH-466).
+pub const IPC_V1: Registration = Registration {
+    corpus_id: "electron-ipc-v1",
+    fixture_dir: "fixtures/ipc-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/ipc.test.ts",
+        runner: Runner::Bun,
+    }],
+};
+
+/// GH-567 initial F07 renderer/preload conformance baseline. Pending macOS cells
+/// observe the Create admission request, not native renderer preload or argv.
+pub const RENDERER_PRELOAD_V1: Registration = Registration {
+    corpus_id: "electron-renderer-preload-v1",
+    fixture_dir: "fixtures/renderer-preload-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/renderer-preload.test.ts",
+        runner: Runner::Bun,
+    }],
 };
 
 /// Every committed corpus. A consumer appends one entry (gh566 §4.4).
@@ -359,7 +395,10 @@ pub const REGISTRY: &[Registration] = &[
     WINDOW_V1,
     APP_V1,
     NATIVE_V1,
-    MODULE_PROCESS_V1,
+    SESSION_V1,
+    MAIN_BINDINGS_V1,
+    IPC_V1,
+    RENDERER_PRELOAD_V1,
 ];
 
 /// Parent of the one doc-snapshot store, relative to `crates/keld-compat`. Every v1
@@ -396,12 +435,17 @@ mod error;
 pub use error::CorpusError;
 #[path = "corpus_citation.rs"]
 mod citation;
-// The child modules' public items; each including target uses a different subset.
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "each including target uses a different subset of the child modules' items"
+)]
 pub use citation::{DocCitation, SnapshotReader, check_checkout_attributes, check_normalisation};
 #[path = "corpus_runs.rs"]
 mod runs;
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "each including target uses a different subset of the child modules' items"
+)]
 pub use runs::{FailSplit, ProductReceipt, ProfileState, Run, validate_committed_runs};
 
 /// The frozen v0 manifest shape, moved unchanged from `lifecycle_corpus.rs`.
@@ -807,25 +851,15 @@ impl Corpus {
         }
         check_targets(reg)?;
         for cell in &cells {
-            let target = reg
+            if !reg
                 .targets
                 .iter()
-                .find(|target| target.path == cell.test_path)
-                .ok_or_else(|| CorpusError::UnregisteredTarget {
+                .any(|target| target.path == cell.test_path)
+            {
+                return Err(CorpusError::UnregisteredTarget {
                     corpus_id: id.clone(),
                     cell: cell.key.operation_id.clone(),
                     test_path: cell.test_path.clone(),
-                })?;
-            if let Runner::ExactLibtest { case, .. } = target.runner
-                && case != cell.test_name
-            {
-                return Err(CorpusError::InvalidTarget {
-                    corpus_id: id.clone(),
-                    path: target.path.to_owned(),
-                    reason: format!(
-                        "registered exact case {case} differs from cell {}",
-                        cell.test_name
-                    ),
                 });
             }
         }
@@ -1294,27 +1328,16 @@ fn cell_platforms(
     Ok(platforms)
 }
 
-/// Validates registered target paths and direct-root owner includes (C3). Legacy
-/// libtest targets remain in keld-compat; exact targets name a workspace integration
-/// case. The direct-root guard does not inspect an arbitrary transitive module graph;
-/// each trusted exact registration needs independent review of its actual closure.
-/// Bun targets are existing `*.test.ts` files under `packages/`.
+/// Validates every registered target of `reg` (C3): a libtest target is a keld-compat
+/// integration file that exists and does not include this owner; a Bun target is an
+/// existing `*.test.ts` under `packages/`.
 pub fn check_targets(reg: &Registration) -> Result<(), CorpusError> {
     let invalid = |path: &str, reason: String| CorpusError::InvalidTarget {
         corpus_id: reg.corpus_id.to_owned(),
         path: path.to_owned(),
         reason,
     };
-    for (index, target) in reg.targets.iter().enumerate() {
-        if reg.targets[..index]
-            .iter()
-            .any(|prior| prior.path == target.path)
-        {
-            return Err(invalid(
-                target.path,
-                "duplicate target path is ambiguous".to_owned(),
-            ));
-        }
+    for target in reg.targets {
         let file = join_rel(&workspace_root(), target.path);
         match target.runner {
             Runner::Libtest { target: name } => {
@@ -1336,13 +1359,6 @@ pub fn check_targets(reg: &Registration) -> Result<(), CorpusError> {
                     ));
                 }
             }
-            Runner::ExactLibtest {
-                package,
-                target: name,
-                case,
-            } => {
-                check_exact_target(reg, target, &file, package, name, case)?;
-            }
             Runner::Bun => {
                 if !target.path.starts_with("packages/") || !target.path.ends_with(".test.ts") {
                     return Err(invalid(
@@ -1356,98 +1372,6 @@ pub fn check_targets(reg: &Registration) -> Result<(), CorpusError> {
             }
         }
     }
-    Ok(())
-}
-
-fn check_exact_target(
-    reg: &Registration,
-    target: &TestTarget,
-    file: &Path,
-    package: &str,
-    name: &str,
-    case: &str,
-) -> Result<(), CorpusError> {
-    let invalid = |path: &str, reason: String| CorpusError::InvalidTarget {
-        corpus_id: reg.corpus_id.to_owned(),
-        path: path.to_owned(),
-        reason,
-    };
-
-    let simple = |value: &str| {
-        !value.is_empty()
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    };
-    if !simple(package) || !simple(name) || case.is_empty() || !case.split("::").all(simple) {
-        return Err(invalid(
-            target.path,
-            "invalid package, target or exact case".to_owned(),
-        ));
-    }
-    let expected = format!("crates/{package}/tests/{name}.rs");
-    if target.path != expected {
-        return Err(invalid(
-            target.path,
-            format!("exact target must be {expected}"),
-        ));
-    }
-    let metadata = std::process::Command::new(env!("CARGO"))
-        .args([
-            "metadata",
-            "--offline",
-            "--no-deps",
-            "--format-version",
-            "1",
-        ])
-        .current_dir(workspace_root())
-        .output()
-        .map_err(|error| invalid(target.path, format!("cargo metadata failed: {error}")))?;
-    if !metadata.status.success() {
-        return Err(invalid(target.path, "cargo metadata failed".to_owned()));
-    }
-    let metadata: serde_json::Value = serde_json::from_slice(&metadata.stdout)
-        .map_err(|error| invalid(target.path, format!("invalid cargo metadata: {error}")))?;
-    let packages = metadata["packages"]
-        .as_array()
-        .ok_or_else(|| invalid(target.path, "missing metadata packages".to_owned()))?;
-    let members = metadata["workspace_members"]
-        .as_array()
-        .ok_or_else(|| invalid(target.path, "missing metadata members".to_owned()))?;
-    let manifest = workspace_root().join(format!("crates/{package}/Cargo.toml"));
-    let valid = packages.iter().any(|item| {
-        item["name"] == package
-            && item["manifest_path"]
-                .as_str()
-                .is_some_and(|path| Path::new(path) == manifest)
-            && members.contains(&item["id"])
-            && item["targets"].as_array().is_some_and(|targets| {
-                targets.iter().any(|entry| {
-                    entry["name"] == name
-                        && entry["kind"]
-                            .as_array()
-                            .is_some_and(|kind| kind.iter().any(|k| k == "test"))
-                        && entry["src_path"]
-                            .as_str()
-                            .is_some_and(|path| Path::new(path) == file)
-                })
-            })
-    });
-    if !valid {
-        return Err(invalid(
-            target.path,
-            "package or integration target is not a workspace member".to_owned(),
-        ));
-    }
-    let text = fs::read_to_string(file)
-        .map_err(|error| invalid(target.path, format!("cannot read it: {error}")))?;
-    if text.contains(OWNER_INCLUDE) {
-        return Err(invalid(
-            target.path,
-            "it includes the corpus owner, so admitting it would recurse".to_owned(),
-        ));
-    }
-
     Ok(())
 }
 

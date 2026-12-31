@@ -4,7 +4,7 @@
 //! contained platform is **not** claimed. Direct net is recorded as an OS
 //! deny only on `PermissionDenied`, never on `ConnectionRefused`.
 
-#![allow(missing_docs)] // binary entrypoint
+#![allow(missing_docs, reason = "binary entrypoint")]
 
 use std::io::{self, Write};
 

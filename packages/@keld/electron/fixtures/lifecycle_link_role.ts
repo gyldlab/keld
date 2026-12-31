@@ -11,11 +11,8 @@
  */
 import { writeSync } from "node:fs";
 
-import {
-  isCallError,
-  LifecycleLink,
-  type LifecycleHandler,
-} from "../src/link.ts";
+import type { LifecycleHandler } from "../../api/src/types/link.ts";
+import { isCallError, LifecycleLink } from "../src/link.ts";
 
 function report(key: string, value: string | number | boolean): void {
   writeSync(1, `KELD_LL ${key}=${value}\n`);
