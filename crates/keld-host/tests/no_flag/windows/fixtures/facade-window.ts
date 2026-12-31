@@ -313,7 +313,7 @@ try {
   });
   // AC-7 drains held back until the test ends its barrier hold, by token.
   const pendingDrains = new Map<string, () => void>();
-  // T-1/T-3 AC-8: QUIT_RAW reports each async Open or Message outcome before it
+  // T-1/T-2/T-3 AC-8: QUIT_RAW reports each async Open, Save or Message outcome before it
   // ends the control connection, so the test sees how the Quit settled it.
   const dialogOutcomes = new Set<Promise<void>>();
   for await (const command of createInterface({ input: control })) {
@@ -553,15 +553,20 @@ try {
           : [];
       const pending = dialog.showSaveDialog(value.win, { filters });
       report("SAVE_SENT", { id: value.ref.id, token });
-      void pending.then(
-        (result) =>
+      const outcome = pending.then(
+        (result) => {
           report("SAVE_RESULT", {
             token,
             canceled: result.canceled,
             filePath: result.filePath,
-          }),
-        (error) => report("SAVE_ERROR", { token, code: code(error) }),
+          });
+        },
+        (error) => {
+          report("SAVE_ERROR", { token, code: code(error) });
+        },
       );
+      dialogOutcomes.add(outcome);
+      void outcome.finally(() => dialogOutcomes.delete(outcome));
     } else if (verb === "MESSAGE" || verb === "MESSAGE_ASYNC") {
       // GH-1189 T-3: the pinned draw.io Windows dirty-close Message, through
       // the real sync facade (it parks this thread, so no SENT record), or

@@ -903,12 +903,14 @@ fn windows_t2_quit_while_the_overwrite_confirmation_is_open_closes_both() {
     run.send("QUIT_RAW");
     let elapsed = wait_gone(&run, dialog, sent);
     assert!(!live(confirmation), "the confirmation outlived cleanup");
+    // QUIT_RAW reports the Save outcome before QUIT_ACCEPTED; require both.
     let mut original = None;
-    loop {
+    let mut accepted = false;
+    while original.is_none() || !accepted {
         let (kind, value) = run.next();
         match kind.as_str() {
             "SAVE_RESULT" | "SAVE_ERROR" => original = Some((kind, value)),
-            "QUIT_ACCEPTED" => break,
+            "QUIT_ACCEPTED" => accepted = true,
             _ => panic!("unexpected record {kind} {value}"),
         }
     }
@@ -916,9 +918,8 @@ fn windows_t2_quit_while_the_overwrite_confirmation_is_open_closes_both() {
         "KELD_GH1189_T2_OVERWRITE_QUIT gone_ms={} original={original:?}",
         elapsed.as_millis()
     );
-    if let Some((kind, value)) = &original {
-        assert_ne!(kind, "SAVE_RESULT", "Quit cleanup became a reply: {value}");
-    }
+    let (kind, value) = original.expect("Save outcome");
+    assert_eq!(kind, "SAVE_ERROR", "Quit cleanup became a reply: {value}");
     assert_eq!(fs::read(&existing).expect("existing file"), b"keep");
     run.finish_quit();
     fixture.close();
