@@ -197,6 +197,40 @@ pub(crate) fn ensure_unix_metadata_owned_by(
     Ok(())
 }
 
+/// Refuses a file or folder of another user, in or above the project, that can
+/// tell Bun which code an import loads.
+///
+/// Bun looks for these names in every folder above the entry: packages, a
+/// `package.json` whose own name matches the import, and the `paths` of a
+/// `tsconfig.json` or `jsconfig.json`. In a shared folder such as `/tmp`, another
+/// user can add one. Those of the administrator are accepted. One that appears
+/// after this check is not covered.
+#[cfg(unix)]
+fn refuse_foreign_import_sources(
+    project_root: &Path,
+    invoking_uid: u32,
+) -> Result<(), ProjectOwnershipError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    for folder in project_root.ancestors() {
+        for name in [
+            "node_modules",
+            "package.json",
+            "tsconfig.json",
+            "jsconfig.json",
+        ] {
+            let path = folder.join(name);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.uid() == 0 => {}
+                Ok(metadata) => ensure_unix_metadata_owned_by(&path, &metadata, invoking_uid)?,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(ProjectOwnershipError::inspection(path, source)),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Failure while compiling the non-release boot stage.
 #[derive(Debug)]
 pub enum BootCompileError {
@@ -1391,6 +1425,8 @@ where
         .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
     let project_sources =
         ProjectSourceRoot::open_with_owner_check(project_root.clone(), &mut owner_check)?;
+    #[cfg(unix)]
+    refuse_foreign_import_sources(&project_root, rustix::process::geteuid().as_raw())?;
     let mut config_source =
         project_sources.open_required("keld.config.ts", "project config", &mut owner_check)?;
     let mut config = String::new();
@@ -2681,6 +2717,35 @@ mod tests {
             .expect_err("Linux stage without the strict launcher must fail");
         assert!(error.to_string().contains("developer launcher"), "{error}");
         assert!(!project.join(".keld/dev").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_import_source_of_another_user_above_the_project_is_refused() {
+        let (temp, project, _source_host) = fixture();
+        let project = project.canonicalize().expect("canonical project");
+        let actual_uid = fs::metadata(&project).expect("project metadata").uid();
+        let foreign_uid = actual_uid.checked_add(1).unwrap_or_else(|| actual_uid - 1);
+        refuse_foreign_import_sources(&project, foreign_uid)
+            .expect("no import source above the project");
+
+        let shared = temp.path().canonicalize().expect("shared folder");
+        for name in [
+            "node_modules",
+            "package.json",
+            "tsconfig.json",
+            "jsconfig.json",
+        ] {
+            let path = shared.join(name);
+            fs::write(&path, "{}").expect("import source above the project");
+            refuse_foreign_import_sources(&project, actual_uid).expect("same user");
+            let error = refuse_foreign_import_sources(&project, foreign_uid)
+                .expect_err("another user")
+                .to_string();
+            assert!(error.contains("KELD-CLI-049"), "{error}");
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            fs::remove_file(&path).expect("next name");
+        }
     }
 
     #[cfg(target_os = "linux")]
