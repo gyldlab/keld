@@ -819,6 +819,29 @@ impl Drop for StageGuard {
     }
 }
 
+/// Opens a directory only to look up names in it, so mode `0100` is enough.
+#[cfg(target_os = "linux")]
+const DIRECTORY_SEARCH: rustix::fs::OFlags = rustix::fs::OFlags::PATH;
+/// `O_EXEC` from macOS `sys/fcntl.h`; with `O_DIRECTORY` it is `O_SEARCH`. rustix has no name for it.
+#[cfg(target_os = "macos")]
+const DIRECTORY_SEARCH: rustix::fs::OFlags = rustix::fs::OFlags::from_bits_retain(0x4000_0000);
+
+/// Names the fix when a no-follow open meets a symbolic link.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn project_source_error(kind: &'static str, source: rustix::io::Errno) -> BootCompileError {
+    use rustix::io::Errno;
+
+    if matches!(source, Errno::LOOP | Errno::NOTDIR) {
+        return BootCompileError::new(
+            kind,
+            format!(
+                "path goes through a symbolic link or a non-directory ({source}); use real files and directories inside the project"
+            ),
+        );
+    }
+    BootCompileError::new(kind, source.to_string())
+}
+
 /// Opens project inputs beneath one retained root and returns the exact admitted objects.
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[derive(Debug)]
@@ -847,7 +870,7 @@ impl ProjectSourceRoot {
             File::from(
                 open(
                     &path,
-                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    DIRECTORY_SEARCH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                     Mode::empty(),
                 )
                 .map_err(|source| BootCompileError::new("project root", source.to_string()))?,
@@ -937,6 +960,19 @@ impl ProjectSourceRoot {
         Ok(Some(file))
     }
 
+    /// Selects the policy beneath the same root as the staged code, so a replaced
+    /// project path cannot pair one directory's code with another's permissions.
+    #[cfg(target_os = "macos")]
+    fn permissions(&self) -> Result<ProjectPermissionsSource, BootCompileError> {
+        let root = self.root.try_clone().map_err(|source| {
+            BootCompileError::new("permissions source root", source.to_string())
+        })?;
+        let invoking_uid = rustix::process::geteuid().as_raw();
+        ProjectPermissionsSource::open_beneath(root, &self.path, |path, metadata| {
+            ensure_unix_metadata_owned_by(path, metadata, invoking_uid)
+        })
+    }
+
     #[cfg(unix)]
     fn open_relative(
         &self,
@@ -956,18 +992,14 @@ impl ProjectSourceRoot {
                 openat(
                     parent,
                     *component,
-                    OFlags::RDONLY
-                        | OFlags::DIRECTORY
-                        | OFlags::NOFOLLOW
-                        | OFlags::CLOEXEC
-                        | OFlags::NONBLOCK,
+                    DIRECTORY_SEARCH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                     Mode::empty(),
                 )
             };
             match opened {
                 Ok(directory) => opened_parent = Some(File::from(directory)),
                 Err(source) if source == rustix::io::Errno::NOENT => return Ok(None),
-                Err(source) => return Err(BootCompileError::new(kind, source.to_string())),
+                Err(source) => return Err(project_source_error(kind, source)),
             }
         }
         let parent = opened_parent.as_ref().unwrap_or(&self.root);
@@ -979,7 +1011,7 @@ impl ProjectSourceRoot {
         ) {
             Ok(file) => Ok(Some(File::from(file))),
             Err(source) if source == rustix::io::Errno::NOENT => Ok(None),
-            Err(source) => Err(BootCompileError::new(kind, source.to_string())),
+            Err(source) => Err(project_source_error(kind, source)),
         }
     }
 
@@ -1063,7 +1095,7 @@ impl ProjectPermissionsSource {
     where
         F: FnMut(&Path, &fs::Metadata) -> Result<(), ProjectOwnershipError>,
     {
-        use rustix::fs::{Mode, OFlags, open, openat};
+        use rustix::fs::{Mode, OFlags, open};
 
         let root = File::from(
             open(
@@ -1085,6 +1117,20 @@ impl ProjectPermissionsSource {
             ));
         }
         owner_check(project_root, &root_metadata)?;
+        Self::open_beneath(root, project_root, owner_check)
+    }
+
+    /// Selects the policy leaf beneath a root that the caller already checked.
+    fn open_beneath<F>(
+        root: File,
+        project_root: &Path,
+        mut owner_check: F,
+    ) -> Result<Self, BootCompileError>
+    where
+        F: FnMut(&Path, &fs::Metadata) -> Result<(), ProjectOwnershipError>,
+    {
+        use rustix::fs::{Mode, OFlags, openat};
+
         let display_path = project_root.join(PERMISSIONS_FILE);
         // Open the leaf itself without following links. NONBLOCK prevents a
         // FIFO from waiting for a writer before retained-metadata validation.
@@ -1351,7 +1397,7 @@ where
     }
 
     #[cfg(target_os = "macos")]
-    let permissions_snapshot = ProjectPermissionsSource::open(&project_root)?.capture()?;
+    let permissions_snapshot = project_sources.permissions()?.capture()?;
     #[cfg(target_os = "macos")]
     let permissions_bytes = permissions_snapshot.as_slice();
     // The historical fixed policy remains the output on these platforms,
@@ -2130,7 +2176,31 @@ mod tests {
                 .open_required(relative, "entry", &mut owner_check)
                 .expect_err("no-follow selection must reject links");
             assert!(error.to_string().contains("KELD-CLI-047"), "{error}");
+            assert!(error.to_string().contains("symbolic link"), "{error}");
         }
+    }
+
+    #[test]
+    fn project_source_open_traverses_search_only_directories() {
+        let (_temp, project, _source_host) = fixture();
+        let source_dir = project.join("src");
+        fs::set_permissions(&source_dir, fs::Permissions::from_mode(0o100))
+            .expect("search-only source directory");
+        let mut owner_check = ensure_current_principal_owns_open_file;
+        let opened = ProjectSourceRoot::open_with_owner_check(
+            project.canonicalize().expect("canonical project"),
+            &mut owner_check,
+        )
+        .and_then(|sources| sources.open_required("src/main.ts", "entry", &mut owner_check));
+        fs::set_permissions(&source_dir, fs::Permissions::from_mode(0o700))
+            .expect("restore fixture directory");
+
+        let mut bytes = Vec::new();
+        opened
+            .expect("search permission is enough to reach a known file")
+            .read_to_end(&mut bytes)
+            .expect("read entry");
+        assert_eq!(bytes, b"console.log('fixture');\n");
     }
 
     #[test]
