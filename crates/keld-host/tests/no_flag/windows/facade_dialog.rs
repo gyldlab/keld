@@ -1615,7 +1615,7 @@ fn windows_t3_cancel_before_presentation_shows_no_late_message() {
     assert_ne!(posted, 0, "post SC_MOVE");
     wait_move_size(parent, true);
 
-    run.send(&format!("CYCLE {id} early {ROLE_DEADLINE_MS}"));
+    run.send(&format!("CYCLE {id} early {ROLE_DEADLINE_MS} manual"));
     assert_eq!(run.read("CYCLE_SENT")["token"], "early");
     let (kind, value) = run.next();
     assert_eq!(kind, "CYCLE_ERROR", "{value}");
@@ -1630,6 +1630,7 @@ fn windows_t3_cancel_before_presentation_shows_no_late_message() {
     let posted = unsafe { PostMessageW(parent as HWND, WM_KEYDOWN, VK_ESCAPE, 0) };
     assert_ne!(posted, 0, "post Escape");
     wait_move_size(parent, false);
+    run.send("DRAIN early");
     let (kind, value) = run.next();
     assert_eq!(kind, "CYCLE_DRAINED", "custody never drained: {value}");
     assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");

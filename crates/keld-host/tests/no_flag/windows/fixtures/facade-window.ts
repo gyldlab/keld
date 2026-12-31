@@ -311,8 +311,10 @@ try {
     windows: recovered,
     lastWindowAction,
   });
+  // AC-7 drains held back until the test ends its barrier hold, by token.
+  const pendingDrains = new Map<string, () => void>();
   for await (const command of createInterface({ input: control })) {
-    const [verb, first, second, mode] = command.split(" ");
+    const [verb, first, second, mode, extra] = command.split(" ");
     if (["CREATE", "CREATE_CHECKED", "CREATE_X", "CREATE_Y"].includes(verb)) {
       if (verb === "CREATE_CHECKED")
         report("CREATE_ATTEMPT", { pid: process.pid });
@@ -715,20 +717,40 @@ try {
         }
         return original.call(this, channel, payload, deadlineMs);
       };
+      // Each poll is one Cancel round trip, then a 5 ms pause, while the Host
+      // closes the dialog and frees custody. On the designated PC an AC-9
+      // drain took 2-3 polls (30 cycles) and an AC-7 drain, which waits for
+      // the first outer message after the hold, at most 31 polls (190 ms,
+      // n=4). 100 polls (over 0.5 s) leaves 3x headroom and still fails a
+      // drain that stalls. "manual" (AC-7) starts the drain only on DRAIN,
+      // after the test ends its barrier hold, so the hold is not counted.
+      const MAX_DRAIN_POLLS = 100;
+      const POLL_PAUSE_MS = 5;
       const drain = async (): Promise<void> => {
-        const until = Date.now() + 10_000;
+        const started = Date.now();
+        const until = started + 10_000;
         let polls = 0;
-        while (link !== undefined && cancel !== undefined && Date.now() < until) {
+        while (
+          link !== undefined &&
+          cancel !== undefined &&
+          Date.now() < until &&
+          polls < MAX_DRAIN_POLLS
+        ) {
           polls += 1;
           const reply = await original.call(link, dialogChannel, cancel, cancelDeadline);
           // DialogReplyV1::Cancel: [1, 0] Requested, [1, 1] AlreadyCompleted.
           if (reply[0] === 1 && reply[1] === 1) {
-            report("CYCLE_DRAINED", { token, polls });
+            report("CYCLE_DRAINED", { token, polls, ms: Date.now() - started });
             return;
           }
-          await new Promise<void>((resolve) => setImmediate(resolve));
+          await new Promise<void>((resolve) => setTimeout(resolve, POLL_PAUSE_MS));
         }
-        report("CYCLE_UNDRAINED", { token, polls, cancel: cancel !== undefined });
+        report("CYCLE_UNDRAINED", {
+          token,
+          polls,
+          ms: Date.now() - started,
+          cancel: cancel !== undefined,
+        });
       };
       const pending = dialog.showMessageBox(value.win, {
         type: "question",
@@ -748,12 +770,21 @@ try {
         (error) => {
           WorkerLink.prototype.call = original;
           report("CYCLE_ERROR", { token, code: code(error) });
-          if (code(error) === "KELD-IPC-006")
+          const start = () =>
             drain().catch((failure) =>
               report("CYCLE_UNDRAINED", { token, code: code(failure) }),
             );
+          if (code(error) !== "KELD-IPC-006") return;
+          if (extra === "manual") pendingDrains.set(token, start);
+          else void start();
         },
       );
+    } else if (verb === "DRAIN") {
+      // AC-7: start the drain a "manual" CYCLE deferred.
+      const start = pendingDrains.get(first);
+      pendingDrains.delete(first);
+      if (start === undefined) report("CYCLE_UNDRAINED", { token: first, armed: false });
+      else void start();
     } else if (verb === "FOCUS_MESSAGE") {
       // GH-1189 T-3 AC-10: request a Message from inside the window's next
       // `focus` listener. A WebView2 controller GotFocus callback produces
