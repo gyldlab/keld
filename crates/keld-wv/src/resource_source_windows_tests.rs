@@ -33,6 +33,17 @@ impl Fixture {
         let owned =
             std::env::temp_dir().join(format!("keld-windows-source-{}-{id}", std::process::id()));
         fs::create_dir(&owned).expect("new private fixture root");
+        // Hosted Windows TEMP can be an 8.3 alias (RUNNER~1). Production derives
+        // the long normalized name from the retained handle, so the independent
+        // fixture URL starts from the same long ordinary root.
+        let owned = PathBuf::from(
+            owned
+                .canonicalize()
+                .expect("long fixture root")
+                .to_str()
+                .and_then(|long| long.strip_prefix(r"\\?\"))
+                .expect("local verbatim fixture root"),
+        );
         let root = owned.join("selected assets");
         fs::create_dir(&root).expect("selected source directory");
         let mut assets = Vec::new();

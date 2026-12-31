@@ -109,6 +109,13 @@ impl Fixture {
         let owned = tempfile::tempdir().expect("private graph fixture");
         let root = owned.path().join("copied-app");
         fs::create_dir(&root).expect("owned copied app");
+        // Hosted Windows TEMP can be an 8.3 alias (RUNNER~1). The Host derives
+        // the long normalized name from the retained handle, so every fixture
+        // spelling starts from the same long ordinary root.
+        #[cfg(windows)]
+        let root = keld_runtime::primary::strip_verbatim_prefix(
+            &root.canonicalize().expect("long fixture root"),
+        );
         for (name, bytes) in [
             (MAIN, b"// Inert app source; never execute.\n".as_slice()),
             (
