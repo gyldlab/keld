@@ -255,6 +255,8 @@ impl ModalEntry {
             }
             gate.presenting = true;
         }
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        super::callback_depth::modal_entry();
         let result = binding.owner.present(
             &mut |view| (binding.parent)(view),
             binding.terminal_intent.load(Ordering::Acquire),
