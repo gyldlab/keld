@@ -1664,8 +1664,18 @@ fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
 
     let trigger = message_async(&mut run, id, parent, "focus-trigger", "drawio");
     click(trigger, "Cancel");
-    let (elapsed, parent_live) = wait_gone(&run, trigger, parent, Instant::now());
-    assert!(parent_live);
+    // The focus listener's dialog may appear as soon as the trigger settles,
+    // so wait for the trigger HWND alone, not for an empty dialog set.
+    let since = Instant::now();
+    while live(trigger) {
+        assert!(
+            since.elapsed() < CLEANUP_BOUND,
+            "trigger {trigger} still live"
+        );
+        thread::park_timeout(Duration::from_millis(5));
+    }
+    let elapsed = since.elapsed();
+    assert!(live(parent));
     let (mut trigger_done, mut sent) = (false, false);
     while !(trigger_done && sent) {
         let (kind, value) = run.next();

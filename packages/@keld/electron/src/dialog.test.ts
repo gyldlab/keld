@@ -140,3 +140,23 @@ test("dialog.show-message-box.response-checkbox: parentless call returns a Promi
   expect(result).toBeInstanceOf(Promise);
   void (result as Promise<unknown>).catch(() => {});
 });
+
+// Electron dialog.md: the `window` argument makes the dialog modal, so its
+// parent cannot gain focus first. GH-1189: Windows returns focus to the parent
+// before the dialog's reply, so the parent's focus listener runs after the
+// Promise settles. The child controls only the Host seam.
+test("dialog.show-message-box.modal-parent-focus today: parent focus fires only after its async Message or Open dialog settles", () => {
+  const child = Bun.spawnSync({
+    cmd: [
+      process.execPath,
+      resolve(import.meta.dir, "../../api/src/dialog-focus-hold.test-role.ts"),
+    ],
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 5_000,
+  });
+  const output = child.stdout.toString() + child.stderr.toString();
+  expect(child.exitCode, output).toBe(0);
+  expect(output).toBe("PASS GH1189 dialog focus hold\n");
+});

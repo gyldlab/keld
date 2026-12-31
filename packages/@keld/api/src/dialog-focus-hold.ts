@@ -6,9 +6,12 @@
  * Host's one dialog slot still held and get KELD-NATIVE-013, where Electron
  * shows the dialog. While an async dialog on a parent is pending, only the
  * listener dispatch of that parent's focus gain waits, until the reply
- * proves the Host freed the slot. A blur is never held and drops a held
- * gain. A synchronous caller needs none: its listeners run after return.
+ * proves the Host freed the slot. A blur, CloseRequested or Destroyed is
+ * never held and drops a held gain. Holds are keyed by window incarnation.
+ * A synchronous caller needs none: its listeners run after return.
  * Bound: at most one held fact per parent with a pending dialog.
+ * Known gap: a role-local timeout settles the call before the Host confirms
+ * its best-effort Cancel, so a held gain may then still meet a held slot.
  */
 import { stateMap, stateMapDelete, stateMapGet, stateMapSet } from "@keld/kipc";
 import type { WindowEvent, WindowRef } from "./types/wire.ts";
@@ -19,19 +22,25 @@ interface Hold {
 }
 
 export class DialogFocusHold {
-  readonly #holds = stateMap<number, Hold>();
+  readonly #holds = stateMap<string, Hold>();
 
   /** `true` when the fact's listener dispatch must wait. */
   hold(fact: WindowEvent): boolean {
-    if (fact.variant !== "Focus") return false;
-    const hold = stateMapGet(this.#holds, fact.window.id);
+    if (!("window" in fact)) return false;
+    const hold = stateMapGet(this.#holds, key(fact.window));
     if (hold === undefined) return false;
-    if (!fact.focused) {
-      hold.held = undefined;
-      return false;
+    if (fact.variant === "Focus" && fact.focused) {
+      hold.held = fact;
+      return true;
     }
-    hold.held = fact;
-    return true;
+    if (
+      fact.variant === "Focus" ||
+      fact.variant === "CloseRequested" ||
+      fact.variant === "Destroyed"
+    ) {
+      hold.held = undefined;
+    }
+    return false;
   }
 
   /** Track `pending` for `parent`; `deliver` gets the held gain once it settles. */
@@ -41,7 +50,7 @@ export class DialogFocusHold {
     deliver: (fact: WindowEvent) => void,
   ): Promise<T> {
     if (parent === null) return pending;
-    const id = parent.id;
+    const id = key(parent);
     const hold = stateMapGet(this.#holds, id);
     if (hold === undefined) stateMapSet(this.#holds, id, { pending: 1 });
     else hold.pending += 1;
@@ -64,4 +73,8 @@ export class DialogFocusHold {
       },
     );
   }
+}
+
+function key(window: WindowRef): string {
+  return `${window.id}:${window.incarnation}`;
 }

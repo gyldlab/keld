@@ -49,3 +49,39 @@ test("a parentless dialog holds nothing", async () => {
   expect(await hold.around(null, Promise.resolve(3), () => {})).toBe(3);
   expect(hold.hold(focus(PARENT, true))).toBe(false);
 });
+
+for (const loss of [
+  { variant: "CloseRequested", window: PARENT, close_seq: 1n },
+  { variant: "Destroyed", window: PARENT },
+] satisfies WindowEvent[]) {
+  test(`${loss.variant} drops the parent's held gain`, async () => {
+    const hold = new DialogFocusHold();
+    const delivered: WindowEvent[] = [];
+    let reply!: (value: number) => void;
+    const dialog = hold.around(
+      PARENT,
+      new Promise<number>((resolve) => (reply = resolve)),
+      (fact) => delivered.push(fact),
+    );
+    expect(hold.hold(focus(PARENT, true))).toBe(true);
+    expect(hold.hold(loss)).toBe(false);
+    reply(0);
+    await dialog;
+    expect(delivered).toEqual([]);
+  });
+}
+
+test("a later incarnation of the parent's id is not held", async () => {
+  const hold = new DialogFocusHold();
+  let reply!: (value: number) => void;
+  const dialog = hold.around(
+    PARENT,
+    new Promise<number>((resolve) => (reply = resolve)),
+    () => {},
+  );
+  expect(hold.hold(focus({ id: PARENT.id, incarnation: 10n }, true))).toBe(
+    false,
+  );
+  reply(0);
+  await dialog;
+});
