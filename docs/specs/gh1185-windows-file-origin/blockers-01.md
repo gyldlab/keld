@@ -189,19 +189,19 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
   the restrictive-CSP effect also remain. Check: AC-20 receipt.
 ### B-9: Probe evidence published
 
-- **Status:** open
-- **Owner:** @amishabenramani (author) and @0monish (repository owner) of 0monish/keld-research#38
-- **Impact:** T-0 waits until every cited run resolves to a public default-branch path.
-- **Check:** 0monish/keld-research#38 (head `816794e1`, open on 2026-12-31) is merged. Each cited run path then resolves.
+- **Status:** closed
+- **Owner:** @0monish (repository owner of 0monish/keld-research)
+- **Impact:** None. Every cited run resolves on the research default branch.
+- **Check:** Closed 2026-12-31: 0monish/keld-research#38 merged as `2abd301ba6a110c82c3ca9a60d91ba5ea2cef4d4`.
 
-- **B9 Probe evidence published** — keld-research note 268 (PR
-  0monish/keld-research#38, open and unmerged, head `816794e1`; runs `gh1185-w3-file-origin-probe-2026-10-28`,
+- **B9 evidence** — FACT: `gh pr view 38 --repo 0monish/keld-research` reads MERGED at
+  `2abd301ba6a110c82c3ca9a60d91ba5ea2cef4d4` on 2026-12-31. The note is
+  `library/host-platforms/268-webview2-file-origin-containment.md` at that commit. All eleven cited
+  runs resolve under `artifacts/runs/` on `main`: `gh1185-w3-file-origin-probe-2026-10-28`,
   `gh1185-capstd-junction-2026-10-30`, `gh1185-p1-serving-cost-2026-10-30`,
   `gh1185-p2-diff-hybrid-2026-10-30`, `gh1185-p2-hs-2026-10-30`, `gh1185-p2-cells-2026-10-30`,
-  `gh1185-p2-hold-2026-10-30`, `gh1185-p2-vite-q21-2026-10-30`, `gh1185-p2-hsoz-2026-10-30`, and E15's
-  `gh1185-q24-wrr-order-2026-10-30` published at `c1d15a2`, and E16's
-  `gh1185-r17-case-flag-probe-2026-10-31` published at `816794e1`). A merge is a publication, so
-  an agent does not do it. FACT: `gh pr view 38 --repo 0monish/keld-research` reads OPEN on 2026-12-31.
+  `gh1185-p2-hold-2026-10-30`, `gh1185-p2-vite-q21-2026-10-30`, `gh1185-p2-hsoz-2026-10-30`,
+  `gh1185-q24-wrr-order-2026-10-30` (E15) and `gh1185-r17-case-flag-probe-2026-10-31` (E16).
 ### B-10: `keld-wv` threading instruction
 
 - **Status:** closed

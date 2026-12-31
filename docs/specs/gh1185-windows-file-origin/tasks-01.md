@@ -15,16 +15,15 @@ AC-7–AC-9 cell dispatches an eval, and their page oracles read CDP in the harn
 The dependency fields index the original task's gates; they do not move a merge-only or cell-only gate to implementation admission. P3, P4 and P5 retain their original prose and correspond to Q-10, Q-5 and Q-13. The original execution order and external owner conditions govern.
 ### T-0: this spec + architecture deviations
 
-- **Blocked by:** B-1, B-7, B-9, Q-1, Q-2
+- **Blocked by:** B-1, B-7, Q-1, Q-2
 
 - [ ] **T0 — this spec + architecture deviations** (owner: @amishabenramani). Blocks only on
   items completable before implementation (r16, review 4428004695), each with its owner: B1
-  (@amishabenramani), B7 (@amishabenramani as W1 owner), B9 (0monish/keld-research#38
-  merged), Q1 and Q2 (the #1185 owner, recorded with B1). **B8 is not a T0 gate:** only T2's own AC-20
+  (@amishabenramani), B7 (@amishabenramani as W1 owner), Q1 and Q2 (the #1185 owner, recorded with B1). **B8 is not a T0 gate:** only T2's own AC-20
   device cells clear it, so a T0 edge on it would point backwards (T0 → T1 → T2 is the order).
   B8 stays a mandatory pre-T2-merge gate: no T2 feature is marked complete, merged or
   release-qualified while B8 is failed or unmeasured, and no pre-T0 proof or waiver route is
-  named. B2–B6, B10–B12 and Q3 closed on 2026-12-31 (§10). T0 writes B6's accepted extension
+  named. B2–B6, B9–B12 and Q3 closed on 2026-12-31 (§10). T0 writes B6's accepted extension
   into KEL-254 §3.
 ### T-1: conformance entries first
 
@@ -128,12 +127,11 @@ The dependency fields index the original task's gates; they do not move a merge-
   the slice (W1 Q9) and B22 (c) (a GH-497 output row for `windows.<w>.web.navigation.allow`, r18).
 ### T-7: Windows qualification receipt
 
-- **Blocked by:** T-2, T-3, T-4, T-5, T-6, B-9, B-13, B-22, B-7
+- **Blocked by:** T-2, T-3, T-4, T-5, T-6, B-13, B-22, B-7
 
 - [ ] **T7 — Windows qualification receipt** (@amishabenramani): full RED matrix on a real
   device incl. elevated ETW, directory-symlink and intermediate-junction cells, AC-23 cells,
-  pinned-app migration/evaluation demand slices, AC-21. Blocks on T2–T6, B9 (every cited run
-  published), B13 and B22 (a), (b) for the [TARGET] cells and the pinned-app slices (a compat
+  pinned-app migration/evaluation demand slices, AC-21. Blocks on T2–T6, B13 and B22 (a), (b) for the [TARGET] cells and the pinned-app slices (a compat
   boot), W1 (#1307,
   B7) for the epoch, IPC and preload observables (AC-20's preload re-run), and #537's recorded
   cells for the Electron differential; cells still blocked on B19/Q27 read blocked, never pass.
