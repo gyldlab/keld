@@ -1249,6 +1249,28 @@ fn answer_stream(run: &mut FacadeRun, dialog: isize, parent: isize) -> Value {
     value
 }
 
+/// One timed-out CYCLE settles: its original fails KELD-IPC-006 (never a
+/// Busy 013), then Core answers the repeated Cancel `AlreadyCompleted`, which
+/// it writes only after freeing custody and writing the original terminal.
+/// Returns how many Cancel calls that took.
+fn cycle_drained(run: &mut FacadeRun, token: &str) -> u64 {
+    let (kind, value) = run.next();
+    assert_ne!(
+        value["code"], "KELD-NATIVE-013",
+        "{token}: Core refused the Message as Busy"
+    );
+    assert_eq!(kind, "CYCLE_ERROR", "{token}: {value}");
+    assert_eq!(value["token"], token);
+    assert_eq!(value["code"], "KELD-IPC-006", "{token}: {value}");
+    let (kind, value) = run.next();
+    assert_eq!(
+        kind, "CYCLE_DRAINED",
+        "{token}: custody never drained: {value}"
+    );
+    assert_eq!(value["token"], token);
+    value["polls"].as_u64().expect("drain polls")
+}
+
 /// T-3 AC-9: 257 admitted Messages each hit the role-local deadline. The
 /// link abandons the original and sends a fresh Cancel; the Host closes the
 /// dialog and still writes the original's terminal, which drains the
@@ -1274,19 +1296,21 @@ fn windows_t3_257_cancel_cycles_keep_one_link_healthy() {
             thread::park_timeout(Duration::from_millis(5));
         }
         if self::dialogs(run.pid()).is_empty() {
-            let record = run.next();
-            panic!("cycle {cycle}: no dialog appeared; next record {record:?}");
+            let (kind, value) = run.next();
+            assert_ne!(
+                value["code"], "KELD-NATIVE-013",
+                "cycle {cycle}: Core refused the Message as Busy; the previous \
+                 cycle's custody was not drained before this one"
+            );
+            panic!("cycle {cycle}: no dialog appeared; next record {kind} {value}");
         }
         let dialog = wait_dialog(&mut run, parent);
         let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
         assert!(parent_live);
         slowest = slowest.max(elapsed);
-        let (kind, value) = run.next();
-        assert_eq!(kind, "CYCLE_ERROR", "cycle {cycle}: {value}");
-        assert_eq!(value["token"], token.as_str());
-        assert_eq!(value["code"], "KELD-IPC-006", "cycle {cycle}: {value}");
+        let polls = cycle_drained(&mut run, &token);
         println!(
-            "KELD_GH1189_T3_CYCLE {cycle} visible_to_gone_ms={}",
+            "KELD_GH1189_T3_CYCLE {cycle} visible_to_gone_ms={} drain_polls={polls}",
             elapsed.as_millis()
         );
     }
@@ -1523,4 +1547,80 @@ fn windows_host_exe_embeds_the_common_controls_6_dependency() {
         dependency.contains("6.0.0.0") && dependency.contains("6595b64144ccf1df"),
         "{dependency}"
     );
+}
+
+/// Whether `window`'s UI thread is in a move or size loop (`GUI_INMOVESIZE`).
+fn in_move_size(window: isize) -> bool {
+    const GUI_INMOVESIZE: u32 = 0x2;
+    let mut info = GUITHREADINFO {
+        cbSize: u32::try_from(size_of::<GUITHREADINFO>()).expect("struct size"),
+        ..Default::default()
+    };
+    // SAFETY: reads the window's thread id, then that thread's GUI state into
+    // this local, sized structure.
+    let read = unsafe {
+        let thread = GetWindowThreadProcessId(window as HWND, std::ptr::null_mut());
+        GetGUIThreadInfo(thread, &raw mut info)
+    };
+    assert_ne!(read, 0, "GUI thread info");
+    info.flags & GUI_INMOVESIZE != 0
+}
+
+fn wait_move_size(window: isize, inside: bool) {
+    let deadline = Instant::now() + PRODUCT_DEADLINE;
+    while in_move_size(window) != inside {
+        assert!(Instant::now() < deadline, "move loop never became {inside}");
+        thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
+/// T-3 AC-7: caller cancellation wins before the presentation barrier opens.
+/// The parent's keyboard move loop (`SC_MOVE`) is a nested pump, so Tao's
+/// outer hook, the only modal entry, cannot run: the admitted Message waits
+/// queued while its role deadline sends Cancel. After the loop ends no panel
+/// appears, Core drains the original, and the same link and parent show the
+/// next Message and return its index.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_cancel_before_presentation_shows_no_late_message() {
+    const SC_MOVE: usize = 0xF010;
+    const ROLE_DEADLINE_MS: u64 = 750;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    foreground_dialog(parent);
+    // SAFETY: a posted system command with no pointers to the live parent.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_SYSCOMMAND, SC_MOVE, 0) };
+    assert_ne!(posted, 0, "post SC_MOVE");
+    wait_move_size(parent, true);
+
+    run.send(&format!("CYCLE {id} early {ROLE_DEADLINE_MS}"));
+    assert_eq!(run.read("CYCLE_SENT")["token"], "early");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "CYCLE_ERROR", "{value}");
+    assert_eq!(value["code"], "KELD-IPC-006", "{value}");
+    assert!(
+        in_move_size(parent),
+        "the barrier hold ended before the cancellation"
+    );
+    assert_eq!(self::dialogs(run.pid()), [], "a panel appeared while held");
+
+    // SAFETY: a posted key-down with no pointers; the move loop reads it.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_KEYDOWN, VK_ESCAPE, 0) };
+    assert_ne!(posted, 0, "post Escape");
+    wait_move_size(parent, false);
+    let (kind, value) = run.next();
+    assert_eq!(kind, "CYCLE_DRAINED", "custody never drained: {value}");
+    assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");
+    println!("KELD_GH1189_T3_EARLY_CANCEL {value}");
+
+    let dialog = message_async(&mut run, id, parent, "after-early-cancel", "drawio");
+    let value = answer(&mut run, dialog, parent, "after-early-cancel", |dialog| {
+        click(dialog, "&Discard Changes");
+    });
+    assert_eq!(value["response"], 1);
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
 }

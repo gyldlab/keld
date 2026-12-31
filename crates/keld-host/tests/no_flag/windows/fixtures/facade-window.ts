@@ -682,23 +682,53 @@ try {
           .every((entry, index, rest) => index === 0 || entry !== rest[index - 1]),
       });
     } else if (verb === "CYCLE") {
-      // GH-1189 T-3 AC-9: an admitted async Message whose role-local
+      // GH-1189 T-3 AC-7/AC-9: an admitted async Message whose role-local
       // deadline expires, so the real link.ts timeout path abandons the
       // original and sends a fresh Cancel CALL. Only the transport deadline
-      // of the 600 s dialog CALL is shortened, for this one call.
+      // of the 600 s dialog CALL is shortened, for this one call. The
+      // link's Cancel is captured, then repeated until Core answers
+      // AlreadyCompleted: Core frees custody and writes the original's
+      // terminal in one step, so that reply is the drain record.
       const value = item(first);
       const token = second;
       const original = WorkerLink.prototype.call;
+      let link: InstanceType<typeof WorkerLink> | undefined;
+      let dialogChannel = -1;
+      let cancel: Uint8Array | undefined;
+      let cancelDeadline = 0;
       WorkerLink.prototype.call = function (
         this: InstanceType<typeof WorkerLink>,
         channel: number,
         payload: Uint8Array,
         deadlineMs: number,
       ) {
-        if (deadlineMs !== 600_000)
-          return original.call(this, channel, payload, deadlineMs);
-        WorkerLink.prototype.call = original;
-        return original.call(this, channel, payload, Number(mode));
+        if (link === undefined && deadlineMs === 600_000) {
+          link = this;
+          dialogChannel = channel;
+          return original.call(this, channel, payload, Number(mode));
+        }
+        if (this === link && channel === dialogChannel && payload[0] === 1) {
+          // DialogRequestV1::Cancel { nonce }, as link.ts encodes it.
+          cancel = payload;
+          cancelDeadline = deadlineMs;
+          WorkerLink.prototype.call = original;
+        }
+        return original.call(this, channel, payload, deadlineMs);
+      };
+      const drain = async (): Promise<void> => {
+        const until = Date.now() + 10_000;
+        let polls = 0;
+        while (link !== undefined && cancel !== undefined && Date.now() < until) {
+          polls += 1;
+          const reply = await original.call(link, dialogChannel, cancel, cancelDeadline);
+          // DialogReplyV1::Cancel: [1, 0] Requested, [1, 1] AlreadyCompleted.
+          if (reply[0] === 1 && reply[1] === 1) {
+            report("CYCLE_DRAINED", { token, polls });
+            return;
+          }
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        report("CYCLE_UNDRAINED", { token, polls, cancel: cancel !== undefined });
       };
       const pending = dialog.showMessageBox(value.win, {
         type: "question",
@@ -711,8 +741,18 @@ try {
       });
       report("CYCLE_SENT", { token });
       void pending.then(
-        (result) => report("CYCLE_RESULT", { token, response: result.response }),
-        (error) => report("CYCLE_ERROR", { token, code: code(error) }),
+        (result) => {
+          WorkerLink.prototype.call = original;
+          report("CYCLE_RESULT", { token, response: result.response });
+        },
+        (error) => {
+          WorkerLink.prototype.call = original;
+          report("CYCLE_ERROR", { token, code: code(error) });
+          if (code(error) === "KELD-IPC-006")
+            drain().catch((failure) =>
+              report("CYCLE_UNDRAINED", { token, code: code(failure) }),
+            );
+        },
       );
     } else if (verb === "CRASH") {
       await new Promise<void>((resolve, reject) =>
