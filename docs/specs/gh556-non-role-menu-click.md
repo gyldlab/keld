@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-556
 - Owner: Monish Khandelwal (@0monish, approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-01
+- Pin: 3ed167eb6442569cc423755f486e311bee957074
 
 ## 1. Goal & non-goals
 
@@ -17,26 +17,26 @@ Do not repeat GH480 role actions in Bun. Do not authorize the selected callback'
 
 ## 2. Spec refs
 
-Historical FACT: At the header pin, `packages/@keld/electron/src/native-surface.test.ts:44` tests the absence of template construction.
-`packages/@keld/electron/src/native-surface.test.ts:55` tests a missing MenuItem constructor. Neither test runs an application menu.
+- Owning issue: [GH-556](https://github.com/gyldlab/keld/issues/556). Projection and role owner:
+  [GH-480](https://github.com/gyldlab/keld/issues/480).
+- Application proof: [GH-1358](https://github.com/gyldlab/keld/issues/1358) orders GH480, then GH556, for Zettlr Save.
+  [GH-1354](https://github.com/gyldlab/keld/issues/1354) owns that proof. The next-milestone implementation hold remains.
 
-Current main FACT (`7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060`): [#1507](https://github.com/gyldlab/keld/pull/1507) supplies branded Menu/MenuItem construction, local label/enabled/checked state and one bounded installation snapshot.
-[Current facade](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/menu.ts#L270-L334) retains non-role callbacks but projects UnsupportedClick.
-[Native dispatch](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-native/src/menu/macos.rs#L373-L399) does not invoke these callbacks.
-[Menu getter and null setter](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/menu.ts#L398-L420) remain unsupported.
-[#1510](https://github.com/gyldlab/keld/pull/1510) supplies the [pre-ready launch event](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/app.ts#L113-L124), not a default menu builder.
-These source facts are reusable foundations, not GH556 native or Zettlr acceptance.
-`crates/keld-compat/tests/support/corpus_manifest.rs:306` identifies the existing native conformance owner.
-`docs/specs/gh508-kipc-channel-table.md:588` distinguishes guarded tree submission from future activation delivery.
-`docs/specs/gh531-window-registry-close-state-machine.md:605` gives a window reference both identity and incarnation.
+FACT: these parts exist. Reuse them.
 
-FACT: [#1166 index](https://github.com/gyldlab/keld/blob/65a327ccfea03c6a312f5639d3515106c77333d1/docs/specs/gh480-guarded-macos-application-menu/index.md#L25-L33) leaves non-role interaction and dynamic item updates to GH556.
-Its [contract M10](https://github.com/gyldlab/keld/blob/65a327ccfea03c6a312f5639d3515106c77333d1/docs/specs/gh480-guarded-macos-application-menu/contract.md#L133-L150) owns atomic replacement and retirement.
-Its [design](https://github.com/gyldlab/keld/blob/65a327ccfea03c6a312f5639d3515106c77333d1/docs/specs/gh480-guarded-macos-application-menu/design.md#L184-L194) retains native tree enabled-state handling.
-Its native probes do not qualify this future activation path. Existing role Close/Quit handling remains with GH480/GH450/GH563.
+| Existing behavior | Evidence |
+|---|---|
+| Branded `Menu` and `MenuItem` construction with local label, enabled and checked state | `packages/@keld/electron/src/menu.ts:103`, `packages/@keld/electron/src/menu.ts:271` |
+| One bounded installation snapshot, 128 KiB at most | `packages/@keld/electron/src/menu.ts:311` |
+| A custom click is retained and projected as `UnsupportedClick` | `packages/@keld/electron/src/menu.ts:334`, `crates/keld-native/src/menu/macos.rs:386` |
+| Native activation carries generation, command and one-shot sequence | `crates/keld-native/src/menu/macos.rs:34` |
+| Admission keeps a weak reference to the click-time window | `crates/keld-native/src/menu/macos.rs:82`, `crates/keld-native/src/menu/macos.rs:457` |
+| The `menu` channel is a guarded call with no host-to-app event path | `crates/keld-ipc/src/channel_table.rs:237`, `docs/specs/gh508-kipc-channel-table.md:588` |
+| A window reference holds identity and incarnation | `docs/specs/gh531-window-registry-close-state-machine.md:605` |
+| `will-finish-launching` is emitted before `ready` | `packages/@keld/electron/src/app.ts:120` |
 
-FACT: [GH556](https://github.com/gyldlab/keld/issues/556) is the tracker. [GH1358](https://github.com/gyldlab/keld/issues/1358) maps GH480 then GH556 for Zettlr Save.
-[GH1354](https://github.com/gyldlab/keld/issues/1354) owns that application proof. The next-milestone implementation hold remains.
+FACT: there is no radio type, `visible`, `id` or `getApplicationMenu` (`packages/@keld/electron/src/types/menu.ts:21`,
+`packages/@keld/electron/src/menu.ts:413`). `setApplicationMenu(null)` is refused (`packages/@keld/electron/src/menu.ts:409`). No default menu is built.
 
 ## 3. Acceptance criteria
 
@@ -273,7 +273,7 @@ Do not use the app's argument, guessed keyboard layout or a synthetic key-match 
 
 ### D-5: Bounded transport and migration
 
-Inherit the bounds eventually approved by GH480. Reuse the existing tree/depth checks as the source foundation; they do not approve new callback/event retention capacities.
+Reuse the existing tree, depth and 128 KiB projection bounds. They approve no callback or event retention capacity.
 B-1 must freeze event bytes, pending event records, snapshot bytes and callback-map lifetime.
 Use a role-wide ceiling across current, pending and retiring snapshots and events. Refuse new retention before it exceeds the shared budget.
 Freeze bounded sequence width, overflow action, per-generation limits and reconciliation deadline. No sequence wrap or generation reset may revive old commands.
@@ -287,7 +287,6 @@ Preserve the old diagnosed behavior for unsupported/disabled feature configurati
 
 ## 5. Boundaries
 
-- This PR adds only this document. No runtime API, channel ID, app profile, installed menu or dependency changes here.
 - Future edits to `packages/@keld/electron/`, `crates/keld-native/`, Core dispatch, window registry and generated contracts require their designated writers.
 - GH480 retains materialization and native roles. GH508/GH527 retain channel/transport policy. GH531 retains window identity. GH446 retains Ready ordering.
 - Preserve GH450/GH563 Close/Quit and GH557 popup/Tray. No app-specific implementation belongs in shared menu code.
@@ -338,20 +337,6 @@ Use actual native input for the positive end-to-end route. A direct target invoc
 Freeze finite test timeouts and nonoverlapping operator claims. A timeout is a failed/incomplete run, not a synchronization technique.
 Retain first failed attempts and distinct diagnostic reruns. Restore each mutated candidate and confirm its positive control.
 
-### E-1: Repository and upstream source review
-
-- **Run:** Inspect section 2 and D-1 through D-4 at their immutable GitHub revisions on 2026-11-06.
-- **n:** One Keld main pin, one GH480 candidate, one pinned Electron release, and two independently pinned application sources. Zero native runs.
-- **Environment:** Isolated cloud documentation workspace. No Mac, Windows or Linux product session used.
-- **Limits:** Source establishes owner shape and application demand. It proves no input delivery, native timing, actual focus, default ordering or product compatibility.
-
-### E-2: Documentation discovery
-
-- **Run:** Resolve Context7 `/electron/electron/v44.4.5`, query menu selection/state/default semantics, then inspect the official pinned code and docs in D-1.
-- **n:** One discovery query. Zero reference executable or candidate runs.
-- **Environment:** Electron v44.4.5 docs and corresponding implementation at commit 694f45852a0f1726cd23bfd379854de489cccb65.
-- **Limits:** Keep conflicting absence semantics and native ordering open under B-2. No documentation assertion substitutes for a platform test.
-
 ## 8. Review gates triggered
 
 - Public API: callback identity, focus, event fields, mutable state, default menu and sync getter semantics.
@@ -394,7 +379,7 @@ A retired captured window is a Keld transport race. If Electron has no comparabl
 - **Status:** open
 - **Owner:** GH480 native writer with GH531 window and GH508/GH527 transport owners.
 - **Impact:** Blocks T-3 and native installation/selection claims.
-- **Check:** Supply an approved testable menu projection, exact grant owner, focus/incarnation interface and bounded role transport. Do not require GH556's integrated click proof as an input.
+- **Check:** Approve the focus and incarnation interface and the bounded host-to-app event path on the existing projection. Do not require GH556's integrated click proof as an input.
 
 ### B-4: Application and native observer availability
 
