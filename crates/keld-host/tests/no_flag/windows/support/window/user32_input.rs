@@ -38,12 +38,28 @@ pub(crate) struct MOUSEINPUT {
     pub(crate) dwExtraInfo: usize,
 }
 
-/// Only mouse input is sent. MOUSEINPUT is the union's largest member, so the
-/// size and alignment equal windows-sys's three-member union (checked below).
+pub(crate) const INPUT_KEYBOARD: u32 = 1;
+pub(crate) const KEYEVENTF_KEYUP: u32 = 2;
+pub(crate) const VK_MENU: u16 = 0x12;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct KEYBDINPUT {
+    pub(crate) wVk: u16,
+    pub(crate) wScan: u16,
+    pub(crate) dwFlags: u32,
+    pub(crate) time: u32,
+    pub(crate) dwExtraInfo: usize,
+}
+
+/// Mouse and keyboard input are sent. MOUSEINPUT is the union's largest
+/// member, so the size and alignment equal windows-sys's three-member union
+/// (checked below).
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) union INPUT_0 {
     pub(crate) mi: MOUSEINPUT,
+    pub(crate) ki: KEYBDINPUT,
 }
 
 #[repr(C)]
