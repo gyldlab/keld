@@ -26,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HRESULT, PCWSTR, s, w};
 
 use super::windows_file::{own_live_window, post_close, wide};
+use super::windows_idle::IdleQuiet;
 use super::{DialogReplyV1, MessageKind, MessageOptions, validate_message_options};
 
 fn invalid(detail: &'static str) -> IpcError {
@@ -466,6 +467,7 @@ impl WindowsMessageDialog {
         };
         let mut id = 0_i32;
         let mut checked = BOOL(0);
+        let quiet = IdleQuiet::install(owner);
         // SAFETY: on the STA UI thread that owns `owner`. `config`, the
         // NUL-terminated texts in `self`, `buttons` and the `Callback` behind
         // `lpCallbackData` all outlive this synchronous call, which retains
@@ -481,6 +483,7 @@ impl WindowsMessageDialog {
                 &raw mut checked,
             )
         };
+        drop(quiet);
         if result.is_err() {
             return Err(invalid("native TaskDialogIndirect failed"));
         }
