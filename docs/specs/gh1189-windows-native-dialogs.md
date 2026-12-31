@@ -342,7 +342,7 @@ Do not change W1 preload, W3 navigation, W4 facts, packaging, or Strict grants h
 
 ### T-2: deliver guarded Open/Save end to end
 
-- **Blocked by:** T-1, B-4
+- **Blocked by:** T-1, B-2, B-4
 - Extend the shared native adapter, result validation, and actual SDK consumer.
 - Run the applicable full product cases of AC-1 through AC-4 and AC-7 through AC-11 for Open/Save. Message cases remain for T-3.
 - Preserve the macOS branch and its existing tests.
@@ -435,8 +435,8 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 
 - **Status:** open
 - **Historical observation (2026-12-31):** tested on the Owner's Windows 11 PC. Tao's message hook enters the modal after the WebView2 callback returns. Cancel sends `Close(E_ABORT)` plus `WM_CLOSE`.
-  Historical evidence: [#1762 `9b755a9`](https://github.com/gyldlab/keld/pull/1762#issuecomment-8235542045) did not run cases 6–7. [#1764](https://github.com/gyldlab/keld/pull/1764) records AC-10 at `1ed40a7db` plus its test fix, earlier AC-7, and AC-9 plus T-3 results on `aae184766`. Current integrated-route evidence remains pending.
-  Current receipt: #1765 `0850ad846` (has #1762 `f333ca0b1`, #1763 `ceed7b2fb`, #1764 `dd09538a5`) passes windows_t1–t3 and idle, 23/23. #1764 `520a95ac3` adds Open cases 6–7 (deadline, pre-Show cancel), 3/3 each.
+  Historical evidence: [#1762 `9b755a9`](https://github.com/gyldlab/keld/pull/1762#issuecomment-8235542045) did not run cases 6–7. [#1764](https://github.com/gyldlab/keld/pull/1764) records AC-10 at `1ed40a7db` plus its test fix, earlier AC-7, and AC-9 plus T-3 results on `aae184766`. W2 owner acceptance and any required current-head evidence remain pending.
+  Reported receipt at tested revision: #1765 `0850ad846` (has #1762 `f333ca0b1`, #1763 `ceed7b2fb`, #1764 `dd09538a5`) passes windows_t1–t3 and idle, 23/23. #1764 `520a95ac3` adds Open cases 6–7 (deadline, pre-Show cancel), 3/3 each.
 - **Owner:** W2 UI-loop owner and the #1189 Windows native implementer.
 - **Impact:** T-2 and public presentation remain blocked.
 - **Check:** T-1 proves the native mechanism of AC-7, AC-8 and AC-10 on the integrated route. A standalone run or a Cancel ACK cannot close B-2.
