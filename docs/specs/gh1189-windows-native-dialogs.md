@@ -55,7 +55,6 @@ An app patch must appear in that artifact record.
 ## 3. Acceptance criteria
 
 ### AC-1: guard admission precedes native effect
-
 - **Given:** the current role lacks the exact dialog grant but supplies otherwise valid options and parent.
 - **When:** it requests each supported dialog kind.
 - **Then:** the existing guard returns its typed denial and no native panel appears.
@@ -65,7 +64,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** the independent native observer sees unauthorized UI.
 
 ### AC-2: parent identity survives queued work
-
 - **Given:** an admitted request waits while its parent generation retires.
 - **When:** the same numeric HWND becomes available again before presentation.
 - **Then:** the old request cannot attach to the replacement window.
@@ -75,7 +73,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** UI attaches to the replacement or the stale request returns a result.
 
 ### AC-3: Open and Save return genuine selected paths
-
 - **Given:** real file and directory fixtures contain distinct sentinel names.
 - **When:** the operator selects or cancels each admitted Open/Save case.
 - **Then:** exact native results reach the original caller once.
@@ -87,7 +84,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** the canceled result contains the sentinel path.
 
 ### AC-4: Windows option branches match their oracle
-
 - **Given:** valid default file, directory, combined flags, multiple selection and filter options. First-lane cases are recorded under B-3.
 - **When:** an applicable request reaches a real Windows picker.
 - **Then:** kind and paths match pinned Windows Electron. Other listed branches follow B-3 refusals. Record negative controls for each refused branch. Full mapping requires expansion.
@@ -97,7 +93,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** the selection or returned kind differs from the oracle.
 
 ### AC-5: Message returns the selected synchronous index and actual checkbox state
-
 - **Given:** the unchanged Windows dirty-close request has a live parent and authenticated connected singleton.
   Separately, admitted Message options have a nonempty `checkbox_label` and an initial `checkbox_checked` state.
 - **When:** Save, Discard Changes, and Cancel are each selected in separate runs; in additional native runs the
@@ -112,7 +107,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** (A) the observed index or resulting application continuation is wrong. (B) the shared reply disagrees with the independently observed checked state. (C) a native panel appears instead of a typed pre-presentation refusal.
 
 ### AC-6: synchronous park preserves event semantics
-
 - **Given:** the main Bun thread waits for Message while the renderer and transport remain active.
 - **When:** a state fact and ordered events precede the reply.
 - **Then:** the existing mirror applies the fact before return and user listeners run afterward in order.
@@ -122,7 +116,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** the independent sequence records application reentry.
 
 ### AC-7: cancellation prevents late presentation
-
 - **Given:** an admitted request waits behind a native presentation barrier.
 - **When:** caller cancellation or parent retirement wins before that barrier opens.
 - **Then:** no late panel appears and the original operation reaches one terminal disposition.
@@ -134,7 +127,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** the native observer sees the abandoned panel.
 
 ### AC-8: cancellation proves physical release
-
 - **Given:** each supported dialog is visibly open.
 - **When:** timeout, parent destruction, role loss, link loss, or generation replacement wins.
 - **Then:** the native panel closes within the applicable D-5 cleanup bound.
@@ -147,7 +139,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** the retained native witness crosses the cleanup bound.
 
 ### AC-9: original and Cancel correlations stay distinct
-
 - **Given:** one live link repeatedly times out admitted dialogs and sends cleanup Cancel calls.
 - **When:** 257 successive cleanup cycles complete.
 - **Then:** each admitted original has one terminal frame and its abandoned reservation drains.
@@ -158,7 +149,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** the retained abandoned count grows and the link reaches its existing cap.
 
 ### AC-10: modal UI does not trap cancellation dispatch
-
 - **Given:** a dialog originates during a WebView2 event and becomes visible after that event returns.
 - **When:** Core sends cancellation, parent retirement, and Quit in separate runs.
 - **Then:** the owning UI path processes each command without a nested WebView2 callback or deadlock.
@@ -168,7 +158,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** callback ordering or the bounded cleanup observer fails.
 
 ### AC-11: Windows paths use the shared result boundary
-
 - **Given:** selected paths include spaces, Unicode, drive roots, and declared supported network paths.
 - **When:** the host validates and the existing SDK decodes the result.
 - **Then:** both preserve the same selected spelling or return the approved typed refusal.
@@ -179,7 +168,6 @@ An app patch must appear in that artifact record.
   - **Expected RED:** a valid Windows selection is refused before the caller receives it.
 
 ### AC-12: dirty-close follows the actual app continuation
-
 - **Given:** a modified document runs through the approved Windows artifact.
 - **When:** Cancel, canceled Save As (select Save on an unsaved document, then cancel the native destination picker), failed Save, successful Save, and Discard are exercised separately.
 - **Then:** Cancel, canceled Save As, and failed Save leave the original window generation open with its unsaved edits intact.
