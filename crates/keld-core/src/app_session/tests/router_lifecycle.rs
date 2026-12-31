@@ -159,6 +159,8 @@ fn accepted_quit_with_failed_owner_shutdown_still_ends_the_ui_loop_as_fatal() {
         .expect("client deadlines");
     let (window_tx, window_rx) = mpsc::channel();
     let (guardian_tx, guardian_rx) = mpsc::channel();
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
     let guardian_thread = std::thread::spawn(move || {
         let Ok(TestPrimaryOwnerCommand::PrepareAcceptedShutdown(prepare_reply)) =
             guardian_rx.recv_timeout(Duration::from_secs(5))
@@ -171,6 +173,10 @@ fn accepted_quit_with_failed_owner_shutdown_still_ends_the_ui_loop_as_fatal() {
         else {
             panic!("accepted Quit tail must request owner shutdown");
         };
+        entered_tx.send(()).expect("owner shutdown reached");
+        release_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("release owner failure after link retirement");
         shutdown_reply
             .send(Err(OWNER_FAILURE.to_owned()))
             .expect("owner shutdown failure reply");
@@ -207,6 +213,19 @@ fn accepted_quit_with_failed_owner_shutdown_still_ends_the_ui_loop_as_fatal() {
     );
     let mut byte = [0_u8; 1];
     assert_eq!(client.read(&mut byte).expect("link EOF"), 0);
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("owner terminal shutdown reached");
+    assert!(
+        !router.handle().is_current(1),
+        "generation must already be retired"
+    );
+    assert_eq!(router.handle().shutdown.cause(), SESSION_LIFECYCLE_QUIT);
+    assert!(
+        window_rx.try_recv().is_err(),
+        "no terminal wake before owner failure"
+    );
+    release_tx.send(()).expect("inject the exact owner failure");
     guardian_thread.join().expect("owner fixture joins");
 
     // Kill switch only: the receipt is the condition awaited.
@@ -219,16 +238,16 @@ fn accepted_quit_with_failed_owner_shutdown_still_ends_the_ui_loop_as_fatal() {
         ),
         "a failed owner shutdown must not report a successful Quit"
     );
-    assert!(
-        window_rx.try_recv().is_err(),
-        "the failed tail must deliver exactly one terminal UI command"
-    );
     let shutdown = router
         .shutdown()
         .expect_err("router must retain the failed Quit tail");
     assert!(
         shutdown.to_string().contains(OWNER_FAILURE),
         "unexpected router failure: {shutdown}"
+    );
+    assert!(
+        window_rx.try_recv().is_err(),
+        "the failed tail must deliver exactly one terminal UI command"
     );
 }
 
