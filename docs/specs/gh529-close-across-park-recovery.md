@@ -75,7 +75,7 @@ The only new state is one diagnostic flag in the existing pending record. The fl
 Add the diagnostic of AC-2 with its registry test. Fix only demonstrated gaps.
 
 ### T-4: Real parked-close fixture
-- **Blocked by:** T-2, U-1
+- **Blocked by:** T-2
 
 Run AC-1 with a real host, a real blocking call and a native close.
 

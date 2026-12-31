@@ -108,10 +108,10 @@ A mapped cell that waits for this work is `fail` with `implementing_ticket: GH-5
 
 ## 6. Tasks
 
-### T-1: Qualify the source and land the cells
-- **Blocked by:** Q-1, B-1
+### T-1: Choose the source and flip the cells
+- **Blocked by:** B-1
 
-Record the approved source. Correct the GH-535 text for the disabled-painting exception.
+Run the GH-394 hidden-paint experiment and record the source that Q-1 then selects. Correct the GH-535 text for the disabled-painting exception.
 
 ### T-2: Hidden construction and observed show and hide
 - **Blocked by:** T-1

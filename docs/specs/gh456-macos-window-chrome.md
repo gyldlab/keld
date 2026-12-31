@@ -73,11 +73,11 @@ Current code (FACT):
 ### AC-5: Titlebar option combinations
 - **Given:** The options combine `frame: false` with a titlebar option, or give an unknown `titleBarStyle`.
 - **When:** The host validates and builds.
-- **Then:** The result follows the approved Q-1 rule for every option order. No partially configured window stays.
+- **Then:** Native introspection matches the Q-1 decision for each combination. An unknown value is refused. No partially configured window stays.
 - **Negative control:**
-  - **Single fault:** Let the option application order select the result.
+  - **Single fault:** Apply `frame` after the titlebar option, so the last write wins.
   - **At-risk precondition:** The two options request different native styles.
-  - **Expected RED:** A second option order gives a different result, or a partially configured window stays.
+  - **Expected RED:** The native style of the combined case differs from the Q-1 decision.
 
 ### AC-6: One asserted cell for each option
 - **Given:** KEL-74 cells exist for each option and method in GH-456.
@@ -117,7 +117,7 @@ Migration: add generated option fields with their backend and readback. Remove t
 Land the KEL-74 cells with their expected statuses before native code.
 
 ### T-2: Constructor slice
-- **Blocked by:** T-1, Q-1, Q-2, Q-3
+- **Blocked by:** T-1
 
 Apply titlebar, frame and color options with native readback and partial-build cleanup.
 
