@@ -27,6 +27,11 @@ sha2 = { workspace = true }
 serde_json.workspace = true
 tempfile.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# GH-1189 T-1: Common Item Open dialog COM (IFileOpenDialog, CoCreateInstance,
+# CoTaskMemFree). A subset of keld-wv's existing features on the same pin.
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true }
 
@@ -49,6 +54,11 @@ serde_json.workspace = true
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Actual Foundation metadata fixtures reuse the existing workspace pin; test-only constructor feature.
 objc2-foundation = { workspace = true, features = ["NSDictionary"] }
+
+# AppKit needs the process main thread, so this one runs its cases itself.
+[[test]]
+name = "macos_dialog_parent"
+harness = false
 
 [lints]
 workspace = true

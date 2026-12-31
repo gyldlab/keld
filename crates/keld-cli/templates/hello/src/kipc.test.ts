@@ -14,21 +14,21 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  FLAG_RAW,
-  RECEIVE_POLICIES,
-  FrameKind,
-  echoReplyWaiter,
-  validateReceivedHeader,
-  FrameReader,
   decodeEchoResponse,
   decodeHeader,
   decodeVarint,
+  echoReplyWaiter,
   encodeEchoRequest,
   encodeHeader,
   encodeVarint,
+  FLAG_RAW,
+  FrameKind,
+  FrameReader,
   isWin32PipeEndpoint,
   parseAppLink,
   parseWin32DiagnosticPort,
+  RECEIVE_POLICIES,
+  validateReceivedHeader,
 } from "./kipc";
 
 const corpusPath = join(

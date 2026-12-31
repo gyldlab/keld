@@ -8,7 +8,11 @@
 //! gh566 T2: the generic record rules (digest, pin revision, engine, result, label)
 //! and the scoring call live in the shared owner `support/corpus_manifest.rs`.
 
-#![allow(clippy::expect_used, clippy::panic)] // integration-test assertions and String writes
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration-test assertions and String writes"
+)]
 
 #[path = "support/corpus_admission.rs"]
 mod corpus_admission;

@@ -22,7 +22,7 @@ For the complete verification gate, also install:
 |---|---|
 | CPython (exact version in [`.python-version`](../../.python-version)) | Standard-library development and CI verification; put this interpreter on PATH as `python` on Windows and `python3` elsewhere |
 | `just` | Runs the checked-in gate recipes; 1.55.0 or later (`cargo install just --locked`) |
-| Git with `--no-lazy-fetch` support (Git 2.45 or later) | Required by the workspace recovery regression suite in `work-test`, `agent-context-test`, and full `just ci`; verify with `git --no-lazy-fetch --version` |
+| Git with `--no-lazy-fetch` support (Git 2.45 or later) | Required by the workspace recovery regression suite in `work-test` and full `just ci`; verify with `git --no-lazy-fetch --version` |
 | `cargo-nextest` | Workspace test runner (`cargo install cargo-nextest --locked`) |
 | `cargo-deny` | Supply-chain checks (`cargo install cargo-deny --locked`) |
 | Docker-compatible engine | Runs the digest-pinned Mermaid renderer when changed Mermaid inputs select it in `just ci`, or for `just ci-full` |
@@ -31,12 +31,25 @@ Install the exact CPython version in `.python-version` before running the full
 verification gate; hosted Python jobs use the same exact version, checked by CI policy. Check `python --version`
 on Windows or `python3 --version` elsewhere.
 
-Use the pinned Rust toolchain and **Bun 1.4.4 for the full workspace gate**, matching
+Use the pinned Rust toolchain and **Bun 1.5.0 for the full workspace gate**, matching
 CI and the exact Linux strict-fixture assertion. Record the selected version/revision;
 a demo observed with Bun 1.4.2 is separate evidence. The
 [quick-start prerequisites](README.md#prerequisites) also explain Linux trusted-checkout
 permissions. No private repository, optional checkout hook, or contributor-memory
 service is needed to build or contribute.
+
+**Offline package development (optional).** For example, from the repository root:
+
+```sh
+cd packages/@keld/kipc
+bun pm fetch                          # Online: populate the cache, not node_modules.
+bun install --offline --frozen-lockfile  # Later: install from that cache without network.
+```
+
+Use the same lockfile, platform and trusted local cache for both steps. If an
+entry is missing, the offline install fails; reconnect and repeat the fetch.
+For normal online work, use `bun install --frozen-lockfile` directly. This
+recipe does not require sharing a cache with pull-request jobs.
 
 ## 2. First run
 
@@ -199,6 +212,11 @@ Recipes are grouped by developer task and lifecycle stage:
   - `just research-sync` · `just hooks-install`: maintainer research synchronization and
     checkout hook installation. These recipes are **strictly optional** and not required
     for public external contributions.
+
+For repeated local typechecks in `packages/@keld/electron-updater`, use
+`bun run typecheck -i --tsBuildInfoFile node_modules/.cache/typecheck.tsbuildinfo`.
+The cache stays in the ignored package dependencies. CI still runs
+`bun run typecheck` without a cache.
 
 #### 3.3.3 Command properties & safety reference
 
@@ -457,8 +475,8 @@ is the process of record. Condensed:
    at `Status: approved`. Existing specs in `docs/specs/` are examples of the required
    shape, not implicit approval for a new implementation. Bug fixes skip the spec but
    not the regression test.
-3. **Isolate** — one concern per branch; work in a git worktree sibling
-   (`../keld-<issue>`) on `agent/kel-<n>-<slug>` (or `agent/gh-<n>-<slug>` for a GitHub tracker issue) from `origin/main`
+3. **Isolate** — one concern per branch; work in the git worktree that
+   `just work-start` makes, on `agent/kel-<n>-<slug>` (or `agent/gh-<n>-<slug>` for a GitHub tracker issue) from `origin/main`
    (`.agents/review.md` § Branch and commit contract). Never two people building in one
    tree at once.
 4. **Write the test first**, then implement. Vertical slices, no placeholders.
@@ -473,7 +491,7 @@ investigate or report it, never delete, skip, or loosen it.
 
 ---
 
-## 10. The self-improvement rule (mandatory)
+## 10. The learnings rule
 
 If you hit a non-obvious gotcha that cost you more than ten minutes, you append **one
 line** to [`docs/agents/learnings.md`](../agents/learnings.md) **in the same PR**:
@@ -491,9 +509,8 @@ A real entry from the log, which would have saved someone an afternoon:
 - 2026-08-08 [wv] wry compiles open_devtools/close_devtools only under cfg(any(debug_assertions, feature="devtools")) — keld-wv pins the `devtools` feature or release builds fail. (evidence: competitors/wry/src/lib.rs `pub fn open_devtools`, crates/keld-wv/Cargo.toml)
 ```
 
-The file is read at the start of every task, so it is kept short; maintainers compact it
-into `AGENTS.md` or the specs once entries prove stable. If you find a rule in there that
-is now wrong, fixing it *is* the task.
+Agents search the file by area; they do not read all of it. Maintainers move stable
+entries to the spec or playbook that owns the topic. If you find a wrong entry, correct it.
 
 ---
 
@@ -648,7 +665,7 @@ No command automatically clones references on task creation.
 This slice provides start/status/run/check/test, explicit missing-checkout recovery,
 release and scratch-only cleanup. Full worktree retirement, import commands and new-session native hook paths
 are still implementation work in KEL-245;
-existing closeout hooks and legacy evidence locations remain valid. Status lists
+legacy evidence locations remain valid. Status lists
 unmanaged legacy worktrees; it neither adopts nor deletes them. New allocation checks
 the Git registration and pinned checkout before publishing the active record, then
 reads the persisted record through the ordinary validator before reporting success.
@@ -707,86 +724,36 @@ revision, and `just competitors-sync` for the pinned local competitor trees.
 `just research-push` applies only to the nested research repository; never stage that
 repository from the Keld root.
 
-After reviewing their bytes, `just hooks-install` copies notification-only hooks into
-the clone's Git common directory and sets its local `core.hooksPath`. Checkout and
-merge do not run incoming repository code. The hooks print the explicit sync commands;
-Git does not enable them on clone. Rerun installation only when intending to trust
-updated hook bytes.
+After reviewing their bytes, run `just hooks-install` to copy the hooks into the
+clone's Git common directory. Git does not enable them on clone. Rerun installation
+only when intending to trust updated hook bytes. Checkout and merge hooks only print
+sync instructions. They do not run code from the checked-out branch.
 
-### Agent session hooks
+The pre-commit hook runs Bun's own staged lint and format check. It also runs
+`cargo fmt --check` when Rust is staged, and the package type checks when `packages/`
+is staged. The last two read your working files, not the staged version. The hook
+changes nothing and does not replace CI. Use the pinned Bun, and install the package
+dependencies once before committing package changes.
+Run `just js-lint-check` for a full local lint pass. Both local CI modes run it
+as a separate gate; `just js-fmt-check` remains format and codegen only.
 
-The [session workflow](../agents/workflow.md#session-continuity-and-closeout) owns
-completion policy. `tools/session_closeout.py` is the shared evidence validator;
-`tools/session_closeout_hook.py` translates native lifecycle events. AGENTS.md and
-Agent Skills are portable instruction/skill formats, not a common lifecycle-hook
-contract. Cursor's optional Claude-hook compatibility does not establish equivalent
-Codex/Claude/Cursor identity, loading or stopping behavior.
+### Lint policy
 
-Generate registration with the Python interpreter from the prerequisites, from this
-reviewed checkout:
+`Cargo.toml` (`[workspace.lints]`) and `clippy.toml` own the Rust rules. `bunfig.toml`
+owns the JS/TS rules. A finding fails CI. Fix the cause; a suppression needs a reason
+in the code, and Rust refuses one without it.
 
-```text
-python -B tools/session_closeout_hook.py --print-config --harness claude
-python -B tools/session_closeout_hook.py --print-config --harness cursor
-```
+| You write | Do this |
+|---|---|
+| `#[allow(...)]` | Add `reason = "..."` inside the attribute. |
+| `unsafe { ... }` | Put its `// SAFETY:` proof directly above that statement. |
+| `std::thread::sleep` | Wait on the channel, condvar or handle with a deadline. A bounded poll needs an `#[allow]` that says what it polls. |
+| `value.clone()` on an `Arc` or `Rc` | Write `Arc::clone(&value)`. |
+| An exported `interface` or `type` | Declare it in the package's `src/types/`, with members in alphabetical order. |
+| A type that mirrors a Rust wire type | Put it in `src/types/wire.ts` and keep the Rust field order. |
+| A promise you do not wait for | `await` it, or write `void` when that is intended. |
+| `any`, `@ts-ignore`, an empty `catch` | Use `unknown` and narrow it; fix the type; handle or report the error. |
 
-Use `python3` instead of `python` on macOS/Linux. The generator selects the running
-OS; `--platform windows` or `--platform posix` selects another target explicitly.
-It prints JSON without changing settings. Save UTF-8 output and merge its `hooks`
-entries into the project configuration below, preserving existing settings/hooks.
-Review commands before enabling them. Do not install these project handlers globally.
-
-| Client | Project registration | Native identity | Completion behavior |
-|---|---|---|---|
-| Codex | tracked `.codex/hooks.json` | session_id / turn_id | block once; repeated failure terminates with explicit handoff |
-| Claude Code >=2.1.196 | `.claude/settings.local.json` | session_id / prompt_id | block once; repeated failure terminates with explicit handoff |
-| Cursor | `.cursor/hooks.json` | conversation_id / generation_id | bounded repair follow-up; no terminal admission guarantee |
-
-Claude/Cursor registration is generated locally for the OS. Their documented schemas
-have no Codex `commandWindows` override. Keep machine-specific registration out of
-commits; regenerate when changing OS or reviewed source. Codex's checked-in registration
-contains both native command variants. No additional Python packages are required.
-All registrations pin exact validator/adapter source hashes: changed bytes require
-review and regeneration, followed by the client's normal trust/loading check.
-
-Claude uses exact argument execution; Cursor uses its native command string. Cursor
-receives a session-start pointer and refreshes a small `current.json` before each prompt
-under the Git common directory's session namespace. It contains IDs and receipt
-instructions, never prompts or transcripts, and does not activate a task by itself.
-Codex and Claude prompt hooks additionally emit the verified primary
-`.keld-work/sessions/<session-id>/` pointer without creating it. The hash-bound hook
-registration includes the workspace resolver, so a changed resolver refuses until the
-tracked Codex configuration is regenerated and reviewed. Historical closeout baselines
-and receipts remain under the Git common directory in this slice.
-The adapter rejects ambiguous/foreign workspace roots. The validator remains read-only.
-The adapter requests repair only when the native `loop_count` is zero and configures
-`loop_limit: 1`. Interactive CLI 2026.09.08-6caf4ff on Windows/Linux reset the count on
-later user generations, so this is not a conversation-wide repair budget. Its automatic
-follow-up did not emit another registered prompt/stop event in these tests; completion
-after that follow-up is unverified. Aborted/error payloads request no repair; if an
-exhausted stop reaches the adapter, its diagnostics require a handoff.
-
-Use the native Cursor registration without also importing these Claude hooks through
-Cursor's optional third-party configuration compatibility. Such duplicate loading is
-not qualified. Check the actual loaded hook list rather than assuming configuration
-priority suppresses duplicate execution.
-
-Verify Codex/Claude with `/hooks`; verify Cursor with Customize Hooks and its Hooks
-output channel. A configuration file or passing subprocess test proves neither trust
-nor native activation. After upgrades, exercise a factual inactive turn, an activated
-missing receipt, a valid receipt and a second fresh prompt. Follow-up tests must be
-bounded and must not allow a stale receipt to establish completion.
-
-KEL-216 records the adapter baseline; KEL-217 records native qualification. Interactive
-Cursor CLI 2026.09.08-6caf4ff on Windows/Linux exercised inactive, missing, valid and
-stale-generation receipts. Windows required leading UTF-8 transport BOM handling.
-Headless `--print` runs observed only `sessionStart`, so completion is not qualified
-there. Cursor desktop hook loading/third-party duplication and native macOS clients
-remain unverified. CLI evidence does not establish desktop support.
-Unsupported versions or unexercised clients use the manual `just session-closeout`
-workflow and must not be described as automatically enforced.
-
-Primary references (checked 2026-09-10): [Codex hooks](https://learn.chatgpt.com/docs/hooks),
-[Claude hooks](https://code.claude.com/docs/en/hooks), [Cursor hooks](https://cursor.com/docs/hooks),
-[Cursor third-party compatibility](https://cursor.com/docs/reference/third-party-hooks),
-[AGENTS.md](https://agents.md/) and [Agent Skills](https://agentskills.io/specification).
+`bun lint --no-script --fix` sorts imported names. Rust sorts `use` items in `cargo fmt`.
+Do not sort Rust enum variants or struct fields to tidy them: for kipc payloads the
+declaration order is the wire format.

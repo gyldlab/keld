@@ -9,7 +9,11 @@
 //! falsifies the outcome; calling app.whenReady falsifies zero Host attempts even
 //! if the property still throws correctly. The recorder never opens a socket.
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are assertion oracles"
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};

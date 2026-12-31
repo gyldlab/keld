@@ -155,6 +155,10 @@ fn read_eof_record_before_with_would_block(
                     if error.kind() == ErrorKind::WouldBlock {
                         on_would_block();
                         let remaining = deadline.saturating_duration_since(Instant::now());
+                        #[allow(
+                            clippy::disallowed_methods,
+                            reason = "bounded poll: every pass checks an explicit deadline"
+                        )]
                         thread::sleep(std::time::Duration::from_millis(1).min(remaining));
                     } else {
                         thread::yield_now();
@@ -342,6 +346,10 @@ mod tests {
         let peer = thread::spawn(move || {
             for byte in b"EOF_OBSERVED\n" {
                 writer.write_all(&[*byte]).expect("drip witness byte");
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "drips input more slowly than the deadline under test"
+                )]
                 thread::sleep(Duration::from_millis(20));
             }
         });
