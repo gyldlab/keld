@@ -326,6 +326,15 @@ impl DialogModalOwner {
         if let Err(error) = &shown {
             eprintln!("{}", app_detail("native dialog", error.to_string()));
         }
+        // The shared rule: a late answer cannot beat the deadline. Windows has
+        // no callback time, so the return time decides, as on macOS without one.
+        if cleanup.is_none()
+            && shown.is_ok()
+            && deadline_elapsed(Instant::now(), work.deadline, None)
+        {
+            self.session.expire(owner)?;
+            return self.finish(owner, MacDialogUiOutcome::Dismissed, None);
+        }
         let (outcome, file_result) = native_outcome(shown, cleanup);
         self.finish(owner, outcome, file_result)
     }

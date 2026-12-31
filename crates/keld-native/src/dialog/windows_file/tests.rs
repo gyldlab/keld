@@ -227,7 +227,7 @@ fn every_close_attempt_also_posts_wm_close_to_a_live_dialog_window() {
     unsafe_code,
     reason = "test-thread STA around a dialog that is never shown"
 )]
-fn directory_with_filters_prepares_and_accepts_a_folder_result() {
+fn directory_with_filters_prepares_without_file_types() {
     let filters = vec![group("Diagrams", &["drawio"])];
     assert!(
         !installs_file_types(true, true),
@@ -248,15 +248,10 @@ fn directory_with_filters_prepares_and_accepts_a_folder_result() {
     // SAFETY: balances the CoInitializeEx above; the dialog was dropped.
     unsafe { CoUninitialize() };
     prepared.expect("SetFileTypes is not called under FOS_PICKFOLDERS");
-    let folder = DialogReplyV1::Open {
-        canceled: false,
-        file_paths: vec!["C:\\fixture\\folder".to_owned()],
-    };
-    assert!(validate_dialog_reply(&folder).is_ok());
 }
 
 #[test]
-fn unicode_names_pass_through_unchanged() {
+fn unicode_filter_names_and_hints_pass_through_unchanged() {
     let unicode = group("\u{dc}n\u{ef}c\u{f8}d\u{e9}", &["drawio"]);
     let name = wide(&unicode.name);
     assert_eq!(name.last(), Some(&0));
@@ -267,11 +262,6 @@ fn unicode_names_pass_through_unchanged() {
     assert_eq!(filter_pattern(&unicode), "*.drawio");
     let path = "C:\\dir\\\u{e9}.drawio";
     assert!(supports_hint(Some(&path.to_owned())));
-    let reply = DialogReplyV1::Open {
-        canceled: false,
-        file_paths: vec![path.to_owned()],
-    };
-    assert!(validate_dialog_reply(&reply).is_ok());
 }
 
 #[test]

@@ -494,6 +494,45 @@ fn a_deadline_crossed_during_preparation_expires_with_no_panel() {
 }
 
 #[test]
+fn a_selection_returned_after_the_deadline_expires() {
+    let fixture = session();
+    fixture.queue();
+    let deadline = Instant::now() + Duration::from_millis(200);
+    if let Some(work) = fixture
+        .modal
+        .session
+        .state
+        .lock()
+        .expect("custody")
+        .pending
+        .as_mut()
+    {
+        work.deadline = deadline;
+    }
+    let selection = WindowsFileOutcome::Reply(DialogReplyV1::Open {
+        canceled: false,
+        file_paths: vec!["C:\\d\\late.xml".to_owned()],
+    });
+    // Show returns the selection after the deadline, before any service turn.
+    let (shown, _) = present(
+        &fixture,
+        &mut |_| Some(window(1)),
+        true,
+        &|| {
+            while Instant::now() < deadline {
+                std::hint::spin_loop();
+            }
+        },
+        selection,
+    );
+    assert_eq!(shown.len(), 1, "Show ran");
+    assert_eq!(
+        fixture.terminal(),
+        (MacDialogUiOutcome::Dismissed, Err(DialogFault::Expired))
+    );
+}
+
+#[test]
 fn a_cancel_committed_before_show_wins_with_no_panel() {
     let fixture = session();
     let owner = fixture.queue();

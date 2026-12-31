@@ -903,7 +903,8 @@ fn windows_t2_quit_while_the_overwrite_confirmation_is_open_closes_both() {
     run.send("QUIT_RAW");
     let elapsed = wait_gone(&run, dialog, sent);
     assert!(!live(confirmation), "the confirmation outlived cleanup");
-    // QUIT_RAW reports the Save outcome before QUIT_ACCEPTED; require both.
+    // The fixture reports QUIT_ACCEPTED, then the Save outcome before it ends
+    // control, so this reads on past QUIT_ACCEPTED until both are seen.
     let mut original = None;
     let mut accepted = false;
     while original.is_none() || !accepted {
@@ -1279,11 +1280,12 @@ fn windows_t3_message_checkbox_returns_its_final_state_both_ways() {
 }
 
 /// T-3 AC-8: the app destroys the parent while the Message is modal. The task
-/// dialog closes first, the original fails typed, and a Message on a new
-/// parent of the same Host returns the clicked index.
+/// dialog is gone within the cleanup bound, the original fails typed, the
+/// parent is destroyed, and a Message on a new parent of the same Host
+/// returns the clicked index. The close order is not observed.
 #[test]
 #[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
-fn windows_t3_parent_destroy_while_message_modal_closes_it_first() {
+fn windows_t3_parent_destroy_while_message_modal_closes_it() {
     let dialogs = Dialogs::new();
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
@@ -1334,8 +1336,9 @@ fn windows_t3_parent_destroy_while_message_modal_closes_it_first() {
     dialogs.close();
 }
 
-/// T-3 AC-8/AC-10: Host Quit while the Message is modal closes it before its
-/// parent, never as a click, and the Host exits cleanly.
+/// T-3 AC-8/AC-10: Host Quit while the Message is modal. The task dialog is
+/// gone within the cleanup bound, the original fails typed (never a click),
+/// and the Host exits cleanly.
 #[test]
 #[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
 fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
