@@ -704,8 +704,8 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
 
 /// The session's own `WebView2` browser process exits while the dialog is
 /// modal: the dialog closes and the Host ends through its
-/// typed fatal outcome. On 9b755a9 the stop runs only after `Show` returns, so
-/// this case does not exercise `defer_stop`.
+/// typed fatal outcome. A receipt polled under `Show` is held by `defer_stop`
+/// and runs after `Show` returns.
 #[test]
 #[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
 fn windows_t1_browser_exit_while_modal_closes_the_dialog() {
@@ -853,12 +853,12 @@ fn windows_t2_save_returns_a_location_without_creating_it_then_cancel() {
     dialogs.close();
 }
 
-/// T-2: the selected group (the first, XML) alone admits a location, never a
-/// union of every group; a Text location under it fails typed, not as a reply;
-/// a name without a suffix gets `.xml`.
+/// T-2: with the XML group selected, a typed Text name is saved as typed, as
+/// pinned Electron returns whatever the dialog returns (AC-4); a name without
+/// a suffix gets `.xml`.
 #[test]
 #[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
-fn windows_t2_save_admits_only_the_selected_filter_group() {
+fn windows_t2_save_returns_a_typed_other_type_name() {
     let dialogs = Dialogs::new();
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
@@ -870,10 +870,8 @@ fn windows_t2_save_admits_only_the_selected_filter_group() {
 
     let text = dialogs.file("grouped.txt");
     let (kind, value) = save_as(&mut run, id, parent, &text, "group-txt", true);
-    assert_eq!(
-        kind, "SAVE_ERROR",
-        "a path outside the group was replied: {value}"
-    );
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    assert_eq!(value["filePath"], text.to_str().expect("UTF-8 sentinel"));
 
     // A name typed without a suffix gets the selected group's default
     // extension, as pinned Electron's SetDefaultExtension gives it.
@@ -895,11 +893,11 @@ fn windows_t2_save_admits_only_the_selected_filter_group() {
 }
 
 /// T-2: Open with a filter group and a drive-rooted default path. The dialog
-/// opens in that folder with that name, and a selection outside the selected
-/// group fails typed.
+/// opens in that folder with that name, and a typed selection outside the
+/// selected group is returned as typed, as in pinned Electron (AC-4).
 #[test]
 #[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
-fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
+fn windows_t2_open_uses_the_default_path_and_returns_a_typed_other_type_file() {
     let dialogs = Dialogs::new();
     for name in ["hinted.xml", "hinted.txt"] {
         fs::write(dialogs.file(name), name).expect("sentinel file");
@@ -945,9 +943,10 @@ fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
         "KELD_GH1189_T2_OUTSIDE gone_ms={} {kind} {value}",
         elapsed.as_millis()
     );
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
     assert_eq!(
-        kind, "OPEN_ERROR",
-        "a path outside the group was replied: {value}"
+        value["filePaths"],
+        serde_json::json!([text.to_str().expect("UTF-8 sentinel")])
     );
     super::destroy(&mut run, id);
     quit(run);

@@ -3247,7 +3247,7 @@ impl ProfileReleaseWait {
         views: &mut BTreeMap<u32, View>,
         stop: Option<&PersistentStopTransition>,
     ) -> bool {
-        self.poll_host_receipts_with(|| {
+        self.poll_host_receipts_with(false, || {
             commit_profile_stop(stop);
             views.clear();
             self.arm();
@@ -3256,15 +3256,25 @@ impl ProfileReleaseWait {
 
     /// Keep the existing first-fault decision while each native owner performs
     /// its ordered stop reaction before arming this same release barrier.
-    fn poll_host_receipts_with(&self, on_fault: impl FnOnce()) -> bool {
+    /// `presenting`: a native modal is on the stack (GH-1189).
+    fn poll_host_receipts_with(&self, presenting: bool, on_fault: impl FnOnce()) -> bool {
         self.poll();
         if self.fault().is_none() {
             return false;
         }
-        if !self.abnormal_stop.defer(self.fault()) {
+        if !self.abnormal_stop_claims(presenting) {
             on_fault();
         }
         true
+    }
+
+    /// Whether the abnormal boundary ends this dispatch pass. Never while a
+    /// native modal presents: its owner holds the stop until `Show` returns
+    /// (`stop_app_views`), and an Exit set under `Show` is sticky in Tao
+    /// 0.37.2 (`runner.rs` `call_event_handler`), which would end the modal's
+    /// Close retries and deadline service.
+    fn abnormal_stop_claims(&self, presenting: bool) -> bool {
+        !presenting && self.abnormal_stop.defer(self.fault())
     }
 
     /// The next instant the barrier must be re-judged: the post-exit grace
@@ -4029,19 +4039,10 @@ impl WebView2Engine {
             self.managed_test_control.take(),
         )));
         if facade {
-            // The handler's stop test less its local exit flag: the other stops
-            // run `stop_app_views`, which closes the parents in the same dispatch.
-            // Weak: the release wait must be solely owned when the loop returns.
-            let (intent, release_wait) = (Arc::clone(&terminal_intent), Rc::downgrade(&release));
             self.modal_entry.attach(
                 &managed,
                 proxy.clone(),
-                Box::new(move || {
-                    intent.load(Ordering::Acquire)
-                        || release_wait
-                            .upgrade()
-                            .is_some_and(|release| release.fault().is_some())
-                }),
+                modal_stopping(Arc::clone(&terminal_intent), Rc::downgrade(&release)),
             )?;
             self.activation_observer.attach(&managed, &release, proxy)?;
         }
@@ -4240,7 +4241,7 @@ impl WebView2Engine {
                     &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
-            if release_in_loop.abnormal_stop.defer(release_in_loop.fault()) {
+            if release_in_loop.abnormal_stop_claims(modal_in_loop.presenting()) {
                 managed.fence_abnormal_event(
                     None, &fatal_in_loop,
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -4369,6 +4370,21 @@ const fn initial_navigation_failure_is_fatal(initial_ready: bool) -> bool {
     !initial_ready
 }
 
+/// The modal entry's stop test: the loop handler's, less its local exit flag.
+/// The other stops run `stop_app_views`, which closes the parents in the same
+/// dispatch. Weak: the release wait must be solely owned when the loop returns.
+fn modal_stopping(
+    intent: Arc<AtomicBool>,
+    release: std::rc::Weak<ProfileReleaseWait>,
+) -> Box<dyn Fn() -> bool> {
+    Box::new(move || {
+        intent.load(Ordering::Acquire)
+            || release
+                .upgrade()
+                .is_some_and(|release| release.fault().is_some())
+    })
+}
+
 /// Managed and renderer views close before the existing barrier is armed.
 fn stop_app_views(
     views: &mut BTreeMap<u32, View>,
@@ -4408,7 +4424,7 @@ fn poll_app_receipts(
     fatal: &AtomicBool,
     modal: &ModalEntry,
 ) -> bool {
-    release.poll_host_receipts_with(|| {
+    release.poll_host_receipts_with(modal.presenting(), || {
         stop_app_views(views, managed, stop, release, fatal, modal);
     })
 }
@@ -4690,9 +4706,9 @@ mod tests {
         PROFILE_MARKER, ProfileReleaseFault, ProfileReleaseWait, ReleaseSite, SavedPermission,
         WebView2Engine, app_window_slot_available, dacl_has_untrusted_access,
         initial_navigation_failure_is_fatal, initialize_com_sta, initialize_process_dpi_awareness,
-        open_browser_process, prepare_windows_profile_at, profile_failure, profile_failure_with,
-        prove_exclusive_udf_released, purge_persistent_profile_at, runtime_version,
-        saved_media_permission_needs_deny, scavenge_ephemeral_profiles,
+        modal_stopping, open_browser_process, prepare_windows_profile_at, profile_failure,
+        profile_failure_with, prove_exclusive_udf_released, purge_persistent_profile_at,
+        runtime_version, saved_media_permission_needs_deny, scavenge_ephemeral_profiles,
         try_scavenge_ephemeral_profile, wait_for_browser_exit, webview2_permission_state,
         windows_profile_plan,
     };
@@ -5641,6 +5657,33 @@ mod tests {
         release.arm();
         assert!(release.observed.get());
         assert_eq!(release.fault(), None);
+    }
+
+    #[test]
+    fn the_modal_entry_stops_on_a_release_fault_without_terminal_intent() {
+        let release = std::rc::Rc::new(ProfileReleaseWait::with_bounds(
+            None,
+            test_binding(),
+            None,
+            ReleaseSite::Host,
+            std::time::Duration::from_hours(1),
+            std::time::Duration::from_hours(1),
+        ));
+        let intent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = modal_stopping(
+            std::sync::Arc::clone(&intent),
+            std::rc::Rc::downgrade(&release),
+        );
+        assert!(!stopping());
+        // A browser failure records only the release fault; terminal intent stays false.
+        release.fault.set(Some(ProfileReleaseFault::AbnormalExit));
+        assert!(
+            stopping(),
+            "a queued Open must not show after a browser failure"
+        );
+        release.fault.set(None);
+        intent.store(true, std::sync::atomic::Ordering::Release);
+        assert!(stopping());
     }
 
     #[test]

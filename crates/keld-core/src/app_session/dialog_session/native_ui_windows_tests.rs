@@ -446,7 +446,8 @@ fn a_hidden_or_disabled_parent_is_refused_with_010_before_show() {
 fn a_deadline_crossed_during_preparation_expires_with_no_panel() {
     let fixture = session();
     fixture.queue();
-    let deadline = Instant::now() + Duration::from_millis(200);
+    // Room for the first check to pass before the deadline on a slow machine.
+    let deadline = Instant::now() + Duration::from_millis(500);
     if let Some(work) = fixture
         .modal
         .session
@@ -460,6 +461,7 @@ fn a_deadline_crossed_during_preparation_expires_with_no_panel() {
     }
     let shown = RefCell::new(Vec::new());
     let closes = Rc::new(Cell::new(0));
+    let prepared = Cell::new(false);
     let panel = StandIn {
         shown: &shown,
         closes: &closes,
@@ -471,6 +473,7 @@ fn a_deadline_crossed_during_preparation_expires_with_no_panel() {
         .modal
         .present_work(
             |_| {
+                prepared.set(true);
                 // Preparation outlives the deadline that the first check passed.
                 while Instant::now() < deadline {
                     std::hint::spin_loop();
@@ -482,6 +485,7 @@ fn a_deadline_crossed_during_preparation_expires_with_no_panel() {
             &|| {},
         )
         .expect("present");
+    assert!(prepared.get(), "the first deadline check passed");
     assert_eq!(shown.into_inner(), Vec::<HWND>::new(), "Show never runs");
     assert_eq!(
         fixture.terminal(),

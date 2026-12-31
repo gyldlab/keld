@@ -434,7 +434,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Status:** closed
 - **Resolution (2026-12-31):** agent under 0monish's delegated #478 authority accepts D-3/D-6 first-lane refusals. Map only T-2/T-3 implemented options. Other AC-4 branches return `KELD-NATIVE-010`. Expansion needs a spec change and pinned Electron observations.
 - **Owner:** #1189 operator (B-5) with #478 compatibility owner.
-- **Impact:** full options/Save extension unqualified. D-3/D-6 fix first-lane parent/path scope. #1763 gap: outside selected filter group, typed failure instead of Electron-style reply.
+- **Impact:** full options/Save extension unqualified. D-3/D-6 fix first-lane parent/path scope.
 - **Check:** #478 compatibility owner records and reviews first-lane AC-4 cases/refusals before T-2. Expansion needs pinned Windows Electron observations for every AC-4 branch and Save extension.
 
 ### B-4: W2 and role/profile integration

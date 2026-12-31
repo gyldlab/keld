@@ -46,7 +46,7 @@ pub fn supports_hint(default_path: Option<&String>) -> bool {
 
 /// Whether every filter extension is one plain `SetFileTypes` pattern. A
 /// `;`, `?`, `*` (other than the all-files `*`) or whitespace would make the
-/// dialog list files that the group check then refuses, so it gets 010.
+/// dialog list files outside the named extensions, so it gets 010.
 fn supports_filters(filters: &[FileDialogFilter]) -> bool {
     filters
         .iter()
@@ -158,6 +158,15 @@ pub fn hint_parts(path: &Path, is_directory: bool) -> (Option<&Path>, Option<&st
     )
 }
 
+/// Pinned Electron's `IsDirectory` (`file_dialog_win.cc`, Electron 694f458):
+/// an existing path by its type, a missing one by a trailing separator.
+fn hint_is_directory(hint: &str) -> bool {
+    std::fs::metadata(hint).map_or_else(
+        |_| hint.ends_with(['\\', '/']),
+        |metadata| metadata.is_dir(),
+    )
+}
+
 /// The `SetFileTypes` pattern of one group: `*.*` for all files, otherwise
 /// `*.ext` joined with `;`. Extensions are validated by the shared grammar.
 #[must_use]
@@ -191,36 +200,6 @@ fn default_type(filters: &[FileDialogFilter]) -> Option<(u32, &str)> {
 /// picking (as in Electron), so a folder picker gets none.
 const fn installs_file_types(has_filters: bool, picks_folders: bool) -> bool {
     has_filters && !picks_folders
-}
-
-/// The one selected group, from the 1-based `GetFileTypeIndex` value.
-#[must_use]
-pub fn selected_group(one_based: u32) -> Option<usize> {
-    usize::try_from(one_based.checked_sub(1)?).ok()
-}
-
-/// A returned path must match the selected group alone, never a union. Each
-/// extension matches its full [`filter_pattern`] spelling, case-insensitively:
-/// `tar.gz` admits `a.tar.gz` but not `other.gz`. With no groups, any path.
-fn path_in_group(filters: &[FileDialogFilter], group: Option<usize>, path: &str) -> bool {
-    let Some(index) = group else {
-        return filters.is_empty();
-    };
-    let Some(filter) = filters.get(index) else {
-        return false;
-    };
-    if filter.extensions == ["*"] {
-        return true;
-    }
-    let Some(name) = Path::new(path).file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let name = name.to_ascii_lowercase();
-    filter.extensions.iter().any(|extension| {
-        let suffix = format!(".{}", extension.to_ascii_lowercase());
-        name.strip_suffix(&suffix)
-            .is_some_and(|stem| !stem.is_empty())
-    })
 }
 
 /// How a shown dialog ended.
@@ -271,8 +250,6 @@ impl Dialog {
 pub struct WindowsFileDialog {
     // Declared first, so the dialog is released before the filter text.
     dialog: Dialog,
-    filters: Vec<FileDialogFilter>,
-    has_filters: bool,
     /// The filter strings and spec array given to `SetFileTypes`. The SDK
     /// does not say whether it copies them, so they live as long as this
     /// value. A [`WindowsDialogCloser`] clone must not outlive it; Core drops
@@ -557,7 +534,7 @@ impl WindowsFileDialog {
         if let Some(hint) = hint {
             let path = Path::new(hint);
             // UI configuration only: no file is opened and no grant results.
-            let (folder, name) = hint_parts(path, path.is_dir());
+            let (folder, name) = hint_parts(path, hint_is_directory(hint));
             if let Some(folder) = folder.and_then(Path::to_str) {
                 let folder = wide(folder);
                 // SAFETY: `folder` is a NUL-terminated buffer that outlives the
@@ -583,8 +560,6 @@ impl WindowsFileDialog {
         }
         Ok(Self {
             dialog,
-            filters: filters.to_vec(),
-            has_filters,
             _filter_text: text,
             _filter_specs: specs,
             _default_extension: extension,
@@ -627,18 +602,11 @@ impl WindowsFileDialog {
         }
     }
 
-    /// The selection, checked against the one selected filter group.
-    #[allow(unsafe_code, reason = "GH1189 GetFileTypeIndex and Save GetResult")]
+    /// The selection as the dialog returned it, checked only by the shared
+    /// validator: pinned Electron returns a selection outside the selected
+    /// filter group unchanged (`file_dialog_win.cc`, Electron 694f458).
+    #[allow(unsafe_code, reason = "GH1189 Save GetResult")]
     fn accepted(&self) -> Result<DialogReplyV1, IpcError> {
-        let directories = self.dialog.picks_folders();
-        let group = if self.has_filters {
-            // SAFETY: live interface after Show; writes only its returned value.
-            let index = unsafe { self.dialog.base().GetFileTypeIndex() }
-                .map_err(|_| invalid("native filter selection unavailable"))?;
-            Some(selected_group(index).ok_or(invalid("native filter selection is invalid"))?)
-        } else {
-            (!self.filters.is_empty()).then_some(0)
-        };
         let reply = match &self.dialog {
             Dialog::Open { dialog, .. } => DialogReplyV1::Open {
                 canceled: false,
@@ -655,35 +623,9 @@ impl WindowsFileDialog {
                 }
             }
         };
-        check_reply(&self.filters, group, directories, reply)
+        validate_dialog_reply(&reply)?;
+        Ok(reply)
     }
-}
-
-/// Admit a native selection only if the shared validator accepts it (drive-
-/// rooted paths, bounds) and every file path matches the selected group
-/// alone. Folder results have no group: filters do not apply to them.
-fn check_reply(
-    filters: &[FileDialogFilter],
-    group: Option<usize>,
-    directories: bool,
-    reply: DialogReplyV1,
-) -> Result<DialogReplyV1, IpcError> {
-    validate_dialog_reply(&reply)?;
-    let paths: &[String] = match &reply {
-        DialogReplyV1::Open { file_paths, .. } => file_paths,
-        DialogReplyV1::Save { file_path, .. } => std::slice::from_ref(file_path),
-        DialogReplyV1::Message { .. } | DialogReplyV1::Cancel { .. } => &[],
-    };
-    if !directories
-        && paths
-            .iter()
-            .any(|path| !path_in_group(filters, group, path))
-    {
-        return Err(invalid(
-            "native selection is outside the selected filter group",
-        ));
-    }
-    Ok(reply)
 }
 
 #[allow(unsafe_code, reason = "GH1189 IFileOpenDialog result enumeration")]

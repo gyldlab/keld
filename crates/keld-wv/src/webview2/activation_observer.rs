@@ -277,6 +277,11 @@ impl ModalEntry {
         }
     }
 
+    /// Whether a native modal's `Show` is on the stack.
+    pub(super) fn presenting(&self) -> bool {
+        self.gate.borrow().presenting
+    }
+
     /// While a modal is presenting, a loop fault must not destroy its parent
     /// under `Show`. Hold the terminal command instead (Fatal when the fault
     /// latched one): `service` dismisses the modal first, and the command runs
