@@ -99,7 +99,9 @@ Run alternative negative faults independently. The numbers 4, 5 and 8 are retire
 
 ### 4.1 Identity and pending load
 
-`webContents.id` is the existing host-minted webview identity. The facade mints no number. The existing registry keeps one pending
+`webContents.id` is the existing host-minted webview identity. Bun does not receive it today: `WindowRef`
+(`crates/keld-ipc/src/window.rs:27`) has only the window id and incarnation. The successful create reply carries it as one new
+field. The facade mints no number. The existing registry keeps one pending
 load per window. Never accept identity from a page payload.
 
 ### 4.2 Navigation authority
@@ -126,7 +128,8 @@ Keep zoom default 1 and diagnose unapplied nondefault values. `setVisualZoomLeve
 
 ## 5. Boundaries
 
-Implement in the `@keld/electron` facade. Add a Core or `keld-wv` change only to deliver the existing commit fact. Do not add a
+Implement in the `@keld/electron` facade. Add a Core, `keld-ipc` or `keld-wv` change only to
+deliver the webview identity in the create reply and the existing commit fact. Do not add a
 `WebEngine` method and do not add a request tag.
 
 ## 6. Tasks
@@ -158,7 +161,8 @@ prove navigation authority. The original-app fixture must keep source bytes unch
 
 ## 8. Review gates triggered
 
-Public API. Permission model if T-4 needs a resource policy change. Wire protocol if the commit fact needs a new event field.
+Public API. Permission model if T-4 needs a resource policy change. Wire protocol for the identity
+field in the create reply, and for the commit fact if it needs a new event field.
 
 ## 9. Perf impact
 

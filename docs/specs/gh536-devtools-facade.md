@@ -72,6 +72,16 @@ Run alternative negative faults independently.
     approved grant.
   - **Expected RED:** The native observer detects an inspector-opening action.
 
+### AC-7: Keep the private selector out of release
+
+- **Given:** the release Host binary
+- **When:** a test searches it for the private inspector selector
+- **Then:** it finds no match. The same search finds the selector in the development binary.
+- **Negative control:**
+  - **Single fault:** Build the release Host with the wry `devtools` feature.
+  - **At-risk precondition:** The development search finds the selector.
+  - **Expected RED:** The release search finds the selector.
+
 ### AC-4: Refuse stale views
 
 - **Given:** a destroyed or stale view
@@ -148,7 +158,8 @@ Change the `WebContents` facade and the existing native devtools owner. Add no p
 ### T-2: Open and close
 
 - **Blocked by:** T-1
-- [ ] Implement development admission and real open and close observations. Run AC-1 to AC-5.
+- [ ] Implement development admission and real open and close observations. Remove the wry `devtools` feature from release
+  builds. Run AC-1 to AC-5 and AC-7.
 
 ### T-3: Toggle and inspect
 

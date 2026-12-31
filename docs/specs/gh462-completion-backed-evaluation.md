@@ -107,6 +107,16 @@ Run alternative negative faults independently.
   - **At-risk precondition:** Use one input at each limit and one just above it.
   - **Expected RED:** A result at the limit is rejected, or an excessive result is admitted.
 
+### AC-10: Bound retained results by bytes
+
+- **Given:** retained results just below the 64 MiB cap of §4.3 and free reservations
+- **When:** one more result completes and would exceed the cap
+- **Then:** that call rejects with the typed capacity error. The earlier results still settle once.
+- **Negative control:**
+  - **Single fault:** Omit the byte charge of a completed result.
+  - **At-risk precondition:** The reservation limits have room, so only the byte cap can refuse.
+  - **Expected RED:** The excess result is retained and resolves.
+
 ### AC-7: Ignore retired completions
 
 - **Given:** a destroyed view or retired role
@@ -218,7 +228,8 @@ Add no second encoder, worker, privileged world or unsanctioned native handle ac
 
 - **Blocked by:** T-1, B-2, B-3
 - [ ] Implement one macOS native, Core and facade result path with error propagation, load wait, stale settlement, native
-  retirement and budget accounting. Expose the public path only with these protections. Run AC-1 to AC-5, AC-7 and AC-8.
+  retirement and budget accounting. Expose the public path only with these protections. Run AC-1 to AC-5, AC-7, AC-8 and
+  AC-10.
 
 ### T-3: Remaining cells
 

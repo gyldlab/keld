@@ -128,6 +128,9 @@ Run alternative negative faults independently.
   - **Expected RED:** An operation does not use the documented route or leaves prior work
     retained.
 
+`loadFile` of a path that is not the selected original entry rejects with `KELD-CORE-051`, as today. Zettlr's PDF export loads a
+temporary HTML file, so it stays unsupported until GH-553 decides that resource rule.
+
 ### AC-8: Require real backend delivery
 
 - **Given:** a new engine hook
@@ -185,6 +188,11 @@ rules, add a second transport or add no-ops for other platforms.
 - **Blocked by:** B-1, B-2
 - [ ] Pin the GH537 event order and signatures and the GH542 classification contract. Record pending cells per event.
 
+### T-5: First slice, reload and loadFile
+
+- **Blocked by:** B-1
+- [ ] Add `reload` and `loadFile` over the existing guarded load owner. Run their arms of AC-7. No new event.
+
 ### T-2: Native observations
 
 - **Blocked by:** T-1, B-3
@@ -193,9 +201,9 @@ rules, add a second transport or add no-ops for other platforms.
 
 ### T-3: Reports and commands
 
-- **Blocked by:** T-2
-- [ ] Add app-world DOM and same-document reports, title, `loadFile`, `reload` and `stop` through the existing guards. Run AC-2 and
-  AC-5 to AC-7.
+- **Blocked by:** T-2, T-5
+- [ ] Add app-world DOM and same-document reports, title and `stop` through the existing guards. Run AC-2, AC-5, AC-6 and
+  the `stop` arm of AC-7.
 
 ### T-4: Qualify the backend
 
@@ -221,10 +229,11 @@ Keep only bounded current and pending state per view in the existing queue accou
 
 - **Status:** open
 - **Owner:** @0monish
-- **Impact:** Blocks T-1 to T-4.
+- **Impact:** Blocks T-1 to T-5.
 - **Check:** Approve this spec, the error mapping and the stop and supersession behavior.
 
-Decision (2027-01-01, delegated by @0monish): the first slice is `reload`, `loadFile` and the failure events, because Zettlr calls them.
+Decision (2027-01-01, delegated by @0monish): the first slice is `reload` and `loadFile` (T-5), because Zettlr calls them. It has no
+failure listener, so the failure events wait for T-2.
 
 ### B-2: Oracle and authority inputs
 
