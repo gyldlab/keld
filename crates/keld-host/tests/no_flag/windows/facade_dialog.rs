@@ -1969,3 +1969,93 @@ fn windows_t3_parent_retired_before_presentation_shows_no_late_message() {
     quit(run);
     dialogs.close();
 }
+
+/// Host process CPU (kernel + user) in milliseconds.
+fn host_cpu_ms(process: &std::os::windows::io::OwnedHandle) -> u64 {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: a query-rights handle to the test-owned Host and four writable
+    // locals; the call retains none of them.
+    let read = unsafe {
+        GetProcessTimes(
+            process.as_raw_handle().cast(),
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    assert_ne!(
+        read,
+        0,
+        "GetProcessTimes: {}",
+        std::io::Error::last_os_error()
+    );
+    let ticks =
+        |time: FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    (ticks(kernel) + ticks(user)) / 10_000
+}
+
+/// Host CPU over `window` while the visible `dialog` stays open.
+fn cpu_while_open(run: &FacadeRun, dialog: isize, window: Duration) -> u64 {
+    let process = open_process_for_wait(run.pid(), false);
+    let before = host_cpu_ms(&process);
+    let started = Instant::now();
+    while started.elapsed() < window {
+        assert!(live(dialog), "the dialog closed while being measured");
+        thread::park_timeout(Duration::from_millis(50));
+    }
+    host_cpu_ms(&process) - before
+}
+
+/// GH-1189: an open native dialog sends `WM_ENTERIDLE` to its Tao owner each
+/// time its queue empties; without the owner guard, Tao's answer wakes the
+/// loop again and the UI thread spins a full core. Held open for 2 s, a
+/// Message and an Open dialog each stay under 15% of one core.
+#[test]
+#[ignore = "GH-1189 operator receipt: real dialogs on the designated device"]
+fn windows_open_dialogs_leave_the_ui_thread_idle() {
+    const WINDOW: Duration = Duration::from_secs(2);
+    const BOUND_MS: u64 = 300;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+
+    let message = message_async(&mut run, id, parent, "idle-message", "drawio");
+    // The first paint and layout are not idle time.
+    thread::park_timeout(Duration::from_millis(500));
+    let message_ms = cpu_while_open(&run, message, WINDOW);
+    click(message, "Cancel");
+    let (_, parent_live) = wait_gone(&run, message, parent, Instant::now());
+    assert!(parent_live);
+    let (kind, value) = message_settled(&mut run, "idle-message");
+    assert_eq!(kind, "MESSAGE_RESULT", "{value}");
+
+    let open = open(&mut run, id, parent, "idle-open");
+    thread::park_timeout(Duration::from_millis(500));
+    let open_ms = cpu_while_open(&run, open, WINDOW);
+    press(open, IDCANCEL);
+    let (_, parent_live) = wait_gone(&run, open, parent, Instant::now());
+    assert!(parent_live);
+    let (kind, value) = settled(&mut run, "idle-open");
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
+
+    println!(
+        "KELD_GH1189_IDLE_CPU window_ms={} message_ms={message_ms} open_ms={open_ms}",
+        WINDOW.as_millis()
+    );
+    assert!(
+        message_ms < BOUND_MS && open_ms < BOUND_MS,
+        "an open dialog kept the Host busy: message {message_ms} ms, open {open_ms} ms in {WINDOW:?}"
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
