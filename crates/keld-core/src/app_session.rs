@@ -451,7 +451,6 @@ impl Drop for ValidatedBootSelection {
 struct AppBootSelection {
     root: PathBuf,
     name: String,
-    #[cfg(target_os = "macos")]
     version: Option<String>,
     entry_path: PathBuf,
     entry_file: File,
@@ -1563,7 +1562,6 @@ fn validate_from_root(root: &Path) -> Result<ValidatedBootSelection, HostAppErro
         app: AppBootSelection {
             root,
             name: parsed.name,
-            #[cfg(target_os = "macos")]
             version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
@@ -1639,6 +1637,7 @@ fn validate_windows_boot_files(
         app: AppBootSelection {
             root,
             name: parsed.name,
+            version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
             initial_window,
@@ -4052,6 +4051,7 @@ fn run_app_direct(
     let AppBootSelection {
         root,
         name,
+        version: _version,
         entry_path,
         entry_file,
         initial_window,

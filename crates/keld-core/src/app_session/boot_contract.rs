@@ -64,8 +64,6 @@ struct PermissionsDocument {
 pub(super) struct ParsedBoot {
     pub(super) schema: u8,
     pub(super) name: String,
-    /// Only the macOS development session delivers it to the application.
-    #[cfg(any(target_os = "macos", test))]
     pub(super) version: Option<String>,
     pub(super) entry: PathBuf,
     pub(super) initial: InitialWindow,
@@ -220,7 +218,6 @@ fn parse_development_shape(text: &str, probe: SchemaProbe) -> Result<ParsedBoot,
     Ok(ParsedBoot {
         schema: probe.schema,
         name,
-        #[cfg(any(target_os = "macos", test))]
         version,
         entry,
         initial,
