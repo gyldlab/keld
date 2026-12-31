@@ -3,15 +3,12 @@
 - Status: draft
 - Tracker: GH-462
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
-
-Linear: GH-462 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
+- Updated: 2027-01-01
+- Pin: 3ed167eb6442569cc423755f486e311bee957074
 
 ## 1. Goal & non-goals
 
-Make executeJavaScript resolve or reject from the actual macOS evaluation result using GH544's one endpoint codec, with bounded
+Make executeJavaScript resolve or reject from the actual macOS evaluation result using the one endpoint value codec (GH544), with bounded
 pending state and navigation/lifetime fencing.
 
 Non-goals: New value encoders, isolated-world public APIs, insertCSS and Windows/Linux completion parity are separate. The
@@ -19,22 +16,21 @@ page-world eval permission does not expose bridge or preload worlds.
 
 ## 2. Spec refs
 
-- [Owning issue GH-462](https://github.com/gyldlab/keld/issues/462) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Current fire-and-forget eval](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/engine.rs).
-- [Native eval owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/mod.rs).
-- [Engine change rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/AGENTS.md).
-- [Endpoint codec draft](https://github.com/gyldlab/keld/blob/0437c9104077e6a52c9128e4367e91c57937b22a/docs/specs/gh544-endpoint-value-codec.md).
-- [Electron executeJavaScript contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md).
-- [Eval owner issue](https://github.com/gyldlab/keld/issues/462).
-- [Retirement distinction](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel143-macos-generation-filesystem-recovery.md): local caller settlement and native quiescence are separate observations; eval retains its own owner.
+- Owning issue: [GH-462](https://github.com/gyldlab/keld/issues/462).
+- `docs/architecture/05-webview-and-native.md` governs native ownership and the engine boundary.
+- `crates/keld-wv/AGENTS.md:14` requires owner review and a live backend for a `WebEngine` change.
+- `docs/specs/kel143-macos-generation-filesystem-recovery.md` separates caller settlement from native quiescence.
+- External: [Electron `executeJavaScript`](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md), retrieved 2027-01-01: "or is rejected if the result of the code is a
+  rejected promise." and "Code execution will be suspended until web page stop loading."
 
-Verified baseline: Main WebEngine.eval returns Result<(), WvError> and is explicitly fire-and-forget. GH544 is a draft, with a
-4096-byte encoded value limit, depth 16, 256 nodes and 256 value/property visits; its Proxy trap and pre-return allocation limits
-remain explicit unresolved implementation gates.
+FACT: `WebEngine::eval` returns only admission (`crates/keld-wv/src/engine.rs:873`, `crates/keld-wv/src/wkwebview/mod.rs:1501`). The facade has no `executeJavaScript`.
 
-All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
-boundary and approves none of those changes.
+FACT: the codec exists. It allows 8,388,608 bytes, depth 16 and 256 nodes
+(`packages/@keld/kipc/src/endpoint-value-codec.ts:31`). It returns `KELD-COMPAT-100` to `KELD-COMPAT-102`
+(`packages/@keld/kipc/src/endpoint-value-codec.ts:47`). A Proxy trap can still run during encoding.
+
+FACT: the macOS bridge already takes WebKit evaluation completions for private-world work
+(`crates/keld-wv/src/wkwebview/macos_bridge.rs:4546`). That path is not a public page-world result.
 
 ## 3. Acceptance criteria
 
@@ -65,9 +61,9 @@ Run alternative negative faults independently.
 
 ### AC-3: Reject unsupported values
 
-- **Given:** Map or another GH544-forbidden result
+- **Given:** Map or another codec-forbidden result
 - **When:** encoding runs
-- **Then:** the existing typed unsupported-value outcome rejects and no lossy plain-object
+- **Then:** `KELD-COMPAT-100` rejects and no lossy plain-object
   conversion occurs.
 - **Negative control:**
   - **Single fault:** Convert Map to {} and report success.
@@ -103,15 +99,13 @@ Run alternative negative faults independently.
 
 ### AC-6: Exact shared-codec ceilings
 
-- **Given:** the GH544 exact 4096/4097-byte result boundary and independent depth/node/visit
-  boundaries
+- **Given:** the codec byte, depth and node limits at their limit and one above it
 - **When:** decoding runs
-- **Then:** exact-limit positives pass and over-limit results reject with the limit named.
+- **Then:** exact-limit results pass and over-limit results reject with `KELD-COMPAT-102`.
 - **Negative control:**
-  - **Single fault:** Apply a new larger eval-only codec limit or reject exactly 4096 bytes.
-  - **At-risk precondition:** Use the pinned GH544 V6 boundary pairs, with one input at each limit
-    and one just above it.
-  - **Expected RED:** The result at the limit is rejected or an excessive result is admitted.
+  - **Single fault:** Apply a smaller or larger eval-only limit.
+  - **At-risk precondition:** Use one input at each limit and one just above it.
+  - **Expected RED:** A result at the limit is rejected, or an excessive result is admitted.
 
 ### AC-7: Ignore retired completions
 
@@ -165,7 +159,7 @@ implements the contract.
 ### 4.2 Single envelope and codec
 
 The host-owned async wrapper captures successful value or {name,message,optional stack} failure and delegates serialization to the
-unchanged GH544 codec. Preserve undefined independently of null. The wrapper's execution result is untrusted page data;
+unchanged endpoint value codec. Preserve undefined independently of null. The wrapper's execution result is untrusted page data;
 malformed/envelope/proxy errors reject without creating host authority. Evaluate in the page world, never the privileged bridge or
 preload app world.
 
@@ -182,15 +176,14 @@ teardown/quiescence, once only. If neither is provable, retain bounded retiremen
 cap is reached. Do not replay, silently evict retained native work or call a timeout cancellation of the engine.
 
 Code bytes and encoded result bytes also consume their existing transport/codec limits; the owning implementation must account
-for queued and retired backing, not only live Promise bytes. GH544's 4096-byte value budget is authoritative. Envelope overhead
+for queued and retired backing, not only live Promise bytes. The codec byte limit (section 2) is authoritative. Envelope overhead
 has separate transport accounting and must not silently reduce the result allowance. These reservation caps do not bound all
 engine allocations or CPU work.
 
 ### 4.4 Native allocation limitation
 
-A codec byte/visit cap does not bound engine evaluation work, a malicious Proxy trap or native conversion allocation before
-callback return. GH544's admission strategy and this backend's extraction path require source qualification and pressure evidence
-before enabling arbitrary results. This draft does not mislabel a bounded JS decoder as a whole-engine memory bound.
+A codec byte or node cap does not bound engine evaluation work, a Proxy trap or native conversion before the callback returns.
+B-2 qualifies this before arbitrary results are enabled. A bounded JS decoder is not a whole-engine memory bound.
 
 ### 4.5 Lifetime and ordering
 
@@ -205,99 +198,73 @@ local timeout. No new role may inherit a retired call's correlation identity or 
 
 ### 4.6 Migration
 
-Retain fire-and-forget internal users until explicitly migrated; do not change their meaning incidentally. Add the facade Promise
-consumer, live backend callback and Core record owner together. Central registry owns new error codes; this draft uses descriptive
-categories rather than inventing numeric codes.
-
-### 4.7 Evidence and implementation admission
-
-Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
-silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
+Keep fire-and-forget internal users unchanged. Add the facade Promise consumer, the live backend callback and the Core record owner
+together. The central registry owns new error codes. This spec allocates none.
 
 ## 5. Boundaries
 
-Future changes stay in the existing engine eval seam, Core completion owner, Electron WebContents and shared GH544 codec call
-sites. No second encoder, worker, privileged world or unsanctioned native handle access.
-
-This publication changes only `docs/specs/gh462-completion-backed-evaluation.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
+Change the existing engine eval seam, the Core completion owner, the Electron `WebContents` facade and the shared codec call sites.
+Add no second encoder, worker, privileged world or unsanctioned native handle access.
 
 ## 6. Tasks
 
-### T-1: Pin the evidence and owner decisions
+### T-1: Pin the decisions
 
-- **Blocked by:** none
+- **Blocked by:** B-1
+- [ ] Pin the completion shape, the budgets, the page-world codec delivery and each value and lifetime cell.
 
-- [ ] Approve the live-backend completion shape, pending budgets and GH544 extraction/admission gates; pin all value and lifetime
-cells.
+### T-2: First result slice
 
+- **Blocked by:** T-1, B-2, B-3
+- [ ] Implement one macOS native, Core and facade result path with error propagation, load wait, stale settlement, native
+  retirement and budget accounting. Expose the public path only with these protections. Run AC-1 to AC-5, AC-7 and AC-8.
 
-### T-2: Implement the first bounded slice
-
-- **Blocked by:** T-1
-
-- [ ] Implement one macOS native-to-Core-to-facade result slice with shared-codec vectors, error/rejection propagation,
-load-wait, stale-navigation/destruction settlement, independently owned native retirement and host-session budget accounting.
-Expose the public result path only with these protections in the same slice.
-
-
-### T-3: Complete the specified behaviors
+### T-3: Remaining cells
 
 - **Blocked by:** T-2
+- [ ] Run AC-6, AC-9 and the restart controls.
 
-- [ ] Complete remaining value/lifetime cells and exact-boundary and restart controls for the existing reservation and retirement
-protections; keep the public result path fenced throughout.
-
-
-### T-4: Qualify actual backend behavior
+### T-4: Qualify the backend
 
 - **Blocked by:** T-3
-
-- [ ] Run original localStorage/result callers and native late-callback/pressure fixtures; keep other engine cells unknown.
+- [ ] Run the original draw.io result callers and late-callback and pressure fixtures. Keep other engine cells unknown.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-462;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
-
-Use independent GH544 golden bytes plus native result fixtures. Do not use encode-then-decode alone as the oracle. Synchronize
-navigation/finish/destruction with explicit native attempts. AC-4 independently observes no page execution before matching
-finish, on pending-load failure/cancellation, or on unrelated replacement; require a script-result positive for the matching finish.
-AC-9 holds the native completion seam while local terminal paths
-and generation turnover run; observe actual retained callback/closure owners separately from Promise and queue counts. Record
-releases and successful follow-up admission. A state-model test proves the reservation ledger; actual macOS callback teardown
-and release evidence must independently qualify the native boundary. Local rejection never proves native script termination.
-
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Use independent golden bytes from the codec tests plus native result fixtures. An encode and decode round trip is not an oracle.
+AC-4 observes no page execution before the matching finish, on load failure or on an unrelated replacement. It also needs a
+positive result for the matching finish. AC-9 holds native completion while callers settle and generations change. It counts the
+retained callbacks separately from Promises. A model test proves the ledger only. macOS teardown evidence qualifies the native part.
 
 ## 8. Review gates triggered
 
-Public API, WebEngine design review and wire owner if completion messages change. Unsafe review applies to any new native call
-outside existing sanctioned wrappers. GH544 approval is prerequisite.
-
-Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Public API, `WebEngine` design review, and wire protocol if completion messages change. Unsafe review for any new native call.
 
 ## 9. Perf impact
 
-Bound owned pending records under the proposed caps and use current codec limits. Native evaluation/Proxy execution remains
-outside those simple bounds; no memory/CPU safety or latency number is claimed without evidence.
-
-No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
+Retained work is bounded only by the B-1 caps. With 8 MiB results, a count cap alone does not give a useful byte bound. No memory,
+CPU or latency number is claimed.
 
 ## 10. Open questions, blockers & unknowns
 
-The following decisions block implementation.
+### B-1: Budgets and contract approval
 
-1. Approve the 32-per-view-lifetime/128-per-host-session proposal, timeout semantics and correlated native-quiescence receipt.
-   No role restart may reset unresolved native charges; inability to prove quiescence is an explicit admission blocker.
-2. Resolve GH544's pre-return extraction/Proxy admission limitations for this live backend.
-3. Approve native callback shape, result-envelope transport accounting and error-registry additions.
+- **Status:** open
+- **Owner:** @0monish
+- **Impact:** Blocks T-1 to T-4.
+- **Check:** Approve this spec, the 32 and 128 reservation caps, timeout behavior, the native quiescence receipt, and a byte bound
+  for retained results.
 
-Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
-acceptance gap, not evidence of a completed feature.
+### B-2: Extraction safety
+
+- **Status:** open
+- **Owner:** GH462 implementer with the codec owner (GH544)
+- **Impact:** Blocks T-2 to T-4.
+- **Check:** Show the Proxy trap and pre-return allocation behavior of the live backend, and the approved admission rule.
+
+### B-3: Callback and error shape
+
+- **Status:** open
+- **Owner:** @0monish with the error registry owner
+- **Impact:** Blocks T-2 to T-4.
+- **Check:** Approve the native callback shape, envelope byte accounting and new error codes.

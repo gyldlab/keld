@@ -3,11 +3,8 @@
 - Status: draft
 - Tracker: GH-538
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
-
-Linear: GH-538 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
+- Updated: 2027-01-01
+- Pin: 3ed167eb6442569cc423755f486e311bee957074
 
 ## 1. Goal & non-goals
 
@@ -18,23 +15,28 @@ Non-goals: Navigation policy, new-window admission, other platforms and another 
 
 ## 2. Spec refs
 
-- [Owning issue GH-538](https://github.com/gyldlab/keld/issues/538) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Engine and native events](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/engine.rs).
-- [macOS navigation adapter](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/mod.rs).
-- [Engine method rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/AGENTS.md).
-- [Electron webContents events](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md).
-- [Navigation owner issue](https://github.com/gyldlab/keld/issues/538).
-- [Authority ordering correction](https://github.com/gyldlab/keld/issues/459#issuecomment-6371834142).
+- Owning issue: [GH-538](https://github.com/gyldlab/keld/issues/538).
+- `docs/architecture/05-webview-and-native.md` governs native ownership and the engine boundary.
+- `crates/keld-wv/AGENTS.md:14` requires owner review and a live backend for a `WebEngine` change.
+- [GH459 authority order](https://github.com/gyldlab/keld/issues/459#issuecomment-6371834142).
+- External: [Electron webContents events](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md).
+- Callers: Zettlr calls [`reload`](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/menu/menu.darwin.ts#L560)
+  and [`loadFile`](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/commands/exporter/pdf-exporter.ts#L61).
 
-Verified baseline at `7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060`: selected-original navigation already has correlated native facts
-and [facade finish dispatch](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/browser-window.ts#L1159-L1177),
-plus current getURL/destroyed behavior. These are not the complete GH538 event vocabulary or GH537 qualification. The issue
-assigns DOMContentLoaded and same-document reporting to the app world; those reports are informational and
-cannot establish trusted navigation authority.
+FACT: these parts exist. Extend them.
 
-All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
-boundary and approves none of those changes.
+| Existing behavior | Evidence |
+|---|---|
+| The macOS adapter observes commit, finish, provisional start and both failures | `crates/keld-wv/src/wkwebview/macos_navigation_owner.rs:256` |
+| Original-load facts carry start, commit, finish, fail and revoke | `crates/keld-wv/src/engine.rs:537` |
+| A native load failure rejects `loadURL` with `KELD-CORE-052` | `crates/keld-core/src/app_session/window_router.rs:1821` |
+| The facade emits `did-finish-load`, `getURL` and `destroyed` | `packages/@keld/electron/src/browser-window.ts:285`, `packages/@keld/electron/src/browser-window.ts:1159` |
+
+FACT: the facade emits no other navigation event and has no `getTitle`, `isLoading`, `loadFile`, `reload` or `stop` on
+`webContents` (`packages/@keld/electron/src/browser-window.ts:285`).
+
+The issue assigns DOMContentLoaded and same-document reports to the app world. Those reports are information only. They give no
+navigation authority.
 
 ## 3. Acceptance criteria
 
@@ -171,88 +173,67 @@ and facade consumer in the same implementing PR. Reporter registration and teard
 navigate/destroy/role retirement release state. Existing narrow GH459 consumers migrate to the extended signal owner without
 duplicate dispatch.
 
-### 4.6 Evidence and implementation admission
-
-Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
-silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
-
 ## 5. Boundaries
 
-Future implementation stays in the macOS engine adapter, current host navigation owner and compatibility WebContents facade. Do
-not change navigation guard semantics, invent a second transport or enable unsupported platform no-ops.
-
-This publication changes only `docs/specs/gh538-macos-navigation-vocabulary.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
+Change the macOS engine adapter, the current host navigation owner and the `WebContents` facade. Do not change navigation guard
+rules, add a second transport or add no-ops for other platforms.
 
 ## 6. Tasks
 
-### T-1: Pin the evidence and owner decisions
+### T-1: Pin the oracle
 
-- **Blocked by:** none
+- **Blocked by:** B-1, B-2
+- [ ] Pin the GH537 event order and signatures and the GH542 classification contract. Record pending cells per event.
 
-- [ ] Pin GH537 oracle signatures/order and GH542 trusted classification contract; record per-event pending cells.
+### T-2: Native observations
 
+- **Blocked by:** T-1, B-3
+- [ ] Extend the existing observations and completion state with the missing signals. Run AC-1, AC-3, AC-4 and AC-8. Keep one
+  finish dispatch.
 
-### T-2: Implement the first bounded slice
-
-- **Blocked by:** T-1
-
-- [ ] Extend existing correlated native observations and shared completion/state consumption for the missing signals, with
-old-attempt negative controls. Preserve the existing selected finish path without duplicate dispatch.
-
-
-### T-3: Complete the specified behaviors
+### T-3: Reports and commands
 
 - **Blocked by:** T-2
+- [ ] Add app-world DOM and same-document reports, title, `loadFile`, `reload` and `stop` through the existing guards. Run AC-2 and
+  AC-5 to AC-7.
 
-- [ ] Add constrained app-world DOM/same-document reporting and loadFile/reload/stop facade routing through existing guards.
-
-
-### T-4: Qualify actual backend behavior
+### T-4: Qualify the backend
 
 - **Blocked by:** T-3
-
-- [ ] Run real native success/failure/redirect/hash/subframe/title/destruction fixtures and update only evidenced vocabulary
-cells.
+- [ ] Run native success, failure, redirect, hash, subframe, title and destroy fixtures. Update only evidenced cells.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-538;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
-
-Use a controlled multi-frame local corpus with explicit native attempt IDs and barriers. Inject forged/stale reporter messages
-separately from genuine native commit callbacks. Assert event ordering and Promise settlement independently; do not compare two
-implementations driven by the same synthetic signal list alone.
-
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Use a local multi-frame corpus with native attempt IDs and barriers. Inject forged and stale reports apart from real native
+callbacks. Assert event order and Promise settlement separately. Do not compare two consumers of one synthetic signal list.
 
 ## 8. Review gates triggered
 
-Public API and WebEngine design review; wire and permission owners review any actual boundary amendment. GH537/GH542 qualification
-remains prerequisite.
-
-Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Public API and `WebEngine` design review. Wire protocol for new event fields. Permission model for any guard change.
 
 ## 9. Perf impact
 
-Retain only bounded per-view current/pending attempt state and existing queue accounting. Measure callback churn under repeated
-navigation; no first-paint or throughput claim.
-
-No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
+Keep only bounded current and pending state per view in the existing queue accounting. No first-paint or throughput claim.
 
 ## 10. Open questions, blockers & unknowns
 
-The following decisions block implementation.
+### B-1: Contract approval
 
-1. Approve complete GH537 order/error/frame mappings and stop/supersession behavior.
-2. Qualify trusted native classification and app-world reporter provenance/lifetime.
-3. Approve any new live-engine hook and shared schema with current owners; other engines remain unknown.
+- **Status:** open
+- **Owner:** @0monish
+- **Impact:** Blocks T-1 to T-4.
+- **Check:** Approve this spec, the error mapping and the stop and supersession behavior.
 
-Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
-acceptance gap, not evidence of a completed feature.
+### B-2: Oracle and authority inputs
+
+- **Status:** open
+- **Owner:** GH537 and GH542 owners
+- **Impact:** Blocks T-1 to T-4.
+- **Check:** Supply the recorded event order, frame scope and trusted same-document classification.
+
+### B-3: Engine hook
+
+- **Status:** open
+- **Owner:** `keld-wv` owner
+- **Impact:** Blocks T-2 to T-4.
+- **Check:** Approve each new hook and shared schema with its live macOS backend.

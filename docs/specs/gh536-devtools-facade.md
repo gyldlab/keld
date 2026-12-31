@@ -3,11 +3,8 @@
 - Status: draft
 - Tracker: GH-536
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
-
-Linear: GH-536 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
+- Updated: 2027-01-01
+- Pin: 3ed167eb6442569cc423755f486e311bee957074
 
 ## 1. Goal & non-goals
 
@@ -19,21 +16,21 @@ Inspectability alone is not inspector-window state.
 
 ## 2. Spec refs
 
-- [Owning issue GH-536](https://github.com/gyldlab/keld/issues/536) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Engine devtools action](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/engine.rs).
-- [macOS action implementation](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/mod.rs).
-- [Engine rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/AGENTS.md).
-- [Electron devtools members](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md).
-- [Policy decision owner](https://github.com/gyldlab/keld/issues/397).
-- [Facade issue](https://github.com/gyldlab/keld/issues/536).
+- Owning issue: [GH-536](https://github.com/gyldlab/keld/issues/536). Policy decision: [GH-397](https://github.com/gyldlab/keld/issues/397).
+- `docs/architecture/05-webview-and-native.md` governs native ownership and the engine boundary.
+- External: [Electron devtools members](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md), retrieved 2027-01-01: "Emitted when DevTools is opened."
+- Callers: draw.io calls [`openDevTools`](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L1027-L1032).
+  Zettlr calls [`toggleDevTools`](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/menu/menu.darwin.ts#L568)
+  and [`inspectElement`](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/windows/index.ts#L196).
 
-Verified baseline: Current macOS WebEngine.devtools dispatches Open/Close to wry and returns Result<(), WvError>. That return does
-not establish an open-state observation. The issue proposes a release grant but says its policy amendment does not exist; this
-draft keeps release behavior closed until that owner approves it.
+FACT: `WebEngine::devtools` takes `Open` or `Close` and returns no state (`crates/keld-wv/src/engine.rs:111`, `crates/keld-wv/src/engine.rs:888`, `crates/keld-wv/src/wkwebview/mod.rs:1518`). The facade has no
+devtools member.
 
-All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
-boundary and approves none of those changes.
+FACT: `keld-wv` enables the wry `devtools` feature, so release builds compile the open and close calls (`crates/keld-wv/Cargo.toml:80`).
+Only debug builds make the guarded view inspectable (`crates/keld-wv/src/media.rs:346`).
+
+FACT: in wry 0.56.1, the macOS open, close and `is_devtools_open` calls use the private `_inspector` selector
+([source](https://docs.rs/crate/wry/0.56.1/source/src/wkwebview/mod.rs), retrieved 2027-01-01).
 
 ## 3. Acceptance criteria
 
@@ -101,17 +98,14 @@ Run alternative negative faults independently.
 
 ### AC-6: Qualify coordinate inspection
 
-- **Given:** inspectElement coordinates
-- **When:** the qualified backend supports the operation
-- **Then:** it inspects the requested approved coordinate space; otherwise a typed unsupported
-  outcome preserves policy.
+- **Given:** `inspectElement` coordinates in a development build
+- **When:** the backend has qualified the operation
+- **Then:** it inspects the approved coordinate space. An unqualified operation or invalid coordinates give a typed unsupported
+  outcome with no native effect. A release build follows AC-3.
 - **Negative control:**
-  - **Single fault:** Silently map inspectElement to open-at-default or accept invalid
-    coordinates.
-  - **At-risk precondition:** Run the supported coordinate fixture and the invalid or unsupported
-    control separately.
-  - **Expected RED:** The inspector receives the wrong location or the unsupported call produces a
-    native effect.
+  - **Single fault:** Silently map `inspectElement` to a default open, or accept invalid coordinates.
+  - **At-risk precondition:** Run the coordinate fixture and the invalid control separately.
+  - **Expected RED:** The inspector receives the wrong location, or an unsupported call has a native effect.
 
 ## 4. Design
 
@@ -139,91 +133,61 @@ Native callbacks stay on the UI owner and pass existing host identity to the fac
 mirror state. Add action, observable and consumer in the same slice; no standalone state flag or second inspector manager. Release
 paths retain current denial while development support is qualified.
 
-### 4.5 Evidence and implementation admission
-
-Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
-silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
-
 ## 5. Boundaries
 
-Future changes stay in WebContents facade and the existing native devtools owner. Do not expose private native APIs in release,
-grant web.devtools implicitly or alter other debug facilities.
-
-This publication changes only `docs/specs/gh536-devtools-facade.md` and grouped-PR/issue metadata. Shared policies, architecture,
-generated schemas, code and unrelated work remain with their existing owners.
+Change the `WebContents` facade and the existing native devtools owner. Add no private native call to a release path. Grant no
+`web.devtools` key and do not change other debug facilities.
 
 ## 6. Tasks
 
-### T-1: Pin the evidence and owner decisions
+### T-1: Observation matrix
 
-- **Blocked by:** none
+- **Blocked by:** B-1, B-2
+- [ ] Record open, close, inspect and state observation per member for the pinned macOS and wry versions.
 
-- [ ] Resolve GH397's current OS/source/observation matrix and record pending/divergent cells per member.
-
-
-### T-2: Implement the first bounded slice
+### T-2: Open and close
 
 - **Blocked by:** T-1
+- [ ] Implement development admission and real open and close observations. Run AC-1 to AC-5.
 
-- [ ] Implement shared dev-mode admission and real open/close observations with facade close and native user-closure controls.
-
-
-### T-3: Complete the specified behaviors
+### T-3: Toggle and inspect
 
 - **Blocked by:** T-2
+- [ ] Implement toggle and inspect only where qualified. Run the toggle arm of AC-2 and AC-6.
 
-- [ ] Implement toggle/inspect only where qualified, including toggle-close of an open inspector, with lifetime and coordinate
-tests and truthful unsupported outcomes.
-
-
-### T-4: Qualify actual backend behavior
+### T-4: Qualify the backend
 
 - **Blocked by:** T-3
-
-- [ ] Run dev and release binaries against real inspector visibility and event receipts; update supported rows individually.
+- [ ] Run development and release binaries against real inspector visibility. Update supported rows one by one.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-536;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
+Observe the actual inspector and the user close action. A command counter does not prove open state. Exercise every entry point in
+a release binary.
 
-Observe the actual native inspector and user close action; a mocked command counter cannot prove open state. Exercise every entry
-point in a release binary. Record OS/API availability, view lifetime and native callback teardown.
-
-For AC-1, subscribe before calling openDevTools. Verify one `devtools-opened` event for the actual native opening.
-For AC-2, independently reopen and observe the inspector before each closure route. Test user close, facade close and open-state
-toggle separately. Each route must observe actual close, false mirror and exactly one closed event. A no-op facade close or an
-always-open toggle is an independent RED control for its own route.
-
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+For AC-1, subscribe before the call. For AC-2, reopen and observe the inspector before each close route. Test user close, facade
+close and toggle separately. Each route needs a false mirror and exactly one `devtools-closed` event.
 
 ## 8. Review gates triggered
 
-Public API and WebEngine design review; permission-model gate for any future release key remains blocked. Unsafe review only for
-newly sanctioned native operations.
-
-Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Public API and `WebEngine` design review. Permission model for any release key. Unsafe review for any new native operation.
 
 ## 9. Perf impact
 
-No new work in release beyond existing refusal; callbacks only for qualified development views. Measure retained observer state
-after repeated open/close/destroy; no performance benefit claimed.
-
-No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
+Release builds do no new work. Development builds keep callbacks only for live views. No performance claim.
 
 ## 10. Open questions, blockers & unknowns
 
-The following decisions block implementation.
+### B-1: Contract approval
 
-1. Qualify native open/close/inspect and reliable state observations under GH397.
-2. Keep any release grant blocked until the permission owner approves exact semantics.
-3. Approve coordinate mapping and unsupported-operation diagnostics without false success.
+- **Status:** open
+- **Owner:** @0monish
+- **Impact:** Blocks T-1 to T-4. A release grant stays refused until the permission owner approves its exact meaning.
+- **Check:** Approve this spec, the coordinate space and the unsupported diagnostic.
 
-Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
-acceptance gap, not evidence of a completed feature.
+### B-2: Observation method
+
+- **Status:** open
+- **Owner:** GH-397 decision owner
+- **Impact:** Blocks T-1 to T-4. An unobservable member stays unsupported.
+- **Check:** Decide if a development-only private selector is acceptable. Name the open and close observation.

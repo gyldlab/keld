@@ -3,47 +3,42 @@
 - Status: draft
 - Tracker: GH-459
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
-
-Linear: GH-459 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
+- Updated: 2027-01-01
+- Pin: 3ed167eb6442569cc423755f486e311bee957074
 
 ## 1. Goal & non-goals
 
-Expose the existing host-minted webview identity and a correlated loadURL path whose Promise resolves after the matching
-did-finish-load listeners, without weakening resource or navigation authority.
+Complete the first-proof `webContents` facade: the host-minted identity, `loadURL` on `webContents`, `did-navigate`, and the
+registration-safe members that draw.io calls. Do not weaken resource or navigation authority.
 
 Non-goals: GH538 owns full navigation/failure vocabulary; GH462 owns result evaluation; GH543 owns message delivery. Policy,
 preload worlds, new-window admission and session ownership remain separate.
 
 ## 2. Spec refs
 
-- [Owning issue GH-459](https://github.com/gyldlab/keld/issues/459) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Current facade and identity](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/browser-window.ts).
-- [Engine navigation](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/engine.rs).
-- [Native implementation](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/mod.rs).
-- [Registry owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-core/src/app_session/window_registry.rs).
-- [N1 wire collision and policy correction](https://github.com/gyldlab/keld/issues/459#issuecomment-6560238948).
-- [Single navigation-authority dependency](https://github.com/gyldlab/keld/issues/459#issuecomment-6371834142).
-- [Electron webContents contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md).
-- [Later D1 policy and package-pair adoption](https://github.com/gyldlab/keld/issues/553#issuecomment-6561790580).
-- [Scoped D1 native-positive and local integration handoff](https://github.com/gyldlab/keld/issues/553#issuecomment-6563380170).
+- Owning issue: [GH-459](https://github.com/gyldlab/keld/issues/459).
+- `docs/architecture/05-webview-and-native.md` governs native ownership and the engine boundary.
+- External: [Electron `loadURL`](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md), retrieved 2027-01-01: "the promise will resolve when the page has finished loading".
 
-Verified baseline at `7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060`: selected-original `BrowserWindow.loadURL` waits for the actual
-Finished fact and WebContents exposes `getURL` and destruction. [Current facade](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/packages/@keld/electron/src/browser-window.ts#L785-L805).
-This does not establish WebContents.loadURL or every GH459 cell. WebEngine.navigate alone still returns admission. The earlier N1
-record identified a proposed wire-tag collision and policy gap. Later D1 comments adopt
-an exact scoped policy/Host-package pair and report local native positives; full independent review, mutation controls and
-whole-app acceptance remain open.
+FACT: these parts exist. This spec does not change them.
 
-All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
-boundary and approves none of those changes.
+| Existing behavior | Evidence |
+|---|---|
+| `BrowserWindow.loadURL` waits for the actual Finished fact | `packages/@keld/electron/src/browser-window.ts:785` |
+| The Host sends the finish event before it sends the load reply | `crates/keld-core/src/app_session/window_router.rs:563` |
+| The facade emits `did-finish-load` for the current document only | `packages/@keld/electron/src/browser-window.ts:1159` |
+| A second pending load gets `KELD-CORE-050` | `crates/keld-core/src/app_session/window_registry.rs:76`, `crates/keld-core/src/app_session/window_registry.rs:1137` |
+| A native load failure gets `KELD-CORE-052` | `crates/keld-core/src/app_session/window_router.rs:1821` |
+| A destroy retires the pending load call | `crates/keld-core/src/app_session/window_registry/tests/original_load_context.rs:162` |
+| A stale context cannot answer a successor call | `crates/keld-core/src/app_session/window_router/tests/original_load.rs:119` |
+| `CreateWithPreload` and `LoadUrl` are distinct requests | `crates/keld-ipc/src/window.rs:226`, `crates/keld-ipc/src/window.rs:243` |
+| `getURL`, `isDestroyed` and `destroyed` | `packages/@keld/electron/src/browser-window.ts:285`, `packages/@keld/electron/src/browser-window.ts:319` |
+
+FACT: `webContents` has no `id`, no `loadURL`, no `did-navigate` and no zoom members (`packages/@keld/electron/src/browser-window.ts:285`).
 
 ## 3. Acceptance criteria
 
-Run alternative negative faults independently.
+Run alternative negative faults independently. The numbers 4, 5 and 8 are retired: section 2 shows that behavior as existing.
 
 ### AC-1: Real webContents identity
 
@@ -57,16 +52,15 @@ Run alternative negative faults independently.
     fixture.
   - **Expected RED:** At least one exposed ID disagrees with its corresponding Host identity.
 
-### AC-2: Finish precedes settlement
+### AC-2: One load path
 
-- **Given:** an admitted file load
-- **When:** the matching native finish arrives
-- **Then:** did-finish-load listeners run once before the associated Promise resolves.
+- **Given:** an admitted original entry and a `did-finish-load` listener
+- **When:** `webContents.loadURL` is called
+- **Then:** it uses the existing `BrowserWindow.loadURL` call, and the listener runs once before the Promise resolves.
 - **Negative control:**
-  - **Single fault:** Resolve on command admission or commit rather than matching finish.
-  - **At-risk precondition:** Observe command admission and commit first. Withhold the matching
-    finish until separately observed.
-  - **Expected RED:** The Promise settles before the matching finish listener.
+  - **Single fault:** Resolve `webContents.loadURL` on command admission.
+  - **At-risk precondition:** Withhold the matching native finish until the admission is observed.
+  - **Expected RED:** The Promise settles before the listener runs.
 
 ### AC-3: Document and hash identity
 
@@ -78,30 +72,6 @@ Run alternative negative faults independently.
   - **At-risk precondition:** Record the committed document identity before issuing the
     same-document observation.
   - **Expected RED:** An extra did-navigate appears or the document identity changes.
-
-### AC-4: Destroy ends pending work
-
-- **Given:** destruction while a load is pending
-- **When:** the host releases the webview
-- **Then:** destroyed fires once, isDestroyed is true and pending work terminates once with the
-  registered destroyed outcome.
-- **Negative control:**
-  - **Single fault:** Keep the old completion callback alive and resolve it after destruction.
-  - **At-risk precondition:** The load remains pending when the existing native owner releases the
-    view.
-  - **Expected RED:** A released view settles new success or records more than one terminal
-    outcome.
-
-### AC-5: Ignore stale load observations
-
-- **Given:** stale caller, old attempt or retired document completion
-- **When:** it arrives
-- **Then:** it cannot settle the current load or restore prior authority.
-- **Negative control:**
-  - **Single fault:** Match only webview ID and ignore attempt/document/role correlation.
-  - **At-risk precondition:** A current load is pending while an unrelated or retired observation
-    arrives from the existing owner.
-  - **Expected RED:** The observation settles the wrong load or changes its eligibility.
 
 ### AC-6: Draw.io finish listener
 
@@ -125,146 +95,87 @@ Run alternative negative faults independently.
   - **At-risk precondition:** Use the original registration-safe, unqualified new-window case.
   - **Expected RED:** The independent window census records a new window.
 
-### AC-8: Distinct generated requests
-
-- **Given:** the shared CreateWithPreload and LoadUrl schema candidates
-- **When:** independent vectors are decoded by Rust and TypeScript
-- **Then:** both variants remain distinct and all existing vectors retain their meaning.
-- **Negative control:**
-  - **Single fault:** Assign both requests the same numeric tag; both decoders' discriminant
-    controls must fail.
-  - **At-risk precondition:** Each independent Rust and TypeScript decoder receives both approved
-    request shapes.
-  - **Expected RED:** The schema conflates the requests or changes an existing vector.
-
 ## 4. Design
 
-### 4.1 Host identity and pending record
+### 4.1 Identity and pending load
 
-Reuse GH531's host registry and existing webview IDs. Retain at most one admitted pending load per view for this first slice; a
-second concurrent call is rejected with a registered busy outcome until the broader supersession contract is approved. Correlate
-authenticated role, view, current navigation identity and native attempt; never accept identity from a page payload.
+`webContents.id` is the existing host-minted webview identity. The facade mints no number. The existing registry keeps one pending
+load per window. Never accept identity from a page payload.
 
 ### 4.2 Navigation authority
 
-Consume GH542's one host-owned navigation state. A trusted explicit full-document load revokes before engine entry; matching
-replacement commit uses that owner's checked transition. Failed/cancelled loads do not resurrect the old document lease.
-Same-document preservation requires trusted classification, not URL-string similarity or a renderer claim.
+Use the one host-owned navigation state (GH542). A same-document change keeps the document identity only after trusted
+classification. URL text similarity and renderer claims are not classification.
 
-### 4.3 Completion and failures
+### 4.3 Completion
 
-Engine command success means admission only. The selected-original path already carries [MacOriginalNavigation](https://github.com/gyldlab/keld/blob/7fd8c65ec2fe389db0bb9b4d4a7679d088ac6060/crates/keld-wv/src/engine.rs#L418-L427)
-with `NativeNavigationContext` (operation and view) and actual start/commit/finish/failure observations. Reuse that existing
-completion owner and correlate the matching attempt; `NavigationReady` is the initial startup milestone, not load completion.
-Matching finish emits listeners, then settles that request. Engine refusal,
-destruction and role/authority retirement terminalize pending state once; do not leave a Promise hanging because full
-did-fail-load vocabulary is deferred. GH538 supplies complete error-event semantics without creating another completion owner.
+`webContents.loadURL` delegates to the existing path. `did-navigate` comes from the existing native commit fact
+(`crates/keld-wv/src/engine.rs:537`). Do not add a second completion record. GH538 owns the other events.
 
-### 4.4 Wire allocation
+### 4.4 Resource gate
 
-Preserve the N1 correction: old request tags and concurrent CreateWithPreload/LoadUrl candidates must be reconciled in one owning
-schema ledger. Do not assume tag 7 or fall back to tag 6. Generated Rust/TypeScript codecs and independent literal vectors land
-together. No second parser, channel or implicit navigation during create.
+The existing resource owner keeps file containment. `loadURL` admits only the selected original entry (`crates/keld-core/src/app_session/window_router.rs:1676`). This spec does
+not widen that set and does not reopen the
+[GH553 policy choice](https://github.com/gyldlab/keld/issues/553#issuecomment-6561790580).
 
-### 4.5 Resource and CSP gate
+### 4.5 Compatibility surface
 
-File containment stays with the existing resource owner. Preserve the later GH553 D1 adoption: one verified
-original-editor-offline selector, H2 header, trusted Core window binding and exact Host/provider pairing for its explicit Legacy
-local-demo scope. Do not reopen that adopted choice or broaden it. The public comments report native positives but do not publish
-a general production approval. Reconcile the exact current source and qualified packed pair before enabling this load path;
-missing/changed policy still refuses before response bytes. Unchanged assets and truthful URL/UA/query remain mandatory.
-
-### 4.6 Compatibility surface
-
-Keep zoom default 1 and diagnose unapplied nondefault values. setVisualZoomLevelLimits is a documented no-op Promise for the
-scoped compatibility slice. before-input-event and future navigation handlers are registration-only; pasteAndMatchStyle is a typed
-unsupported operation. will-attach-webview never emits while webviewTag is unsupported. The facade remains the permanent Electron
-vocabulary owner.
-
-### 4.7 Evidence and implementation admission
-
-Use the cited immutable source and re-read live owner claims before implementation. A public issue receipt is reported evidence,
-not a test run performed by this drafting session. Reuse current owners and generated contracts; approval of this draft must not
-silently approve an upstream draft dependency. Keep each unavailable native or policy prerequisite visible.
+Keep zoom default 1 and diagnose unapplied nondefault values. `setVisualZoomLevelLimits` is a documented no-op Promise.
+`before-input-event` and later navigation handlers are registration-only. `pasteAndMatchStyle` is a typed unsupported operation.
+`will-attach-webview` never emits while `webviewTag` is unsupported. The facade owns the Electron vocabulary.
 
 ## 5. Boundaries
 
-Future implementation stays in BrowserWindow/WebContents, the existing window request/completion owner and current native
-navigation adapter. Do not introduce a new WebEngine method for this first slice or assign policy by issue label.
-
-This publication changes only `docs/specs/gh459-macos-webcontents-navigation.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
+Implement in the `@keld/electron` facade. Add a Core or `keld-wv` change only to deliver the existing commit fact. Do not add a
+`WebEngine` method and do not add a request tag.
 
 ## 6. Tasks
 
-### T-1: Pin the evidence and owner decisions
+### T-1: Identity and load on webContents
 
-- **Blocked by:** none
+- **Blocked by:** B-1
+- [ ] Add `id` and `loadURL` over the existing owners. Run AC-1 and AC-2.
 
-- [ ] Reconcile N1's exact shared schema with the later scoped D1 policy/Host-pair adoption; record pending
-identity/order/registration cells without reopening approved scoped choices.
-
-
-### T-2: Implement the first bounded slice
+### T-2: Commit event
 
 - **Blocked by:** T-1
+- [ ] Deliver `did-navigate` from the commit fact. Run AC-3.
 
-- [ ] Reconcile authenticated load admission and correlated completion with the existing selected-original native event seam and its shared
-engine declarations. Retain one completion record and terminal failures; add no parallel completion path.
+### T-3: Registration-safe members
 
+- **Blocked by:** T-1
+- [ ] Add the zoom members and the new-window refusal. Run AC-6 and AC-7.
 
-### T-3: Complete the specified behaviors
+### T-4: Qualify the backend
 
-- **Blocked by:** T-2
-
-- [ ] Add the permanent facade members and registration-safe divergences with independent decoder/identity/order controls.
-
-
-### T-4: Qualify actual backend behavior
-
-- **Blocked by:** T-3
-
-- [ ] Run real native unchanged-original file navigation, resource/CSP negatives and destruction/stale-attempt races; update only
-proved cells.
+- **Blocked by:** T-2, T-3, B-2
+- [ ] Run the unchanged original file navigation on macOS with resource and destroy controls. Update only proved cells.
 
 ## 7. Test plan & evidence
 
-Every AC has a distinct observable and negative mutation in section 3. Map the resulting tests and evidence rows to GH-459;
-preserve pending-fail/unknown status until the actual implementing commit passes the relevant fixture.
-
-Drive independent Rust/TypeScript literal vectors and actual host identity readback. Separate command admission, native commit and
-finish. The real original-app fixture must preserve source bytes and prove guarded resource/CSP behavior; model success cannot
-qualify navigation authority.
-
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Use native identity readback for AC-1. Separate command admission, commit and finish for AC-2 and AC-3. A model test does not
+prove navigation authority. The original-app fixture must keep source bytes unchanged.
 
 ## 8. Review gates triggered
 
-Public API, existing wire-schema owner and resource/permission owner alignment. The unresolved N1 wire/policy conditions block
-implementation, not docs publication.
-
-Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Public API. Permission model if T-4 needs a resource policy change. Wire protocol if the commit fact needs a new event field.
 
 ## 9. Perf impact
 
-One bounded pending load per view, existing transport limits and one authority owner. Measure retained records after
-failure/navigation churn; no startup or paint timing claim.
-
-No numerical product performance claim is made without a reproducible pinned workload, environment and receipt.
+No budget moves. One pending load per window already bounds the retained work. No latency claim.
 
 ## 10. Open questions, blockers & unknowns
 
-The following decisions block implementation.
+### B-1: Contract approval
 
-1. Approve the shared request-tag ledger without collision.
-2. Reconcile the current published source and packed Host/provider pair with the later D1 scoped adoption; complete remaining
-independent mutation/whole-app qualification for this load path.
-3. Approve initial concurrent-load refusal and terminal error registration with GH538 and the central error owner.
+- **Status:** open
+- **Owner:** @0monish
+- **Impact:** Blocks T-1 to T-4.
+- **Check:** Approve this spec.
 
-Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an
-acceptance gap, not evidence of a completed feature.
+### B-2: Original load qualification
+
+- **Status:** open
+- **Owner:** @0monish with the GH553 policy owner
+- **Impact:** Blocks T-4 and each compatibility claim for the original load path.
+- **Check:** Record the mutation controls and the whole-app run for the adopted policy and Host package pair.
