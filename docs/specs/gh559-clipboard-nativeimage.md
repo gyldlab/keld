@@ -3,312 +3,239 @@
 - Status: draft
 - Tracker: GH-559
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
-
-Related tracking: #517.
-Publication: grouped future implementation pack; docs only, do not merge.
+- Updated: 2027-01-01
+- Pin: 3ed167eb6442569cc423755f486e311bee957074
 
 ## 1. Goal & non-goals
 
-Implement the pinned Electron clipboard promise shapes and the synchronous PNG NativeImage subset used by draw.io. Clipboard
-effects pass the existing Host guard; NativeImage conversion produces a validated local value with a pixel/dimension oracle.
-Each clipboard batch is one OS commit.
+draw.io's `clipboardAction` calls `writeText`, `readText` and `write` with one PNG and one HTML representation
+([caller](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L4278-L4298)).
+It builds the PNG with synchronous `nativeImage.createFromDataURL(url).toPNG()`. This spec makes that action run
+unmodified on macOS. Each `write` is one OS commit.
 
-Non-goals: No synchronous Electron 43 clipboard compatibility, clipboard.read/has/clear/selection, arbitrary MIME formats, file references,
-raw OS formats, bookmarks, general NativeImage member family or new renderer authority. Original-app activation remains
-scheduled by its existing product owner.
+Existing at Pin: the `ClipboardItem` constructor (`packages/@keld/electron/src/unsupported-bindings.ts:63-78`).
+`clipboard` and `nativeImage` still refuse (`packages/@keld/electron/src/unsupported-bindings.ts:49-55`, `:90`).
+
+Non-goals:
+
+- `ClipboardItem.types` and `getType`: no draw.io caller. They keep refusing.
+- Synchronous Electron 43 clipboard methods, and `clipboard.read`, `has`, `clear` and `selection`.
+- Other MIME types, file references, raw OS formats and bookmarks.
+- Other `nativeImage` members. Windows and Linux.
 
 ## 2. Spec refs
 
-- [Owning issue](https://github.com/gyldlab/keld/issues/559)
-- [Architecture 03 system literals](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md)
-- [Architecture 05 native ownership](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md)
-- [Existing blocking transport](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh527-worker-owned-blocking-call-transport.md)
-- [Clipboard contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/clipboard.md)
-- [ClipboardItem payload contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/clipboard-item.md)
-- [NativeImage contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/native-image.md)
-- [NativeImage implementation](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/api/electron_api_native_image.cc)
-- [Actual draw.io clipboard caller](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js)
-
-Verified source and limits: The pinned draw.io clipboardAction awaits writeText/readText and constructs one ClipboardItem containing a PNG Blob and an HTML
-string. NativeImage creation and toPNG occur synchronously before clipboard.write. Electron's pinned docs explicitly return
-promises for clipboard methods and accept string/Blob/promise item payloads. Its CreateFromDataURL parses the MIME and routes
-PNG through an image decoder; raw acceptance of corrupt bytes is not equivalent. At the original pin, main exports neither clipboard nor nativeImage.
-At current main `bb54f367001bf5d21de6a58f360cfa0b4afc6dd1`, the [clipboard and nativeImage refusal surfaces and local ClipboardItem constructor](https://github.com/gyldlab/keld/blob/bb54f367001bf5d21de6a58f360cfa0b4afc6dd1/packages/@keld/electron/src/unsupported-bindings.ts#L48-L96) are exported.
-These local exports establish no OS clipboard or decoded-image behavior. The separate [component trial](https://github.com/gyldlab/keld/issues/559#issuecomment-7534267636) did not satisfy AC-7; retain that acceptance gap.
-
-All proposed API, schema, ownership and permission changes below are future contracts.
-This documentation PR changes no runtime boundary and approves none of those changes.
+- `docs/architecture/03-security.md:102` and `:128-130`: `app.system` holds only `dialog` and `menu` today.
+- `docs/architecture/05-webview-and-native.md:307`: the `clipboard` native module.
+- [GH-404](https://github.com/gyldlab/keld/issues/404): resource-less capabilities are `app.system` literals.
+- [GH-527](gh527-worker-owned-blocking-call-transport.md): the synchronous Host call.
+- [GH-545](gh545-document-sized-messages.md): document-sized payloads.
+- Electron v44.4.5, retrieved 2027-01-01:
+  - [clipboard.write](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/clipboard.md#L157-L165):
+    "All entries supplied in a single `write()` call are committed to the system clipboard atomically."
+  - [NativeImage source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/api/electron_api_native_image.cc#L580-L591):
+    `if (mime_type == "image/png")`, then JPEG, otherwise `return CreateEmpty(isolate);`.
+- Apple, retrieved 2027-01-01,
+  [NSPasteboard.AccessBehavior](https://developer.apple.com/documentation/appkit/nspasteboard/accessbehavior-swift.enum):
+  "The default behavior for the General pasteboard is to ask upon programmatic access."
 
 ## 3. Acceptance criteria
 
 ### AC-1: Round-trip through the operating system
 
-- **Given:** Separate clipboard.read and clipboard.write grants.
-- **When:** Await writeText for Unicode and empty-string fixtures, then call readText.
-- **Then:** Both methods return promises. Each fixture round-trips through the actual OS pasteboard.
+- **Given:** A role with `clipboard.read` and `clipboard.write`.
+- **When:** It awaits `writeText` for a Unicode and an empty string, then `readText`.
+- **Then:** Both methods return promises. Each string round-trips through the OS pasteboard.
 - **Negative control:**
-  - **Single fault:** Return a synchronous string from readText or, in a separate trial, read the facade's cached last write instead of the clipboard.
-  - **At-risk precondition:** Check each return shape before awaiting. For the cache trial, an external writer replaces the native clipboard value.
-  - **Expected RED:** The promise-shape or external-writer read assertion fails independently.
+  - **Single fault:** `readText` returns the facade's last written value.
+  - **At-risk precondition:** An external writer replaces the pasteboard value before the read.
+  - **Expected RED:** The external-writer assertion fails.
 
 ### AC-2: Keep read and write grants separate
 
-- **Given:** A role with only clipboard.write or, in a separate trial, only clipboard.read.
-- **When:** Call readText and writeText under each grant.
-- **Then:** The write-only role receives a typed KELD-GUARD denial on read with zero native reads. It can still write.
-  The read-only role receives the corresponding typed write refusal before native commit, with zero native commits.
+- **Given:** A role with only `clipboard.write` and, in a second trial, only `clipboard.read`.
+- **When:** It calls `readText` and `writeText`.
+- **Then:** Each missing grant gives a typed `KELD-GUARD` denial with zero native access.
 - **Negative control:**
-  - **Single fault:** Use one combined clipboard grant or, in a separate trial, perform the grant check after native access.
-  - **At-risk precondition:** Exercise both one-grant cases and count native access and commits independently.
-  - **Expected RED:** The grant-denial or native access/commit assertion fails.
+  - **Single fault:** One combined grant admits both operations.
+  - **At-risk precondition:** The role holds one grant and calls the other operation.
+  - **Expected RED:** The denial assertion fails.
 
 ### AC-3: Commit both representations together
 
-- **Given:** One ClipboardItem with an image/png Blob and a text/html string.
+- **Given:** One `ClipboardItem` with an `image/png` Blob and a `text/html` string.
 - **When:** The write resolves.
-- **Then:** An independent native reader sees both representations from the same complete write.
+- **Then:** A native reader sees both representations from one pasteboard change.
 - **Negative control:**
-  - **Single fault:** Commit the PNG and HTML separately.
-  - **At-risk precondition:** A controlled native observer can sample between the two commits in the split-write case.
-  - **Expected RED:** The observer sees a partial update and the atomicity assertion fails.
+  - **Single fault:** The Host commits PNG and HTML separately.
+  - **At-risk precondition:** The native test counts pasteboard changes around the write.
+  - **Expected RED:** The one-change assertion fails.
 
 ### AC-4: Leave the clipboard unchanged on batch refusal
 
-- **Given:** A seeded clipboard and a batch with a later invalid representation, unsupported MIME, rejected payload promise or a budget violation.
-- **When:** Attempt the write separately for each case.
-- **Then:** No part of the batch changes the seeded clipboard.
+- **Given:** A seeded clipboard and a batch with a valid first representation.
+- **When:** A later representation is invalid, unsupported, rejected or over budget.
+- **Then:** The write rejects with a typed error. The seeded contents stay unchanged.
 - **Negative control:**
-  - **Single fault:** Write the first valid representation before validating the rest of the batch.
-  - **At-risk precondition:** Put a valid first representation before the later failure. Its value differs from the seeded contents.
+  - **Single fault:** The Host writes each representation before it validates the next.
+  - **At-risk precondition:** The first representation differs from the seeded contents.
   - **Expected RED:** The seeded-contents assertion fails.
 
-### AC-5: Preserve declared ClipboardItem payloads
+### AC-5: Preserve payload bytes
 
 - **Given:** String, Blob and resolving-promise payloads for admitted MIME types.
-- **When:** Use ClipboardItem.types and getType, including a missing type, then pass the items to clipboard.write.
-- **Then:** Keys and payload bytes match the reference shape. getType rejects for a missing type. The payload promises resolve before Host native admission.
+- **When:** `clipboard.write` resolves.
+- **Then:** The native bytes equal the input bytes for text. Images are pixel-equivalent.
 - **Negative control:**
-  - **Single fault:** Stringify the Blob or promise instead of obtaining its bytes or, in a separate trial, drop the text/html string.
-  - **At-risk precondition:** The input includes distinguishable binary and HTML bytes. The expected bytes are independent of the implementation's conversion.
-  - **Expected RED:** The byte/content assertion fails.
+  - **Single fault:** The facade stringifies a Blob or a promise.
+  - **At-risk precondition:** The expected bytes come from the fixture, not from the facade conversion.
+  - **Expected RED:** The content assertion fails.
 
 ### AC-6: Return a synchronous pixel-equivalent PNG
 
-- **Given:** A valid PNG data URL with known dimensions, transparency and pixels.
-- **When:** Call createFromDataURL and toPNG.
-- **Then:** Both calls return synchronously. A separate decoder observes the reference dimensions and pixels in the output.
+- **Given:** A PNG data URL with known dimensions, transparency and pixels.
+- **When:** The main process calls `createFromDataURL` and `toPNG`.
+- **Then:** Both return synchronously. A separate decoder reads the same dimensions and pixels.
 - **Negative control:**
-  - **Single fault:** Return original encoded bytes without decoding or validating them.
-  - **At-risk precondition:** Run the corrupt-PNG case in AC-7 through the same constructor path as the valid fixture.
-  - **Expected RED:** AC-7 fails even if the valid round-trip passes.
+  - **Single fault:** The decoder swaps the red and blue channels.
+  - **At-risk precondition:** The fixture has unequal red and blue pixels.
+  - **Expected RED:** The pixel assertion fails.
 
-### AC-7: Distinguish invalid images from capacity refusal
+### AC-7: Separate invalid images from refusals
 
-- **Given:** Invalid base64, unsupported MIME, truncated PNG or corrupt PNG. A separate input exceeds the approved capacity limit.
-- **When:** Apply the admitted invalid-image policy and exercise the capacity limit separately.
-- **Then:** An admitted invalid image reports isEmpty as true and toPNG returns a zero-length Buffer. Capacity refusal is a distinct typed error.
+- **Given:** A truncated PNG, a JPEG data URL, another MIME type and an over-limit PNG.
+- **When:** The main process constructs each image.
+- **Then:** The truncated PNG and other MIME type give `isEmpty()` true and a zero-length `toPNG()`.
+  The JPEG gives a typed unsupported error. The over-limit PNG gives a typed capacity error.
 - **Negative control:**
-  - **Single fault:** Return nonempty input bytes for invalid PNG or, in a separate trial, treat maximum-plus-one capacity refusal as an empty image.
-  - **At-risk precondition:** Run both an invalid PNG within budget and a capacity-refusal case.
-  - **Expected RED:** The invalid-image outcome or the typed capacity-refusal assertion fails.
+  - **Single fault:** The constructor returns the input bytes for a corrupt PNG.
+  - **At-risk precondition:** The truncated PNG is within budget.
+  - **Expected RED:** The empty-image assertion fails.
 
-### AC-8: Return independent PNG output buffers
+### AC-8: Return independent PNG buffers
 
-- **Given:** Two toPNG calls on a NativeImage value and a caller mutation of the first returned Buffer. A separate NativeImage object is also present.
-- **When:** Decode the second result.
-- **Then:** The original value stays unchanged. Separate NativeImage objects do not alias mutable output storage.
+- **Given:** One NativeImage.
+- **When:** The caller changes a byte of one `toPNG()` result, then calls `toPNG()` again.
+- **Then:** The second result still decodes to the original pixels.
 - **Negative control:**
-  - **Single fault:** Return the owned internal buffer directly.
-  - **At-risk precondition:** Change a byte in the first return before reading the original value again.
-  - **Expected RED:** The next output fails the original-image assertion.
+  - **Single fault:** `toPNG` returns the internal buffer.
+  - **At-risk precondition:** The caller changes the first result before the second call.
+  - **Expected RED:** The original-pixels assertion fails.
 
 ### AC-9: Enforce decoded and retained limits
 
-- **Given:** The approved encoded-size, decoded-dimension, pixel-count and aggregate-retention boundaries.
-- **When:** Exercise exact-maximum and maximum-plus-one inputs.
-- **Then:** Checked size arithmetic and reservations refuse excess before excess allocation or OS clipboard effects.
+- **Given:** The approved encoded-size, pixel-count and aggregate limits.
+- **When:** Inputs are at each limit and one above it.
+- **Then:** The excess input is refused before decode allocation or any pasteboard effect.
 - **Negative control:**
-  - **Single fault:** Bound only compressed bytes.
-  - **At-risk precondition:** A controlled fixture fits the encoded budget but exceeds the decoded allocation limit.
-  - **Expected RED:** The independent decoded-allocation census fails.
+  - **Single fault:** The Host bounds only compressed bytes.
+  - **At-risk precondition:** A fixture fits the encoded limit but exceeds the decoded limit.
+  - **Expected RED:** The refusal assertion fails.
 
-### AC-10: Separate failure settlement from native retirement
+### AC-10: Keep uncertain effects visible
 
-- **Given:** Role death or link failure before or after a native commit.
+- **Given:** Role retirement or link failure after a native commit starts.
 - **When:** The request settles.
-- **Then:** Known pre-admission refusal has no effect. Post-commit uncertainty remains committed or unknown. A stale completion never targets a successor. The next valid operation can proceed after actual retirement.
+- **Then:** The outcome stays unknown or committed. Nothing replays. A successor receives no stale reply.
 - **Negative control:**
-  - **Single fault:** Replay a rejected write that may have committed or, in a separate trial, release retained native work solely because the promise rejects.
-  - **At-risk precondition:** Exercise the possibly committed case and the still-retiring case at their separate native barriers.
-  - **Expected RED:** The duplicate-effect or resource assertion fails independently.
+  - **Single fault:** The facade retries the rejected write.
+  - **At-risk precondition:** The first write can have committed.
+  - **Expected RED:** The one-commit assertion fails.
 
-### AC-11: Verify the original draw.io copy-image action
+### AC-11: Run the original draw.io copy-image action
 
-- **Given:** The unmodified pinned draw.io copy-image action in an approved fixture.
-- **When:** Run the action over its original IPC route.
-- **Then:** The OS clipboard contains a pixel-equivalent image and corresponding HTML. The renderer's awaited result settles through the original route.
+- **Given:** The unmodified pinned draw.io action.
+- **When:** It runs over its original IPC route.
+- **Then:** The pasteboard holds the pixel-equivalent image and the HTML. The renderer's await settles.
 - **Negative control:**
-  - **Single fault:** Replace the caller's nativeImage output with an empty buffer while keeping a success reply.
-  - **At-risk precondition:** The native reader checks both image and HTML after the original action.
-  - **Expected RED:** The native image/HTML pairing assertion fails.
+  - **Single fault:** The PNG output is empty while the reply reports success.
+  - **At-risk precondition:** A native reader checks both representations.
+  - **Expected RED:** The image assertion fails.
 
 ## 4. Design
 
-### 4.1 API and exact supported data
+### D-1: Surface
 
-Expose writeText(text): Promise<void>, readText(): Promise<string>, write(items): Promise<void>, ClipboardItem,
-createFromDataURL(png): NativeImage, isEmpty(): boolean and toPNG(): Buffer. The proposed first ClipboardItem MIME set is
-exactly text/plain, text/html and image/png. Bind allowed item/representation counts and property validation under T-1. Reject
-text/uri-list, electron/web custom formats and any other MIME before native commit; their names can confer file or raw-format
-behavior and cannot be treated as inert text.
+`writeText(text)`, `readText()` and `write(items)` return promises. `createFromDataURL(url)` returns a NativeImage
+with `isEmpty()` and `toPNG()`. The admitted MIME set is `text/plain`, `text/html` and `image/png`.
+Any other MIME type is refused before native access.
 
-### 4.2 Host authority and atomic effect
+### D-2: Authority and effect
 
-Use the existing generated guarded-call/role dispatcher and the single keld-guard system-list owner. clipboard.read and
-clipboard.write are distinct architecture literals; their presence in the architecture does not prove a current broker exists.
-Validate the authenticated role and immutable policy before native access. Resolve and validate the complete item batch, reserve
-its aggregate storage, and submit one native pasteboard commit on its owning thread. A read is a live native observation; no
-change-count mirror substitutes for it.
+Add `clipboard.read` and `clipboard.write` to `keld-guard`'s `app.system` literals and amend architecture 03.
+The Host checks the role and grant before native access. It validates the complete batch before one pasteboard commit.
+A read observes the live pasteboard. No mirror replaces it.
 
-### 4.3 NativeImage selected proposal
+### D-3: NativeImage
 
-Select validated decode-and-encode as the proposed PNG contract, using the existing pinned platform image facilities under
-native-owner review and GH527 for the synchronous Host round trip. Preserve a Bun-owned private value after completion; toPNG
-returns an owned copy and later unsupported mutators stay typed unsupported. Do not keep a Host handle alive merely to serve a
-local toPNG read. Byte identity, ancillary chunks and codec implementation are not the acceptance oracle; pixel/dimension
-equivalence and invalid-image behavior are. Alpha/color-space conversion must be fixed by the reference fixture, with a declared
-divergence if necessary.
+The Host decodes and re-encodes the PNG with macOS image facilities, through `callBlocking` (GH-527).
+Bun then owns an immutable private copy. No Host handle stays alive.
+The oracle is pixel equivalence, not byte identity.
+Byte pass-through is rejected: it cannot show the corrupt-image result.
+An asynchronous codec cannot serve a synchronous constructor.
 
-### 4.4 Alternatives and compatibility
+### D-4: Bounds and lifecycle
 
-Reject blind Bun-side byte pass-through because valid PNG syntax/decoding and corrupt-image behavior remain unproved. A
-separately qualified synchronous decoder could replace the proposed Host seam only through the same public/dependency review and
-retained oracle. The issue's historical Promise-only Bun.Image observation is version-specific; an asynchronous facility alone
-cannot supply a synchronous constructor. Never park on a promise with a second JS pump or new Worker transport. Electron 43 sync
-clipboard calls receive an explicit migration diagnostic; no hidden quirk.
-
-### 4.5 Bounds and failure independence
-
-Freeze encoded input/output bytes, UTF-8 text, item count, representation count, decoded width/height/pixels, copy buffers,
-native temporaries and per-role/global aggregate limits before approval. Existing frame maxima are transport ceilings, not safe
-image-memory budgets. Perform checked multiplication and reservation before decode/allocation; unwind every reservation exactly
-once. Capture caller values under the chosen reference semantics. Payload promises can reject or remain pending: bound retained
-caller work and admit no native operation until resolution/validation; do not claim to bound arbitrary app-owned objects.
-
-### 4.6 Lifecycle and effects
-
-A queued unstarted native operation may be canceled under the existing owner contract. Once the OS commit occurs, later timeout,
-response failure or role retirement does not undo it. Return the exact known/unknown outcome; no automatic replay, rollback
-claim or content logging. Fence callback destination by authenticated generation and observe native completion/quiescence
-independently of promise settlement. The current role's later read still requires clipboard.read.
-
-### 4.7 Privacy and platforms
-
-Mac first, real pasteboard access only. The issue explicitly leaves programmatic-read privacy alerts unknown; obtain an Apple
-primary/API receipt and actual version-qualified fixture before fixing prompt/failure semantics. A Keld grant does not suppress
-OS privacy decisions. Windows/Linux, selection clipboard and platform custom formats remain unsupported until separate
-contracts. Use disposable seeded clipboard fixtures with explicit restoration in future native acceptance; do not access the
-user's clipboard in this drafting session.
-
-### 4.8 Migration
-
-Move canonical request/result schema, guard dispatcher, native owner, API client, Electron facade and mapped conformance cells
-together. Preserve draw.io's original ClipboardItem/Blob/string shape instead of adding an application-specific IPC shortcut.
-GH545 payload budgets and GH527 blocking/retirement remain predecessor owners; this draft allocates no channel ID, wire tag,
-decoder dependency or numeric error.
+Limits cover encoded bytes, text bytes, item count, decoded pixels and aggregate retention.
+Frame limits are not image-memory budgets. Payload promises resolve before Host admission.
+After an OS commit, timeout or retirement does not undo it. Payload contents are not logged.
 
 ## 5. Boundaries
 
-Future code belongs to the existing native broker/guard/Core routing and API/Electron compatibility owners. Host UI handles stay
-with the qualified native thread. This publication edits only this spec plus issue/PR metadata; no native code, schema, global
-settings, application files or other owners' unpublished changes.
+- Implement in: `keld-native`, `keld-guard`, Core routing, `@keld/api`, `@keld/electron`, conformance cells.
+- Must not touch: renderer clipboard access, application sources.
 
 ## 6. Tasks
 
-Ordered, each independently reviewable.
-
-### T-1: Freeze the payload, image and privacy contracts
+### T-1: Freeze limits, oracle and privacy behavior
 
 - **Blocked by:** none
-- [ ] Approve the MIME/value table, exact invalid-image and color/alpha oracle, native decoder, privacy-read receipt, aggregate limits
-and current GH527/GH545 dependency composition. Add source-backed pending conformance entries.
+- Record limits, the decoder and the pixel and alpha oracle. Add pending conformance cells.
+- Measure the macOS read behavior for B-1 on a disposable fixture.
 
-### T-2: Implement guarded clipboard writes and live text reads
+### T-2: Guarded clipboard writes and text reads
 
-- **Blocked by:** T-1
-- [ ] Implement one guarded atomic clipboard batch and live readText with complete payload resolution, native observations and
-deny/partial-write controls.
+- **Blocked by:** T-1, B-1
+- Implement D-2. Run AC-1 to AC-5 and AC-10.
 
-### T-3: Implement the synchronous validated NativeImage value
+### T-3: Synchronous NativeImage
 
 - **Blocked by:** T-2
-- [ ] Implement the synchronous validated NativeImage value through the approved shared seam, with copy ownership, corrupt-input and
-decompression-budget controls.
+- Implement D-3. Run AC-6 to AC-9.
 
-### T-4: Qualify macOS and the original draw.io action
+### T-4: Original draw.io action
 
 - **Blocked by:** T-3
-- [ ] Run actual macOS clipboard/native-image/cancellation fixtures and original draw.io copy-image. Flip only proved cells and retain
-all OS/native gaps.
+- Run AC-11 on real macOS. Restore the fixture pasteboard.
 
 ## 7. Test plan & evidence
 
-- AC-1: Check promises, Unicode and empty-string round-trips, and the independent external write.
-- AC-2: Run the two one-grant fixtures. Count native access and commits under each.
-- AC-3: Observe both representations at the native commit seam. Use a controlled observer for the split-write negative.
-- AC-4: Seed the clipboard and check it after each rejected batch.
-- AC-5: Compare payload keys and native bytes to the reference. Observe payload resolution before admission.
-- AC-6 and AC-7: Use PNG fixtures with transparency, ancillary chunks and malformed data. Check synchronous calls, decoded dimensions and pixels, and exact invalid/refusal outcomes against the separate decoder/oracle.
-- AC-8: Mutate one returned Buffer and check the next result and independent object.
-- AC-9: Use compressed-small/decoded-large fixtures and record allocation and admission effects at the configured limits.
-- AC-10: Inject barriers before admission, before commit and after commit. Promise rejection alone proves no cleanup.
-- AC-11: Run the real caller and renderer await. Verify the paired image and HTML with the independent native reader.
-
-Use exact OS/runtime/source pins. Restore fixture-owned clipboard contents after the future native test.
-
-Every acceptance criterion has an independently observable outcome and named negative control.
-Record source commit, pinned reference, exact platform/runtime and raw receipt for every claimed result.
-Documentation validation covers immutable source/readback, ten sections, controls and file limits.
-Runtime, native and original-app tests are planned, not executed by this drafting session.
-GitHub documentation CI cannot establish platform acceptance. Local `just ci`, hooks and machine
-closeout were not run: the user restricted this work to GitHub. Official upstream GitHub sources
-were read within that restriction; no Context7 query or external-machine evidence is claimed.
+AC-1 to AC-5 use the real pasteboard through an independent reader. AC-6 to AC-9 use fixtures with transparency,
+ancillary chunks and malformed data. AC-10 injects failure before and after commit. AC-11 runs the real caller.
+No native or product test has run for this spec.
 
 ## 8. Review gates triggered
 
-Future public API, permission model, wire protocol and native unsafe review if new sanctioned FFI is required. Decoder/library
-additions trigger the dependency gate; none is silently selected by this document. Existing raw renderer clipboard access stays
-denied.
-
-Status remains draft. Implementation requires the section 10 decisions and approval of the exact contract.
-Draft publication does not approve an upstream dependency or change a parked implementation schedule.
+Public API, permission model and wire protocol. Unsafe review if the decoder needs new FFI. No dependency is chosen.
 
 ## 9. Perf impact
 
-Measure encoded bytes, native decoded/copy peak, retained NativeImage backing, write/read latency and synchronous conversion
-park duration separately. No performance improvement is claimed and frame-size constants do not waive aggregate memory limits.
+Measure decode latency, park duration and retained bytes. No performance claim.
 
 ## 10. Open questions, blockers & unknowns
 
-### Q-1: Payload rules and retention budgets
+### Q-1: Limits
 
-Approve the precise ClipboardItem payload/validation subset and resource budgets, including unresolved/rejected promise
-retention.
+Which encoded, pixel and aggregate limits apply? Recommendation: set them from T-1 measurements of draw.io exports.
 
-### Q-2: Decoder, image oracle and value ownership
+### B-1: macOS read-privacy behavior
 
-Qualify the synchronous PNG decoder and reference pixel/alpha/color/invalid-input policy; bind native versus Bun value
-ownership.
+- **Status:** open
+- **Owner:** GH-559 implementer.
+- **Impact:** Blocks the `readText` failure contract in T-2.
+- **Check:** Record what `readText` returns and shows under each access behavior on the target macOS version.
 
-### Q-3: macOS clipboard-read privacy
+### U-1: Alert for a paste-initiated read
 
-Obtain the macOS privacy primary receipt and actual read-prompt/failure disposition.
-
-### Q-4: Guard, schema and effect settlement
-
-Approve current guard/channel/schema integration and committed-versus-unknown effect settlement before implementation.
-
-Independent review must refute or fix concrete findings on the published revision. Platform gaps
-remain explicit; no unexecuted acceptance test is reported as passed.
+Apple exempts access that is "both user originated and paste related". Whether a Host read qualifies is UNKNOWN.
+B-1's measurement decides it.
