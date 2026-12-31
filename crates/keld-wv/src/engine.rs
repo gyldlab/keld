@@ -284,8 +284,10 @@ pub enum AppWindowCommand {
     MacDialogWake,
 }
 
-/// Physical `AppKit` Message outcome observed on the macOS UI owner. The
-/// original request's authenticated correlation and nonce remain Core-owned.
+/// Physical native dialog outcome observed on the UI owner: `AppKit` on macOS,
+/// the test-gated Common Item Dialog on Windows (GH-1189). The original
+/// request's authenticated correlation and nonce remain Core-owned. The `Mac`
+/// prefix predates Windows use.
 #[cfg(any(target_os = "macos", windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MacDialogUiOutcome {
@@ -435,8 +437,9 @@ pub enum AppWindowEvent {
         /// Original nonzero nonce, not a new authority handle.
         nonce: u64,
     },
-    /// `AppKit` reported a physically drained Message sheet (or a refused
-    /// presentation that never created one). The Core custody owner decides
+    /// The native owner reported a physically drained dialog (or a refused
+    /// presentation that never created one): `AppKit` on macOS, the Common
+    /// Item Dialog on Windows. The Core custody owner decides
     /// whether the original correlation is still live and which reply to send.
     #[cfg(any(target_os = "macos", windows))]
     MacDialogFinished {
@@ -444,7 +447,7 @@ pub enum AppWindowEvent {
         attempt: u32,
         /// Original nonzero nonce, not a new authority handle.
         nonce: u64,
-        /// `AppKit`-owned primitive outcome after its callback/physical drain.
+        /// Native primitive outcome after its callback/physical drain.
         outcome: MacDialogUiOutcome,
     },
 }
