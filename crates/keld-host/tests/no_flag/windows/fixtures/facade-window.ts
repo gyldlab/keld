@@ -794,13 +794,14 @@ try {
         (error) => {
           WorkerLink.prototype.call = original;
           report("CYCLE_ERROR", { token, code: code(error) });
-          const start = () =>
-            drain().catch((failure) =>
+          const start = (): void => {
+            void drain().catch((failure) =>
               report("CYCLE_UNDRAINED", { token, code: code(failure) }),
             );
+          };
           if (code(error) !== "KELD-IPC-006") return;
           if (cycleFlags.includes("manual")) pendingDrains.set(token, start);
-          else void start();
+          else start();
         },
       );
     } else if (verb === "DRAIN") {
@@ -809,7 +810,7 @@ try {
       pendingDrains.delete(first);
       if (start === undefined)
         report("CYCLE_UNDRAINED", { token: first, armed: false });
-      else void start();
+      else start();
     } else if (verb === "FOCUS_MESSAGE") {
       // GH-1189 T-3 AC-10: request a Message from inside the window's next
       // `focus` listener. A WebView2 controller GotFocus callback produces

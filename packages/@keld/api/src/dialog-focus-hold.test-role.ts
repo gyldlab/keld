@@ -88,7 +88,10 @@ for (const [name, show, settled] of [
   reply = undefined;
   const call: Promise<unknown> = show();
   while (!sent()) await Promise.resolve();
-  callbacks.onWindowFact?.({ variant: "Focus", window: ref, focused: true });
+  // Production applies a fact to the mirror before its listener dispatch.
+  const focus = { variant: "Focus", window: ref, focused: true } as const;
+  source.apply(source.decode(encodeWindowEvent(focus)));
+  callbacks.onWindowFact?.(focus);
   assert.equal(focusEvents, 0, name + ": focus fired before the reply");
   settle(settled as DialogReplyV1);
   await call;
