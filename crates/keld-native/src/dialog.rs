@@ -14,9 +14,15 @@ pub mod macos_file;
 /// The Host owns Guard, parent identity, correlation, and callback retirement.
 #[cfg(target_os = "macos")]
 pub mod macos_message;
-/// GH-1189 T-1 Windows Common Item Open dialog; Core keeps it test-gated.
+/// GH-1189 Windows Common Item Open and Save dialogs; Core keeps them test-gated.
 #[cfg(windows)]
 pub mod windows_file;
+/// GH-1189 owner subclass that stops Tao's `WM_ENTERIDLE` spin during `Show`.
+#[cfg(windows)]
+mod windows_idle;
+/// GH-1189 Windows Message task dialog; Core keeps it test-gated.
+#[cfg(windows)]
+pub mod windows_message;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -421,7 +427,7 @@ fn selected_path(path: &str) -> bool {
 /// (`C:\`, mapped drives included) followed only by ordinary names. UNC,
 /// `\\?\`, `\\.\`, drive-relative and rootless paths, and `..`, are refused.
 #[cfg(windows)]
-fn selected_path(path: &str) -> bool {
+pub(crate) fn selected_path(path: &str) -> bool {
     use std::path::{Component, Path, Prefix};
     let mut components = Path::new(path).components();
     path.len() <= 4096

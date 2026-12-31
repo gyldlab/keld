@@ -30,7 +30,10 @@ tempfile.workspace = true
 [target.'cfg(windows)'.dependencies]
 # GH-1189 T-1: Common Item Open dialog COM (IFileOpenDialog, CoCreateInstance,
 # CoTaskMemFree). A subset of keld-wv's existing features on the same pin.
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# T-3 adds Win32_UI_Controls (TASKDIALOGCONFIG types and constants) and
+# Win32_System_LibraryLoader (resolving TaskDialogIndirect at run time); same
+# crate and pin, no Cargo.lock change.
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { workspace = true }

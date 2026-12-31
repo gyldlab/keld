@@ -2,15 +2,15 @@
 //! The real COM dialog and its physical dismissal are a native-run gate.
 
 use super::{
-    ActiveModal, CLOSE_ATTEMPTS, CLOSE_RETRY, CleanupCause, DialogModalOwner, NativeClose,
-    OpenPanel, native_outcome,
+    ActiveModal, CLOSE_ATTEMPTS, CLOSE_RETRY, CleanupCause, DialogModalOwner, ModalPanel,
+    NativeClose, native_outcome,
 };
 use crate::app_session::dialog_session::tests::{next_operation_sequence, with_manifest};
 use crate::app_session::dialog_session::{DialogFault, DialogWorkOptions};
 use crate::app_session::{CorrelationId, PrimaryLinkIdentity};
 use keld_ipc::IpcError;
 use keld_ipc::window::{WindowGeneration, WindowId, WindowRef};
-use keld_native::dialog::windows_file::{HWND, WindowsOpenOutcome};
+use keld_native::dialog::windows_file::{HWND, WindowsFileOutcome};
 use keld_native::dialog::{DialogReplyV1, OpenDialogOptions, OpenProperty};
 use keld_wv::{AppWindowEvent, MacDialogUiOutcome, WebviewId};
 use std::cell::{Cell, RefCell};
@@ -46,8 +46,8 @@ fn open_file() -> DialogWorkOptions {
     })
 }
 
-fn user_cancel() -> WindowsOpenOutcome {
-    WindowsOpenOutcome::Reply(DialogReplyV1::Open {
+fn user_cancel() -> WindowsFileOutcome {
+    WindowsFileOutcome::Reply(DialogReplyV1::Open {
         canceled: true,
         file_paths: Vec::new(),
     })
@@ -73,7 +73,7 @@ fn session() -> Session {
     let (session, wake, temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
     let (events, received) = mpsc::channel();
     Session {
-        modal: Rc::new(DialogModalOwner::new(Arc::new(session), events)),
+        modal: Rc::new(DialogModalOwner::new(Arc::new(session), events, "Keld App")),
         events: received,
         _wake: wake,
         _temp: temp,
@@ -159,10 +159,10 @@ struct StandIn<'a> {
     closes: &'a Rc<Cell<u32>>,
     during: &'a dyn Fn(),
     accepts: bool,
-    outcome: RefCell<Option<WindowsOpenOutcome>>,
+    outcome: RefCell<Option<WindowsFileOutcome>>,
 }
 
-impl OpenPanel for StandIn<'_> {
+impl ModalPanel for StandIn<'_> {
     fn owner_accepts_input(&self, _owner: HWND) -> bool {
         self.accepts
     }
@@ -171,7 +171,7 @@ impl OpenPanel for StandIn<'_> {
         counting_close(self.closes)
     }
 
-    fn show(&self, owner: HWND) -> Result<WindowsOpenOutcome, IpcError> {
+    fn show(&self, owner: HWND) -> Result<WindowsFileOutcome, IpcError> {
         self.shown.borrow_mut().push(owner);
         (self.during)();
         self.outcome.borrow_mut().take().ok_or(IpcError::Protocol {
@@ -187,7 +187,7 @@ fn present(
     parent: &mut dyn FnMut(WebviewId) -> Option<HWND>,
     accepts: bool,
     during: &dyn Fn(),
-    outcome: WindowsOpenOutcome,
+    outcome: WindowsFileOutcome,
 ) -> (Vec<HWND>, u32) {
     let shown = RefCell::new(Vec::new());
     let closes = Rc::new(Cell::new(0));
@@ -360,7 +360,7 @@ fn keld_close_is_a_dismissal_and_never_a_user_cancel() {
         CleanupCause::ParentGone,
         CleanupCause::Deadline,
     ] {
-        for shown in [user_cancel(), WindowsOpenOutcome::Cleanup] {
+        for shown in [user_cancel(), WindowsFileOutcome::Cleanup] {
             assert_eq!(
                 native_outcome(Ok(shown), Some(cleanup)),
                 (MacDialogUiOutcome::Dismissed, None)
@@ -368,7 +368,7 @@ fn keld_close_is_a_dismissal_and_never_a_user_cancel() {
         }
     }
     assert_eq!(
-        native_outcome(Ok(WindowsOpenOutcome::Cleanup), None),
+        native_outcome(Ok(WindowsFileOutcome::Cleanup), None),
         (MacDialogUiOutcome::Failed, None)
     );
     assert_eq!(
@@ -518,4 +518,146 @@ fn the_hook_sees_pending_work_only_while_no_modal_is_shown() {
         escalated: false,
     });
     assert!(!fixture.modal.pending(), "a shown modal is never stacked");
+}
+
+impl Session {
+    fn queue_message(&self) -> super::DialogOwner {
+        let owner = owner();
+        self.modal
+            .session
+            .reserve(
+                owner,
+                crate::app_session::dialog_session::tests::options(),
+                PARENT,
+            )
+            .expect("one admitted Message");
+        owner
+    }
+}
+
+fn clicked(response: u32, checkbox_checked: bool) -> WindowsFileOutcome {
+    WindowsFileOutcome::Reply(DialogReplyV1::Message {
+        response,
+        checkbox_checked,
+    })
+}
+
+#[test]
+fn a_message_click_is_a_selection_and_a_keld_close_is_a_dismissal() {
+    assert_eq!(
+        native_outcome(Ok(clicked(2, true)), None),
+        (
+            MacDialogUiOutcome::Selected {
+                response: 2,
+                checkbox_checked: true
+            },
+            None
+        )
+    );
+    // A task dialog closed by Keld ends as the cancel index: never a click.
+    for cleanup in [
+        CleanupCause::Stopping,
+        CleanupCause::Custody,
+        CleanupCause::ParentGone,
+        CleanupCause::Deadline,
+    ] {
+        assert_eq!(
+            native_outcome(Ok(clicked(2, false)), Some(cleanup)),
+            (MacDialogUiOutcome::Dismissed, None)
+        );
+    }
+}
+
+#[test]
+fn a_shown_message_returns_the_clicked_index_and_final_checkbox_once() {
+    for (response, checked) in [(0, false), (1, true), (2, false)] {
+        let fixture = session();
+        fixture.queue_message();
+        let (shown, closes) = present(
+            &fixture,
+            &mut |_| Some(window(7)),
+            true,
+            &|| {},
+            clicked(response, checked),
+        );
+        assert_eq!((shown, closes), (vec![window(7)], 0));
+        assert_eq!(
+            fixture.terminal(),
+            (
+                MacDialogUiOutcome::Selected {
+                    response,
+                    checkbox_checked: checked
+                },
+                Ok(DialogReplyV1::Message {
+                    response,
+                    checkbox_checked: checked
+                })
+            )
+        );
+        assert!(fixture.events.try_recv().is_err(), "exactly one terminal");
+    }
+}
+
+#[test]
+fn a_message_closed_for_each_cleanup_cause_keeps_that_cause() {
+    let far = Instant::now() + Duration::from_secs(601);
+    for (cause, terminal) in [
+        (CleanupCause::Stopping, DialogFault::NativeFailure),
+        (CleanupCause::Custody, DialogFault::Cancelled),
+        (CleanupCause::ParentGone, DialogFault::NativeFailure),
+        (CleanupCause::Deadline, DialogFault::Expired),
+    ] {
+        let fixture = session();
+        let owner = fixture.queue_message();
+        let modal = &fixture.modal;
+        let during = || {
+            if cause == CleanupCause::Custody {
+                fixture.cancel(owner);
+            }
+            let (live, stopping, now) = match cause {
+                CleanupCause::Stopping => (true, true, Instant::now()),
+                CleanupCause::ParentGone => (false, false, Instant::now()),
+                CleanupCause::Deadline => (true, false, far),
+                CleanupCause::Custody => (true, false, Instant::now()),
+            };
+            modal
+                .service_active(&mut |_| live, stopping, now)
+                .expect("service under the task dialog");
+        };
+        // WM_CLOSE ends the task dialog as IDCANCEL: the cancel index 1.
+        let (_, closes) = present(
+            &fixture,
+            &mut |_| Some(window(1)),
+            true,
+            &during,
+            clicked(1, false),
+        );
+        assert_eq!(closes, 1);
+        assert_eq!(
+            fixture.terminal(),
+            (MacDialogUiOutcome::Dismissed, Err(terminal)),
+            "{cause:?}"
+        );
+    }
+}
+
+#[test]
+fn an_untitled_message_takes_the_app_name_and_a_titled_one_keeps_its_own() {
+    let message = crate::app_session::dialog_session::tests::options();
+    assert_eq!(super::titled(&message, "Keld App"), message);
+    for untitled in [None, Some(String::new())] {
+        let message = keld_native::dialog::MessageOptions {
+            title: untitled,
+            ..message.clone()
+        };
+        let titled = super::titled(&message, "Keld App");
+        assert_eq!(titled.title.as_deref(), Some("Keld App"));
+        assert_eq!(
+            keld_native::dialog::MessageOptions {
+                title: message.title.clone(),
+                ..titled
+            },
+            message
+        );
+    }
 }
