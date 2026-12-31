@@ -476,10 +476,13 @@ impl WindowsFileDialog {
         hint: Option<&str>,
         filters: &[FileDialogFilter],
     ) -> Result<Self, IpcError> {
-        let base = dialog.base();
         let has_filters = installs_file_types(!filters.is_empty(), dialog.picks_folders());
         let mut text: Vec<(Vec<u16>, Vec<u16>)> = Vec::new();
         let mut specs: Vec<COMDLG_FILTERSPEC> = Vec::new();
+        // Rebound after the buffers: locals drop in reverse order, so an early
+        // `?` return releases the dialog before `specs` and `text`.
+        let dialog = dialog;
+        let base = dialog.base();
         if has_filters {
             text = filters
                 .iter()
@@ -494,7 +497,8 @@ impl WindowsFileDialog {
                 .collect();
             // SAFETY: `specs` points into NUL-terminated buffers in `text`;
             // both move into the returned value (heap buffers do not move) and
-            // are dropped after the dialog, and no closer clone outlives that
+            // are dropped after the dialog on success and on an early return,
+            // and no closer clone outlives that
             // value (see `_filter_text`). At most 32 groups (shared limit), so
             // the count fits the u32 parameter.
             // https://learn.microsoft.com/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-setfiletypes
