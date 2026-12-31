@@ -32,8 +32,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-API-001
 
 - crate: @keld/api
-- message: Application channel call failed or the declared channel configuration is invalid
-- fix: Check the declared application channel, handler registration, request/reply codecs and kipc frame-size bounds; diagnose handler failures in the application code.
+- message: Application channel call failed, so application code may have run; or the declared channel configuration is invalid
+- fix: Do not resend a failed call automatically: its handler may have run. Check the declared application channel, handler registration, request/reply codecs and kipc frame-size bounds; diagnose handler failures in the application code.
 
 ## KELD-API-002
 
@@ -279,8 +279,20 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-WV-011
 
 - crate: keld-wv
-- message: Renderer bridge request rejected, or ended without a reply; until GH-1095 lands this code is also returned after application dispatch
-- fix: Never resend the call automatically. Until GH-1095 lands, treat it as possibly run whatever the detail says. Invoke only the declared Keld renderer API with a valid payload, one call at a time, and never supply stale document state, undeclared channels, oversized payloads, or page-selected authority. Do not reload the document to recover.
+- message: Renderer bridge request refused before the host attempted any write: invalid, busy, stale, undeclared, or the application is quitting
+- fix: Never resend the call automatically, whatever the detail says; a new invoke from a later user action is a new request. Invoke only the declared Keld renderer API with a valid payload, one call at a time, and never supply stale document state, undeclared channels, oversized payloads, or page-selected authority. Do not reload the document to recover. The `ipcRenderer.send` and preload paths also return this code; GH-1095 does not classify them.
+
+## KELD-WV-012
+
+- crate: keld-core
+- message: Renderer request definitely not dispatched: no application generation was admitted, so the host wrote nothing and no application code ran
+- fix: Resend at most once, as a new invoke, after a later user action or a reliable app signal; never from a timer or a retry loop. If the resend also fails with KELD-WV-012, surface it to the user. Keld itself never resends.
+
+## KELD-WV-013
+
+- crate: keld-core, keld-wv
+- message: Renderer request outcome unknown: the host attempted the application write, or the page navigated while the call was pending, so the handler may have run
+- fix: Never resend automatically. Treat the call as possibly run. Keld itself never resends.
 
 ## KELD-WV-014
 

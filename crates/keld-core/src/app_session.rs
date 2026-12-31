@@ -5176,6 +5176,46 @@ struct RendererDispatch {
     handle: JoinHandle<Result<(), HostAppError>>,
 }
 
+/// Why `begin_echo_call` refused a renderer call (GH-1095 §4.2, S5–S9). The
+/// renderer code comes from the variant, never from a detail string.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+enum EchoCallRefusal {
+    Quitting,
+    StateUnavailable,
+    Busy,
+    /// No admitted generation, so no write was attempted.
+    NoGeneration,
+    /// The write was attempted, so Bun may have received the call.
+    WriteFailed(
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "the page gets the variant; tests read the error")
+        )]
+        HostAppError,
+    ),
+}
+
+#[cfg(target_os = "macos")]
+impl EchoCallRefusal {
+    /// `(code, detail)` for the page.
+    const fn renderer_error(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Quitting => ("KELD-WV-011", "application is quitting"),
+            Self::StateUnavailable => ("KELD-WV-011", "host call state is unavailable"),
+            Self::Busy => ("KELD-WV-011", "another application call is already pending"),
+            Self::NoGeneration => (
+                "KELD-WV-012",
+                "no application generation is admitted; the call was not sent",
+            ),
+            Self::WriteFailed(_) => (
+                "KELD-WV-013",
+                "application call write failed; the application may have received it",
+            ),
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn wait_renderer_echo_outcome(
     call: &PrimaryEchoCall,
@@ -5201,6 +5241,17 @@ fn wait_renderer_echo_outcome(
             request: local_request,
             payload,
         },
+        // Bun answered a CALL it received, so it cannot attest "not sent":
+        // only the host mints `KELD-WV-*` for a renderer call (GH-1095 §4.2).
+        Some(Ok(PrimaryEchoReply::Err(error))) if error.code.starts_with("KELD-WV-") => {
+            RendererBridgeOutcome::Error {
+                webview,
+                navigation,
+                request: local_request,
+                code: String::from("KELD-WV-013"),
+                detail: String::from("application answered with a host-only renderer code"),
+            }
+        }
         Some(Ok(PrimaryEchoReply::Err(error))) => RendererBridgeOutcome::Error {
             webview,
             navigation,
@@ -5212,7 +5263,7 @@ fn wait_renderer_echo_outcome(
             webview,
             navigation,
             request: local_request,
-            code: String::from("KELD-WV-011"),
+            code: String::from("KELD-WV-013"),
             detail: String::from("application link ended before the renderer reply"),
         },
     })
@@ -5276,22 +5327,24 @@ fn start_renderer_dispatch(
                     continue;
                 }
 
-                let Ok(call) = router.begin_echo_call(request.payload()) else {
-                    if outcomes
-                        .send(RendererBridgeOutcome::Error {
-                            webview,
-                            navigation,
-                            request: local_request,
-                            code: String::from("KELD-WV-011"),
-                            detail: String::from(
-                                "application call is unavailable or already pending",
-                            ),
-                        })
-                        .is_err()
-                    {
-                        return Ok(());
+                let call = match router.begin_echo_call(request.payload()) {
+                    Ok(call) => call,
+                    Err(refusal) => {
+                        let (code, detail) = refusal.renderer_error();
+                        if outcomes
+                            .send(RendererBridgeOutcome::Error {
+                                webview,
+                                navigation,
+                                request: local_request,
+                                code: String::from(code),
+                                detail: String::from(detail),
+                            })
+                            .is_err()
+                        {
+                            return Ok(());
+                        }
+                        continue;
                     }
-                    continue;
                 };
                 if std::env::var_os("KELD_KEL142_ACCEPTANCE_REPORT").is_some() {
                     eprintln!(
@@ -7490,34 +7543,23 @@ impl PrimaryRouterHandle {
     }
 
     #[cfg(target_os = "macos")]
-    fn begin_echo_call(&self, payload: &[u8]) -> Result<PrimaryEchoCall, HostAppError> {
+    fn begin_echo_call(&self, payload: &[u8]) -> Result<PrimaryEchoCall, EchoCallRefusal> {
         let transition = self.shutdown.transition_guard();
         if !self.shutdown.is_running() {
-            return Err(app_detail(
-                "renderer Echo call",
-                "application session is quiescing",
-            ));
+            return Err(EchoCallRefusal::Quitting);
         }
         let mut current = self
             .current
             .lock()
-            .map_err(|_| app_detail("renderer Echo call", "generation lock poisoned"))?;
-        let active = current.as_mut().ok_or_else(|| {
-            app_detail(
-                "renderer Echo call",
-                "no admitted primary generation is available",
-            )
-        })?;
+            .map_err(|_| EchoCallRefusal::StateUnavailable)?;
+        let active = current.as_mut().ok_or(EchoCallRefusal::NoGeneration)?;
         let attempt = active.attempt;
         let mut pending = self
             .pending_echo
             .lock()
-            .map_err(|_| app_detail("renderer Echo call", "pending-call lock poisoned"))?;
+            .map_err(|_| EchoCallRefusal::StateUnavailable)?;
         if pending.is_some() {
-            return Err(app_detail(
-                "renderer Echo call",
-                "another application call is already pending",
-            ));
+            return Err(EchoCallRefusal::Busy);
         }
 
         let correlation = self.mint_host_correlation();
@@ -7553,7 +7595,10 @@ impl PrimaryRouterHandle {
             drop(current);
             drop(transition);
             let owner = self.link_failed(attempt);
-            return Err(append_app_cleanup(primary, [retirement, owner]));
+            return Err(EchoCallRefusal::WriteFailed(append_app_cleanup(
+                primary,
+                [retirement, owner],
+            )));
         }
 
         Ok(PrimaryEchoCall {

@@ -226,6 +226,8 @@ const ADMITTED_CHANNEL_PLACEHOLDER: &str = "__KELD_ADMITTED_CHANNEL__";
 const PAGE_FACADE_SCRIPT: &str = r#"
 (() => {
   "use strict";
+  // Captured at document start, before page script can replace it.
+  const Error = globalThis.Error;
   const post = window.postMessage.bind(window);
   const freeze = Object.freeze.bind(Object);
   const define = Object.defineProperty.bind(Object);
@@ -233,7 +235,14 @@ const PAGE_FACADE_SCRIPT: &str = r#"
   let nextRequest = 1;
   let pending = null;
 
-  const fail = (detail) => Promise.reject(new Error("KELD-WV-011: " + detail));
+  // Every rejection carries its code, and its message starts with it.
+  const coded = (code, detail) => {
+    const prefix = code + ": ";
+    const error = new Error(detail.startsWith(prefix) ? detail : prefix + detail);
+    define(error, "code", { value: code, enumerable: true });
+    return error;
+  };
+  const fail = (detail) => Promise.reject(coded("KELD-WV-011", detail));
 
   const onResult = (event) => {
     if (event.source !== window || pending === null) return;
@@ -246,7 +255,7 @@ const PAGE_FACADE_SCRIPT: &str = r#"
     } else {
       const code = typeof msg.code === "string" ? msg.code : "KELD-WV-011";
       const detail = typeof msg.detail === "string" ? msg.detail : "renderer bridge request failed";
-      waiter.reject(new Error(detail.startsWith(code) ? detail : code + ": " + detail));
+      waiter.reject(coded(code, detail));
     }
   };
   window.addEventListener("message", onResult, false);
@@ -254,7 +263,8 @@ const PAGE_FACADE_SCRIPT: &str = r#"
     if (pending === null) return;
     const waiter = pending;
     pending = null;
-    waiter.reject(new Error("KELD-WV-011: renderer document navigated before reply"));
+    // The call may already have been dispatched.
+    waiter.reject(coded("KELD-WV-013", "renderer document navigated before reply"));
   }, false);
 
   const invoke = function invoke(channel, payload, opts) {
@@ -2660,6 +2670,57 @@ mod tests {
         assert!(ISOLATED_BRIDGE_SCRIPT.contains("__keld_wv_link_v1"));
     }
 
+    /// Runs `body` under Bun against the shipped scripts and a stub `window`.
+    fn run_bridge_scripts(body: &str) -> String {
+        let script = |template| {
+            serde_json::to_string(&render_bridge_script(template, ADMITTED)).expect("script")
+        };
+        let program = format!(
+            "const PAGE = {}; const ISOLATED = {}; {body}",
+            script(PAGE_FACADE_SCRIPT),
+            script(ISOLATED_BRIDGE_SCRIPT),
+        );
+        let output = std::process::Command::new("bun")
+            .args(["-e", &program])
+            .output()
+            .expect("run bun");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf-8 output")
+    }
+
+    #[test]
+    fn page_rejections_carry_their_code_and_navigation_is_outcome_unknown() {
+        let output = run_bridge_scripts(
+            r#"
+            const on = {};
+            const window = { postMessage() {}, addEventListener(kind, run) { on[kind] = run; } };
+            new Function("window", PAGE)(window);
+            const invoke = () => window.keld.invoke(1, new Uint8Array([1]));
+            const report = (call) => call.catch((e) =>
+              console.log(`${e.code}|${Object.keys(e)}|${e.message}`));
+            const answer = (request, code, detail) => on.message(
+              { source: window, data: { __keldRelay: "result-v1", request, ok: false, code, detail } });
+            report(window.keld.invoke(0, new Uint8Array()));
+            const navigated = invoke(); on.pagehide(); report(navigated);
+            const bare = invoke(); answer(2, "KELD-API-001", "KELD-API-001 without a colon"); report(bare);
+            const kept = invoke(); answer(3, "KELD-API-002", "KELD-API-002: kept"); report(kept);
+            "#,
+        );
+        assert_eq!(
+            output.lines().collect::<Vec<_>>(),
+            [
+                "KELD-WV-011|code|KELD-WV-011: channel must be a nonzero u16",
+                "KELD-WV-013|code|KELD-WV-013: renderer document navigated before reply",
+                "KELD-API-001|code|KELD-API-001: KELD-API-001 without a colon",
+                "KELD-API-002|code|KELD-API-002: kept",
+            ]
+        );
+    }
+
     /// GH-508 criterion 12: the admitted id is the one the host passes at
     /// construction. A bridge built with id 7 refuses the echo id 1 natively
     /// and in both rendered scripts, and admits 7, so no id is hard-coded.
@@ -2690,7 +2751,7 @@ mod tests {
             render_bridge_script(ISOLATED_BRIDGE_SCRIPT, 7)
                 .contains("if (call.channel !== 7 || !Array.isArray(call.payload)")
         );
-        assert!(PAGE_FACADE_SCRIPT.contains("new Error(\"KELD-WV-011: \" + detail)"));
+        assert!(PAGE_FACADE_SCRIPT.contains("coded(\"KELD-WV-011\", detail)"));
     }
 }
 
