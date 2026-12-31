@@ -1166,25 +1166,27 @@ fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
     let sent = Instant::now();
     run.send("QUIT_RAW");
     let elapsed = wait_gone(&run, dialog, sent);
+    // The fixture reports the original's own outcome before it ends control,
+    // so this reads on past QUIT_ACCEPTED until both are seen.
     let mut original = None;
-    loop {
+    let mut accepted = false;
+    while original.is_none() || !accepted {
         let (kind, value) = run.next();
         match kind.as_str() {
             "MESSAGE_RESULT" | "MESSAGE_ERROR" => original = Some((kind, value)),
-            "QUIT_ACCEPTED" => break,
+            "QUIT_ACCEPTED" => accepted = true,
             _ => panic!("unexpected record {kind} {value}"),
         }
     }
+    let (kind, value) = original.expect("original settled");
     println!(
-        "KELD_GH1189_T3_QUIT gone_ms={} original={original:?}",
+        "KELD_GH1189_T3_QUIT gone_ms={} original={kind} {value}",
         elapsed.as_millis()
     );
-    if let Some((kind, value)) = &original {
-        assert_ne!(
-            kind, "MESSAGE_RESULT",
-            "Quit cleanup became a click: {value}"
-        );
-    }
+    assert_eq!(
+        kind, "MESSAGE_ERROR",
+        "Quit cleanup became a click: {value}"
+    );
     run.finish_quit();
     dialogs.close();
 }
@@ -1208,19 +1210,28 @@ fn windows_t3_sync_message_parks_the_event_stream_until_return() {
     run.retain_descendants();
     run.send(&format!("STREAM {id} stream"));
     let dialog = wait_dialog(&mut run, parent);
+    let hwnd = usize::try_from(parent).expect("HWND");
     {
         let _physical = PhysicalCoordinates::enter();
         for _ in 0..STREAM_MOVES {
-            move_by(usize::try_from(parent).expect("HWND"), run.pid(), 1, 0);
+            move_by(hwnd, run.pid(), 1, 0);
         }
     }
-    let _ = answer_stream(&mut run, dialog, parent);
+    // The independent witness: the parent's final native frame, read after
+    // the last move and before the Message returns.
+    let native = super::initial::capture_native(hwnd, run.pid());
+    let _ = answer_stream(&mut run, dialog, parent, &native);
     super::destroy(&mut run, id);
     quit(run);
     dialogs.close();
 }
 
-fn answer_stream(run: &mut FacadeRun, dialog: isize, parent: isize) -> Value {
+fn answer_stream(
+    run: &mut FacadeRun,
+    dialog: isize,
+    parent: isize,
+    native: &crate::support::window::native_control::NativeState,
+) -> Value {
     click(dialog, "&Save");
     let elapsed = wait_gone(run, dialog, Instant::now());
     assert!(live(parent));
@@ -1232,9 +1243,16 @@ fn answer_stream(run: &mut FacadeRun, dialog: isize, parent: isize) -> Value {
     assert_eq!(value["response"], 0);
     assert_eq!(value["atReturn"]["delivered"], 0, "a fact ran in the park");
     assert_eq!(value["atReturn"]["moves"], 0, "a listener ran in the park");
+    // Bounds are logical; the native outer frame is physical (1 px slack, as
+    // the initial-geometry receipt allows).
+    let mirror_x = value["atReturn"]["mirrorX"].as_f64().expect("mirror X");
+    assert!(
+        (mirror_x * native.scale - f64::from(native.window.outer_rect[0])).abs() <= 1.0,
+        "the mirror lacked the last native position at return: {value} native={native:?}"
+    );
     assert_eq!(
         value["atReturn"]["mirrorX"], value["lastX"],
-        "the mirror lacked the last Bounds at return"
+        "the delivered stream did not end at the mirror's Bounds"
     );
     let delivered = value["delivered"].as_u64().expect("delivered count");
     assert!(
@@ -1388,14 +1406,14 @@ fn assert_no_notification_foreground() {
 
 /// Meet `SetForegroundWindow`'s documented rule after an unattended stretch,
 /// such as the 257-cycle receipt: a zero mouse move makes this process the one
-/// that "received the last input event", and `ASFW_ANY` then lets the Host
-/// take the foreground as an operator's input would.
+/// that "received the last input event", and it then lets the Host process
+/// `host` alone take the foreground as an operator's input would.
 /// <https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-setforegroundwindow>
-fn claim_foreground_right() {
+fn claim_foreground_right(host: u32) {
     use crate::support::window::user32_input::{
         INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
     let input = INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
@@ -1414,8 +1432,8 @@ fn claim_foreground_right() {
         )
     };
     assert_eq!(sent, 1, "SendInput: {}", std::io::Error::last_os_error());
-    // SAFETY: a flag-only call with no pointers.
-    let allowed = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    // SAFETY: a process-id-only call with no pointers.
+    let allowed = unsafe { AllowSetForegroundWindow(host) };
     assert_ne!(
         allowed,
         0,
@@ -1425,9 +1443,9 @@ fn claim_foreground_right() {
 }
 
 /// Make the dialog foreground, so `SendInput` reaches it; refuse otherwise.
-fn foreground_dialog(dialog: isize) {
+fn foreground_dialog(dialog: isize, host: u32) {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    claim_foreground_right();
+    claim_foreground_right(host);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         // SAFETY: activation of, then a read about, the test-owned dialog.
@@ -1463,13 +1481,14 @@ fn windows_t3_message_checkbox_toggles_from_the_keyboard() {
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
     run.retain_descendants();
+    let host = run.pid();
     for (token, mode, final_state) in [
         ("key-off-to-on", "checkbox-key-off", true),
         ("key-on-to-off", "checkbox-key-on", false),
     ] {
         let dialog = message_async(&mut run, id, parent, token, mode);
         let value = answer(&mut run, dialog, parent, token, |dialog| {
-            foreground_dialog(dialog);
+            foreground_dialog(dialog, host);
             keys(&sequence);
         });
         assert_eq!(value["response"], 1, "{token}");
@@ -1507,10 +1526,11 @@ fn windows_t3_message_enter_access_key_links_and_title() {
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
     run.retain_descendants();
+    let host = run.pid();
 
     let dialog = message_async(&mut run, id, parent, "enter", "default-1");
     let value = answer(&mut run, dialog, parent, "enter", |dialog| {
-        foreground_dialog(dialog);
+        foreground_dialog(dialog, host);
         keys(&[(VK_RETURN, true), (VK_RETURN, false)]);
     });
     assert_eq!(value["response"], 1, "Enter selects defaultId 1");
@@ -1520,7 +1540,7 @@ fn windows_t3_message_enter_access_key_links_and_title() {
     assert!(!is_command_link(dialog, "&Save"));
     assert!(!is_command_link(dialog, "&Discard Changes"));
     let value = answer(&mut run, dialog, parent, "access-key", |dialog| {
-        foreground_dialog(dialog);
+        foreground_dialog(dialog, host);
         keys(&[
             (VK_MENU, true),
             (KEY_S, true),
@@ -1702,7 +1722,7 @@ fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
 
     let trigger = message_async(&mut run, id, parent, "focus-trigger", "drawio");
     // The Host reactivates the parent when the trigger closes.
-    claim_foreground_right();
+    claim_foreground_right(run.pid());
     click(trigger, "Cancel");
     // The focus listener's dialog may appear as soon as the trigger settles,
     // so wait for the trigger HWND alone, not for an empty dialog set.

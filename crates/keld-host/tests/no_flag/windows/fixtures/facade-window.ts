@@ -313,6 +313,9 @@ try {
   });
   // AC-7 drains held back until the test ends its barrier hold, by token.
   const pendingDrains = new Map<string, () => void>();
+  // T-3 AC-8: QUIT_RAW reports each async Message's own outcome before it
+  // ends the control connection, so the test sees how the Quit settled it.
+  const messageOutcomes = new Set<Promise<void>>();
   for await (const command of createInterface({ input: control })) {
     const [verb, first, second, ...rest] = command.split(" ");
     // The rest of the line is one value, so a path with spaces stays whole.
@@ -606,15 +609,20 @@ try {
       } else {
         const pending = dialog.showMessageBox(value.win, options);
         report("MESSAGE_SENT", { id: value.ref.id, token });
-        void pending.then(
-          (result) =>
+        const outcome = pending.then(
+          (result) => {
             report("MESSAGE_RESULT", {
               token,
               response: result.response,
               checkboxChecked: result.checkboxChecked,
-            }),
-          (error) => report("MESSAGE_ERROR", { token, code: code(error) }),
+            });
+          },
+          (error) => {
+            report("MESSAGE_ERROR", { token, code: code(error) });
+          },
         );
+        messageOutcomes.add(outcome);
+        void outcome.finally(() => messageOutcomes.delete(outcome));
       }
     } else if (verb === "STREAM") {
       // GH-1189 T-3 AC-6: the sync Message parks this thread while the test
@@ -843,6 +851,7 @@ try {
     } else if (verb === "QUIT_RAW") {
       await hostApp.quit();
       report("QUIT_ACCEPTED");
+      await Promise.all(messageOutcomes);
       control.end();
       break;
     } else {
