@@ -727,6 +727,94 @@ fn windows_t1_browser_exit_while_modal_closes_the_dialog() {
     dialogs.close();
 }
 
+/// T-1 AC-8 timeout: the role-local deadline of an admitted Open expires
+/// while its dialog is visible. The link abandons the original (KELD-IPC-006)
+/// and sends a fresh Cancel; the Host closes the dialog with the parent alive
+/// and writes the original's terminal, which drains the abandoned slot. The
+/// same link and parent then select an Open path.
+#[test]
+#[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
+fn windows_t1_open_deadline_while_modal_closes_the_dialog() {
+    const ROLE_DEADLINE_MS: u64 = 2000;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    run.send(&format!("CYCLE {id} deadline {ROLE_DEADLINE_MS} open"));
+    assert_eq!(run.read("CYCLE_SENT")["token"], "deadline");
+    let dialog = wait_dialog(&mut run, parent);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent), "a timeout must not destroy the parent");
+    let polls = cycle_drained(&mut run, "deadline");
+    assert_eq!(self::dialogs(run.pid()), [], "a late dialog appeared");
+    println!(
+        "KELD_GH1189_T1_DEADLINE visible_to_gone_ms={} drain_polls={polls}",
+        elapsed.as_millis()
+    );
+    select(
+        &mut run,
+        id,
+        parent,
+        &dialogs.file("known.txt"),
+        "after-deadline",
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-1 AC-7: caller cancellation wins before the Open presentation barrier
+/// opens. The parent's keyboard move loop (`SC_MOVE`) holds Tao's outer hook,
+/// the only modal entry, so the admitted Open waits queued while its role
+/// deadline sends Cancel. After the loop ends no dialog appears, Core drains
+/// the original, and the same link and parent select an Open path.
+#[test]
+#[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
+fn windows_t1_cancel_before_presentation_shows_no_late_open() {
+    const SC_MOVE: usize = 0xF010;
+    const ROLE_DEADLINE_MS: u64 = 750;
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    // SAFETY: a posted system command with no pointers to the live parent.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_SYSCOMMAND, SC_MOVE, 0) };
+    assert_ne!(posted, 0, "post SC_MOVE");
+    wait_move_size(parent, true);
+
+    run.send(&format!("CYCLE {id} early {ROLE_DEADLINE_MS} manual open"));
+    assert_eq!(run.read("CYCLE_SENT")["token"], "early");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "CYCLE_ERROR", "{value}");
+    assert_eq!(value["code"], "KELD-IPC-006", "{value}");
+    assert!(
+        in_move_size(parent),
+        "the barrier hold ended before the cancellation"
+    );
+    assert_eq!(self::dialogs(run.pid()), [], "a dialog appeared while held");
+
+    // SAFETY: a posted key-down with no pointers; the move loop reads it.
+    let posted = unsafe { PostMessageW(parent as HWND, WM_KEYDOWN, VK_ESCAPE, 0) };
+    assert_ne!(posted, 0, "post Escape");
+    wait_move_size(parent, false);
+    run.send("DRAIN early");
+    let (kind, value) = run.next();
+    assert_eq!(kind, "CYCLE_DRAINED", "custody never drained: {value}");
+    assert_eq!(self::dialogs(run.pid()), [], "a late dialog appeared");
+    println!("KELD_GH1189_T1_EARLY_CANCEL {value}");
+
+    select(
+        &mut run,
+        id,
+        parent,
+        &dialogs.file("known.txt"),
+        "after-early-cancel",
+    );
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
 /// T-2: a typed Save location is returned and never created; then a Cancel.
 #[test]
 #[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]

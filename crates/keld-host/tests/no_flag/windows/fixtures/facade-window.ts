@@ -320,8 +320,8 @@ try {
     const [verb, first, second, ...rest] = command.split(" ");
     // The rest of the line is one value, so a path with spaces stays whole.
     const mode = rest.length === 0 ? undefined : rest.join(" ");
-    // CYCLE alone takes two words: its deadline and an optional "manual".
-    const [cycleDeadline, extra] = rest;
+    // CYCLE alone takes a deadline, then optional flags "manual" and "open".
+    const [cycleDeadline, ...cycleFlags] = rest;
     if (["CREATE", "CREATE_CHECKED", "CREATE_X", "CREATE_Y"].includes(verb)) {
       if (verb === "CREATE_CHECKED")
         report("CREATE_ATTEMPT", { pid: process.pid });
@@ -698,7 +698,8 @@ try {
           ),
       });
     } else if (verb === "CYCLE") {
-      // GH-1189 T-3 AC-7/AC-9: an admitted async Message whose role-local
+      // GH-1189 T-3 AC-7/AC-9: an admitted async Message (T-1: an Open with
+      // the "open" flag, through the same dialog CALL) whose role-local
       // deadline expires, so the real link.ts timeout path abandons the
       // original and sends a fresh Cancel CALL. Only the transport deadline
       // of the 600 s dialog CALL is shortened, for this one call. The
@@ -773,20 +774,22 @@ try {
           cancel: cancel !== undefined,
         });
       };
-      const pending = dialog.showMessageBox(value.win, {
-        type: "question",
-        buttons: ["&Save", "&Discard Changes", "Cancel"],
-        defaultId: 0,
-        cancelId: 2,
-        noLink: true,
-        title: "Confirm",
-        message: "AC-9 cycle " + token,
-      });
+      const pending: Promise<unknown> = cycleFlags.includes("open")
+        ? dialog.showOpenDialog(value.win, {})
+        : dialog.showMessageBox(value.win, {
+            type: "question",
+            buttons: ["&Save", "&Discard Changes", "Cancel"],
+            defaultId: 0,
+            cancelId: 2,
+            noLink: true,
+            title: "Confirm",
+            message: "AC-9 cycle " + token,
+          });
       report("CYCLE_SENT", { token });
       void pending.then(
         (result) => {
           WorkerLink.prototype.call = original;
-          report("CYCLE_RESULT", { token, response: result.response });
+          report("CYCLE_RESULT", { token, result });
         },
         (error) => {
           WorkerLink.prototype.call = original;
@@ -796,7 +799,7 @@ try {
               report("CYCLE_UNDRAINED", { token, code: code(failure) }),
             );
           if (code(error) !== "KELD-IPC-006") return;
-          if (extra === "manual") pendingDrains.set(token, start);
+          if (cycleFlags.includes("manual")) pendingDrains.set(token, start);
           else void start();
         },
       );
