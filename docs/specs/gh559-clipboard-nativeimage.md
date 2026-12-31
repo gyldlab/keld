@@ -226,7 +226,7 @@ Measure decode latency, park duration and retained bytes. No performance claim.
 
 ### Q-1: Limits
 
-Which encoded, pixel and aggregate limits apply? Recommendation: set them from T-1 measurements of draw.io exports.
+Which encoded, pixel and aggregate limits apply? Decision (2027-01-01, delegated by @0monish): set them from T-1 measurements of draw.io exports.
 
 ### B-1: macOS read-privacy behavior
 

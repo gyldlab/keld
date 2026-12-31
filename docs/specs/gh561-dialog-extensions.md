@@ -166,7 +166,7 @@ None. Dialog calls are cold paths.
 
 ### Q-1: Do the three text options belong to GH-561?
 
-Recommendation: yes. Zettlr's helpers fail without them, and no open issue owns them.
+Decision (2027-01-01, delegated by @0monish): yes. Zettlr's helpers fail without them, and no open issue owns them.
 
 ### U-1: Text visibility
 

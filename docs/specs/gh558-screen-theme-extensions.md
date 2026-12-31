@@ -179,8 +179,8 @@ Cached reads stay free of IPC. Measure the setter park duration.
 
 ### Q-1: Does the theme setter need a new `app.system` literal?
 
-Recommendation: no. It changes only this app's appearance. It reaches only the role that GH-481 admits to the mirror.
-The permission review decides.
+Decision (2027-01-01, delegated by @0monish): no. It changes only this app's appearance. It reaches only the role that GH-481 admits to the mirror.
+The permission review of the implementing PR confirms this.
 
 ### B-1: The desktop sample never refreshes
 
