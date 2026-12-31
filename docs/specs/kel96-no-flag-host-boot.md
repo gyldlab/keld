@@ -265,10 +265,10 @@ the no-flag host never evaluates TypeScript source.
 }
 ```
 
-The parser rejects duplicate keys rather than accepting first- or last-key
-wins behavior. It rejects unknown fields so schema evolution requires a version
-decision instead of silently dropping authority-relevant data. `name` must be a
-non-empty string. `entry` and `renderer` are relative lexical paths meeting AC3;
+The parser rejects duplicate keys and unknown fields, so it never drops
+authority-relevant data silently. `name` must be a non-empty string. The optional
+`version` (GH #452) is data for `app.getVersion()`, 1 to 4096 bytes.
+`entry` and `renderer` are relative lexical paths meeting AC3;
 the host resolves and containment-checks them under the canonical app root
 before use. The host opens the sidecar and renderer with no-follow semantics,
 validates regular-file identity/containment on the opened handles, and consumes

@@ -283,6 +283,8 @@ pub fn compile_boot_descriptor_bytes(
         keld_core::auth_configuration_from_config_ts(config_source).map_err(|source| {
             BootCompileError::new("project auth configuration", source.to_string())
         })?;
+    let version = keld_core::version_from_config_ts(config_source)
+        .map_err(|source| BootCompileError::new("project version", source.to_string()))?;
     let digest = crate::template::hex(&Sha256::digest(permissions_bytes));
     let mut descriptor = serde_json::json!({
         "schema": schema,
@@ -299,6 +301,12 @@ pub fn compile_boot_descriptor_bytes(
             BootCompileError::new("boot descriptor", "generated root is not an object")
         })?;
         object.remove("renderer");
+    }
+    if let Some(version) = version {
+        let object = descriptor.as_object_mut().ok_or_else(|| {
+            BootCompileError::new("boot descriptor", "generated root is not an object")
+        })?;
+        object.insert(String::from("version"), serde_json::Value::String(version));
     }
     // Preserve the exact historical no-auth bytes; Native owns provider checks.
     if !auth_configuration.is_empty() {
@@ -1263,6 +1271,16 @@ mod packaging_boot_tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn the_config_version_reaches_the_descriptor() {
+        let result = compile(
+            "export default {name:'Demo',version:'1.2.3',renderer:'index.html'} as const;",
+            Some("index.html"),
+            b"{}",
+        );
+        assert_eq!(result["version"], "1.2.3");
     }
 
     #[test]

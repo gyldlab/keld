@@ -18,6 +18,8 @@ pub(super) use installed_graph::{InstalledGraphBoot, parse_installed_boot_bytes}
 struct BootDocument {
     schema: u8,
     name: String,
+    #[serde(default, deserialize_with = "crate::hello::deserialize_app_version")]
+    version: Option<String>,
     entry: String,
     renderer: String,
     #[serde(deserialize_with = "deserialize_object")]
@@ -43,6 +45,8 @@ struct SchemaProbe {
 struct FacadeBootDocument {
     schema: u8,
     name: String,
+    #[serde(default, deserialize_with = "crate::hello::deserialize_app_version")]
+    version: Option<String>,
     entry: String,
     #[serde(deserialize_with = "deserialize_object")]
     permissions: PermissionsDocument,
@@ -60,6 +64,9 @@ struct PermissionsDocument {
 pub(super) struct ParsedBoot {
     pub(super) schema: u8,
     pub(super) name: String,
+    /// Only the macOS development session delivers it to the application.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) version: Option<String>,
     pub(super) entry: PathBuf,
     pub(super) initial: InitialWindow,
     pub(super) permissions_digest: [u8; 32],
@@ -147,7 +154,7 @@ fn probe_boot_bytes(bytes: &[u8]) -> Result<(&str, SchemaProbe), HostAppError> {
 }
 
 fn parse_development_shape(text: &str, probe: SchemaProbe) -> Result<ParsedBoot, HostAppError> {
-    let (name, entry, renderer, permissions, auth_configuration) = match probe.schema {
+    let (name, version, entry, renderer, permissions, auth_configuration) = match probe.schema {
         1 | 3 => {
             let document: BootDocument = serde_json::from_str(text).map_err(|source| {
                 boot_error(
@@ -158,6 +165,7 @@ fn parse_development_shape(text: &str, probe: SchemaProbe) -> Result<ParsedBoot,
             debug_assert_eq!(document.schema, probe.schema);
             (
                 document.name,
+                document.version,
                 document.entry,
                 Some(document.renderer),
                 document.permissions,
@@ -174,6 +182,7 @@ fn parse_development_shape(text: &str, probe: SchemaProbe) -> Result<ParsedBoot,
             debug_assert_eq!(document.schema, probe.schema);
             (
                 document.name,
+                document.version,
                 document.entry,
                 None,
                 document.permissions,
@@ -211,6 +220,8 @@ fn parse_development_shape(text: &str, probe: SchemaProbe) -> Result<ParsedBoot,
     Ok(ParsedBoot {
         schema: probe.schema,
         name,
+        #[cfg(any(target_os = "macos", test))]
+        version,
         entry,
         initial,
         permissions_digest,
