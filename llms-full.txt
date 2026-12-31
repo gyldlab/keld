@@ -2796,7 +2796,7 @@ through that spec's ordered tasks.
 | `window` | create/close/show/focus/bounds/state, titlebar styles (hiddenInset/overlay), vibrancy/mica/acrylic, always-on-top, parenting/modal, fullscreen | `BrowserWindow` |
 | `menu` | app menu, context menus, accelerators, role items (macOS roles complete) | `Menu`, `MenuItem` |
 | `tray` | icon, tooltip, menu, click events, template images | `Tray` |
-| `dialog` | open/save/message/error, scoped-path grants flow into fs scopes | `dialog` |
+| `dialog` | open/save/message/error; returns the chosen paths and adds no fs scope | `dialog` |
 | `notify` | notifications with actions, macOS UNUserNotification / WinRT toast / libnotify | `Notification` |
 | `clipboard` | text/html/image/files, change polling where OS allows | `clipboard` |
 | `shortcut` | global shortcuts with conflict detection | `globalShortcut` |
@@ -3022,13 +3022,7 @@ a matching compiler/host pair from an integrated revision.
   fresh command in an isolated process group, revokes registered resources on
   every post-start failure, signals the group once, and waits its direct child.
   `HostGuardian` teardown is terminal: closing its original liveness writer
-  forbids an API retry that could signal a recycled PGID. In the separate,
-  **unmerged** macOS hardening draft
-  [#948](https://github.com/gyldlab/keld/pull/948), successful birth-attested
-  native cleanup releases the stored group identity, but failed cleanup
-  retains the original kernel-birth witness and reports the failure;
-  retention does not reopen that closed session or guarantee a later `Drop`
-  rescue. Generic KGR1 orderly shutdown documents signal/Guardian-wait
+  forbids an API retry that could signal a recycled PGID. Generic KGR1 orderly shutdown documents signal/Guardian-wait
   outcomes, not dual kernel group-absence proof. KGC1 `CONTROL_CLEAR`
   ([#945](https://github.com/gyldlab/keld/pull/945)) requires both
   original-leader `getpgid` and full-group `kill(-PGID, 0)` to return `ESRCH`
