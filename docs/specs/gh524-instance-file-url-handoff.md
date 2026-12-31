@@ -23,6 +23,7 @@ Non-goals:
 ## 2. Spec refs
 
 - [GH-453](gh453-host-single-instance-verdict.md) owns the lock and the verdict.
+- [GH-446](https://github.com/gyldlab/keld/issues/446), open on 2027-01-01, owns when the Host is ready.
 - FACT: the facade refuses `additionalData`: `packages/@keld/electron/src/app.ts:507-517`.
 - FACT: the facade never emits `second-instance`, and a listener gets `KELD-COMPAT-013`:
   `packages/@keld/electron/src/app.ts:68-88`.
@@ -127,7 +128,7 @@ Arguments, directory and data never create a grant. Diagnostics do not log them.
 
 ### T-2: Deliver one bounded record
 
-- **Blocked by:** T-1, #453 T-1
+- **Blocked by:** T-1, B-2, #453 T-1
 
 One slice for every AC, with the wire change in `docs/architecture/02-ipc.md`.
 
@@ -170,3 +171,10 @@ allows 32 MB, so record the smaller limit as a divergence.
 - **Impact:** T-1 and T-2 cannot send a record.
 - **Check:** An approved design names the endpoint, peer identity, reply, time bound and
   behavior at primary exit.
+
+### B-2: The readiness contract is open
+
+- **Status:** open
+- **Owner:** GH-446 owners.
+- **Impact:** T-2 cannot claim the order of AC-1.
+- **Check:** GH-446 records its readiness contract, and T-2 tests against it.

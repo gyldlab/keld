@@ -110,6 +110,7 @@ in the same PR. Record the AC-7 divergence.
 
 Run AC-1, AC-2, AC-7 and AC-8 with two processes of one `keld build` app. Order them by
 process output, not by sleeps.
+Check that the app receives its launch arguments before you claim its `--version` or export path.
 
 ## 7. Test plan & evidence
 

@@ -51,6 +51,8 @@ Caller: pinned draw.io calls `app.exit(1)` on failure paths
   - **At-risk precondition:** The supervisor treats an unrequested child exit as a failure.
   - **Expected RED:** A recovery generation or `KELD-RUNTIME-012` appears.
 
+A facade that emits `close` and ignores the refusal must also fail.
+
 Link loss after the Host accepts the exit keeps status 7. It needs no `quit` receipt.
 
 ### AC-2: The parent shell receives the code
@@ -176,7 +178,8 @@ events with process output, not sleeps. A normal crash still recovers, as a posi
 
 ## 8. Review gates triggered
 
-Public API, wire protocol.
+Public API, wire protocol. The [GH-523 issue](https://github.com/gyldlab/keld/issues/523) also
+requires an independent architecture review, because this changes crash ownership.
 
 ## 9. Perf impact
 
