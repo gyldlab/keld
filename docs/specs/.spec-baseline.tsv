@@ -37,7 +37,7 @@ docs/specs/kel78-primary-sources.md	-	-	1684	exempt
 docs/specs/kel78-strict-profile-sandbox.md	781	47605	474	exempt
 docs/specs/kel81-ci-change-routing.md	-	-	-	exempt
 docs/specs/kel82-linux-webkitgtk-ci-image.md	713	51369	1069	exempt
-docs/specs/kel96-no-flag-host-boot.md	858	54512	-	exempt
+docs/specs/kel96-no-flag-host-boot.md	858	54526	-	exempt
 docs/specs/kel98-echo-codegen.md	-	-	-	exempt
 docs/specs/keld-auth.md	1784	143339	7454	exempt
 docs/specs/keld-mcp-server-v1.md	-	-	-	exempt

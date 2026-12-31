@@ -135,6 +135,7 @@ describe("fail-closed typed refusal (criteria 1–6)", () => {
       expect(typed.message).toContain(call);
       expect(typed.message).toContain(`"${fact}"`);
       expect(typed.message).toContain("GH-452");
+      expect(typed.message.includes("keld.config.ts")).toBe(fact === "version");
       expect(typed.message).toContain("HOME");
       expect(typed.message).toContain("LC_*");
       expect(typed.message).toContain("package.json");
