@@ -7,7 +7,10 @@
  * shows the dialog. While an async dialog on a parent is pending, only the
  * listener dispatch of that parent's focus gain waits, until the reply
  * proves the Host freed the slot. A blur, CloseRequested or Destroyed is
- * never held and drops a held gain. Holds are keyed by window incarnation.
+ * never held and drops a held gain. The mirror applies a fact before its
+ * listener dispatch, so at release a held gain is delivered only while the
+ * mirror still reports that exact parent focused; a blur it already applied
+ * drops the gain. Holds are keyed by window incarnation.
  * A synchronous caller needs none: its listeners run after return.
  * Bound: at most one held fact per parent with a pending dialog.
  * Known gap: a role-local timeout settles the call before the Host confirms
@@ -23,6 +26,12 @@ interface Hold {
 
 export class DialogFocusHold {
   readonly #holds = stateMap<string, Hold>();
+  readonly #focused: (window: WindowRef) => boolean;
+
+  /** `focused` reads the mirror's current state for that exact incarnation. */
+  constructor(focused: (window: WindowRef) => boolean) {
+    this.#focused = focused;
+  }
 
   /** `true` when the fact's listener dispatch must wait. */
   hold(fact: WindowEvent): boolean {
@@ -60,7 +69,8 @@ export class DialogFocusHold {
       current.pending -= 1;
       if (current.pending > 0) return;
       stateMapDelete(this.#holds, id);
-      if (current.held !== undefined) deliver(current.held);
+      if (current.held !== undefined && this.#focused(parent))
+        deliver(current.held);
     };
     return pending.then(
       (value) => {

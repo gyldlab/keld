@@ -261,7 +261,10 @@ const lifecycleListeners = stateMap<
 const nativeOpenFileListeners = stateMap<number, (path: string) => void>();
 const windowFactListeners = new Set<(fact: WindowEvent) => void>();
 const deliveredWindowCloses = new WindowCloseReceipts();
-const dialogFocusHold = new DialogFocusHold();
+const dialogFocusHold = new DialogFocusHold((window) => {
+  const snapshot = getWindowSnapshot(window);
+  return snapshot?.state.focused === true && !snapshot.host_destroyed;
+});
 const readyWindowCatchUps = new Set<() => void>();
 
 function onWindowFact(fact: WindowEvent): void {

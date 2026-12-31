@@ -11,7 +11,7 @@ const focus = (window: typeof PARENT, focused: boolean): WindowEvent => ({
 });
 
 test("a parent's focus gain waits for its pending dialog's reply", async () => {
-  const hold = new DialogFocusHold();
+  const hold = new DialogFocusHold(() => true);
   const delivered: WindowEvent[] = [];
   let reply!: (value: number) => void;
   const dialog = hold.around(
@@ -30,7 +30,7 @@ test("a parent's focus gain waits for its pending dialog's reply", async () => {
 });
 
 test("a blur drops the held gain and a failed dialog still releases", async () => {
-  const hold = new DialogFocusHold();
+  const hold = new DialogFocusHold(() => true);
   const delivered: WindowEvent[] = [];
   const dialog = hold.around(
     PARENT,
@@ -45,7 +45,7 @@ test("a blur drops the held gain and a failed dialog still releases", async () =
 });
 
 test("a parentless dialog holds nothing", async () => {
-  const hold = new DialogFocusHold();
+  const hold = new DialogFocusHold(() => true);
   expect(await hold.around(null, Promise.resolve(3), () => {})).toBe(3);
   expect(hold.hold(focus(PARENT, true))).toBe(false);
 });
@@ -55,7 +55,7 @@ for (const loss of [
   { variant: "Destroyed", window: PARENT },
 ] satisfies WindowEvent[]) {
   test(`${loss.variant} drops the parent's held gain`, async () => {
-    const hold = new DialogFocusHold();
+    const hold = new DialogFocusHold(() => true);
     const delivered: WindowEvent[] = [];
     let reply!: (value: number) => void;
     const dialog = hold.around(
@@ -72,7 +72,7 @@ for (const loss of [
 }
 
 test("a later incarnation of the parent's id is not held", async () => {
-  const hold = new DialogFocusHold();
+  const hold = new DialogFocusHold(() => true);
   let reply!: (value: number) => void;
   const dialog = hold.around(
     PARENT,
@@ -84,4 +84,23 @@ test("a later incarnation of the parent's id is not held", async () => {
   );
   reply(0);
   await dialog;
+});
+
+test("a held gain is dropped when the mirror already applied a later blur", async () => {
+  // The mirror applies a fact before its listener dispatch, so the reply can
+  // settle between a blur's apply and that blur's hold() check.
+  let focused = true;
+  const hold = new DialogFocusHold(() => focused);
+  const delivered: WindowEvent[] = [];
+  let reply!: (value: number) => void;
+  const dialog = hold.around(
+    PARENT,
+    new Promise<number>((resolve) => (reply = resolve)),
+    (fact) => delivered.push(fact),
+  );
+  expect(hold.hold(focus(PARENT, true))).toBe(true);
+  focused = false;
+  reply(0);
+  await dialog;
+  expect(delivered).toEqual([]);
 });
