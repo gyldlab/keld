@@ -265,25 +265,7 @@ impl PrimaryRouterHandle {
 
     /// Called by the Core UI event coordinator after the genuine `AppKit` sheet
     /// completed, not by the untrusted caller or the background reader.
-    /// Publish the native terminal, then deliver the focus facts that the
-    /// modal's teardown produced while its custody was held.
     pub(in super::super) fn dialog_native_finished(
-        &self,
-        attempt: u32,
-        nonce: u64,
-        outcome: MacDialogUiOutcome,
-    ) -> Result<(), HostAppError> {
-        let finished = self.publish_native_terminal(attempt, nonce, outcome);
-        #[cfg(windows)]
-        if let Some(dialog) = &self.dialog {
-            for held in dialog.released_focus() {
-                self.window_native_event(held)?;
-            }
-        }
-        finished
-    }
-
-    fn publish_native_terminal(
         &self,
         attempt: u32,
         nonce: u64,

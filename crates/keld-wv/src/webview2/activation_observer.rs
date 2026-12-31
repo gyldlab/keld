@@ -262,10 +262,6 @@ impl ModalEntry {
             binding.terminal_intent.load(Ordering::Acquire),
             &*binding.wake,
         );
-        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-        if super::t2_test_observation::enabled() {
-            eprintln!("KELD_GH1189_MODAL_RETURN");
-        }
         self.next_service.set(None);
         let mut gate = self.gate.borrow_mut();
         gate.presenting = false;

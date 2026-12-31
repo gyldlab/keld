@@ -121,8 +121,6 @@ struct DialogState {
     /// File paths are captured only after the actual native callback and
     /// physical sheet drain. No duplicate authority or new socket exists.
     file_result: Option<(DialogOwner, DialogReplyV1)>,
-    #[cfg(windows)]
-    held_focus: ModalFocusFacts,
 }
 
 impl DialogState {
@@ -160,8 +158,6 @@ impl DialogSession {
                 pending: None,
                 pending_cancel: None,
                 file_result: None,
-                #[cfg(windows)]
-                held_focus: ModalFocusFacts::default(),
             }),
             wake,
         }
@@ -413,40 +409,6 @@ impl DialogSession {
             .is_ok_and(|state| state.pending.is_none() && state.custody.active_owner().is_none())
     }
 
-    /// Whether a native modal is shown or closing and Core has not yet
-    /// freed its custody.
-    #[cfg(all(test, windows))]
-    fn native_modal_open(&self) -> bool {
-        self.state
-            .lock()
-            .is_ok_and(|state| state.custody.native_modal_open())
-    }
-
-    /// The window event to process now, or `None` while a gained-focus fact
-    /// waits for the open modal's custody to be freed ([`ModalFocusFacts`]).
-    /// The check and the hold share the custody lock, so a release cannot
-    /// slip between them. A poisoned lock delivers the event unchanged.
-    #[cfg(windows)]
-    pub(super) fn hold_focus(&self, event: AppWindowEvent) -> Option<AppWindowEvent> {
-        let Ok(mut state) = self.state.lock() else {
-            return Some(event);
-        };
-        let open = state.custody.native_modal_open();
-        state.held_focus.admit(event, open)
-    }
-
-    /// Held focus facts, in arrival order, once no modal holds custody.
-    #[cfg(windows)]
-    pub(super) fn released_focus(&self) -> Vec<AppWindowEvent> {
-        self.state.lock().map_or_else(
-            |_| Vec::new(),
-            |mut state| {
-                let open = state.custody.native_modal_open();
-                state.held_focus.release(open)
-            },
-        )
-    }
-
     fn take_work(&self) -> Result<Option<DialogWork>, HostAppError> {
         Ok(self
             .state
@@ -666,50 +628,6 @@ impl DialogSession {
                     "Core event coordinator unavailable",
                 )
             })
-    }
-}
-
-/// Focus facts that arrive while a native modal is shown or closing. The
-/// modal's own teardown returns focus to its parent before `Show` returns,
-/// so the parent's focus fact reaches Core ahead of the modal's outcome. An
-/// app that opens its next dialog from that `focus` listener would then find
-/// the slot still held and get Busy, where Electron shows the dialog. Core
-/// holds a gained-focus fact, the latest per view, until custody is free,
-/// then delivers them in arrival order. A lost-focus fact (the `blur` as the
-/// modal opens) is delivered at once and drops that view's held gain.
-#[cfg(windows)]
-#[derive(Default)]
-struct ModalFocusFacts {
-    held: Vec<AppWindowEvent>,
-}
-
-#[cfg(windows)]
-impl ModalFocusFacts {
-    /// The event to deliver now, or `None` when it is held for later.
-    fn admit(&mut self, event: AppWindowEvent, modal_open: bool) -> Option<AppWindowEvent> {
-        let AppWindowEvent::WindowFocus { view, focused } = event else {
-            return Some(event);
-        };
-        if !modal_open {
-            return Some(event);
-        }
-        self.held.retain(|held| {
-            !matches!(held, AppWindowEvent::WindowFocus { view: other, .. } if *other == view)
-        });
-        if !focused {
-            return Some(event);
-        }
-        self.held.push(event);
-        None
-    }
-
-    /// The held facts once custody is free, in arrival order.
-    fn release(&mut self, modal_open: bool) -> Vec<AppWindowEvent> {
-        if modal_open {
-            Vec::new()
-        } else {
-            std::mem::take(&mut self.held)
-        }
     }
 }
 
