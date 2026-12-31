@@ -685,7 +685,9 @@ try {
         // listener runs before this fixture's).
         interleaved: order
           .slice(1)
-          .every((entry, index, rest) => index === 0 || entry !== rest[index - 1]),
+          .every(
+            (entry, index, rest) => index === 0 || entry !== rest[index - 1],
+          ),
       });
     } else if (verb === "CYCLE") {
       // GH-1189 T-3 AC-7/AC-9: an admitted async Message whose role-local
@@ -741,13 +743,20 @@ try {
           polls < MAX_DRAIN_POLLS
         ) {
           polls += 1;
-          const reply = await original.call(link, dialogChannel, cancel, cancelDeadline);
+          const reply = await original.call(
+            link,
+            dialogChannel,
+            cancel,
+            cancelDeadline,
+          );
           // DialogReplyV1::Cancel: [1, 0] Requested, [1, 1] AlreadyCompleted.
           if (reply[0] === 1 && reply[1] === 1) {
             report("CYCLE_DRAINED", { token, polls, ms: Date.now() - started });
             return;
           }
-          await new Promise<void>((resolve) => setTimeout(resolve, POLL_PAUSE_MS));
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, POLL_PAUSE_MS),
+          );
         }
         report("CYCLE_UNDRAINED", {
           token,
@@ -787,7 +796,8 @@ try {
       // AC-7: start the drain a "manual" CYCLE deferred.
       const start = pendingDrains.get(first);
       pendingDrains.delete(first);
-      if (start === undefined) report("CYCLE_UNDRAINED", { token: first, armed: false });
+      if (start === undefined)
+        report("CYCLE_UNDRAINED", { token: first, armed: false });
       else void start();
     } else if (verb === "FOCUS_MESSAGE") {
       // GH-1189 T-3 AC-10: request a Message from inside the window's next
@@ -808,8 +818,12 @@ try {
         report("FOCUS_MESSAGE_SENT", { token });
         void pending.then(
           (result) =>
-            report("FOCUS_MESSAGE_RESULT", { token, response: result.response }),
-          (error) => report("FOCUS_MESSAGE_ERROR", { token, code: code(error) }),
+            report("FOCUS_MESSAGE_RESULT", {
+              token,
+              response: result.response,
+            }),
+          (error) =>
+            report("FOCUS_MESSAGE_ERROR", { token, code: code(error) }),
         );
       });
       report("FOCUS_ARMED", { token });
