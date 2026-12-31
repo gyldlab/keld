@@ -224,6 +224,8 @@ Keep only bounded current and pending state per view in the existing queue accou
 - **Impact:** Blocks T-1 to T-4.
 - **Check:** Approve this spec, the error mapping and the stop and supersession behavior.
 
+Decision (2027-01-01, delegated by @0monish): the first slice is `reload`, `loadFile` and the failure events, because Zettlr calls them.
+
 ### B-2: Oracle and authority inputs
 
 - **Status:** open

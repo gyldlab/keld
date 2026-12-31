@@ -190,4 +190,4 @@ Release builds do no new work. Development builds keep callbacks only for live v
 - **Status:** open
 - **Owner:** GH-397 decision owner
 - **Impact:** Blocks T-1 to T-4. An unobservable member stays unsupported.
-- **Check:** Decide if a development-only private selector is acceptable. Name the open and close observation.
+- **Check:** Name the open and close observation. Decision (2027-01-01, delegated by @0monish): a private selector is allowed in development builds only. Release builds compile it out.

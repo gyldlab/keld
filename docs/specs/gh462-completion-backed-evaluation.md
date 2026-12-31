@@ -85,7 +85,7 @@ Run alternative negative faults independently.
 
 ### AC-5: Enforce the reservation cap
 
-- **Given:** the approved aggregate reservation cap
+- **Given:** the reservation caps of section 4.3
 - **When:** queued or native-entered evaluations reach the limit
 - **Then:** one more call rejects before allocating a queue record, native callback or closure.
   Locally settled but unquiesced native work still counts.
@@ -165,7 +165,7 @@ preload app world.
 
 ### 4.3 Budgets
 
-Propose 32 reservations per immutable native-view lifetime and 128 across the host application session, partitioned for
+Use 32 reservations per immutable native-view lifetime and 128 across the host application session, partitioned for
 attribution by authenticated generation. Charge before queue/callback allocation. The aggregate spans retired roles and replaced
 views; their still-retained work never disappears by resetting a generation counter. Count queued, native-entered and locally
 settled but unquiesced records together. Each record owns its callback/closure references and retained script/result charges.
@@ -173,7 +173,8 @@ settled but unquiesced records together. Each record owns its callback/closure r
 Cancellation before native entry can release after proving queue removal. After native entry, local rejection only revokes
 caller settlement authority. Release its reservation on the correlated native callback or independently proved native
 teardown/quiescence, once only. If neither is provable, retain bounded retirement state and refuse further admission when the
-cap is reached. Do not replay, silently evict retained native work or call a timeout cancellation of the engine.
+cap is reached. Retained encoded results share one 64 MiB cap per Host. A completion that would pass it rejects with the typed cap error.
+Do not replay, silently evict retained native work or call a timeout cancellation of the engine.
 
 Code bytes and encoded result bytes also consume their existing transport/codec limits; the owning implementation must account
 for queued and retired backing, not only live Promise bytes. The codec byte limit (section 2) is authoritative. Envelope overhead
@@ -252,8 +253,9 @@ CPU or latency number is claimed.
 - **Status:** open
 - **Owner:** @0monish
 - **Impact:** Blocks T-1 to T-4.
-- **Check:** Approve this spec, the 32 and 128 reservation caps, timeout behavior, the native quiescence receipt, and a byte bound
-  for retained results.
+- **Check:** Approve this spec, timeout behavior and the native quiescence receipt.
+
+Decision (2027-01-01, delegated by @0monish): section 4.3 sets the caps.
 
 ### B-2: Extraction safety
 
