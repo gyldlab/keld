@@ -99,7 +99,7 @@ Capture `show` and `paintWhenInitiallyHidden` at construction. The once flag sur
 
 ### D-3: Pending cells
 
-A mapped cell that waits for this work is `fail` with `implementing_ticket: GH-535` (feature F02-T9). Its test asserts today's behaviour. #532 `docs/specs/gh532-first-proof-evidence-rules.md:104@3ed167eb6442569cc423755f486e311bee957074` owns that form.
+A mapped cell that waits for this work is `fail` with `implementing_ticket: GH-535` (feature F02-T9). Its test asserts today's behaviour. Unrun coverage stays `unknown`. #532 `docs/specs/gh532-first-proof-evidence-rules.md:104@3ed167eb6442569cc423755f486e311bee957074` owns that form.
 
 ## 5. Boundaries
 
@@ -131,6 +131,8 @@ Run window-server and Zettlr-style startup fixtures. Publish parity rows apart f
 | AC-1, AC-4 | continuous window-server observation in the macOS host suite |
 | AC-2, AC-3, AC-5 | host and facade tests with source and destruction barriers. No observation sleeps. |
 | AC-6 | corpus runner |
+
+The runner also rejects a pending cell that loses its ticket or becomes `unknown`.
 
 A hidden-paint claim needs evidence from a named device and OS version.
 
