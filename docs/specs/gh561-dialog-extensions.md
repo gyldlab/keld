@@ -113,7 +113,9 @@ Non-goals:
 
 `showErrorBox(title, content)` calls the existing
 `showMessageBoxSync({type: "error", message: title, detail: content})` path and discards the index.
-It adds no wire shape, channel or native code. It inherits that path's limits and deadline:
+It adds no wire shape or channel. It does need one native addition: an error box has no window, and the Host
+refuses each parentless dialog today with `KELD-NATIVE-010`
+(`crates/keld-core/src/app_session/dialog_session/host_route.rs:65-68`). B-1 owns that. The call inherits that path's limits and deadline:
 
 - 16 KiB per string (`packages/@keld/electron/src/dialog-options.ts:13`). Longer text gives a typed refusal.
 - 600 seconds (`packages/@keld/api/src/link.ts:108`). After that the call throws.
@@ -134,12 +136,12 @@ Selection stays data, not authority.
 
 ### T-1: showErrorBox
 
-- **Blocked by:** none
+- **Blocked by:** B-1
 - Add the conformance cell, then D-1. Run AC-4 and AC-5.
 
 ### T-2: File dialog options
 
-- **Blocked by:** Q-1
+- **Blocked by:** none
 - Add the cells, then D-2. Run AC-1 to AC-3 and AC-6.
 
 ## 7. Test plan & evidence
@@ -167,6 +169,13 @@ None. Dialog calls are cold paths.
 ### Q-1: Do the three text options belong to GH-561?
 
 Decision (2027-01-01, delegated by @0monish): yes. Zettlr's helpers fail without them, and no open issue owns them.
+
+### B-1: No parentless dialog
+
+- **Status:** open
+- **Owner:** GH-561, with the GH-564 owner.
+- **Impact:** Blocks T-1. A file dialog without a parent window also stays refused; T-2 needs a parent.
+- **Check:** An approved design shows a parentless modal and keeps the UI thread responsive. AC-4 then runs.
 
 ### U-1: Text visibility
 

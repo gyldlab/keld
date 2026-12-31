@@ -124,13 +124,15 @@ Non-goals:
 
 ### AC-9: Enforce decoded and retained limits
 
-- **Given:** The approved encoded-size, pixel-count and aggregate limits.
+- **Given:** The approved encoded-size, text-byte, item-count, pixel-count and aggregate limits.
 - **When:** Inputs are at each limit and one above it.
 - **Then:** The excess input is refused before decode allocation or any pasteboard effect.
 - **Negative control:**
   - **Single fault:** The Host bounds only compressed bytes.
   - **At-risk precondition:** A fixture fits the encoded limit but exceeds the decoded limit.
   - **Expected RED:** The refusal assertion fails.
+
+Remove the text-byte check and the item-count check in two more trials. Each must fail its own refusal assertion.
 
 ### AC-10: Keep uncertain effects visible
 
@@ -169,6 +171,8 @@ A read observes the live pasteboard. No mirror replaces it.
 ### D-3: NativeImage
 
 The Host decodes and re-encodes the PNG with macOS image facilities, through `callBlocking` (GH-527).
+The request is fenced to the current role. It needs no grant, because it touches only the caller's own bytes.
+The Host checks the D-4 limits before it decodes.
 Bun then owns an immutable private copy. No Host handle stays alive.
 The oracle is pixel equivalence, not byte identity.
 Byte pass-through is rejected: it cannot show the corrupt-image result.

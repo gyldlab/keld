@@ -116,6 +116,9 @@ Non-goals:
   - **At-risk precondition:** `darkMode` starts at the old value.
   - **Expected RED:** `darkMode` keeps the old value.
 
+In the second trial, the single fault makes `getDisplayMatching` return the primary display. Expected RED: the stored
+display ID is the old one.
+
 ## 4. Design
 
 ### D-1: Reuse the GH-481 snapshot
@@ -154,7 +157,7 @@ The setter is a new role-bound request. It is fenced to the current role before 
 
 ### T-2: Theme override
 
-- **Blocked by:** T-1, Q-1
+- **Blocked by:** T-1, B-1
 - Qualify U-1, then implement D-2 to D-4. Run AC-2, AC-3 and AC-5.
 
 ### T-3: Theme updates and Zettlr
@@ -186,7 +189,7 @@ The permission review of the implementing PR confirms this.
 
 - **Status:** open
 - **Owner:** GH-481.
-- **Impact:** OS theme and display changes never reach the app. Blocks AC-4 and AC-7.
+- **Impact:** OS theme and display changes never reach the app. Blocks AC-2, AC-4 and AC-7.
 - **Check:** A second sample after Init gives an event and no fatal command.
 
 ### B-2: Zettlr theme subscription
