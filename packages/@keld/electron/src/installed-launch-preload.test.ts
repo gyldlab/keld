@@ -195,6 +195,7 @@ test.skipIf(process.platform === "win32")(
     try {
       write("node_modules/outside/index.js", "module.exports = 'outside';");
       write("node_modules/outside/sub.js", "module.exports = 'outside';");
+      write("node_modules/.outside/index.js", "module.exports = 'outside';");
       write("node_modules/outside-cjs/package.json", requireOnly);
       write("node_modules/outside-cjs/index.js", "module.exports = 'outside';");
       write("user-data/node_modules/own/index.js", "module.exports = 'own';");
@@ -221,6 +222,7 @@ test.skipIf(process.platform === "win32")(
           },
         }),
       );
+      write(`${app}/index.js`, "module.exports = 'index';");
       write(`${app}/static.mjs`, "import 'outside'; console.log('LOADED');");
       write(
         `${app}/main.cjs`,
@@ -242,6 +244,8 @@ const load = async (name, run) => {
   await load("missingDotted", () => require("no-such-package.js"));
   await load("missingDottedImport", () => import("no-such-package.js"));
   await load("outsideDotted", () => require("outside/sub.js"));
+  await load("outsideDotFirst", () => require(".outside"));
+  await load("relative", () => [require("."), require("./"), require("../app")].join());
   await load("insideDotted", () => require("inside.js"));
   const resolve = Bun.resolveSync;
   let calls = 0;
@@ -290,6 +294,8 @@ const load = async (name, run) => {
         missingDotted: "MODULE_NOT_FOUND",
         missingDottedImport: "ERR_MODULE_NOT_FOUND",
         outsideDotted: "MODULE_NOT_FOUND",
+        outsideDotFirst: "MODULE_NOT_FOUND",
+        relative: "index,index,index",
         insideDotted: "inside.js",
         insideDottedImport: "inside.js",
         // More calls mean that the rule calls itself for a name with a dot.

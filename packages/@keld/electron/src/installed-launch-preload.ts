@@ -30,7 +30,7 @@ Bun.plugin({
   name: "keld-application-packages",
   setup(build) {
     build.onResolve(
-      { filter: /^(?!file:)[^./]/ },
+      { filter: /^(?!file:|\/|\.\.?(\/|$))/ },
       ({ path, importer, kind }) => {
         if (resolving || !importer.startsWith(applicationFiles))
           return undefined;
