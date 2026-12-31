@@ -155,7 +155,9 @@ Constructor-time work only. Measure the effect on the first visible frame before
 
 ### Q-1: Option precedence and coordinates
 
-At v44.4.5, a non-normal `titleBarStyle` makes the window frameless ([source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/native_window.cc#L104)), and macOS then keeps the window buttons ([source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/native_window_mac.mm#L291)). An unknown style string reads as normal. Recommendation: follow Electron, give no refusal, and take `trafficLightPosition` from the window's top left.
+At v44.4.5, a non-normal `titleBarStyle` makes the window frameless ([source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/native_window.cc#L104)).
+macOS then keeps the window buttons ([source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/native_window_mac.mm#L291)).
+An unknown style string reads as normal. Recommendation: follow Electron, give no refusal, and take `trafficLightPosition` from the window's top left.
 
 ### Q-2: skipTaskbar
 
