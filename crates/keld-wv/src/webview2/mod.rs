@@ -50,6 +50,7 @@
 mod abnormal_stop;
 mod activation_observer;
 mod browser_instance;
+mod callback_depth;
 mod managed_app;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 mod managed_test_control;
@@ -1871,6 +1872,7 @@ fn observe_profile_browser_exit(
     let sender = Arc::downgrade(&tx);
     let mut token = 0_i64;
     let handler = BrowserProcessExitedEventHandler::create(Box::new(move |_, args| {
+        let _callback = callback_depth::Callback::enter();
         let args = args.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
         let mut pid = 0_u32;
         let mut kind = COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL;
@@ -1963,6 +1965,7 @@ fn create_environment_with_options_until(
             &ICoreWebView2EnvironmentOptions::from(options),
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
                 move |result, environment| {
+                    let _callback = callback_depth::Callback::enter();
                     let environment = result
                         .and(environment.ok_or_else(|| windows::core::Error::from(E_POINTER)));
                     tx.send(LaunchCallback::captured(environment))
@@ -2101,6 +2104,7 @@ fn create_controller_owned_until(
             hwnd,
             &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                 move |result, controller| {
+                    let _callback = callback_depth::Callback::enter();
                     #[cfg(all(feature = "media-acceptance", test))]
                     media_acceptance::observe_com_phase("controller-callback-enter");
                     let controller = controller_custody::completion(
@@ -2631,6 +2635,7 @@ fn install_app_navigation_handler(
     let dom_diagnostic = Arc::clone(&diagnostic);
     let dom_registration_diagnostic = Arc::clone(&diagnostic);
     let handler = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        let _callback = callback_depth::Callback::enter();
         let (completion, web_error, navigation_id) = if let Some(args) = args {
             let mut succeeded = BOOL::default();
             let result =
@@ -2684,6 +2689,7 @@ fn install_app_navigation_handler(
     // Observe the first real NavigationStarting callback before any content
     // is dispatched. Do not read or emit its URL, origin, or frame content.
     let starting_handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        let _callback = callback_depth::Callback::enter();
         let navigation_id = if let Some(args) = args {
             let mut id = 0_u64;
             // SAFETY: NavigationStarting supplies live event-local COM args on
@@ -2712,6 +2718,7 @@ fn install_app_navigation_handler(
     // parsed on the browser process from subsequent image/resource completion.
     // It must never add a new startup failure, permission, or COM authority.
     let dom_handler = DOMContentLoadedEventHandler::create(Box::new(move |_, args| {
+        let _callback = callback_depth::Callback::enter();
         let navigation_id = if let Some(args) = args {
             let mut id = 0_u64;
             // SAFETY: WebView2 supplies event-local COM args on the owning

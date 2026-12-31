@@ -754,6 +754,30 @@ try {
             );
         },
       );
+    } else if (verb === "FOCUS_MESSAGE") {
+      // GH-1189 T-3 AC-10: request a Message from inside the window's next
+      // `focus` listener. A WebView2 controller GotFocus callback produces
+      // that fact; the Host must enter the modal only after it returned.
+      const value = item(first);
+      const token = second;
+      value.win.once("focus", () => {
+        const pending = dialog.showMessageBox(value.win, {
+          type: "question",
+          buttons: ["&Save", "&Discard Changes", "Cancel"],
+          defaultId: 0,
+          cancelId: 2,
+          noLink: true,
+          title: "Confirm",
+          message: "AC-10 " + token,
+        });
+        report("FOCUS_MESSAGE_SENT", { token });
+        void pending.then(
+          (result) =>
+            report("FOCUS_MESSAGE_RESULT", { token, response: result.response }),
+          (error) => report("FOCUS_MESSAGE_ERROR", { token, code: code(error) }),
+        );
+      });
+      report("FOCUS_ARMED", { token });
     } else if (verb === "CRASH") {
       await new Promise<void>((resolve, reject) =>
         control.write(

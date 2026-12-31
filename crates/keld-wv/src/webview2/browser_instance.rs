@@ -159,6 +159,7 @@ fn process_failed_handler(
     wake: impl Fn() -> windows::core::Result<()> + 'static,
 ) -> ICoreWebView2ProcessFailedEventHandler {
     ProcessFailedEventHandler::create(Box::new(move |_, args| {
+        let _callback = super::callback_depth::Callback::enter();
         let args = args.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
         let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
         // SAFETY: WebView2 invokes this handler on its owning STA with live

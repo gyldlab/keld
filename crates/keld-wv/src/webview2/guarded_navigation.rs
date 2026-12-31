@@ -58,6 +58,7 @@ pub(super) fn install_guarded_media_permissions(
     // the callback carry their own SAFETY proofs instead of inheriting one
     // lexically.
     let handler = PermissionRequestedEventHandler::create(Box::new(move |sender, args| {
+        let _callback = super::callback_depth::Callback::enter();
         // Fail closed: without args no state can be set, and `Ok(())` would
         // silently hand the decision back to WebView2's own prompt
         // (default-ask). An error at least refuses to report success.
@@ -140,6 +141,7 @@ pub(super) fn install_guarded_media_permissions(
     // v0 denies every popup; SetHandled(true) without NewWindow loads nothing.
     // https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2newwindowrequestedeventargs#put_handled
     let popup_handler = NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+        let _callback = super::callback_depth::Callback::enter();
         let Some(args) = args else {
             return Err(windows::core::Error::from(E_POINTER));
         };

@@ -1589,8 +1589,9 @@ fn windows_t3_cancel_before_presentation_shows_no_late_message() {
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
     run.retain_descendants();
-    foreground_dialog(parent);
-    // SAFETY: a posted system command with no pointers to the live parent.
+    // The move loop reads posted messages from its own thread's queue, so it
+    // needs no foreground activation. SAFETY: a posted system command with no
+    // pointers to the live parent.
     let posted = unsafe { PostMessageW(parent as HWND, WM_SYSCOMMAND, SC_MOVE, 0) };
     assert_ne!(posted, 0, "post SC_MOVE");
     wait_move_size(parent, true);
@@ -1620,6 +1621,75 @@ fn windows_t3_cancel_before_presentation_shows_no_late_message() {
         click(dialog, "&Discard Changes");
     });
     assert_eq!(value["response"], 1);
+    super::destroy(&mut run, id);
+    quit(run);
+    dialogs.close();
+}
+
+/// T-3 AC-10: a Message requested from inside a `focus` listener, whose fact
+/// a `WebView2` controller `GotFocus` callback produced, becomes visible only
+/// after that callback returned. A first Message takes focus from the parent;
+/// clicking it away gives focus back and fires the listener. Every native
+/// modal entry records `WebView2` callback depth 0.
+#[test]
+#[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
+fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
+    let dialogs = Dialogs::new();
+    let mut run = dialogs.spawn();
+    let (id, parent) = create(&mut run);
+    run.retain_descendants();
+    run.send(&format!("FOCUS_MESSAGE {id} ac10"));
+    assert_eq!(run.read("FOCUS_ARMED")["token"], "ac10");
+
+    let trigger = message_async(&mut run, id, parent, "focus-trigger", "drawio");
+    click(trigger, "Cancel");
+    let (elapsed, parent_live) = wait_gone(&run, trigger, parent, Instant::now());
+    assert!(parent_live);
+    let (mut trigger_done, mut sent) = (false, false);
+    while !(trigger_done && sent) {
+        let (kind, value) = run.next();
+        match kind.as_str() {
+            "MESSAGE_RESULT" if value["token"] == "focus-trigger" => {
+                assert_eq!(value["response"], 2, "{value}");
+                trigger_done = true;
+            }
+            "FOCUS_MESSAGE_SENT" => sent = true,
+            _ => panic!("unexpected record {kind} {value}"),
+        }
+    }
+    let dialog = wait_dialog(&mut run, parent);
+    println!(
+        "KELD_GH1189_T3_FOCUS_ORIGIN trigger_gone_ms={} dialog={dialog}",
+        elapsed.as_millis()
+    );
+    click(dialog, "&Discard Changes");
+    let (_, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
+    assert!(parent_live);
+    let (kind, value) = run.next();
+    assert_eq!(kind, "FOCUS_MESSAGE_RESULT", "{value}");
+    assert_eq!(value["response"], 1);
+
+    let trace = run.trace();
+    let entries: Vec<&str> = trace
+        .lines()
+        .filter(|line| line.starts_with("KELD_GH1189_MODAL_ENTRY "))
+        .collect();
+    assert_eq!(
+        entries, ["KELD_GH1189_MODAL_ENTRY callback_depth=0"; 2],
+        "every modal entry is outside WebView2 callbacks"
+    );
+    let second_entry = trace
+        .match_indices("KELD_GH1189_MODAL_ENTRY")
+        .nth(1)
+        .map(|(at, _)| at)
+        .expect("second entry");
+    let first_entry = trace.find("KELD_GH1189_MODAL_ENTRY").expect("first entry");
+    assert!(
+        trace[first_entry..second_entry]
+            .lines()
+            .any(|line| line.starts_with("FOCUS_SAMPLED ") && line.ends_with("active=true")),
+        "the focus fact came from the WebView2 controller callback"
+    );
     super::destroy(&mut run, id);
     quit(run);
     dialogs.close();
