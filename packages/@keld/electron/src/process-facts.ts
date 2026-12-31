@@ -23,7 +23,8 @@
  * Descriptors are Electron's: enumerable and non-writable. Only `defaultApp` is
  * non-configurable (`default_app/main.ts:92-96`); `SetReadOnly` in
  * `node_bindings.cc` leaves the others configurable, so an application test can
- * redefine them. This module
+ * redefine them after it imports the facade; a value it changes before that is a
+ * conflict. This module
  * imports nothing from kipc or the facade, so a Host-selected preload (spec T2)
  * can install the facts before the app entry evaluates; the facade import that
  * follows finds identical descriptors and writes nothing.

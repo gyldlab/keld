@@ -24,6 +24,18 @@ test("only defaultApp is non-configurable, as in Electron", () => {
   });
 });
 
+test("an equal value that the application defined becomes read-only", () => {
+  const target = { type: "browser", versions: { electron: "0.0.1" } };
+  Object.defineProperty(target.versions, "electron", { enumerable: false });
+  installMainProcessFacts(target);
+  expect(Object.getOwnPropertyDescriptor(target, "type")).toEqual(
+    readOnly("browser", true),
+  );
+  expect(describe(target.versions)).toEqual({
+    electron: readOnly("0.0.1", true),
+  });
+});
+
 test("a conflict never runs code of the application's value and writes nothing", () => {
   const value = {
     toString() {

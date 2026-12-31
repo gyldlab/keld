@@ -100,3 +100,8 @@ test("ipcMain keeps one invoke handler per channel and reports a second before a
     ipcMain.removeHandler(channel);
   }
 });
+
+test("a message on the channel named error does not raise in the main process", () => {
+  expect(ipcMain.listenerCount("error")).toBe(1);
+  expect(ipcMain.emit("error", new Error("from a renderer"))).toBe(true);
+});
