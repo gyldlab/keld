@@ -2259,6 +2259,13 @@ pub fn run_unprivileged(
         reason = "Keep the complete guarded native startup and failure-custody handoff visible in one owner."
     )
 )]
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::too_many_lines,
+        reason = "Keep platform-gated boot preflight and retained-guard ownership in one audited entry point."
+    )
+)]
 pub fn run_guarded(
     boot: ValidatedBootSelection,
     #[cfg(any(target_os = "macos", windows))] pre_init_terminal: fn(&HostAppError) -> !,
@@ -3797,6 +3804,9 @@ struct DirectSessionInputs<'a> {
     /// Captured once from the admitted development selection, never per child.
     #[cfg(windows)]
     development_launch_facts: Option<launch_facts::DevelopmentLaunchFacts>,
+    // Only installed packages have this independently pinned absolute Bun.
+    #[cfg(windows)]
+    installed_bun: Option<&'a Path>,
     #[cfg(windows)]
     pre_init_terminal: fn(&HostAppError) -> !,
     #[cfg(windows)]
@@ -4028,21 +4038,29 @@ fn windows_primary_config(
     dev_lease: Option<&WindowsDevLeaseMonitor>,
     prepared_original: Option<&original_webapp::PreparedOriginalSource>,
     development_launch_facts: Option<&launch_facts::DevelopmentLaunchFacts>,
+    installed_bun: Option<&Path>,
 ) -> Result<PrimaryRoleConfig, HostAppError> {
-    let config = match prepared_original {
-        Some(prepared) => windows_boot::original_primary_config(
+    let config = if let Some(prepared) = prepared_original {
+        windows_boot::original_primary_config(
             root,
             entry_path,
             prepared,
             development_launch_facts,
-        )?,
-        None => launch_facts::configure_primary_launch(
-            PrimaryRoleConfig::new("bun").staged_bun_launch(root, native_facade),
-            development_launch_facts,
-            native_facade,
+            installed_bun,
         )?
-        .arg("run")
-        .arg(root.join(entry_path)),
+    } else {
+        let role = PrimaryRoleConfig::new(installed_bun.map_or_else(
+            || std::ffi::OsString::from("bun"),
+            |path| path.as_os_str().to_owned(),
+        ));
+        let role = if installed_bun.is_some() {
+            role.env_remove(keld_runtime::primary::BUN_OPTIONS_ENV)
+        } else {
+            role.staged_bun_launch(root, native_facade)
+        };
+        launch_facts::configure_primary_launch(role, development_launch_facts, native_facade)?
+            .arg("run")
+            .arg(root.join(entry_path))
     };
     let config = config
         .current_dir(root)
@@ -4123,6 +4141,13 @@ fn spawn_windows_environment_descendant() -> Result<Option<std::process::Child>,
         reason = "Keep the per-process retained input pins and session failure handoff in one lifecycle owner."
     )
 )]
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::too_many_lines,
+        reason = "Keep per-process runtime selection, session-loop ownership, and retained native cleanup in one audited lifecycle entry point."
+    )
+)]
 fn run_app_direct(
     boot: AppBootSelection,
     guard_snapshot: Option<&GuardSnapshot>,
@@ -4173,6 +4198,14 @@ fn run_app_direct(
         }
     };
     drop(entry_file);
+    // Bind the exact selected package runtime before any application listener,
+    // child or window exists. ActivePackageSelection retains its file handle
+    // across session restarts and failed native-owner custody transfer.
+    #[cfg(windows)]
+    let installed_bun = installed_package
+        .as_mut()
+        .map(|selected| windows_boot::bind_installed_bun(selected, &root))
+        .transpose()?;
     // Per-process state ends below; everything a session owns is created inside
     // `run_direct_app_session`. The first session takes the CLI dev-lease monitor,
     // whose standard-input reader lives for the process, so a dev-stage host runs one
@@ -4212,6 +4245,8 @@ fn run_app_direct(
         windows_profile_mode,
         #[cfg(windows)]
         development_launch_facts,
+        #[cfg(windows)]
+        installed_bun: installed_bun.as_deref(),
         #[cfg(windows)]
         pre_init_terminal,
         #[cfg(windows)]
@@ -4305,6 +4340,7 @@ fn run_direct_app_session(
         dev_lease.as_ref(),
         prepared_original.as_ref(),
         inputs.development_launch_facts.as_ref(),
+        inputs.installed_bun,
     )?
     .windows_primary_families(primary_families.clone());
     // Subscribe is allowed immediately after the primary link connects. Native
@@ -5539,87 +5575,8 @@ fn start_renderer_dispatch(
                         return Err(error);
                     }
                 };
-                let webview = request.webview();
-                let navigation = request.navigation();
-                let local_request = request.request();
-                // Reserve the terminal outcome before retaining any diagnostic or
-                // beginning the existing numeric call. This is the captured role's
-                // same session ledger, never a new native counter/current lookup.
-                #[cfg(windows)]
-                let control = request
-                    .role_witness()
-                    .and_then(|role| role.try_reserve_native_control(1, 4096 + 1024))
-                    .ok_or_else(|| {
-                        app_detail(
-                            "renderer numeric terminal",
-                            "captured role CONTROL custody is unavailable",
-                        )
-                    })?;
-                if request.channel() != keld_ipc::channel_table::ECHO.wire_id() {
-                    if outcomes
-                        .send(RendererBridgeOutcome::Error {
-                            webview,
-                            navigation,
-                            request: local_request,
-                            code: String::from("KELD-WV-011"),
-                            detail: String::from("renderer channel is not declared by this build"),
-                            #[cfg(windows)]
-                            control: Some(control),
-                        })
-                        .is_err()
-                    {
-                        return Ok(());
-                    }
-                    continue;
-                }
-
-                #[cfg(windows)]
-                let call =
-                    router.begin_echo_call_for_role(request.payload(), request.role_witness());
-                #[cfg(not(windows))]
-                let call = router.begin_echo_call(request.payload());
-                let Ok(call) = call else {
-                    if outcomes
-                        .send(RendererBridgeOutcome::Error {
-                            webview,
-                            navigation,
-                            request: local_request,
-                            code: String::from("KELD-WV-011"),
-                            detail: String::from(
-                                "application call is unavailable or already pending",
-                            ),
-                            #[cfg(windows)]
-                            control: Some(control),
-                        })
-                        .is_err()
-                    {
-                        return Ok(());
-                    }
-                    continue;
-                };
-                if std::env::var_os("KELD_KEL142_ACCEPTANCE_REPORT").is_some() {
-                    eprintln!(
-                        "KELD_KEL142_KIPC_CALL webview={} navigation={} request={} corr={}",
-                        webview.0, navigation, local_request, call.correlation.0
-                    );
-                }
-
-                let Some(outcome) = wait_renderer_echo_outcome(
-                    &call,
-                    &stop_for_thread,
-                    webview,
-                    navigation,
-                    local_request,
-                    #[cfg(windows)]
-                    control,
-                ) else {
-                    if !stop_for_thread.load(Ordering::Acquire) {
-                        let _ = router.window_commands.send(AppWindowCommand::Fatal);
-                        return Err(app_detail(
-                            "renderer numeric terminal",
-                            "original terminal CONTROL storage could not be retained",
-                        ));
-                    }
+                let Some(outcome) = renderer_echo_result(&router, &stop_for_thread, &request)?
+                else {
                     return Ok(());
                 };
                 if outcomes.send(outcome).is_err() {
@@ -5629,6 +5586,54 @@ fn start_renderer_dispatch(
         })
         .map_err(|source| app_io("renderer dispatch thread", &source))?;
     Ok(RendererDispatch { stop, handle })
+}
+
+/// One Mac request's existing numeric result. None means an actual stop
+/// retired its pending call, not an accepted or fabricated terminal reply.
+#[cfg(target_os = "macos")]
+fn renderer_echo_result(
+    router: &PrimaryRouterHandle,
+    stop: &AtomicBool,
+    request: &RendererBridgeRequest,
+) -> Result<Option<RendererBridgeOutcome>, HostAppError> {
+    let webview = request.webview();
+    let navigation = request.navigation();
+    let local_request = request.request();
+    if request.channel() != keld_ipc::channel_table::ECHO.wire_id() {
+        return Ok(Some(RendererBridgeOutcome::Error {
+            webview,
+            navigation,
+            request: local_request,
+            code: String::from("KELD-WV-011"),
+            detail: String::from("renderer channel is not declared by this build"),
+        }));
+    }
+
+    let Ok(call) = router.begin_echo_call(request.payload()) else {
+        return Ok(Some(RendererBridgeOutcome::Error {
+            webview,
+            navigation,
+            request: local_request,
+            code: String::from("KELD-WV-011"),
+            detail: String::from("application call is unavailable or already pending"),
+        }));
+    };
+    if std::env::var_os("KELD_KEL142_ACCEPTANCE_REPORT").is_some() {
+        eprintln!(
+            "KELD_KEL142_KIPC_CALL webview={} navigation={} request={} corr={}",
+            webview.0, navigation, local_request, call.correlation.0
+        );
+    }
+
+    let outcome = wait_renderer_echo_outcome(&call, stop, webview, navigation, local_request);
+    if outcome.is_none() && !stop.load(Ordering::Acquire) {
+        let _ = router.window_commands.send(AppWindowCommand::Fatal);
+        return Err(app_detail(
+            "renderer numeric terminal",
+            "original terminal CONTROL storage could not be retained",
+        ));
+    }
+    Ok(outcome)
 }
 
 #[cfg(target_os = "macos")]
@@ -5977,6 +5982,13 @@ fn forward_navigation_ready(
     expect(
         clippy::too_many_lines,
         reason = "Keep one coordinator closure owning Init ordering, the original watch, and the exact FatalQueued versus ordinary-error disposition."
+    )
+)]
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::too_many_lines,
+        reason = "Keep cross-platform event ordering and Ready milestone transitions in one ordered dispatcher."
     )
 )]
 fn coordinate_window_events(
@@ -7692,6 +7704,7 @@ struct PrimaryEchoCall {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Clone, Copy)]
 enum PrimaryRetirementMode {
     Normal,
     #[cfg(windows)]
@@ -8124,13 +8137,6 @@ impl PrimaryRouterHandle {
             .map_or(Ok(()), |retired| retired.close(link_phase))
     }
 
-    #[cfg_attr(
-        windows,
-        expect(
-            clippy::needless_pass_by_value,
-            reason = "Consume the closed retirement-mode selection at its one canonical current-generation cut."
-        )
-    )]
     fn revoke_current_generation_locked(
         &self,
         current: &mut Option<ActivePrimaryGeneration>,
@@ -8712,13 +8718,6 @@ impl PrimaryRouterHandle {
         })
     }
 
-    #[cfg_attr(
-        windows,
-        expect(
-            clippy::too_many_lines,
-            reason = "Keep the complete ordered Quit admission, filesystem drain and original writer settlement together."
-        )
-    )]
     fn lifecycle_quit(
         &self,
         attempt: u32,
@@ -8825,6 +8824,28 @@ impl PrimaryRouterHandle {
             "application call retired by accepted lifecycle Quit",
         )?;
         self.guardian.prepare_accepted_shutdown()?;
+        if !self.accept_quit_reply_and_end_windows_guarded(correlation, reply)? {
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        let auth_retirement = self.retire_auth_for_quit(attempt);
+        #[cfg(not(target_os = "macos"))]
+        let auth_retirement = Ok(());
+        if let Err(fs_error) = self.quiesce_and_drain_fs() {
+            return collapse_app_results([auth_retirement, Err(fs_error)]);
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+        self.answer_calls_after_quit(attempt, reader);
+        self.finish_quit_link_and_tail(auth_retirement)
+    }
+
+    /// Keep the accepted reply, native shutdown and their error ordering
+    /// within the same transition hold. A refusal is not an accepted Quit.
+    fn accept_quit_reply_and_end_windows_guarded(
+        &self,
+        correlation: CorrelationId,
+        reply: &[u8],
+    ) -> Result<bool, HostAppError> {
         let (quit_reply, window_end) = {
             let _transition = self.shutdown.transition_guard();
             if !self
@@ -8832,7 +8853,7 @@ impl PrimaryRouterHandle {
                 .accept_reserved_guarded(SESSION_LIFECYCLE_QUIT)
                 || !self.shutdown.begin_tail()
             {
-                return Ok(());
+                return Ok(false);
             }
             // Attempt the owed reply before native commands, then always end
             // managed windows. This hold prevents native receipts interleaving
@@ -8847,16 +8868,7 @@ impl PrimaryRouterHandle {
             return Err(append_app_cleanup(primary, [window_end]));
         }
         window_end?;
-        #[cfg(target_os = "macos")]
-        let auth_retirement = self.retire_auth_for_quit(attempt);
-        #[cfg(not(target_os = "macos"))]
-        let auth_retirement = Ok(());
-        if let Err(fs_error) = self.quiesce_and_drain_fs() {
-            return collapse_app_results([auth_retirement, Err(fs_error)]);
-        }
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        self.answer_calls_after_quit(attempt, reader);
-        self.finish_quit_link_and_tail(auth_retirement)
+        Ok(true)
     }
 
     fn finish_quit_link_and_tail(

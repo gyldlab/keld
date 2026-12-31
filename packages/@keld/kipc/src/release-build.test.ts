@@ -9,12 +9,83 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   TEST_HOOK_NAMES,
   buildReleaseTransport,
+  buildReleaseTransportFromSourceRoot,
 } from "../scripts/package-artifacts.ts";
+
+test("the retained compiler runner imports the actual release builder", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keld-compiler-import-"));
+  try {
+    const runner = resolve(
+      import.meta.dir,
+      "../../../../crates/keld-cli/tools/closed-app-runner.ts",
+    );
+    // Use the package's frozen compiler dependency, not ambient resolution.
+    // The native compiler owner supplies these same three explicit aliases.
+    const paths = Object.fromEntries(
+      ["ast", "async", "fs"].map((name) => {
+        const specifier = `typescript/unstable/${name}`;
+        return [
+          specifier,
+          [Bun.resolveSync(specifier, import.meta.dir).replaceAll("\\", "/")],
+        ];
+      }),
+    );
+    const config = join(dir, "tsconfig.json");
+    await Bun.write(config, JSON.stringify({ compilerOptions: { paths } }));
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-install",
+        "--no-env-file",
+        "--tsconfig-override",
+        config,
+        "-e",
+        `await import(${JSON.stringify(pathToFileURL(runner).href)}); console.log("runner imported");`,
+      ],
+      { cwd: dir, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+    );
+    expect({
+      exit: child.exitCode,
+      stdout: child.stdout.toString().trim(),
+      stderr: child.stderr.toString(),
+    }).toEqual({ exit: 0, stdout: "runner imported", stderr: "" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test("retained KIPC root produces the canonical release bytes", async () => {
+  const sourceRoot = resolve(import.meta.dir, "..");
+  const cwd = process.cwd();
+  expect(await buildReleaseTransportFromSourceRoot(sourceRoot)).toBe(
+    await buildReleaseTransport(),
+  );
+  expect(process.cwd()).toBe(cwd);
+});
+
+test("retained KIPC root mismatch refuses instead of building ambient sources", async () => {
+  const foreignRoot = mkdtempSync(join(tmpdir(), "keld-foreign-root-"));
+  const cwd = process.cwd();
+  try {
+    await expect(
+      buildReleaseTransportFromSourceRoot(foreignRoot),
+    ).rejects.toThrow("Retained KIPC source root does not match");
+    await expect(buildReleaseTransportFromSourceRoot(".")).rejects.toThrow(
+      "Retained KIPC source root does not match",
+    );
+    await expect(
+      buildReleaseTransportFromSourceRoot(join(foreignRoot, "missing")),
+    ).rejects.toThrow();
+    expect(process.cwd()).toBe(cwd);
+  } finally {
+    rmSync(foreignRoot, { recursive: true, force: true });
+  }
+});
 
 describe("a release build of the transport strips the WorkerLink test hooks", () => {
   test("it names no hook, and keeps the link, its Worker entry and the Quit", async () => {

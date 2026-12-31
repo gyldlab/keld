@@ -1,5 +1,9 @@
 //! Validates Mermaid documentation blocks without adding a workspace dependency.
 
+mod markdown_paths;
+
+use markdown_paths::{MARKDOWN_EXTENSIONS, is_markdown_path};
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -121,6 +125,27 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(output.stdout)
 }
 
+// Git's NUL-delimited paths can contain arbitrary bytes on Unix. Only
+// malformed paths that would be Markdown should fail document discovery.
+fn markdown_git_path(path: &[u8]) -> Result<Option<&str>, std::str::Utf8Error> {
+    match std::str::from_utf8(path) {
+        Ok(path) => Ok(is_markdown_path(Path::new(path)).then_some(path)),
+        Err(error) => {
+            let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+            let markdown = name
+                .iter()
+                .rposition(|&byte| byte == b'.')
+                .filter(|&dot| dot != 0)
+                .is_some_and(|dot| {
+                    MARKDOWN_EXTENSIONS
+                        .iter()
+                        .any(|extension| name[dot + 1..].eq_ignore_ascii_case(extension.as_bytes()))
+                });
+            if markdown { Err(error) } else { Ok(None) }
+        }
+    }
+}
+
 fn blob_at_revision(root: &Path, revision: &str, path: &str) -> Result<String, String> {
     let spec = format!("{revision}:{path}");
     let bytes = git_output(root, &["show", &spec])?;
@@ -143,8 +168,6 @@ fn changed_mermaid_inputs(root: &Path, base: &str, head: &str) -> Result<bool, S
             base,
             head,
             "--",
-            "*.md",
-            "docs/research",
         ],
     )?;
     let fields: Vec<&[u8]> = diff
@@ -160,20 +183,19 @@ fn changed_mermaid_inputs(root: &Path, base: &str, head: &str) -> Result<bool, S
         let path = fields.get(index).ok_or_else(|| {
             "KELD-DOCS005: changed Mermaid path is missing from the Git diff".to_owned()
         })?;
-        let path = std::str::from_utf8(path).map_err(|error| {
-            format!("KELD-DOCS005: changed Markdown path is not UTF-8: {error}")
-        })?;
         index += 1;
 
         // A changed optional nested checkout can contribute Markdown that is
         // outside this repository's tree; its full render input set is not
         // represented by ordinary root-level blob comparisons.
-        if path == "docs/research" {
+        if *path == b"docs/research" {
             return Ok(true);
         }
-        if !path.ends_with(".md") {
-            return Ok(true);
-        }
+        let Some(path) = markdown_git_path(path).map_err(|error| {
+            format!("KELD-DOCS005: changed Markdown path is not UTF-8: {error}")
+        })? else {
+            continue;
+        };
 
         if status == "T" {
             return Ok(true);
@@ -350,7 +372,7 @@ fn tracked_markdown(root: &Path) -> Result<Vec<PathBuf>, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["ls-files", "-z", "--", "*.md"])
+        .args(["ls-files", "-z"])
         .output()
         .map_err(|error| {
             format!(
@@ -365,16 +387,11 @@ fn tracked_markdown(root: &Path) -> Result<Vec<PathBuf>, String> {
             output.status
         ));
     }
-    let stdout = String::from_utf8(output.stdout).map_err(|error| {
+    let mut files = discover_markdown(root, &output.stdout).map_err(|error| {
         format!(
             "KELD-DOCS005: tracked Markdown path output is not UTF-8: {error}. Rename the path to UTF-8, then rerun `just mermaid-check`."
         )
     })?;
-    let mut files: Vec<PathBuf> = stdout
-        .split('\0')
-        .filter(|relative| !relative.is_empty())
-        .map(|relative| root.join(relative))
-        .collect();
     files.sort();
     Ok(files)
 }
@@ -389,7 +406,6 @@ fn untracked_markdown(root: &Path) -> Result<Vec<PathBuf>, String> {
             "--exclude-standard",
             "-z",
             "--",
-            "*.md",
         ])
         .output()
         .map_err(|error| {
@@ -405,14 +421,17 @@ fn untracked_markdown(root: &Path) -> Result<Vec<PathBuf>, String> {
             output.status
         ));
     }
-    let stdout = String::from_utf8(output.stdout).map_err(|error| {
+    discover_markdown(root, &output.stdout).map_err(|error| {
         format!("KELD-DOCS005: untracked Markdown path output is not UTF-8: {error}")
-    })?;
-    Ok(stdout
-        .split('\0')
-        .filter(|relative| !relative.is_empty())
-        .map(|relative| root.join(relative))
-        .collect())
+    })
+}
+
+fn discover_markdown(root: &Path, output: &[u8]) -> Result<Vec<PathBuf>, std::str::Utf8Error> {
+    output
+        .split(|&byte| byte == 0)
+        .filter_map(|path| markdown_git_path(path).transpose())
+        .map(|path| path.map(|relative| root.join(relative)))
+        .collect()
 }
 
 fn check_files(files: Vec<PathBuf>) -> Result<usize, String> {
@@ -460,8 +479,6 @@ fn working_tree_mermaid_inputs(root: &Path, base: &str) -> Result<bool, String> 
             "-z",
             base,
             "--",
-            "*.md",
-            "docs/research",
         ],
     )?;
     let fields: Vec<&[u8]> = diff
@@ -477,16 +494,15 @@ fn working_tree_mermaid_inputs(root: &Path, base: &str) -> Result<bool, String> 
         let path = fields.get(index).ok_or_else(|| {
             "KELD-DOCS005: changed Mermaid path is missing from the Git diff".to_owned()
         })?;
-        let path = std::str::from_utf8(path).map_err(|error| {
-            format!("KELD-DOCS005: changed Markdown path is not UTF-8: {error}")
-        })?;
         index += 1;
-        if path == "docs/research" {
+        if *path == b"docs/research" {
             return Ok(true);
         }
-        if !path.ends_with(".md") {
-            return Ok(true);
-        }
+        let Some(path) = markdown_git_path(path).map_err(|error| {
+            format!("KELD-DOCS005: changed Markdown path is not UTF-8: {error}")
+        })? else {
+            continue;
+        };
         if status == "T" {
             return Ok(true);
         }
@@ -532,16 +548,17 @@ fn working_tree_mermaid_inputs(root: &Path, base: &str) -> Result<bool, String> 
             "--exclude-standard",
             "-z",
             "--",
-            "*.md",
         ],
     )?;
     for path in untracked
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())
     {
-        let path = std::str::from_utf8(path).map_err(|error| {
+        let Some(path) = markdown_git_path(path).map_err(|error| {
             format!("KELD-DOCS005: untracked Markdown path is not UTF-8: {error}")
-        })?;
+        })? else {
+            continue;
+        };
         let file = root.join(path);
         let metadata = match fs::symlink_metadata(&file) {
             Ok(metadata) => metadata,
@@ -1164,5 +1181,72 @@ flowchart LR
         fs::remove_dir_all(&root).expect("remove isolated fixture");
 
         assert_eq!(result.expect("root and docs fixtures must pass"), 2);
+    }
+
+    #[test]
+    fn git_path_discovery_requires_utf8_only_for_markdown() {
+        for path in [
+            b"".as_slice(),
+            b"guide-\xff.bin",
+            b"docs/research/\xff.bin",
+            b"\xff/.md",
+        ] {
+            assert_eq!(super::markdown_git_path(path).unwrap(), None);
+        }
+        for path in [b"guide.MdX".as_slice(), b".hidden.Md", b"..md"] {
+            assert_eq!(
+                super::markdown_git_path(path).unwrap().unwrap().as_bytes(),
+                path
+            );
+        }
+        assert!(super::markdown_git_path(b"guide-\xff.MdX").is_err());
+        assert!(super::markdown_git_path(b"docs/research/\xff.md").is_err());
+    }
+
+    #[test]
+    fn all_markdown_extensions_reach_validation_manifest_and_change_detection() {
+        for extension in super::markdown_paths::MARKDOWN_EXTENSIONS {
+            for spelling in [extension.to_owned(), extension.to_ascii_uppercase()] {
+                let root = git_change_fixture();
+                let name = format!("diagram.{spelling}");
+                let path = root.join(&name);
+                fs::write(&path, VALID).expect("write alternate-extension diagram");
+                let base = commit_fixture(&root, "valid diagram");
+                assert_eq!(check(&root).expect("validate discovered diagram"), 1);
+                assert_eq!(
+                    manifest(&root).expect("manifest diagram"),
+                    [(1, name.clone())]
+                );
+
+                let prose = VALID.replace("# Diagram", "# Updated prose");
+                fs::write(&path, &prose).expect("edit only prose");
+                assert!(!super::working_tree_mermaid_inputs(&root, &base).unwrap());
+
+                let invalid = "```mermaid\nflowchart LR\nA --> B\n```\n";
+                fs::write(&path, invalid).expect("write missing accessibility fields");
+                assert!(check(&root).unwrap_err().contains("accTitle"));
+                assert!(manifest(&root).unwrap_err().contains("accTitle"));
+                assert!(super::working_tree_mermaid_inputs(&root, &base).unwrap());
+                let head = commit_fixture(&root, "invalid diagram");
+                assert!(changed_mermaid_inputs(&root, &base, &head).unwrap());
+
+                fs::write(&path, VALID).expect("restore valid diagram");
+                let restored = commit_fixture(&root, "restore valid diagram");
+                let untracked = format!("untracked.{spelling}");
+                fs::write(root.join(&untracked), VALID).expect("write untracked diagram");
+                assert_eq!(check(&root).expect("tracked inventory unchanged"), 1);
+                assert_eq!(
+                    manifest(&root).expect("include untracked diagram").len(),
+                    2
+                );
+                assert!(super::working_tree_mermaid_inputs(&root, &restored).unwrap());
+                let current = commit_fixture(&root, "track second diagram");
+                fs::write(root.join("ignored.txt"), invalid)
+                    .expect("write non-Markdown control");
+                assert!(!super::working_tree_mermaid_inputs(&root, &current).unwrap());
+                assert_eq!(manifest(&root).expect("ignore non-Markdown").len(), 2);
+                fs::remove_dir_all(root).expect("remove extension fixture");
+            }
+        }
     }
 }

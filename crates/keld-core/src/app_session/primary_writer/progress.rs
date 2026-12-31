@@ -54,12 +54,14 @@ impl PrimaryWriter {
 
     /// Canonical retirement wakes capacity waiters; it does not refund positions.
     pub(in crate::app_session) fn role_retired(&self) {
-        self.shared.changed.notify_all();
         let wake = self
             .shared
             .state
             .lock()
             .is_ok_and(|mut state| state.retired());
+        // Take the waiters' mutex first so retirement cannot notify between
+        // their cancellation check and the atomic unlock in wait_timeout.
+        self.shared.changed.notify_all();
         self.shared.wake(wake);
     }
 
