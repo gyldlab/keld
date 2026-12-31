@@ -88,9 +88,9 @@ An app patch must appear in that artifact record.
 
 ### AC-4: Windows option branches match their oracle
 
-- **Given:** valid options exercise default file mode, directory mode, combined flags, multiple selections, and selected filters.
-- **When:** each request reaches a real Windows picker.
-- **Then:** the selected kind and path list match the pinned Windows Electron observation.
+- **Given:** valid options exercise default file mode, directory mode, combined flags, multiple selections, and selected filters. The compatibility owner records the exact applicable first-lane cases within B-3's accepted scope before T-2.
+- **When:** an applicable first-lane request reaches a real Windows picker.
+- **Then:** the selected kind and path list match the pinned Windows Electron observation. Each other listed branch follows B-3's documented refusal. Record the corresponding negative-control evidence for each refused branch before qualification. The full option mapping remains an expansion requirement.
 - **Negative control:**
   - **Single fault:** force file mode when both file and directory flags are present.
   - **At-risk precondition:** the combined-flags fixture attempts its expected directory selection.
@@ -234,8 +234,8 @@ FACT: Microsoft's `IModalWindow::Show` takes the owner HWND. Its documentation s
 Resolve a supplied parent through W2 immediately before native presentation. Never substitute the currently focused window for a stale supplied parent. Retain the registry
 generation throughout custody. The first admitted dirty-close lane requires its visible parent.
 
-First-lane parent scope (§1 Approval scope): a parentless request, a hidden parent, and a disabled parent receive the typed `KELD-NATIVE-010` unsupported refusal before native presentation.
-Only the parentless refusal matches the shared Host route (§2). The hidden- and disabled-parent refusals are Windows requirements; the Windows adapter must add them. A later lane needs a spec change and the B-3 oracle. No silent parent retargeting is permitted. FACT: Microsoft says, "The parent
+First-lane parent scope (§1 Approval scope): refuse a parentless request before native presentation with typed `KELD-NATIVE-010`. Apply the same refusal to a hidden or disabled parent.
+Only the parentless refusal matches the shared Host route (§2). The hidden- and disabled-parent refusals are Windows requirements. The Windows adapter must add them. A later lane needs a spec change and the B-3 oracle. No silent parent retargeting is permitted. FACT: Microsoft says, "The parent
 window should not be hidden or disabled when this function is called." Source:
 [TaskDialogIndirect](https://learn.microsoft.com/en-us/windows/win32/api/commctrl/nf-commctrl-taskdialogindirect), retrieved 2026-11-05.
 
@@ -309,7 +309,7 @@ ambiguous outcome. A cleanup failure enters the existing fatal/custody path.
 
 Preserve the selected Windows spelling as data. Reject embedded NUL, malformed conversion, relative paths, and over-limit results. Do not use lossy UTF-16 conversion. A raw spelling cannot bypass the shared result validator.
 First-lane path scope (§1 Approval scope): accept drive-qualified absolute paths, including mapped network drives.
-The shared validator refuses UNC, extended-length, device, and shell-namespace forms with its typed refusal. AC-11 declares no supported network path form in this lane.
+The shared validator refuses UNC, extended-length, device, and shell-namespace forms with its typed refusal. AC-11 covers the admitted drive-qualified paths, including mapped network drives. Other network path forms remain outside this lane.
 
 Dialog selection mints no filesystem grant, handle, bookmark, or scope. A guarded file operation still needs its independently approved permission. Legacy does not bypass the
 Host guard. The role's ambient filesystem authority remains the profile owner's separate disclosure.
@@ -338,13 +338,13 @@ Do not change W1 preload, W3 navigation, W4 facts, packaging, or Strict grants h
 - Exercise only the native mechanism portions of AC-7, AC-8, and AC-10. Keep product dispatch disabled.
   Verify visible UI where applicable, physical quiescence and separate settlement of the original CALL.
   Verify the same-Host native follow-ups in AC-7 and AC-8. Require independent witnesses for the applicable negative controls.
-- This test-only evidence may confirm Q-1 and close B-2, not B-1. Obtain full B-1 approval before T-2.
+- This test-only evidence may confirm Q-1 and close B-2. It does not approve the exact adapter contract. Record shared-owner approval of that contract before T-2. B-1 records its accepted decisions. B-4 retains W2 acceptance.
 
 ### T-2: deliver guarded Open/Save end to end
 
-- **Blocked by:** T-1, B-2, B-4
+- **Blocked by:** T-1, B-2, B-4, and the exact adapter-contract approval required by T-1.
 - Extend the shared native adapter, result validation, and actual SDK consumer.
-- Run the applicable full product cases of AC-1 through AC-4 and AC-7 through AC-11 for Open/Save. Message cases remain for T-3.
+- Run the applicable full product cases of AC-1 through AC-4 and AC-7 through AC-11 for Open/Save. Use the recorded AC-4 first-lane case list, including its refusal cases. Message cases remain for T-3.
 - Preserve the macOS branch and its existing tests.
 
 ### T-3: deliver the synchronous Message consumer
@@ -447,7 +447,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Resolution (2026-12-31):** agent decision under 0monish's delegated authority, as #478 compatibility owner. It accepts the first-lane refusals (D-3, D-6). The first lane maps only options that T-2 and T-3 implement; other AC-4 branches get `KELD-NATIVE-010`. More options need a spec change with pinned Electron observations.
 - **Owner:** #1189 operator (B-5) with #478 compatibility owner.
 - **Impact:** full option mapping and Save extension behavior remain unqualified. D-3 and D-6 decide the first-lane parent and path scope. Known gap (#1763): a path outside the selected filter group returns a typed failure, not an Electron-style reply.
-- **Check:** commit pinned Windows Electron observations for every AC-4 branch and Save extension behavior. The #478 compatibility owner reviews the first-lane refusals.
+- **Check:** the #478 compatibility owner records and reviews the first-lane AC-4 case list and refusals before T-2. Before expanding compatibility, commit pinned Windows Electron observations for every AC-4 branch and Save extension behavior.
 
 ### B-4: W2 and role/profile integration
 
