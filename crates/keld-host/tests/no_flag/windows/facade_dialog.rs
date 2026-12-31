@@ -484,7 +484,7 @@ fn save_as(
         text.as_ptr() as isize,
     );
     press(dialog, IDOK);
-    let (elapsed, _) = wait_gone(run, dialog, parent, Instant::now());
+    let elapsed = wait_gone(run, dialog, Instant::now());
     let settled = save_settled(run, token);
     println!(
         "KELD_GH1189_T2_SAVED token={token} gone_ms={} {}",
@@ -744,8 +744,8 @@ fn windows_t2_save_returns_a_location_without_creating_it_then_cancel() {
 
     let dialog = save(&mut run, id, parent, "save-cancel", false);
     press(dialog, IDCANCEL);
-    let (_, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
-    assert!(parent_live);
+    wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent));
     let (kind, value) = save_settled(&mut run, "save-cancel");
     assert_eq!(kind, "SAVE_RESULT", "{value}");
     assert_eq!(value["canceled"], true);
@@ -814,7 +814,7 @@ fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
     );
     // Accept the proposed name as is: it resolves in the current folder.
     press(dialog, IDOK);
-    let (elapsed, _) = wait_gone(&run, dialog, parent, Instant::now());
+    let elapsed = wait_gone(&run, dialog, Instant::now());
     let (kind, value) = settled(&mut run, "hinted");
     println!(
         "KELD_GH1189_T2_HINTED gone_ms={} {kind} {value}",
@@ -829,7 +829,7 @@ fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
     let dialog = wait_dialog(&mut run, parent);
     enter_file_name(dialog, &text);
     press(dialog, IDOK);
-    let (elapsed, _) = wait_gone(&run, dialog, parent, Instant::now());
+    let elapsed = wait_gone(&run, dialog, Instant::now());
     let (kind, value) = settled(&mut run, "outside");
     println!(
         "KELD_GH1189_T2_OUTSIDE gone_ms={} {kind} {value}",
@@ -867,8 +867,8 @@ fn windows_t2_open_directory_with_filters_picks_a_folder_then_cancel() {
     let path = folder.encode_utf16().chain([0]).collect::<Vec<u16>>();
     send(edit, WM_SETTEXT, path.as_ptr() as isize);
     press(dialog, IDOK);
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
-    assert!(parent_live);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent));
     let (kind, value) = settled(&mut run, "folder");
     println!(
         "KELD_GH1189_T2_FOLDER gone_ms={} {kind} {value}",
@@ -882,8 +882,8 @@ fn windows_t2_open_directory_with_filters_picks_a_folder_then_cancel() {
     assert_eq!(run.read("OPEN_SENT")["token"], "folder-cancel");
     let dialog = wait_dialog(&mut run, parent);
     press(dialog, IDCANCEL);
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
-    assert!(parent_live);
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent));
     let (kind, value) = settled(&mut run, "folder-cancel");
     println!(
         "KELD_GH1189_T2_FOLDER_CANCEL gone_ms={} {kind} {value}",
