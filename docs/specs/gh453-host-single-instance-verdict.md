@@ -63,7 +63,7 @@ holding the single instance lock."
 
 - **Given:** A declared app delays its first lock call.
 - **When:** A second process contends before that call.
-- **Then:** The second process loses. The conformance cell names this divergence from Electron's call-time lock.
+- **Then:** The second process loses. The conformance cell names this divergence from Electron's call-time lock, and the early holder answer of section 4.
 - **Negative control:**
   - **Single fault:** Acquire the lock when the method is called.
   - **At-risk precondition:** The first app has not called the method.
@@ -86,6 +86,10 @@ Criteria numbers come from the reviewed draft. Section 2 lists the landed owners
 No boundary change. `hasSingleInstanceLock()` reads the same captured fact as
 `requestSingleInstanceLock()`. It adds no call, wire byte or state. With no release method,
 the initial verdict stays correct for the process lifetime.
+
+Before the first `requestSingleInstanceLock()` call, a winner reads `true` from
+`hasSingleInstanceLock()`. Electron reads `false` there, because it has no lock yet. This follows
+from the pre-spawn lock, so the AC-7 cell records both.
 
 The lock proves cooperative election. It does not prove that only one app process is alive.
 

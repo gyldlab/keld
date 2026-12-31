@@ -72,6 +72,16 @@ call in one loser must add no event.
 
 After capacity returns, a different valid record arrives once.
 
+### AC-10: The record limit holds
+
+- **Given:** 64 small records are pending and most of the byte budget is free.
+- **When:** A loser submits one more small record.
+- **Then:** The call returns `false`. The primary emits no event for it and records a diagnostic.
+- **Negative control:**
+  - **Single fault:** Omit the record-count check.
+  - **At-risk precondition:** The 65th record fits the byte budget.
+  - **Expected RED:** The primary admits the 65th record.
+
 ### AC-6: Queued records end with their generation
 
 - **Given:** Generation G1 has a queued record with a unique value.
@@ -122,13 +132,13 @@ Arguments, directory and data never create a grant. Diagnostics do not log them.
 
 ## 6. Tasks
 
-### T-1: Approve the ingress and record the conformance cell
+### T-1: Record the pending conformance cell
 
-- **Blocked by:** Q-1, B-1
+- **Blocked by:** none
 
 ### T-2: Deliver one bounded record
 
-- **Blocked by:** T-1, B-2, #453 T-1
+- **Blocked by:** T-1, B-1, B-2, #453 T-1
 
 One slice for every AC, with the wire change in `docs/architecture/02-ipc.md`.
 
@@ -168,7 +178,7 @@ allows 32 MB, so record the smaller limit as a divergence.
 
 - **Status:** open
 - **Owner:** Single-instance and IPC owners.
-- **Impact:** T-1 and T-2 cannot send a record.
+- **Impact:** T-2 cannot send a record.
 - **Check:** An approved design names the endpoint, peer identity, reply, time bound and
   behavior at primary exit.
 

@@ -148,13 +148,13 @@ No new permission, process or supervisor. Bun states intent, and the Host owns t
 
 ## 6. Tasks
 
-### T-1: Record the pending conformance cell and owner amendment
+### T-1: Record the pending conformance cell
 
-- **Blocked by:** Q-1, B-1
+- **Blocked by:** none
 
 ### T-2: Implement exit from facade to shell status
 
-- **Blocked by:** T-1
+- **Blocked by:** T-1, B-1
 
 One slice for AC-1 to AC-7, with `docs/architecture/02-ipc.md` updated for the new request.
 
@@ -191,10 +191,11 @@ none
 
 Decision (2027-01-01, delegated by @0monish): a signed 32-bit integer, passed unchanged to the OS. POSIX shells show the
 low 8 bits. Reject other values. Coercion would hide an application error.
+The conformance cell records this strict check as a Keld rule and pins what Electron does with `NaN`.
 
 ### B-1: Lifecycle amendment and wire allocation
 
 - **Status:** open
 - **Owner:** KEL-96 lifecycle and IPC owners.
-- **Impact:** T-1 cannot add an exit request or change how `keld dev` reports status.
+- **Impact:** T-2 cannot add an exit request or change how `keld dev` reports status.
 - **Check:** An approved amendment names the request and the status rule.
