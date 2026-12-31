@@ -853,6 +853,77 @@ fn windows_t2_save_returns_a_location_without_creating_it_then_cancel() {
     dialogs.close();
 }
 
+/// T-2 AC-8: Host Quit while Save's overwrite confirmation is open. The
+/// confirmation is a second dialog owned by the Save dialog; cleanup must end
+/// both, and `Show` must return without user input.
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_quit_while_the_overwrite_confirmation_is_open_closes_both() {
+    let fixture = Dialogs::new();
+    let existing = fixture.file("existing.xml");
+    fs::write(&existing, b"keep").expect("existing file");
+    let mut run = fixture.spawn();
+    let (id, parent) = create(&mut run);
+    let dialog = save(&mut run, id, parent, "overwrite", false);
+    let text = existing
+        .to_str()
+        .expect("UTF-8 sentinel path")
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<u16>>();
+    send(
+        save_file_name_edit(dialog),
+        WM_SETTEXT,
+        text.as_ptr() as isize,
+    );
+    // SAFETY: read-only lookup of a child of the live dialog just observed.
+    let button = unsafe { GetDlgItem(dialog as HWND, IDOK) };
+    assert!(!button.is_null(), "Save button missing");
+    // Posted, not sent: the click runs the confirmation's own modal loop.
+    // SAFETY: a message to the live Save button of the test-owned Host.
+    assert_ne!(unsafe { PostMessageW(button, BM_CLICK, 0, 0) }, 0);
+    let deadline = Instant::now() + PRODUCT_DEADLINE;
+    let confirmation = loop {
+        if let Some(found) = dialogs(run.pid())
+            .into_iter()
+            .find(|found| found.owner == dialog && found.visible)
+        {
+            break found.hwnd;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no overwrite confirmation: {:?}",
+            dialogs(run.pid())
+        );
+        thread::park_timeout(Duration::from_millis(5));
+    };
+    println!("KELD_GH1189_T2_OVERWRITE_VISIBLE dialog={dialog} confirmation={confirmation}");
+    run.retain_descendants();
+    let sent = Instant::now();
+    run.send("QUIT_RAW");
+    let elapsed = wait_gone(&run, dialog, sent);
+    assert!(!live(confirmation), "the confirmation outlived cleanup");
+    let mut original = None;
+    loop {
+        let (kind, value) = run.next();
+        match kind.as_str() {
+            "SAVE_RESULT" | "SAVE_ERROR" => original = Some((kind, value)),
+            "QUIT_ACCEPTED" => break,
+            _ => panic!("unexpected record {kind} {value}"),
+        }
+    }
+    println!(
+        "KELD_GH1189_T2_OVERWRITE_QUIT gone_ms={} original={original:?}",
+        elapsed.as_millis()
+    );
+    if let Some((kind, value)) = &original {
+        assert_ne!(kind, "SAVE_RESULT", "Quit cleanup became a reply: {value}");
+    }
+    assert_eq!(fs::read(&existing).expect("existing file"), b"keep");
+    run.finish_quit();
+    fixture.close();
+}
+
 /// T-2: with the XML group selected, a typed Text name is saved as typed, as
 /// pinned Electron returns whatever the dialog returns (AC-4); a name without
 /// a suffix gets `.xml`.

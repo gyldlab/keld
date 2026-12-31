@@ -3,7 +3,7 @@
 use super::{
     FileKind, HWND, ShowStatus, WindowsFileDialog, default_type, dismiss, filter_pattern,
     hint_is_directory, hint_parts, installs_file_types, map_show_hresult, open_flags, save_flags,
-    supports_hint, supports_open, supports_save, wide,
+    shell_folder, supports_hint, supports_open, supports_save, wide,
 };
 use crate::dialog::{DialogReplyV1, FileDialogFilter, OpenDialogOptions, OpenProperty};
 use crate::dialog::{SaveDialogOptions, validate_dialog_reply};
@@ -114,6 +114,22 @@ fn hints_split_like_electron_and_patterns_keep_each_group() {
         "*.xml;*.svg"
     );
     assert_eq!(filter_pattern(&group("All Files", &["*"])), "*.*");
+}
+
+#[test]
+fn a_forward_slash_hint_reaches_the_shell_with_backslashes() {
+    let hint = Path::new("C:/fixture/x.xml");
+    assert!(supports_hint(Some(&"C:/fixture/x.xml".to_owned())));
+    let (folder, name) = hint_parts(hint, false);
+    assert_eq!(name, Some("x.xml"));
+    assert_eq!(
+        folder.and_then(shell_folder).as_deref(),
+        Some("C:\\fixture")
+    );
+    assert_eq!(
+        shell_folder(Path::new("C:\\out")).as_deref(),
+        Some("C:\\out")
+    );
 }
 
 #[test]
