@@ -471,8 +471,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Owner:** independent native-safety reviewer. The Owner designated the operator (§1 Approval scope).
 - **Impact:** no native build or run of T-1's test-only fixture, and no native production calls.
 - **Check:** Operator: the Owner's Windows 11 PC (Home 10.0.26300), with a fresh GH-1189 claim and an exclusive device slot.
-  An independent review approves the exact source, manifest, Cargo features, unsafe calls, and process custody, as `crates/keld-wv/examples/AGENTS.md` requires.
-  It also approves the narrow FFI plan for the integrated route before T-1. Production integration separately requires B-1 and the production native-safety review.
+  An independent review approves the exact source, manifest, Cargo features, unsafe calls, process custody and FFI plan, as `crates/keld-wv/examples/AGENTS.md` requires.
 
 ### B-6: synchronous shared facade admission
 
