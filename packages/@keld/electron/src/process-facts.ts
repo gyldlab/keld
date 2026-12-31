@@ -107,12 +107,17 @@ function plan(fact: Fact): Plan {
     );
   }
   const write = !isInstalled(existing, fact);
-  if (write && existing.configurable !== true) {
+  const configurable = existing.configurable === true;
+  if (write && !configurable && existing.enumerable !== true) {
     throw new Error(
       `KELD-COMPAT-014: ${fact.label} is already ${show(existing)} but cannot change to Electron's read-only enumerable fact. ${FIX}`,
     );
   }
-  return { fact, write };
+  // A property that is not configurable can still become read-only.
+  return {
+    fact: { ...fact, configurable: fact.configurable && configurable },
+    write,
+  };
 }
 
 /**
@@ -120,8 +125,8 @@ function plan(fact: Fact): Plan {
  * this process) with Electron's read-only descriptors.
  *
  * Idempotent: a repeat call, or the facade import after a preload already
- * installed the facts, writes nothing. A same-value definition that is still
- * configurable is adopted.
+ * installed the facts, writes nothing. A same-value definition that can still
+ * become read-only and enumerable is adopted.
  *
  * @throws Error `KELD-COMPAT-014` when a fact has a conflicting definition,
  * cannot be frozen, or is absent on a non-extensible owner. A preflight

@@ -51,12 +51,22 @@ test("a conflict never runs code of the application's value and writes nothing",
   }
 });
 
-test("a writable fact that cannot be redefined is refused with the typed error", () => {
+test("an equal value that is not configurable becomes read-only when it is enumerable", () => {
+  const target = { versions: {} };
+  const locked = { value: "browser", writable: true, configurable: false };
+  Object.defineProperty(target, "type", { ...locked, enumerable: true });
+  installMainProcessFacts(target);
+  expect(Object.getOwnPropertyDescriptor(target, "type")).toEqual(
+    readOnly("browser", false),
+  );
+});
+
+test("a hidden fact that cannot be redefined is refused with the typed error", () => {
   const target = { versions: {} };
   Object.defineProperty(target, "type", {
     value: "browser",
     writable: true,
-    enumerable: true,
+    enumerable: false,
     configurable: false,
   });
   expect(() => installMainProcessFacts(target)).toThrow("KELD-COMPAT-014");
