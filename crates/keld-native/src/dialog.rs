@@ -97,12 +97,12 @@ where
             mut sequence: A,
         ) -> Result<Self::Value, A::Error> {
             if sequence.size_hint().is_some_and(|size| size > N) {
-                return Err(de::Error::custom("too many native native entries"));
+                return Err(de::Error::custom("too many native entries"));
             }
             let mut entries = Vec::new();
             while let Some(value) = sequence.next_element()? {
                 if entries.len() == N {
-                    return Err(de::Error::custom("too many native native entries"));
+                    return Err(de::Error::custom("too many native entries"));
                 }
                 entries.push(value);
             }
@@ -411,7 +411,8 @@ fn selected_path(path: &str) -> bool {
     if cfg!(windows) {
         selected_windows_path(path)
     } else {
-        path.starts_with('/') && !path.contains('\\') && !path.split('/').any(|part| part == "..")
+        // A backslash is an ordinary character in a macOS file name.
+        path.starts_with('/') && !path.split('/').any(|part| part == "..")
     }
 }
 

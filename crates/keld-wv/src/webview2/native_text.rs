@@ -11,7 +11,10 @@ use windows::core::PWSTR;
 struct TaskText(PWSTR);
 
 impl Drop for TaskText {
-    #[allow(unsafe_code)] // Only the COM task allocation returned by the getter.
+    #[allow(
+        unsafe_code,
+        reason = "Only the COM task allocation returned by the getter."
+    )]
     fn drop(&mut self) {
         if !self.0.is_null() {
             // SAFETY: the getter returned a COM task-allocated PWSTR; this
@@ -33,7 +36,10 @@ fn validate_limits(max_utf16_units: usize, max_utf8_bytes: usize) -> windows::co
 }
 
 impl TaskText {
-    #[allow(unsafe_code)] // Same bounded scan/conversion for one or paired native outputs.
+    #[allow(
+        unsafe_code,
+        reason = "Same bounded scan/conversion for one or paired native outputs."
+    )]
     fn copy_bounded_admitted<T>(
         &self,
         max_utf16_units: usize,
@@ -146,7 +152,10 @@ mod tests {
     use super::*;
     use windows::Win32::System::Com::CoTaskMemAlloc;
 
-    #[allow(unsafe_code)] // Controlled COM allocation obeys the real getter's ownership contract.
+    #[allow(
+        unsafe_code,
+        reason = "Controlled COM allocation obeys the real getter's ownership contract."
+    )]
     fn native_text(units: &[u16]) -> PWSTR {
         let bytes = (units.len() + 1) * std::mem::size_of::<u16>();
         // SAFETY: nonzero bounded fixture allocation, checked before writes.
@@ -161,7 +170,10 @@ mod tests {
         PWSTR(allocation)
     }
 
-    #[allow(unsafe_code)] // Writes only the helper's two initialized getter out-pointers.
+    #[allow(
+        unsafe_code,
+        reason = "Writes only the helper's two initialized getter out-pointers."
+    )]
     fn pair_getter(first: *mut PWSTR, second: *mut PWSTR, a: &[u16], b: &[u16]) {
         // SAFETY: called only from read_task_text_pair's synchronous getter,
         // which provides both live writable out-pointers and then owns each result.
@@ -241,7 +253,10 @@ mod tests {
         assert!(malformed.is_err());
         assert_eq!(FREED_TASK_STRINGS.get(), 4);
     }
-    #[allow(unsafe_code)] // Writes only the same initialized task-text output.
+    #[allow(
+        unsafe_code,
+        reason = "Writes only the same initialized task-text output."
+    )]
     fn single_getter(out: *mut PWSTR, units: &[u16]) {
         // SAFETY: read_task_text_admitted supplies this live writable output.
         unsafe {

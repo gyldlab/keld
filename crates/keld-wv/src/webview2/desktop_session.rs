@@ -13,7 +13,7 @@ pub(super) trait Capture {
 
 impl Capture for DesktopSampler {
     fn capture(&mut self) -> Result<AppDesktopFacts, WvError> {
-        DesktopSampler::capture(self)
+        Self::capture(self)
     }
 }
 

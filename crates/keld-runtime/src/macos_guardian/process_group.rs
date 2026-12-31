@@ -267,7 +267,10 @@ pub(super) fn validate_group_leader(group: u32) -> Result<i32, RuntimeError> {
 /// KGR1 is authenticated, but its PID field is still untrusted input. Before
 /// returning a retention ACK, verify that the *actual* process-group leader
 /// is the retained Guardian's direct child rather than an unrelated group.
-#[allow(unsafe_code)] // read-only, exact-size macOS PROC_PIDTBSDINFO observation
+#[allow(
+    unsafe_code,
+    reason = "read-only, exact-size macOS PROC_PIDTBSDINFO observation"
+)]
 fn observe_group_leader_bsdinfo(group_pid: u32) -> Result<libc::proc_bsdinfo, RuntimeError> {
     let pid = validate_group_pid(group_pid)?;
     // SAFETY: proc_bsdinfo is an integer/fixed-array C output structure.
@@ -387,6 +390,10 @@ pub(super) fn terminate_attested_group(group: GroupIdentity) -> Result<(), Runti
                         // one ambiguous observation only ESRCH may succeed;
                         // never start a new killpg from a delayed probe.
                         saw_ambiguous_group = true;
+                        #[allow(
+                            clippy::disallowed_methods,
+                            reason = "bounded poll: every pass checks an explicit deadline"
+                        )]
                         std::thread::sleep(GENERATION_CONTROL_POLL);
                     }
                     _ => {
@@ -486,6 +493,10 @@ pub(super) fn require_attested_group_absence(
         match (leader, whole_group) {
             (Err(Errno::ESRCH), Err(Errno::ESRCH)) if Instant::now() < deadline => return Ok(()),
             (Err(Errno::ESRCH), Err(Errno::EPERM)) if Instant::now() < deadline => {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 std::thread::sleep(GENERATION_CONTROL_POLL);
             }
             observed => {
@@ -522,6 +533,10 @@ pub(super) fn require_attested_group_absence_after_signal(
         match (leader, whole_group) {
             (Err(Errno::ESRCH), Err(Errno::ESRCH)) if Instant::now() < deadline => return Ok(()),
             (Err(Errno::ESRCH), Ok(()) | Err(Errno::EPERM)) if Instant::now() < deadline => {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 std::thread::sleep(GENERATION_CONTROL_POLL);
             }
             observed => {

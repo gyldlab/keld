@@ -14,23 +14,39 @@ pub(super) fn state_until(
     deadline: Instant,
     satisfies: impl Fn(&Value) -> bool,
 ) -> Value {
+    state_until_with(
+        id,
+        deadline,
+        |id, deadline| {
+            run.send(&format!("STATE {id}"));
+            run.try_next_by(deadline)
+                .map_err(|error| (error, run.trace()))
+        },
+        satisfies,
+    )
+}
+
+fn state_until_with(
+    id: u64,
+    deadline: Instant,
+    mut exchange: impl FnMut(u64, Instant) -> Result<(String, Value), (String, String)>,
+    satisfies: impl Fn(&Value) -> bool,
+) -> Value {
     let mut last = None;
     loop {
-        run.send(&format!("STATE {id}"));
-        let (kind, value) = run.try_next_by(deadline).unwrap_or_else(|error| {
+        let (kind, value) = exchange(id, deadline).unwrap_or_else(|(error, trace)| {
             panic!(
-                "bounded public state observation: {error}; last={last:?}\nnative trace:\n{}",
-                run.trace()
+                "bounded public state observation: {error}; last={last:?}\nnative trace:\n{trace}"
             )
         });
         assert_eq!(kind, "STATE", "unexpected facade record: {kind} {value}");
-        if satisfies(&value) {
-            return value;
+        let observed_at = Instant::now();
+        match host_observation::evaluate_before_deadline(&value, observed_at, deadline, &satisfies)
+        {
+            Some(true) => return value,
+            Some(false) => {}
+            None => panic!("public state observation reached its deadline: {value}"),
         }
-        assert!(
-            Instant::now() < deadline,
-            "public state disagrees with the native witness: {value}"
-        );
         last = Some(value);
         thread::park_timeout(Duration::from_millis(10));
     }
@@ -51,7 +67,10 @@ fn geometry_matches(state: &Value, native: &NativeState) -> bool {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep ordered native stimuli, oracles and cleanup auditable together.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep ordered native stimuli, oracles and cleanup auditable together"
+)]
 fn windows_host_window_obligations_reach_the_controller() {
     let _physical_coordinates = PhysicalCoordinates::enter();
     let fixture = FacadeFixture::new();
@@ -79,11 +98,19 @@ fn windows_host_window_obligations_reach_the_controller() {
         state["createdState"].is_object()
     });
     let ui_focus = crate::support::window::initial_focus::read(hwnd, pid);
-    if ui_focus.active == hwnd {
-        println!("KELD_GH1188_AC13 initial_active_at_risk=1 initial_inactive_at_risk=0");
+    let initial_foreground = native_control::read(hwnd, pid).foreground;
+    if initial_foreground == hwnd {
+        assert_eq!(
+            ui_focus.active, hwnd,
+            "INVALID: foreground initial window lacks Host-thread activation"
+        );
+        println!(
+            "KELD_GH1188_AC13 initial_active_at_risk=1 initial_inactive_at_risk=0 foreground={initial_foreground} host_thread_active={}",
+            ui_focus.active,
+        );
         assert_eq!(
             initial_state["createdState"]["focused"], true,
-            "Created snapshot used top-level keyboard focus instead of activation"
+            "Created snapshot disagreed with independent system foreground ownership"
         );
         assert!(
             ui_focus.focus_is_child,
@@ -99,7 +126,10 @@ fn windows_host_window_obligations_reach_the_controller() {
             "Created(true) plus later focus facts duplicated initial focus"
         );
     } else {
-        println!("KELD_GH1188_AC13 initial_active_at_risk=0 initial_inactive_at_risk=1");
+        println!(
+            "KELD_GH1188_AC13 initial_active_at_risk=0 initial_inactive_at_risk=1 foreground={initial_foreground} host_thread_active={}",
+            ui_focus.active,
+        );
         assert_eq!(
             initial_state["createdState"]["focused"], false,
             "inactive Created snapshot falsely reported focused"
@@ -232,4 +262,57 @@ fn windows_host_window_obligations_reach_the_controller() {
     run.quit();
     assert!(!profile.exists());
     fixture.close();
+}
+
+#[cfg(test)]
+mod state_observation_tests {
+    use super::state_until_with;
+    use serde_json::json;
+    use std::cell::Cell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::time::{Duration, Instant};
+
+    fn exchange(id: u64) -> (String, serde_json::Value) {
+        (String::from("STATE"), json!({"focusedId": id}))
+    }
+
+    fn assert_late_state_rejected(deadline: Instant) {
+        let predicate_called = Cell::new(false);
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            state_until_with(
+                7,
+                deadline,
+                |id, _| Ok(exchange(id)),
+                |_| {
+                    predicate_called.set(true);
+                    true
+                },
+            )
+        }));
+        assert!(result.is_err(), "late STATE observation must be rejected");
+        assert!(
+            !predicate_called.get(),
+            "late STATE observation must not reach its predicate"
+        );
+    }
+
+    #[test]
+    fn state_until_with_rejects_late_state_before_its_predicate() {
+        let deadline = Instant::now()
+            .checked_sub(Duration::from_nanos(1))
+            .expect("an already-expired deadline");
+        assert_late_state_rejected(deadline);
+    }
+
+    #[test]
+    fn state_until_with_accepts_state_observed_before_the_deadline() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let value = state_until_with(
+            7,
+            deadline,
+            |id, _| Ok(exchange(id)),
+            |value| value["focusedId"] == 7,
+        );
+        assert_eq!(value["focusedId"], 7);
+    }
 }

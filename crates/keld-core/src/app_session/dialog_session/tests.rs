@@ -31,12 +31,20 @@ pub(super) fn with_manifest(
     (DialogSession::new(verified, wake), receive, temp)
 }
 
-fn original(correlation: u32, nonce: u64) -> DialogOwner {
+// This is the admitted operation sequence scoped to an authenticated role
+// generation. It is a replay/cancellation identifier, not cryptographic keying.
+// Generate distinct test operations; wrong-sequence paths borrow another owner.
+pub(super) fn next_operation_sequence() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn original(correlation: u32) -> DialogOwner {
     DialogOwner {
         identity: PrimaryLinkIdentity::Fixture,
         attempt: 1,
         correlation: CorrelationId(correlation),
-        nonce,
+        nonce: next_operation_sequence(),
         parent: Some(WindowRef {
             id: WindowId(1),
             incarnation: WindowGeneration(1),
@@ -44,7 +52,7 @@ fn original(correlation: u32, nonce: u64) -> DialogOwner {
     }
 }
 
-fn options() -> MessageOptions {
+pub(super) fn options() -> MessageOptions {
     MessageOptions {
         message: "Unsaved changes".to_owned(),
         kind: keld_native::dialog::MessageKind::Question,
@@ -195,7 +203,9 @@ fn retiring_fs_only_generation_without_a_dialog_must_not_enqueue_native_ui_wake(
 fn dialog_cancel_at_capacity_keeps_distinct_original_and_cancel_correlations() {
     let (session, wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
     session.authorize().expect("verified exact dialog grant");
-    let first = original(7, 9);
+    let first = original(7);
+    let successor = original(8);
+    assert_ne!(first.nonce, successor.nonce);
     session
         .reserve(first, options(), WebviewId(3))
         .expect("one reservation");
@@ -205,16 +215,35 @@ fn dialog_cancel_at_capacity_keeps_distinct_original_and_cancel_correlations() {
         Some(CorrelationId(7))
     );
     assert_eq!(
-        session.reserve(original(8, 10), options(), WebviewId(3)),
+        session.reserve(successor, options(), WebviewId(3)),
         Err(DialogFault::Busy)
     );
     assert_eq!(
-        session.cancel(first.identity, 1, 9, CorrelationId(7)),
+        session.cancel(
+            first.identity,
+            first.attempt,
+            successor.nonce,
+            CorrelationId(9)
+        ),
+        Err(DialogFault::InvalidRequest),
+        "another operation's sequence cannot cancel this reservation",
+    );
+    assert_eq!(
+        session.pending_original_for(first.identity, first.attempt),
+        Some(first.correlation),
+        "wrong-sequence Cancel must preserve the original",
+    );
+    assert!(
+        wake.try_recv().is_err(),
+        "wrong Cancel must not wake native UI"
+    );
+    assert_eq!(
+        session.cancel(first.identity, first.attempt, first.nonce, CorrelationId(7)),
         Err(DialogFault::InvalidRequest),
         "a Cancel may not overwrite its original correlation",
     );
     assert_eq!(
-        session.cancel(first.identity, 1, 9, CorrelationId(8)),
+        session.cancel(first.identity, first.attempt, first.nonce, CorrelationId(8)),
         Ok(CancelDisposition::Requested),
     );
     assert!(matches!(wake.try_recv(), Ok(AppWindowCommand::DialogWake)));
@@ -223,8 +252,16 @@ fn dialog_cancel_at_capacity_keeps_distinct_original_and_cancel_correlations() {
     session
         .record_native_outcome(first, DialogUiOutcome::Dismissed, None)
         .expect("OS callback observed after cancellation");
+    assert!(
+        session
+            .complete(first.attempt, successor.nonce, DialogUiOutcome::Dismissed)
+            .expect("wrong-sequence callback is stale")
+            .is_none(),
+        "wrong callback must not publish or release the cancelled original"
+    );
+    assert!(!session.has_capacity());
     let terminal = session
-        .complete(1, 9, DialogUiOutcome::Dismissed)
+        .complete(first.attempt, first.nonce, DialogUiOutcome::Dismissed)
         .expect("OS callback modeled as already physically drained");
     assert!(terminal == Some((first, Err(DialogFault::Cancelled))));
     assert!(session.fully_drained());
@@ -232,8 +269,8 @@ fn dialog_cancel_at_capacity_keeps_distinct_original_and_cancel_correlations() {
     assert!(
         session
             .complete(
-                1,
-                9,
+                first.attempt,
+                first.nonce,
                 DialogUiOutcome::Selected {
                     response: 0,
                     checkbox_checked: false,
@@ -247,7 +284,9 @@ fn dialog_cancel_at_capacity_keeps_distinct_original_and_cancel_correlations() {
 #[test]
 fn dialog_committed_native_result_wins_before_late_cancel_and_role_retirement() {
     let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
-    let first = original(15, 17);
+    let first = original(15);
+    let successor = original(16);
+    assert_ne!(first.nonce, successor.nonce);
     session
         .reserve(first, options(), WebviewId(2))
         .expect("reserve");
@@ -262,10 +301,25 @@ fn dialog_committed_native_result_wins_before_late_cancel_and_role_retirement() 
             None,
         )
         .expect("real native click committed before event dispatch");
+    assert!(
+        session
+            .complete(
+                first.attempt,
+                successor.nonce,
+                DialogUiOutcome::Selected {
+                    response: 2,
+                    checkbox_checked: true,
+                }
+            )
+            .expect("foreign operation sequence is stale")
+            .is_none(),
+        "wrong-sequence native result cannot publish the committed result"
+    );
+    assert!(!session.has_capacity());
     let reply = session
         .complete(
-            1,
-            17,
+            first.attempt,
+            first.nonce,
             DialogUiOutcome::Selected {
                 response: 2,
                 checkbox_checked: true,
@@ -283,13 +337,18 @@ fn dialog_committed_native_result_wins_before_late_cancel_and_role_retirement() 
             ))
     );
     assert_eq!(
-        session.cancel(first.identity, 1, 17, CorrelationId(99)),
+        session.cancel(
+            first.identity,
+            first.attempt,
+            first.nonce,
+            CorrelationId(99)
+        ),
         Ok(CancelDisposition::AlreadyCompleted),
     );
     session.retire(first.identity, first.attempt);
     assert!(
         session
-            .complete(1, 17, DialogUiOutcome::Dismissed)
+            .complete(first.attempt, first.nonce, DialogUiOutcome::Dismissed)
             .unwrap()
             .is_none()
     );
@@ -298,7 +357,7 @@ fn dialog_committed_native_result_wins_before_late_cancel_and_role_retirement() 
 #[test]
 fn native_click_is_terminal_before_event_coordinator_receives_it() {
     let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
-    let first = original(22, 25);
+    let first = original(22);
     session
         .reserve(first, options(), WebviewId(3))
         .expect("reserve one effect");
@@ -327,8 +386,8 @@ fn native_click_is_terminal_before_event_coordinator_receives_it() {
     );
     let result = session
         .complete(
-            1,
-            25,
+            first.attempt,
+            first.nonce,
             DialogUiOutcome::Selected {
                 response: 2,
                 checkbox_checked: false,
@@ -338,5 +397,128 @@ fn native_click_is_terminal_before_event_coordinator_receives_it() {
     assert!(matches!(result, Some((owner, Ok(DialogReplyV1::Message {
             response: 2, checkbox_checked: false,
         }))) if owner == first));
+    assert!(session.fully_drained());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn cancel_reply_waits_for_native_begin_return_and_is_claimed_once() {
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let original = original(90);
+    session
+        .reserve(original, options(), WebviewId(3))
+        .expect("reservation");
+    assert!(session.take_work().expect("main owner").is_some());
+    assert!(session.claim_presentation(original).expect("begin claim"));
+    let ack = CorrelationId(91);
+    assert_eq!(
+        session.cancel_for_wire(original.identity, original.attempt, original.nonce, ack),
+        Ok(None),
+        "the reader retains a reply without waiting for the main thread"
+    );
+    assert!(
+        session
+            .owns_correlation(original.identity, original.attempt, ack)
+            .expect("exact waiter")
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt, original.nonce)
+            .expect("same role"),
+        None,
+        "a begin claim alone must never permit an ACK"
+    );
+    let other = CorrelationId(92);
+    assert_eq!(
+        session.cancel_for_wire(original.identity, original.attempt, original.nonce, other),
+        Err(DialogFault::Busy),
+        "do not replace the existing owed response"
+    );
+    assert!(
+        session
+            .finish_presentation(original)
+            .expect("native begin returned")
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt + 1, original.nonce)
+            .expect("successor refusal"),
+        None
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt, original.nonce)
+            .expect("exact waiter"),
+        Some(ack)
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt, original.nonce)
+            .expect("duplicate internal receipt"),
+        None
+    );
+    session
+        .record_native_outcome(original, DialogUiOutcome::Dismissed, None)
+        .expect("physical dismissal");
+    let terminal = session
+        .complete(original.attempt, original.nonce, DialogUiOutcome::Dismissed)
+        .expect("separate original terminal");
+    assert!(terminal == Some((original, Err(DialogFault::Cancelled))));
+    assert!(session.fully_drained());
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn generation_retirement_claims_cancel_and_original_before_the_begin_receipt() {
+    let (session, _wake, _temp) = with_manifest(r#"{"app":{"system":["dialog"]}}"#);
+    let original = original(94);
+    let cancel = CorrelationId(95);
+    session
+        .reserve(original, options(), WebviewId(3))
+        .expect("reservation");
+    assert!(session.take_work().expect("main owner").is_some());
+    assert!(session.claim_presentation(original).expect("begin claim"));
+    assert_eq!(
+        session.cancel_for_wire(original.identity, original.attempt, original.nonce, cancel),
+        Ok(None)
+    );
+    assert_eq!(
+        session
+            .claim_retirement_dialog_calls(original.identity, original.attempt + 1)
+            .expect("successor retirement"),
+        [None, None]
+    );
+    assert_eq!(
+        session
+            .claim_retirement_dialog_calls(original.identity, original.attempt)
+            .expect("current writer claims both owed correlations"),
+        [Some(cancel), Some(original.correlation)]
+    );
+    assert!(
+        !session
+            .finish_presentation(original)
+            .expect("native begin returned")
+    );
+    assert_eq!(
+        session
+            .take_cancel_after_presentation(original.identity, original.attempt, original.nonce)
+            .expect("retired waiter"),
+        None
+    );
+    assert!(
+        !session.has_capacity(),
+        "writer retirement does not prove physical drain"
+    );
+    assert!(
+        session
+            .complete_native(
+                original.attempt,
+                original.nonce,
+                DialogUiOutcome::Dismissed,
+                |_| false
+            )
+            .expect("physical retirement only")
+            .is_none()
+    );
     assert!(session.fully_drained());
 }

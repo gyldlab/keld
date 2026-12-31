@@ -1,6 +1,6 @@
 //! Actual Windows pipe/writer controls. Fixture identities and modeled Registry
 //! state do not qualify Runtime admission, native registration, or native UI.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use crate::app_session::primary_writer::{PrimaryWriter, PrimaryWriterWorker, WriterLink};
 use crate::app_session::window_router::WindowSession;

@@ -26,7 +26,7 @@ impl PrimaryRouterHandle {
             let active = current.as_mut().ok_or_else(|| {
                 app_detail("dialog admission", "authenticated generation disappeared")
             })?;
-            result = Some(self.admit_dialog_call(active, dialog, correlation, payload));
+            result = Some(self.admit_dialog_call(active, dialog, correlation, payload)?);
             Ok(())
         })?;
         let Some(result) = result else {

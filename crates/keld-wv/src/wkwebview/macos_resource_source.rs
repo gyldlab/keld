@@ -23,6 +23,7 @@ use nix::sys::stat::Mode;
 use sha2::{Digest as _, Sha256};
 
 use super::macos_document::VerifiedSourceId;
+use crate::WvError;
 
 pub use crate::resource_source::{
     AdmittedWebAppSource, VerifiedResourceResponsePolicy, VerifiedWebAsset,
@@ -51,9 +52,31 @@ impl AdmittedWebAppSource {
     /// entry is an independently admitted path relative to that descriptor.
     ///
     /// # Errors
-    /// Refuses absent CSP, malformed GH471 fixed scheme/authority or an
-    /// incomplete/ambiguous source selection before any native webview load.
+    /// [`WvError::Navigate`] for an absent CSP, malformed GH471 fixed
+    /// scheme/authority or an incomplete/ambiguous source selection, before any
+    /// native webview load.
     pub fn from_admitted_graph(
+        webapp_root: OwnedFd,
+        verified_graph_sha256: [u8; 32],
+        assets: Vec<VerifiedWebAsset>,
+        selected_entry_relative_to_code_root: &Path,
+        policy: VerifiedResourceResponsePolicy,
+        fixed_scheme: String,
+        host_authority: String,
+    ) -> Result<Arc<Self>, WvError> {
+        Self::admit(
+            webapp_root,
+            verified_graph_sha256,
+            assets,
+            selected_entry_relative_to_code_root,
+            policy,
+            fixed_scheme,
+            host_authority,
+        )
+        .map_err(|detail| WvError::Navigate(format!("original source refused: {detail}")))
+    }
+
+    fn admit(
         webapp_root: OwnedFd,
         verified_graph_sha256: [u8; 32],
         assets: Vec<VerifiedWebAsset>,
@@ -99,6 +122,7 @@ impl AdmittedWebAppSource {
             fixture_response_override: std::sync::OnceLock::new(),
             assets: selected,
             retained_bytes: Arc::new(AtomicUsize::new(0)),
+            waiting_request_bytes: Arc::new(AtomicUsize::new(0)),
         }))
     }
 
@@ -143,13 +167,19 @@ impl AdmittedWebAppSource {
             .map_err(|_| "fixed first-party negative header already selected")
     }
 
+    /// The macOS waiting-request share of the same source-wide account.
+    pub(super) fn waiting_request_account(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.waiting_request_bytes)
+    }
+
     /// Only the admitted first main document may carry arbitrary original
     /// queryObj/appLang. The query does not change source/path/mint.
     pub(super) fn admitted_entry_url(&self, query: &str) -> Option<String> {
         if query.len() > 2048 || query.chars().any(|c| c == '#' || c.is_control()) {
             return None;
         }
-        let base = format!("{}://{}/{}", self.scheme, self.authority, self.entry);
+        let entry = encode_path(&self.entry);
+        let base = format!("{}://{}/{entry}", self.scheme, self.authority);
         if query.is_empty() {
             Some(base)
         } else {
@@ -192,7 +222,16 @@ impl AdmittedWebAppSource {
     /// Qualify the configured document entry using the one source URL parser.
     /// Native callers separately corroborate actual view/frame/document state.
     pub(super) fn qualify_document_url(&self, actual_url: &str) -> Result<(), ResourceSourceError> {
-        let selected = self.qualify_url(actual_url)?;
+        // WKFrameInfo.request.URL may gain a fragment through same-document
+        // history changes. It is not a network resource selector, but must
+        // still be checked for control characters before it is ignored.
+        if actual_url.chars().any(char::is_control) {
+            return Err(ResourceSourceError::InvalidUrl);
+        }
+        let selector = actual_url
+            .split_once('#')
+            .map_or(actual_url, |(url, _)| url);
+        let selected = self.qualify_url(selector)?;
         if selected.path != self.entry {
             return Err(ResourceSourceError::InvalidEntry);
         }
@@ -335,9 +374,22 @@ fn valid_scheme(scheme: &str) -> bool {
         && scheme != "https"
 }
 
-/// Closed grammar: percent decode exactly once and then check each component.
-/// An encoded '/' or '\\', encoded '%' for double-decode or non-ASCII source
-/// path is refused; source graph paths themselves must be portable.
+/// The one spelling of an admitted path in an address; `decode_path_once` undoes it.
+fn encode_path(path: &str) -> String {
+    use std::fmt::Write as _;
+    path.bytes().fold(String::new(), |mut encoded, byte| {
+        if byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+        encoded
+    })
+}
+
+/// Percent decode exactly once, then check each component. An encoded '/', '\\'
+/// or control character is refused. The result only selects an admitted file:
+/// a doubly encoded or invented path names none.
 fn decode_path_once(encoded: &str) -> Result<String, ResourceSourceError> {
     if encoded.is_empty() || encoded.len() > 3072 || encoded.starts_with('/') {
         return Err(ResourceSourceError::InvalidPath);
@@ -353,12 +405,7 @@ fn decode_path_once(encoded: &str) -> Result<String, ResourceSourceError> {
                 let val = hex_byte(a)
                     .and_then(|hi| hex_byte(c).map(|lo| hi * 16 + lo))
                     .ok_or(ResourceSourceError::InvalidPath)?;
-                if val == b'/'
-                    || val == b'\\'
-                    || val == b'%'
-                    || val == 0
-                    || !(32..127).contains(&val)
-                {
+                if matches!(val, b'/' | b'\\' | 0..=31 | 127) {
                     return Err(ResourceSourceError::InvalidPath);
                 }
                 out.push(val);
@@ -382,32 +429,11 @@ fn hex_byte(value: u8) -> Option<u8> {
 }
 
 fn check_relative_asset(path: &str) -> Result<(), ResourceSourceError> {
-    if path.is_empty()
-        || path.len() > 1024
-        || path.contains('\\')
-        || path.contains('%')
-        || path.contains('?')
-        || path.contains('#')
-        || path.bytes().any(|c| !(32..127).contains(&c))
+    if path.contains('\\')
+        || path
+            .split('/')
+            .any(|component| matches!(component, "" | "." | ".."))
     {
-        return Err(ResourceSourceError::InvalidPath);
-    }
-    let mut count = 0;
-    for component in Path::new(path).components() {
-        let Component::Normal(name) = component else {
-            return Err(ResourceSourceError::InvalidPath);
-        };
-        let component = name.to_str().ok_or(ResourceSourceError::InvalidPath)?;
-        if component == "." || component == ".." || component.is_empty() || component.ends_with(' ')
-        {
-            return Err(ResourceSourceError::InvalidPath);
-        }
-        count += 1;
-        if count > 16 {
-            return Err(ResourceSourceError::InvalidPath);
-        }
-    }
-    if path.contains("//") || path.starts_with('/') {
         return Err(ResourceSourceError::InvalidPath);
     }
     Ok(())
@@ -591,6 +617,40 @@ mod tests {
     }
 
     #[test]
+    fn same_document_fragments_preserve_entry_but_cannot_select_resources() {
+        let fixture = Fixture::new();
+        let source = original_source(
+            &fixture.0,
+            vec![asset("index.html", b"entry"), asset("asset.css", b"body{}")],
+        );
+        let base = "keld-resource://0123456789abcdef0123456789abcdef/";
+        for suffix in ["#heading", "?lang=en#heading", "#%E2%9C%93", "#?x=1"] {
+            let url = format!("{base}index.html{suffix}");
+            assert_eq!(source.qualify_document_url(&url), Ok(()), "{url}");
+            assert!(
+                matches!(
+                    source.qualify_url(&url),
+                    Err(ResourceSourceError::InvalidUrl)
+                ),
+                "a resource selector must never include a fragment: {url}"
+            );
+        }
+        for url in [
+            format!("{base}asset.css#heading"),
+            format!("{base}not-present.html#heading"),
+            format!("{base}pages/%2e%2e/index.html#heading"),
+            String::from("keld-resource://fedcba9876543210fedcba9876543210/index.html#heading"),
+            String::from("about:blank#heading"),
+        ] {
+            assert!(source.qualify_document_url(&url).is_err(), "{url}");
+        }
+        assert_eq!(
+            source.qualify_document_url(&format!("{base}index.html#bad\nfragment")),
+            Err(ResourceSourceError::InvalidUrl)
+        );
+    }
+
+    #[test]
     fn source_url_parser_keeps_query_outside_root_and_refuses_escape() {
         assert_eq!(
             decode_path_once("images/drawlogo256.png"),
@@ -602,11 +662,9 @@ mod tests {
             "x/%2e%2e/out.png",
             "x/%2f/out.png",
             "x/%5c/out.png",
-            "x/%25ff/out.png",
             "x//out.png",
             "%00",
             "x/%zz",
-            "x/%252f",
             "x\\y",
             "/etc/passwd",
             "",
@@ -620,10 +678,78 @@ mod tests {
     }
 
     #[test]
+    fn every_file_name_a_build_packs_opens_and_loads() {
+        let fixture = Fixture::new();
+        let deep = "a/".repeat(16) + "deep.js";
+        let names = [
+            "img/\u{e9}t\u{e9}.png",
+            "img/100%.png",
+            "img/a#b?c.png",
+            "img/ends with space ",
+            &deep,
+        ];
+        let mut assets: Vec<_> = names.iter().map(|name| asset(name, b"bytes")).collect();
+        // Never requested, so it must not keep the application from opening.
+        assets.push(VerifiedWebAsset {
+            path: PathBuf::from("unused.mp4"),
+            size: 33 * 1024 * 1024,
+            sha256: [0; 32],
+        });
+        let entry = "p\u{e1}ginas/50% #1?.html";
+        assets.push(asset(entry, b"entry"));
+        let source = original_source_with_entry(&fixture.0, assets, Path::new(entry));
+
+        let base = "keld-resource://0123456789abcdef0123456789abcdef/";
+        for (encoded, name) in [
+            ("img/%C3%A9t%C3%A9.png", names[0]),
+            ("img/100%25.png", names[1]),
+            ("img/a%23b%3Fc.png", names[2]),
+            ("img/ends%20with%20space%20", names[3]),
+            (&deep, names[4]),
+        ] {
+            let read = source
+                .qualify_url(&format!("{base}{encoded}?v=1"))
+                .expect(name);
+            assert_eq!(read.path, name);
+        }
+        let url = source.admitted_entry_url("lang=en").expect("entry address");
+        assert_eq!(
+            url,
+            format!("{base}p%C3%A1ginas/50%25%20%231%3F.html?lang=en")
+        );
+        assert_eq!(source.qualify_document_url(&url), Ok(()));
+    }
+
+    #[test]
+    fn a_doubly_encoded_path_names_no_file() {
+        let fixture = Fixture::new();
+        let source = original_source(&fixture.0, vec![asset("index.html", b"entry")]);
+        for path in [
+            "%252e%252e/index.html",
+            "x/..%252findex.html",
+            "%2569ndex.html",
+        ] {
+            let url = format!("keld-resource://0123456789abcdef0123456789abcdef/{path}");
+            assert!(
+                matches!(
+                    source.qualify_url(&url),
+                    Err(ResourceSourceError::AbsentAsset)
+                ),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn original_content_types_are_not_all_generic_binary() {
         for (path, expected) in [
             ("index.html", "text/html; charset=utf-8"),
             ("js/app.min.js", "text/javascript; charset=utf-8"),
+            ("js/app.mjs", "text/javascript; charset=utf-8"),
+            ("js/APP.JS", "text/javascript; charset=utf-8"),
+            ("media/clip.MP4", "video/mp4"),
+            ("media/sound.mp3", "audio/mpeg"),
+            ("js/app.unknown", "application/octet-stream"),
             ("styles/grapheditor.css", "text/css; charset=utf-8"),
             ("resources/dia.txt", "text/plain; charset=utf-8"),
             ("stencils/aws4.xml", "application/xml"),
@@ -634,7 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn read_buffer_keeps_exact_capacity_and_detects_growth_after_descriptor_open() {
+    fn read_buffer_keeps_exact_length_and_detects_a_size_change_after_descriptor_open() {
         use std::io::Write as _;
         for size in [0_usize, 1, 64 * 1024] {
             let fixture = Fixture::new();
@@ -649,8 +775,8 @@ mod tests {
                 .verified_read(&selected, size, &AtomicBool::new(false))
                 .expect("exact bound")
                 .bytes;
-            assert_eq!(bytes, original);
-            assert_eq!(bytes.capacity(), size);
+            assert_eq!(bytes.as_slice(), original);
+            assert_eq!(bytes.len(), size);
             let opened = File::open(&path).expect("same actual descriptor before growth");
             std::fs::OpenOptions::new()
                 .append(true)
@@ -662,12 +788,30 @@ mod tests {
                 read_verified_file(opened, &selected, size, size, &AtomicBool::new(false)).err(),
                 Some(ResourceSourceError::SourceChanged)
             );
+            if let Some(shorter) = size.checked_sub(1) {
+                std::fs::write(&path, &original[..shorter]).expect("one byte short");
+                let short =
+                    original_source(&fixture.0, vec![asset("index.html", &original[..shorter])])
+                        .qualify_url("keld-resource://0123456789abcdef0123456789abcdef/index.html")
+                        .expect("the short file as captured");
+                // A body sized for a longer file keeps a zero tail; even bytes
+                // that match their own row must not be served with it.
+                for request in [&selected, &short] {
+                    let opened = File::open(&path).expect("descriptor of the short file");
+                    assert_eq!(
+                        read_verified_file(opened, request, size, size, &AtomicBool::new(false))
+                            .err(),
+                        Some(ResourceSourceError::SourceChanged)
+                    );
+                }
+            }
             std::fs::write(&path, &original).expect("restore");
             assert_eq!(
                 source
                     .verified_read(&selected, size, &AtomicBool::new(false))
                     .expect("healthy after rejected growth")
-                    .bytes,
+                    .bytes
+                    .as_slice(),
                 original
             );
         }
@@ -686,7 +830,8 @@ mod tests {
             source
                 .verified_read(&selection, 32 * 1024 * 1024, &AtomicBool::new(false))
                 .expect("actual opened original source")
-                .bytes,
+                .bytes
+                .as_slice(),
             original,
         );
         std::fs::write(fixture.0.join("index.html"), b"<html>changed</html>")
@@ -736,7 +881,8 @@ mod tests {
             source
                 .verified_read(&healthy, 32 * 1024 * 1024, &AtomicBool::new(false))
                 .expect("healthy in-root content")
-                .bytes,
+                .bytes
+                .as_slice(),
             main,
         );
     }
@@ -763,7 +909,8 @@ mod tests {
             source
                 .verified_read(&selection, 32 * 1024 * 1024, &AtomicBool::new(false))
                 .expect("healthy new session")
-                .bytes,
+                .bytes
+                .as_slice(),
             main,
         );
     }
@@ -829,7 +976,8 @@ mod tests {
             source
                 .verified_read(&selected, 32 * 1024 * 1024, &AtomicBool::new(false))
                 .expect("verified nested entry read")
-                .bytes,
+                .bytes
+                .as_slice(),
             entry
         );
         for wrong in [

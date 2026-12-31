@@ -155,16 +155,16 @@ fn native_window_observer_refuses_maximum_plus_one_instead_of_truncating() {
     // used as windows. The native test above proves actual enumeration separately.
     let mut census = ChildCensus::default();
     for n in 1..=EXPECTED_MAX_CHILDREN {
-        // SAFETY: valid exclusive census pointer with the callback's exact lifetime.
         assert_ne!(
+            // SAFETY: valid exclusive census pointer with the callback's exact lifetime.
             unsafe { visit_child(n as HWND, &raw mut census as isize) },
             0
         );
     }
     assert!(!census.overflow);
     assert_eq!(census.handles.len(), EXPECTED_MAX_CHILDREN);
-    // SAFETY: same callback state; the extra value must not enter the output.
     assert_eq!(
+        // SAFETY: same callback state; the extra value must not enter the output.
         unsafe {
             visit_child(
                 (EXPECTED_MAX_CHILDREN + 1) as HWND,

@@ -211,7 +211,8 @@ fn file_result_paths_reject_nonabsolute_or_unsafe_native_values_and_cancel_with_
     let paths = if cfg!(windows) {
         [r"C:\tmp\one.drawio", r"C:\tmp\two.xml"]
     } else {
-        ["/tmp/one.drawio", "/tmp/two.xml"]
+        // A backslash is an ordinary character in a POSIX file name.
+        ["/tmp/one.drawio", "/tmp/two\\b.xml"]
     };
     let foreign_path = if cfg!(windows) {
         "/tmp/file"
@@ -229,7 +230,7 @@ fn file_result_paths_reject_nonabsolute_or_unsafe_native_values_and_cancel_with_
         foreign_path,
         "../escape",
         "/tmp/x\0y",
-        "/tmp/dir\\file",
+        "/tmp/../file",
     ] {
         assert!(
             validate_dialog_reply(&DialogReplyV1::Open {
@@ -280,7 +281,8 @@ fn cancel_uses_a_distinct_wire_variant_and_a_nonzero_nonce() {
     assert_eq!(encode(&request).expect("encode Cancel"), bytes);
     assert!(decode_dialog_request(&[1, 0]).is_err(), "zero nonce");
     assert!(decode_dialog_request(&[1, 1, 0]).is_err(), "trailing byte");
-    assert!(decode_dialog_request(&[2, 1]).is_err(), "unknown variant");
+    assert!(decode_dialog_request(&[2, 1]).is_err(), "truncated Open");
+    assert!(decode_dialog_request(&[4, 1]).is_err(), "unknown variant");
 }
 
 #[test]

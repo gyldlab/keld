@@ -100,7 +100,10 @@ pub(super) fn render(image: &AppPreloadImage) -> Result<String, WvError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)] // Executable contract assertions own their fixture failures.
+#[allow(
+    clippy::expect_used,
+    reason = "Executable contract assertions own their fixture failures."
+)]
 mod tests {
     use super::render;
     use crate::preload_image::AppPreloadBudget;
@@ -143,7 +146,10 @@ const assert = require("node:assert/strict");
 const vm = require("node:vm");
 const input = {input};
 for (const main of [false, true]) {{
-  const context = vm.createContext({{ TextEncoder, TextDecoder, console, main }});
+  // Page globals the shared runtime captures at load (WebView2 pages have them).
+  const context = vm.createContext({{
+    TextEncoder, TextDecoder, setTimeout, btoa, atob, console, main
+  }});
   vm.runInContext(`
     globalThis.window = globalThis;
     window.top = main ? window : {{}};
@@ -212,7 +218,8 @@ const {{ ECHO_CHANNEL }} = require(input.transport);
 process.exitCode = 1;
 (async () => {{
   const context = vm.createContext({{
-    TextEncoder, TextDecoder, EventTarget, CustomEvent, Event, URL, URLSearchParams, console
+    TextEncoder, TextDecoder, EventTarget, CustomEvent, Event, URL, URLSearchParams,
+    setTimeout, btoa, atob, console
   }});
   assert.equal(Object.hasOwn(context, "__KELD_ECHO_CHANNEL__"), false);
   vm.runInContext(`
@@ -327,7 +334,8 @@ process.exitCode = 1;
                 timed_out = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            // Observe exit, never use a sleep as synchronization.
+            std::thread::yield_now();
         }
         let stopped = Instant::now();
         while child.try_wait().expect("reap exact Bun child").is_none() {
@@ -335,7 +343,8 @@ process.exitCode = 1;
                 stopped.elapsed() < Duration::from_secs(2),
                 "owned Bun child did not stop"
             );
-            std::thread::sleep(Duration::from_millis(10));
+            // Observe exit, never use a sleep as synchronization.
+            std::thread::yield_now();
         }
         let output = child
             .wait_with_output()

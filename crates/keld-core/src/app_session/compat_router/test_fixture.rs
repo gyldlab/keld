@@ -1,5 +1,5 @@
 //! Shared test-only immutable manifest fixture; no Runtime/native authority.
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, reason = "Test assertion oracles")]
 
 use super::{CompatSession, RendererBridgeOutcome};
 

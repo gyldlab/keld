@@ -103,8 +103,16 @@ fn blocked_original_write_outlives_terminal_deadline_then_closes_only_original_l
     let retiring = router.clone();
     let retiring = thread::spawn(move || retiring.retire_generation(1));
     wait_for_original_revocation(&router);
-    assert!(router.shutdown.transition.try_lock().is_ok());
-    assert!(router.current.try_lock().is_ok());
+    // Block instead of `try_lock`: retirement may still be leaving its guarded
+    // section. The original write is held, so a guard spanning it hangs here.
+    drop(
+        router
+            .shutdown
+            .transition
+            .lock()
+            .expect("transition guard released"),
+    );
+    drop(router.current.lock().expect("current guard released"));
     assert!(caller.reader_stop.load(Ordering::Acquire));
     // This is the actual same-number generation installation method, using the same single
     // writer owner. A's already-admitted packets still retain their old link.

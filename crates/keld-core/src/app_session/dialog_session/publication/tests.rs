@@ -1,6 +1,6 @@
 //! Real Windows pipe/writer plus modeled, already quiescent native dialog.
 //! These prove Core publication, not an OS panel or Runtime admission receipt.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use super::super::{
     CallError, CorrelationId, DialogUiOutcome, DialogWorkOptions, SaveDialogOptions, WebviewId,

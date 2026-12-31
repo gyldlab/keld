@@ -40,7 +40,7 @@ impl RetainedNavigationWitness {
     }
 
     pub(super) fn identity(&self) -> Option<NativeCommitIdentity> {
-        // SAFETY: A non-null retained ObjC navigation object is kept alive
+        // A non-null retained ObjC navigation object is kept alive
         // by this witness through each checked callback. The pointer alone
         // never admits a request without the same view/attempt/source stamp.
         let native = objc2::rc::Retained::as_ptr(&self.navigation) as usize as u64;

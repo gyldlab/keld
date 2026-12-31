@@ -25,6 +25,7 @@ sha2 = { workspace = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 
 # GH1189 production dialogs use the exact Microsoft bindings already locked
 # by the WebView2 backend (MIT OR Apache-2.0; MSRV 1.74). No new package
@@ -55,6 +56,11 @@ serde_json.workspace = true
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Actual Foundation metadata fixtures reuse the existing workspace pin; test-only constructor feature.
 objc2-foundation = { workspace = true, features = ["NSDictionary"] }
+
+# AppKit needs the process main thread, so this one runs its cases itself.
+[[test]]
+name = "macos_dialog_parent"
+harness = false
 
 [lints]
 workspace = true

@@ -79,7 +79,7 @@ pub(super) fn qualify_original_index_uri(
     if decoded != selected_entry.as_os_str().as_encoded_bytes() {
         return Err(error());
     }
-    OriginalEntryQuery::new(query).map_err(|message| app_detail("original query", message))
+    OriginalEntryQuery::new(query).map_err(|error| app_detail("original query", error.to_string()))
 }
 
 /// One successfully prepared source before Guardian launch and runtime capture.
@@ -161,7 +161,7 @@ impl PreparedOriginalSource {
             &relative_entry,
             policy,
         )
-        .map_err(|detail| app_detail("original source admission", detail))?;
+        .map_err(|error| app_detail("original source admission", error.to_string()))?;
         Ok(Self {
             selected_stage,
             #[cfg(target_os = "macos")]
@@ -209,6 +209,28 @@ pub(super) struct OriginalLoadSelection {
 }
 
 impl OriginalLoadSelection {
+    pub(super) fn revalidate_preload(
+        &self,
+        absolute_selector: &str,
+        additional_arguments: &[String],
+    ) -> Result<(), HostAppError> {
+        self.prepared
+            .graph
+            .revalidate_selected_preload(Path::new(absolute_selector))?;
+        if additional_arguments.iter().any(|arg| arg.contains('\0')) {
+            return Err(app_detail(
+                "selected original preload image",
+                "preload arguments must not contain a NUL character",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(super) fn preload_budget_fixture(&self) -> AppPreloadBudget {
+        self.prepared.preload_budget.clone()
+    }
+
     pub(super) fn prepare_preload(
         &self,
         absolute_selector: &str,
@@ -273,7 +295,7 @@ mod tests {
             qualify_original_index_uri(stage, good)
                 .expect("one selected original path")
                 .as_str(),
-            Ok("appLang=en&x=%252f"),
+            "appLang=en&x=%252f",
         );
         assert_eq!(
             qualify_original_index_uri(
@@ -282,7 +304,7 @@ mod tests {
             )
             .expect("original path without query")
             .as_str(),
-            Ok(""),
+            "",
         );
     }
 

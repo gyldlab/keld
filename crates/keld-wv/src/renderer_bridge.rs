@@ -71,6 +71,9 @@ pub enum RendererBridgeOperation {
         /// True only when `WebKit` reported no evaluation error.
         completed: bool,
     },
+    /// Core's own wake for its dispatcher: the DATA lane became free while a
+    /// preflight waited for it. Never minted from a page or native callback.
+    LaneReleased,
 }
 
 /// The canonical Core generation owner supplies the final native admission cut.
@@ -299,6 +302,24 @@ pub struct RendererBridgeRequest {
 }
 
 impl RendererBridgeRequest {
+    /// Wake the existing dispatcher; carries no document, payload or authority.
+    #[must_use]
+    pub const fn lane_released() -> Self {
+        Self {
+            webview: WebviewId(0),
+            navigation: 0,
+            request: 0,
+            channel: 0,
+            payload: Vec::new(),
+            operation: RendererBridgeOperation::LaneReleased,
+            document_lease: None,
+            native_facts: None,
+            role_witness: None,
+            #[cfg(windows)]
+            numeric_result: None,
+        }
+    }
+
     /// Observe the exact fixed-only Host completion shape before moving its
     /// existing storage into the same Core DATA record. This grants no role,
     /// document, native completion, or retirement authority.

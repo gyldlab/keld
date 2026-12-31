@@ -169,13 +169,13 @@ mod tests {
         }
         let slot = NativePosition::new();
         let drops = Rc::new(Cell::new(0));
-        let mut first = Some(Payload(drops.clone()));
+        let mut first = Some(Payload(Rc::clone(&drops)));
         assert!(slot.attach(&mut first, |v| v));
         assert!(
             slot.drive(|_| {
                 assert!(!slot.is_empty());
                 assert!(slot.observe(|_| ()).is_err());
-                let mut second = Some(Payload(drops.clone()));
+                let mut second = Some(Payload(Rc::clone(&drops)));
                 assert!(!slot.attach(&mut second, |v| v));
                 assert!(second.is_some());
                 drop(second);

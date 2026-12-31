@@ -12,7 +12,8 @@ import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 import * as electron from "./index";
-import { isUnsupportedMemberError, type TrackingIssue } from "./unsupported.ts";
+import { isUnsupportedMemberError } from "./unsupported.ts";
+import type { TrackingIssue } from "./types/unsupported.ts";
 
 /** No new implementation-specific facade test hook: read the public module. */
 function member(target: unknown, key: string): unknown {
@@ -104,8 +105,9 @@ test("menu.set-application-menu source: void call reports actual missing-link fa
   expect(diagnostics).toHaveLength(1);
   expect(diagnostics[0]).toMatchObject({
     code: "KELD-IPC-007",
-    phase: "menu-install",
+    phase: "pre-send",
     result: "not-sent",
+    correlation: null,
   });
 });
 
@@ -168,7 +170,10 @@ test("menu.role-quit.before-quit pending GH-563: generic live-window Quit stays 
   });
   expect(child.exitCode, child.stderr.toString()).toBe(0);
   expect(child.stdout.toString()).toBe("PASS native-delete-before-import\n");
-  expect(child.stderr.toString()).toBe("");
+  // The role throws in one application listener on purpose.
+  expect(child.stderr.toString()).toStartWith(
+    "KELD application listener error:",
+  );
 });
 
 // Pinned screen.md: getPrimaryDisplay returns one synchronous Display.

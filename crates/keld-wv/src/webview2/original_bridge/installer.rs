@@ -70,7 +70,10 @@ impl PreloadInstaller {
 
     /// One exact role fence followed immediately by the retained native call.
     /// No native getter, allocation, pump, wait, or Rust borrow crosses that cut.
-    #[allow(unsafe_code)] // Exact reviewed AddScript call with retained counted UTF16.
+    #[allow(
+        unsafe_code,
+        reason = "Exact reviewed AddScript call with retained counted UTF16."
+    )]
     #[expect(
         clippy::single_match_else,
         reason = "Preserve the caught panic payload scope through the actual-return or unproved-state transition."
@@ -143,7 +146,10 @@ impl PreloadInstaller {
 // Use the pinned raw COM interface: webview2-com's convenience completion
 // wrapper first copies the unbounded script ID into a String. This handler
 // does not read or retain that ID; the fixed script lives until controller Close.
-#[allow(unsafe_code)] // Exact pinned COM completion vtable, scoped to this constructor.
+#[allow(
+    unsafe_code,
+    reason = "Exact pinned COM completion vtable, scoped to this constructor."
+)]
 #[expect(
     clippy::ref_as_ptr,
     clippy::inline_always,

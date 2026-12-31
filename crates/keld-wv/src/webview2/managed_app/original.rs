@@ -57,6 +57,7 @@ impl ManagedWindows {
         self.custody.park(
             native.window.id(),
             native.window.hwnd(),
+            child_windows(native.window.hwnd()),
             Releasing::Destroy(view),
             Instant::now(),
         )?;

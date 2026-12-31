@@ -2,6 +2,7 @@
 //! This tests failure handling, not a claim that Windows spontaneously failed.
 
 use super::super::{FIXTURE_DEADLINE, run_with_watchdog};
+use super::user32_focus::{GetActiveWindow, GetFocus, SetActiveWindow, SetFocus};
 use super::{
     blank_spec, failure, profile_fixture_engine, profile_fixture_root, run_renderer_until_quit,
 };
@@ -14,9 +15,6 @@ use tao::dpi::PhysicalSize;
 use tao::event::WindowEvent;
 use tao::platform::windows::WindowExtWindows as _;
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, SetActiveWindow, SetFocus,
-};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, IsChild, IsIconic, SC_MINIMIZE, SC_RESTORE, SendMessageW, WM_SYSCOMMAND,
 };
@@ -63,7 +61,7 @@ fn focus_parent(view: &View) -> Result<(), WvError> {
     // HWND return can be null; independently read current activation/focus below.
     unsafe {
         let _ = SetActiveWindow(hwnd);
-        let _ = SetFocus(Some(hwnd));
+        let _ = SetFocus(hwnd);
     }
     // SAFETY: GetActiveWindow reads this UI thread; no pointer arguments.
     // SAFETY: GetFocus reads this UI thread; no pointer arguments.

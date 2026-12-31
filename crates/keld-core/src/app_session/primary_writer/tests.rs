@@ -1,5 +1,5 @@
 //! Real Windows pipe and fixed-storage controls. No native delivery claim.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use super::super::{PrimaryRouterHandle, tests::initial_ready_router_with_window_loop};
 use super::*;

@@ -540,7 +540,7 @@ mod tests {
             .expect("first navigation consumes the installed guard");
         assert!(
             guard < initial,
-            "live popup/media guards must precede initial navigation"
+            "live popup/media guards must precede initial navigation in configure"
         );
     }
 

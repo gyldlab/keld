@@ -148,6 +148,34 @@ impl NativeDocumentFixture {
         Ok(request)
     }
 
+    /// Model one request from this document as the native bridge would queue it.
+    ///
+    /// # Errors
+    /// Refuses a missing source or exhausted native metadata credit.
+    #[cfg(target_os = "macos")]
+    pub fn request(
+        &self,
+        sequence: u32,
+        operation: crate::wkwebview::RendererBridgeOperation,
+        role: crate::wkwebview::RendererRoleWitness,
+    ) -> Result<crate::wkwebview::RendererBridgeRequest, &'static str> {
+        let source = self
+            .owner
+            .source_binding()
+            .ok_or("fixture source expired")?;
+        let origin =
+            NativeNavigationUrl::fixture_capture("null", &source.retained_credit_account())
+                .map_err(|_| "fixture native origin credit")?;
+        Ok(crate::wkwebview::RendererBridgeRequest::fixture(
+            self.document(),
+            sequence,
+            operation,
+            role,
+            self.native_url()?,
+            origin,
+        ))
+    }
+
     /// Model an independently observed native replacement through its real owner.
     pub fn revoke(&mut self) {
         self.owner.unexpected_mainframe_commit();

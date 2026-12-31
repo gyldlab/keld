@@ -187,12 +187,13 @@ impl PrimaryRouterHandle {
             WindowRequest::DestroyOriginalDocument {
                 window,
                 document_generation,
+                close_seq,
             } => Ok(self.prepare_window_original_destroy_locked(
                 session,
                 active,
                 correlation,
                 window,
-                document_generation,
+                (document_generation, close_seq),
             )),
             WindowRequest::Destroy { window } => self.prepare_window_destroy_locked(
                 session,

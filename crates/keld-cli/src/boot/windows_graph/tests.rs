@@ -1,6 +1,6 @@
 //! Real Windows filesystem tests for ordinary producer selection.
 //! Fixed inert GH499 receipts are test data, never shipping qualification.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -224,7 +224,10 @@ fn qualified_fixture_copies_non_default_source_and_emits_closed_boot8() {
     assert_eq!(row["size"], expected.len());
     assert_eq!(
         row["sha256"],
-        format!("sha256:{:x}", Sha256::digest(&expected))
+        format!(
+            "sha256:{}",
+            crate::template::hex(&Sha256::digest(&expected))
+        )
     );
     let root = open_windows_launch_guard(stage.root()).expect("retained stage");
     let selected = SelectedRendererSource::new(

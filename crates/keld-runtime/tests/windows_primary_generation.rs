@@ -1,7 +1,11 @@
 //! Real-Windows KEL-75/T8 primary-generation contract.
 
 #![cfg(windows)]
-#![allow(clippy::expect_used, clippy::panic)] // Integration-test failures are assertion oracles.
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "Integration-test failures are assertion oracles"
+)]
 
 use std::fs;
 use std::io::{BufReader, ErrorKind, Read, Write};

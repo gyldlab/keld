@@ -66,7 +66,10 @@ impl OriginalBridge {
     }
 }
 
-#[allow(unsafe_code)] // Only the exact retained top-view event subscription.
+#[allow(
+    unsafe_code,
+    reason = "Only the exact retained top-view event subscription."
+)]
 fn install_message(owner: &Rc<OriginalBridge>) -> windows::core::Result<()> {
     let weak = Rc::downgrade(owner);
     let sink = FailureSink::new(&owner.session, owner.id);
@@ -116,7 +119,10 @@ fn install_message(owner: &Rc<OriginalBridge>) -> windows::core::Result<()> {
     )
 }
 
-#[allow(unsafe_code)] // Actual top-view DOMContentLoaded subscription and NavigationId getter.
+#[allow(
+    unsafe_code,
+    reason = "Actual top-view DOMContentLoaded subscription and NavigationId getter."
+)]
 fn install_dom(owner: &Rc<OriginalBridge>) -> windows::core::Result<()> {
     let view: ICoreWebView2_2 = owner.view.cast()?;
     let weak = Rc::downgrade(owner);

@@ -160,6 +160,7 @@ impl AdmittedWebAppSource {
             .qualify_document_url(uri)
             .map_err(|_| "expected the exact selected file entry in the retained source")?;
         crate::OriginalEntryQuery::from_optional_query(parsed.raw_query.as_deref())
+            .map_err(|_| "invalid original source query")
     }
 
     pub(crate) fn response_policy(&self) -> &str {

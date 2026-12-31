@@ -23,7 +23,10 @@ use super::super::{
 use super::file_timer::FileTimer;
 use super::{Cancellation, invalid, native, wide};
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
 fn configure(
     dialog: &IFileDialog,
     filters: &[FileDialogFilter],
@@ -103,7 +106,10 @@ fn configure(
     Ok(())
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
 fn default_hint(dialog: &IFileDialog, hint: &str) -> Result<(), IpcError> {
     let path = Path::new(hint);
     // Match the pinned Windows branch: metadata distinguishes a directory; for
@@ -119,8 +125,8 @@ fn default_hint(dialog: &IFileDialog, hint: &str) -> Result<(), IpcError> {
             .and_then(|name| name.to_str())
             .ok_or_else(|| invalid("invalid Windows default filename"))?;
         let name = wide(name)?;
-        // SAFETY: the validated UTF-16 name remains live for the copying setter.
         native(
+            // SAFETY: the validated UTF-16 name remains live for the copying setter.
             unsafe { dialog.SetFileName(&name) },
             "Windows default filename failed",
         )?;
@@ -142,8 +148,8 @@ fn default_hint(dialog: &IFileDialog, hint: &str) -> Result<(), IpcError> {
             unsafe { SHCreateItemFromParsingName(&folder, None) },
             "Windows default folder lookup failed",
         )?;
-        // SAFETY: both typed objects belong to this STA; setter retains its item.
         native(
+            // SAFETY: both typed objects belong to this STA; setter retains its item.
             unsafe { dialog.SetFolder(&item) },
             "Windows default folder failed",
         )?;
@@ -155,7 +161,10 @@ fn default_hint(dialog: &IFileDialog, hint: &str) -> Result<(), IpcError> {
     Ok(())
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
 fn modal(parent: HWND, dialog: &IFileDialog, cancel: &Rc<Cancellation>) -> Result<bool, IpcError> {
     if cancel.check() {
         return Ok(false);
@@ -180,7 +189,10 @@ fn modal(parent: HWND, dialog: &IFileDialog, cancel: &Rc<Cancellation>) -> Resul
     }
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
 fn path(item: &IShellItem) -> Result<String, IpcError> {
     // SAFETY: this typed item belongs to the current STA. SIGDN_FILESYSPATH
     // returns a CoTaskMem-owned, NUL-terminated string or a checked HRESULT.
@@ -199,7 +211,10 @@ fn path(item: &IShellItem) -> Result<String, IpcError> {
     copied.map_err(|_| invalid("Windows dialog result contains invalid UTF-16"))
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
 pub(super) fn open(
     parent: HWND,
     options: &OpenDialogOptions,
@@ -224,8 +239,8 @@ pub(super) fn open(
     if options.properties.contains(&OpenProperty::MultiSelections) {
         flags |= FOS_ALLOWMULTISELECT;
     }
-    // SAFETY: bounded admitted flags; no pointer parameters or ownership transfer.
     native(
+        // SAFETY: bounded admitted flags; no pointer parameters or ownership transfer.
         unsafe { dialog.SetOptions(flags) },
         "Windows Open option setup failed",
     )?;
@@ -264,7 +279,10 @@ pub(super) fn open(
     }))
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
 pub(super) fn save(
     parent: HWND,
     options: &SaveDialogOptions,
@@ -285,8 +303,8 @@ pub(super) fn save(
         | FOS_PATHMUSTEXIST
         | FOS_OVERWRITEPROMPT
         | FOS_NOTESTFILECREATE;
-    // SAFETY: admitted flags only. NOTESTFILECREATE prevents the native write test.
     native(
+        // SAFETY: admitted flags only. NOTESTFILECREATE prevents the native write test.
         unsafe { dialog.SetOptions(flags) },
         "Windows Save option setup failed",
     )?;
@@ -296,8 +314,8 @@ pub(super) fn save(
         return cancel.finish(None);
     }
     let file_path = if selected {
-        // SAFETY: result is requested only after successful Show on its STA.
         path(&native(
+            // SAFETY: result is requested only after successful Show on its STA.
             unsafe { dialog.GetResult() },
             "Windows Save result failed",
         )?)?

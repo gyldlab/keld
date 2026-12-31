@@ -1,6 +1,6 @@
 //! Same DATA record release orders and actual primary completion. Native facts
 //! are explicitly modeled; a real retained graph supplies the checked lease.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use crate::app_session::PrimaryRouterHandle;
 use crate::app_session::primary_writer::{ControlMessage, RetainedWrite, admit_locked};

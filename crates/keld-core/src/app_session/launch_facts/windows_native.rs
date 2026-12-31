@@ -33,7 +33,10 @@ pub(super) fn capture() -> Result<Observation, HostAppError> {
     })
 }
 
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "Windows launch facts unsafe is confined to this file; each block has its SAFETY proof"
+)]
 fn preferred_language() -> Result<Option<String>, HostAppError> {
     let mut count = 0_u32;
     let mut units = 0_u32;
@@ -142,7 +145,10 @@ struct KnownFolderPath {
 }
 
 impl Drop for KnownFolderPath {
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "Windows launch facts unsafe is confined to this file; each block has its SAFETY proof"
+    )]
     fn drop(&mut self) {
         // SAFETY: only SHGetKnownFolderPath writes this field. Its documented
         // task allocation must be freed even on failure; NULL is harmless.
@@ -151,7 +157,10 @@ impl Drop for KnownFolderPath {
     }
 }
 
-#[allow(unsafe_code)]
+#[allow(
+    unsafe_code,
+    reason = "Windows launch facts unsafe is confined to this file; each block has its SAFETY proof"
+)]
 fn known_folder(id: &GUID) -> Result<Option<String>, HostAppError> {
     let mut owned = KnownFolderPath {
         pointer: null_mut(),

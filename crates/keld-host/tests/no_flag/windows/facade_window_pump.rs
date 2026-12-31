@@ -5,7 +5,7 @@
 use super::destroy;
 use super::fixture::{
     FacadeFixture, FacadeRun, NATIVE_HOLD, assert_retired, capture, census, marker_number, number,
-    ordered, same_tree,
+    ordered, pre_close_tree, same_tree,
 };
 use crate::support::window::native_control::PhysicalCoordinates;
 use crate::support::window::{app_top_level_windows, post_close};
@@ -39,7 +39,10 @@ fn initial_window(run: &mut FacadeRun, hold: &Path) -> (Value, usize) {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Preserve the native FIFO acknowledgment and post-cleanup missing-event assertion.
+#[allow(
+    clippy::too_many_lines,
+    reason = "preserve the native FIFO acknowledgment and post-cleanup missing-event assertion"
+)]
 fn windows_close_buffered_during_a_controller_pump_is_delivered_once() {
     let _coordinates = PhysicalCoordinates::enter();
     let fixture = FacadeFixture::new();
@@ -56,6 +59,7 @@ fn windows_close_buffered_during_a_controller_pump_is_delivered_once() {
     assert_eq!(run.read("RAW_SENT")["token"], "second");
     let (marker, cursor) = run.marker("BUILD_PUMP_HELD ", cursor);
     let second_build = marker_number(&marker);
+    let before_close = pre_close_tree(&first_native, run.pid());
     post_close(first_native.hwnd as u64);
     let (_, close_cursor) = run.marker(&format!("PUMP_SAW_CLOSE {}", first_native.hwnd), cursor);
     println!(
@@ -96,13 +100,17 @@ fn windows_close_buffered_during_a_controller_pump_is_delivered_once() {
         isize::try_from(first_native.hwnd).expect("original HWND"),
         run.pid(),
     );
-    let mut original_children = first_native.children.clone();
-    let mut retained_children = first_after_pump.children.clone();
-    original_children.sort_unstable();
-    retained_children.sort_unstable();
-    assert_eq!(
-        original_children, retained_children,
-        "the original controller must survive"
+    // Every child present just before WM_CLOSE must survive the veto. Chromium's
+    // GPU process may still add its `Intermediate D3D Window` after that read, so
+    // additions are allowed; `same_tree` below then holds the post-pump tree exactly.
+    assert!(
+        before_close
+            .children
+            .iter()
+            .all(|child| first_after_pump.children.contains(child)),
+        "the original controller must survive: before={:?} after={:?}",
+        before_close.children,
+        first_after_pump.children
     );
     same_tree(&first_after_pump, run.pid());
     let second_hwnd = census(run.pid(), 2)
@@ -166,7 +174,10 @@ fn windows_single_held_build_stays_inside_the_release_bound() {
     backpressure_case(true);
 }
 
-#[allow(clippy::too_many_lines)] // Keep ordered native stimuli, oracles and cleanup auditable together.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep ordered native stimuli, oracles and cleanup auditable together"
+)]
 fn backpressure_case(single_hold: bool) {
     let fixture = FacadeFixture::new();
     let hold = fixture.project.root.path().join("fifo-pump-hold");
@@ -230,6 +241,10 @@ fn backpressure_case(single_hold: bool) {
         // The approved backlog schedule: each separate build holds 12 s of its
         // existing 15 s budget. The 5 s raw-call timeout is deliberately not an oracle.
         if index == 0 || !single_hold {
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "the approved backlog schedule: each build holds 12 s of its 15 s budget; not synchronization"
+            )]
             thread::sleep(Duration::from_secs(12));
         }
         hold_times.push(started.elapsed());

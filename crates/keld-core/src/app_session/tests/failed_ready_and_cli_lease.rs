@@ -342,7 +342,7 @@ fn cli_lease_loss_during_generation_gap_runs_the_shutdown_tail() {
                     GuardianOwnerCommand::PrepareAcceptedShutdown(_) => {
                         "PrepareAcceptedShutdown".to_owned()
                     }
-                    GuardianOwnerCommand::Shutdown(_) => "Shutdown".to_owned(),
+                    _ => "Shutdown or GuardianChanged".to_owned(),
                 };
                 panic!("gap expected Shutdown, observed {detail}");
             }

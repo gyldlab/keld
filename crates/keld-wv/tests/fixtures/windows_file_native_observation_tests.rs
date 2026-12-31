@@ -72,6 +72,10 @@ fn sample() -> Value {
         json!({"pid":1234,"normal":true}),
         20,
     ));
+    // Trace::record uses one global sequence, not a counter that resets per phase.
+    for (index, observed) in events.iter_mut().enumerate() {
+        observed["seq"] = json!(index + 1);
+    }
     let page = json!({"nonce":"probe","href":"file:///D:/owned/doc.html","frames":[]});
     json!({
         "schema":SCHEMA,"helper":"windows_file_native_probe_child","errors":[],"runtime_version":"fixture-observer-calibration","devtools_enabled_readback":false,
@@ -151,10 +155,13 @@ fn measured_header_loss_is_refutation_not_a_missing_observation() {
 fn native_method_rejection_is_preserved_as_refutation() {
     let mut receipt = sample();
     receipt["host_request"]["navigate_hresult"] = json!("0x80070057");
-    receipt["events"]
-        .as_array_mut()
-        .expect("array")
-        .retain(|event| event["phase"] != "host-header");
+    let events = receipt["events"].as_array_mut().expect("array");
+    events.retain(|event| event["phase"] != "host-header");
+    // This synthetic negative experiment removes its initial phase. The real
+    // Trace::record would number the remaining observed events contiguously.
+    for (index, event) in events.iter_mut().enumerate() {
+        event["seq"] = json!(index + 1);
+    }
     assert_eq!(
         assess(&receipt).expect("rejection plus healthy controls")["q22_a_b_header_propagation_observed"],
         false
@@ -380,5 +387,225 @@ fn null_execute_promise_body_cannot_pass() {
     assert!(
         assess(&receipt).is_err(),
         "null replaced the observed Promise object"
+    );
+}
+
+#[test]
+fn missing_or_mismatched_native_iframe_id_cannot_pass() {
+    let mut absent = sample();
+    for event in absent["events"].as_array_mut().expect("events").iter_mut() {
+        if event["phase"] == "iframe"
+            && (event["kind"] == "frame-navigation-starting"
+                || event["kind"] == "frame-navigation-completed")
+        {
+            event["data"]["navigation_id"] = Value::Null;
+        }
+    }
+    assert!(assess(&absent).is_err(), "two missing iframe IDs matched");
+
+    let mut mismatch = sample();
+    let completion = mismatch["events"]
+        .as_array_mut()
+        .expect("events")
+        .iter_mut()
+        .find(|event| event["phase"] == "iframe" && event["kind"] == "frame-navigation-completed")
+        .expect("iframe completion");
+    completion["data"]["navigation_id"] = json!(999);
+    assert!(assess(&mismatch).is_err(), "wrong iframe ID matched");
+    assert!(assess(&sample()).is_ok(), "numeric same-ID control failed");
+}
+
+#[test]
+fn non_document_iframe_resource_cannot_pass() {
+    let mut receipt = sample();
+    let resource = receipt["events"]
+        .as_array_mut()
+        .expect("events")
+        .iter_mut()
+        .find(|event| event["phase"] == "iframe" && event["kind"] == "resource-request")
+        .expect("iframe resource");
+    resource["data"]["resource_context"] = json!(6); // SCRIPT, not DOCUMENT (1)
+    assert!(
+        assess(&receipt).is_err(),
+        "non-DOCUMENT resource impersonated iframe"
+    );
+    assert!(assess(&sample()).is_ok(), "DOCUMENT control failed");
+}
+
+#[test]
+fn global_native_sequence_cannot_be_duplicated_or_reordered() {
+    let mut duplicated = sample();
+    let events = duplicated["events"].as_array_mut().expect("events");
+    events[6]["seq"] = events[5]["seq"].clone();
+    assert!(
+        assess(&duplicated).is_err(),
+        "duplicate global seq was accepted"
+    );
+
+    let mut swapped = sample();
+    swapped["events"].as_array_mut().expect("events").swap(5, 6);
+    assert!(
+        assess(&swapped).is_err(),
+        "reordered global events were accepted"
+    );
+    assert!(assess(&sample()).is_ok(), "ordered global sequence failed");
+}
+
+#[test]
+fn same_uri_iframe_completion_cannot_precede_start_with_resequenced_events() {
+    let mut receipt = sample();
+    let events = receipt["events"].as_array_mut().expect("fixture events");
+    let start = events
+        .iter()
+        .position(|row| row["phase"] == "iframe" && row["kind"] == "frame-navigation-starting")
+        .expect("frame start");
+    let completed = events
+        .iter()
+        .position(|row| row["phase"] == "iframe" && row["kind"] == "frame-navigation-completed")
+        .expect("frame completion");
+    events.swap(start, completed);
+    // Keep the public global sequence valid. The only injected fault is the
+    // impossible native event lifecycle ordering, not a stale seq number.
+    for (index, row) in events.iter_mut().enumerate() {
+        row["seq"] = json!(index + 1);
+    }
+    assert!(
+        assess(&receipt).is_err(),
+        "reversed frame completion/start with contiguous global sequence accepted"
+    );
+}
+
+#[test]
+fn failed_host_navigation_cannot_claim_both_missing_identities() {
+    let mut receipt = sample();
+    for row in receipt["events"].as_array_mut().expect("fixture events") {
+        if row["phase"] == "host-header"
+            && (row["kind"] == "navigation-starting" || row["kind"] == "navigation-completed")
+        {
+            row["data"]["navigation_id"] = Value::Null;
+            if row["kind"] == "navigation-completed" {
+                row["data"]["success"] = json!(false);
+            }
+        }
+    }
+    assert!(
+        assess(&receipt).is_err(),
+        "failure-path host navigation with two null identities accepted"
+    );
+}
+
+#[test]
+fn host_terminal_success_must_be_an_actual_boolean() {
+    let mut receipt = sample();
+    for row in receipt["events"].as_array_mut().expect("fixture events") {
+        if row["phase"] == "host-header" && row["kind"] == "navigation-completed" {
+            row["data"]["success"] = json!("false");
+        }
+    }
+    assert!(
+        assess(&receipt).is_err(),
+        "non-Boolean native completion success accepted as failure path"
+    );
+}
+
+#[test]
+fn failed_host_navigation_preserves_valid_numeric_identity() {
+    let mut receipt = sample();
+    for row in receipt["events"].as_array_mut().expect("fixture events") {
+        if row["phase"] == "host-header" && row["kind"] == "navigation-completed" {
+            row["data"]["success"] = json!(false);
+        }
+    }
+    assert!(
+        assess(&receipt).is_ok(),
+        "valid negative native terminal must remain observable, not be promoted to success"
+    );
+}
+
+#[test]
+fn failed_host_terminal_cannot_precede_its_start_with_resequenced_events() {
+    let mut receipt = sample();
+    let events = receipt["events"].as_array_mut().expect("fixture events");
+    let start = events
+        .iter()
+        .position(|row| row["phase"] == "host-header" && row["kind"] == "navigation-starting")
+        .expect("host start");
+    let completed = events
+        .iter()
+        .position(|row| row["phase"] == "host-header" && row["kind"] == "navigation-completed")
+        .expect("host completion");
+    events[completed]["data"]["success"] = json!(false);
+    events.swap(start, completed);
+    // Preserve the global sequence invariant: the only injected fault is a
+    // failed Host terminal arriving before its matching native start.
+    for (index, row) in events.iter_mut().enumerate() {
+        row["seq"] = json!(index + 1);
+    }
+    assert!(
+        assess(&receipt).is_err(),
+        "failed Host terminal before its native start was accepted"
+    );
+}
+
+fn move_document_request_after_completion(receipt: &mut Value, phase: &str, terminal: &str) {
+    let events = receipt["events"].as_array_mut().expect("fixture events");
+    let request_at = events
+        .iter()
+        .position(|row| row["phase"] == phase && row["kind"] == "resource-request")
+        .expect("unique owned DOCUMENT request");
+    let request = events.remove(request_at);
+    let terminal_at = events
+        .iter()
+        .position(|row| row["phase"] == phase && row["kind"] == terminal)
+        .expect("matching native navigation terminal");
+    events.insert(terminal_at + 1, request);
+    // Keep the native trace's contiguous global ordering valid. The only
+    // fault is the late DOCUMENT observation; everything else is unchanged.
+    for (index, row) in events.iter_mut().enumerate() {
+        row["seq"] = json!(index + 1);
+    }
+}
+
+#[test]
+fn late_plain_document_request_cannot_qualify_completed_top_navigation() {
+    let mut receipt = sample();
+    move_document_request_after_completion(&mut receipt, "plain", "navigation-completed");
+    assert!(
+        assess(&receipt).is_err(),
+        "late plain DOCUMENT request certified an already-completed top navigation"
+    );
+    assert!(
+        assess(&sample()).is_ok(),
+        "valid native document control rejected"
+    );
+}
+
+#[test]
+fn late_page_document_request_cannot_qualify_completed_top_navigation() {
+    let mut receipt = sample();
+    move_document_request_after_completion(&mut receipt, "page", "navigation-completed");
+    assert!(
+        assess(&receipt).is_err(),
+        "late page DOCUMENT request certified an already-completed top navigation"
+    );
+}
+
+#[test]
+fn late_host_document_request_cannot_qualify_completed_top_navigation() {
+    let mut receipt = sample();
+    move_document_request_after_completion(&mut receipt, "host-header", "navigation-completed");
+    assert!(
+        assess(&receipt).is_err(),
+        "late Host DOCUMENT request certified an already-completed top navigation"
+    );
+}
+
+#[test]
+fn late_iframe_document_request_cannot_qualify_completed_frame_navigation() {
+    let mut receipt = sample();
+    move_document_request_after_completion(&mut receipt, "iframe", "frame-navigation-completed");
+    assert!(
+        assess(&receipt).is_err(),
+        "late iframe DOCUMENT request certified an already-completed frame navigation"
     );
 }

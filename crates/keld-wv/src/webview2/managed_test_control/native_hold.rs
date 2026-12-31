@@ -109,17 +109,6 @@ impl NativeHold {
         )
     }
 
-    /// Select a real native first-show stimulus for one exact held build.
-    /// This never supplies or repairs the independent Created snapshot.
-    pub(super) fn initially_focused(&self, build: u64) -> Result<bool, WvError> {
-        let inactive = self.holds_builds()
-            && control_file_exists(&self.directory.join(format!("{build}.initially-inactive")))?;
-        if inactive {
-            eprintln!("BUILD_INITIAL_INACTIVE {build}");
-        }
-        Ok(!inactive)
-    }
-
     pub(super) fn destroyed(&self, hwnd: isize) -> Result<(), WvError> {
         if self.point.get() != HoldPoint::Destroyed {
             return Ok(());
@@ -134,6 +123,10 @@ impl NativeHold {
                 return Ok(());
             }
             // No nested pump: the actual WM_DESTROY stack remains incomplete.
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "debug-only native hold polls its operator release file without pumping; not synchronization"
+            )]
             std::thread::sleep(
                 FILE_RECHECK.min(deadline.saturating_duration_since(Instant::now())),
             );

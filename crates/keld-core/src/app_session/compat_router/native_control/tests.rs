@@ -1,5 +1,5 @@
 //! Same physical CONTROL slots, both independent release owners and growth.
-#![allow(clippy::expect_used)]
+#![allow(clippy::expect_used, reason = "Test assertion oracles")]
 
 use super::*;
 

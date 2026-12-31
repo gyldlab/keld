@@ -3,6 +3,7 @@
 
 mod assemble;
 mod capture;
+mod compile;
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests;
 mod tool_output;
@@ -11,6 +12,8 @@ use std::fmt;
 use std::fs::{File, Metadata};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+use serde::Serialize;
 
 use crate::MacosBundleMetadata;
 
@@ -53,17 +56,70 @@ pub struct MacosGeneratedFile {
     pub bytes: Vec<u8>,
 }
 
+/// The main process that a build asks for (GH-1704 D-1).
+///
+/// `keld build` asks for the ordinary one; its `--aot` option asks for a compiled one.
+#[derive(Debug, Clone)]
+pub enum MacosMainRequest {
+    /// The pinned Bun runs the packaged JavaScript.
+    Ordinary,
+    /// The pinned Bun compiles the JavaScript of an approved graph, if it can.
+    Compiled(MacosCompileRequest),
+}
+
+/// How to compile a main.
+#[derive(Debug, Clone)]
+pub struct MacosCompileRequest {
+    /// The generated file that validates the launch facts before the application.
+    pub launch_preload: String,
+    /// Compiler warnings that the developer has checked.
+    pub accepted_warnings: Vec<MacosAcceptedWarning>,
+}
+
+/// One compiler warning that the developer accepts for one exact package version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MacosAcceptedWarning {
+    /// Compiler code, such as `TS100064`.
+    pub code: String,
+    /// Name in the `package.json` that owns the file.
+    pub package: String,
+    /// Version in that `package.json`.
+    pub version: String,
+}
+
+/// The main process that a build has sealed; the build receipt records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "mode",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum MacosMain {
+    /// The pinned Bun and the packaged JavaScript.
+    Ordinary {
+        /// Why a requested compiled main was not possible; empty when none was requested.
+        reasons: Vec<String>,
+    },
+    /// One program that the pinned Bun compiled, in the place of that Bun.
+    Compiled {
+        /// Every warning that the build accepted.
+        accepted_warnings: Vec<MacosAcceptedWarning>,
+    },
+}
+
 /// One native macOS-arm64, local ad-hoc packaging request.
 #[derive(Debug)]
 pub struct MacosPackageInput {
     /// Canonical invocation directory; there is no ancestor project search.
     pub project_root: PathBuf,
-    /// Shared closed platform metadata. Its Bun digest must equal the selected pin.
+    /// Shared closed platform metadata. Pack fills its digests from the sealed files.
     pub metadata: MacosBundleMetadata,
     /// Independently qualified shipping Host input.
     pub host: MacosExecutableInput,
     /// Independently qualified, already signed Bun input.
     pub bun: MacosExecutableInput,
+    /// The main process to build.
+    pub main: MacosMainRequest,
     /// Project-relative entry, included once even when covered by a resource root.
     pub entry: String,
     /// Project-relative renderer, absent only for a supported facade boot.
@@ -91,6 +147,8 @@ pub struct ProducedMacosLocal {
     pub app: PathBuf,
     /// Verified read-only compressed disk image.
     pub dmg: PathBuf,
+    /// The main process that this package contains.
+    pub main: MacosMain,
     /// External receipt; it is evidence, never an installed authority input.
     pub receipt: PathBuf,
 }
@@ -121,7 +179,8 @@ impl fmt::Display for MacosPackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}: macOS local packaging failed during {}: {}",
+            "{}: macOS local packaging failed during {}: {}. \
+             Correct this, then run `keld build` again.",
             self.code(),
             self.phase,
             self.detail

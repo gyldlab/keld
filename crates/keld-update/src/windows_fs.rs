@@ -1,7 +1,10 @@
 //! Narrow Windows filesystem operations for protected extraction.
 
 #![deny(unsafe_op_in_unsafe_fn)]
-#![allow(unsafe_code)] // Exact volume, relative-directory, never-follow deletion and sibling-publication operations in AGENTS.md.
+#![allow(
+    unsafe_code,
+    reason = "Exact volume, relative-directory, never-follow deletion and sibling-publication operations in AGENTS.md"
+)]
 
 use std::fs::File;
 use std::io;
@@ -336,6 +339,12 @@ fn rename_relative(
             destination_name.len(),
         );
     }
+    let mut io_status = IO_STATUS_BLOCK {
+        Anonymous: IO_STATUS_BLOCK_0 {
+            Status: STATUS_SUCCESS,
+        },
+        Information: 0,
+    };
     // SAFETY: source is the live DELETE-access synchronous file handle opened
     // without following a reparse point relative to parent. NtSetInformationFile
     // honors the live RootDirectory handle for the single-component destination,
@@ -343,12 +352,6 @@ fn rename_relative(
     // names against the ambient current directory. The aligned initialized
     // buffer and IO_STATUS_BLOCK out-parameter live through the syscall. The
     // FILE_WRITE_THROUGH source open flushes NTFS rename metadata before return.
-    let mut io_status = IO_STATUS_BLOCK {
-        Anonymous: IO_STATUS_BLOCK_0 {
-            Status: STATUS_SUCCESS,
-        },
-        Information: 0,
-    };
     let status = unsafe {
         NtSetInformationFile(
             source.file().as_raw_handle().cast(),
@@ -1018,5 +1021,8 @@ fn unsupported(detail: &'static str) -> io::Error {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)] // Test setup and independent literal/OS assertions.
+#[allow(
+    clippy::expect_used,
+    reason = "Test setup and independent literal/OS assertions"
+)]
 mod tests;

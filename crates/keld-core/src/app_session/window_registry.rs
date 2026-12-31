@@ -60,6 +60,7 @@ pub(super) enum WindowError {
     NotReady,
     WrongOwner,
     PendingDestroyCapacity,
+    PendingDestroySessionCapacity,
     SessionWindowCapacity,
     #[cfg(any(target_os = "macos", windows))]
     OriginalLoadBusy,
@@ -77,6 +78,7 @@ impl WindowError {
             Self::WrongOwner => "KELD-CORE-043",
             Self::PendingDestroyCapacity => "KELD-CORE-046",
             Self::SessionWindowCapacity => "KELD-CORE-047",
+            Self::PendingDestroySessionCapacity => "KELD-CORE-048",
             #[cfg(any(target_os = "macos", windows))]
             Self::OriginalLoadBusy => "KELD-CORE-050",
             #[cfg(any(target_os = "macos", windows))]
@@ -123,6 +125,9 @@ impl fmt::Display for WindowError {
             }
             Self::PendingDestroyCapacity => {
                 "this window has too many Destroy calls waiting for physical release; wait for Released or drop a timed-out call"
+            }
+            Self::PendingDestroySessionCapacity => {
+                "this Host session has reached its 1,024 outstanding Destroy-call limit across all windows; wait for native Released or retire the owning primary role before retrying"
             }
             Self::SessionWindowCapacity => {
                 "this Host session has reached its cumulative distinct-window admission limit; end the session to mint another identity"
@@ -357,6 +362,8 @@ struct Entry {
     created: bool,
     dropped: u64,
     last_close_seq: u64,
+    #[cfg(any(target_os = "macos", windows))]
+    original_close_document: Option<(u64, u32)>,
     // Only admitted cold Destroy calls allocate this metadata. It carries no
     // stream or handle, and native Released is the sole completion input.
     destroy_calls: Vec<PendingWindowCall>,
@@ -374,10 +381,13 @@ struct Entry {
 /// One physical native release can be delayed indefinitely. Do not permit an
 /// authenticated primary to retain arbitrarily many distinct deferred reply
 /// correlations for that one window. This is a new Host-owned admission budget
-/// (not gh527's abandoned-Worker limit or the Auth call budget). 64 pending
-/// calls need under 2 KiB of plain metadata per window and bound the linear
-/// correlation check to a small, deterministic cost during a stalled release.
+/// (not gh527's abandoned-Worker limit or the Auth call budget). Sixty-four
+/// pending calls bound the per-window correlation scan; the independent
+/// session-wide limit below bounds aggregate retained Destroy correlations.
 pub(super) const MAX_PENDING_DESTROYS_PER_WINDOW: usize = 64;
+/// Bound retained Destroy correlations across every window in one Host session.
+/// This is independent of the cumulative distinct-window identity proposal below.
+pub(super) const MAX_PENDING_DESTROYS_PER_SESSION: usize = 1_024;
 /// GH1149 review-only candidate: distinct Host identities over one session,
 /// including failed and destroyed Create attempts. It is NOT a reviewed heap
 /// byte budget or a stand-in for GH1142 source/callback/alias qualification.
@@ -490,6 +500,7 @@ impl Entry {
     }
     #[cfg(any(target_os = "macos", windows))]
     fn retire_renderer_document(&mut self) {
+        self.original_close_document = None;
         self.renderer.committed = None;
         self.renderer.document = None;
         self.renderer.native_url = None;
@@ -626,6 +637,22 @@ impl WindowRegistry {
         self.capture_created_owner(caller, &outcome)?;
         Ok(outcome)
     }
+    /// Windows adoption also binds the survivor to the caller's exact allocation.
+    #[cfg(windows)]
+    pub(super) fn adopt_with_original_preload_for_caller(
+        &mut self,
+        caller: &super::PrimaryCallerContext,
+        selection: &std::sync::Arc<super::original_webapp::OriginalLoadSelection>,
+        additional_arguments: &[String],
+    ) -> Result<CreateOutcome, WindowError> {
+        let outcome = self.adopt_with_original_preload(
+            WindowOwner::new(caller.identity, caller.attempt),
+            selection,
+            additional_arguments,
+        )?;
+        self.capture_created_owner(caller, &outcome)?;
+        Ok(outcome)
+    }
     #[cfg(windows)]
     pub(super) fn renderer_route_for_caller(
         &self,
@@ -691,12 +718,29 @@ impl WindowRegistry {
         x: Option<i32>,
         y: Option<i32>,
     ) -> Result<CreateOutcome, WindowError> {
+        self.create_for_kind(owner, correlation, (width, height), (x, y), false)
+    }
+
+    fn create_for_kind(
+        &mut self,
+        owner: WindowOwner,
+        correlation: CorrelationId,
+        (width, height): (u32, u32),
+        (x, y): (Option<i32>, Option<i32>),
+        original: bool,
+    ) -> Result<CreateOutcome, WindowError> {
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let _ = original;
         self.require_ready()?;
         if let Some(entry) = self
             .entries
             .values_mut()
             .find(|entry| entry.adoptable_for(owner))
         {
+            #[cfg(any(target_os = "macos", windows))]
+            if entry.original_selection.is_some() != original {
+                return Err(WindowError::OriginalSourceUnavailable);
+            }
             entry.adoptable = false;
             return Ok(CreateOutcome::Adopted(entry.window));
         }
@@ -737,6 +781,8 @@ impl WindowRegistry {
                 created: false,
                 dropped: 0,
                 last_close_seq: 0,
+                #[cfg(any(target_os = "macos", windows))]
+                original_close_document: None,
                 destroy_calls: Vec::new(),
                 #[cfg(any(target_os = "macos", windows))]
                 original_destroy: None,
@@ -767,6 +813,42 @@ impl WindowRegistry {
             y,
         })
     }
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn has_adoptable_window(&self, owner: WindowOwner) -> bool {
+        self.entries
+            .values()
+            .any(|entry| entry.adoptable_for(owner))
+    }
+
+    /// Reuse the first survivor's immutable image after revalidating its source.
+    #[cfg(any(target_os = "macos", windows))]
+    pub(super) fn adopt_with_original_preload(
+        &mut self,
+        owner: WindowOwner,
+        selection: &std::sync::Arc<super::original_webapp::OriginalLoadSelection>,
+        additional_arguments: &[String],
+    ) -> Result<CreateOutcome, WindowError> {
+        self.require_ready()?;
+        let entry = self
+            .entries
+            .values_mut()
+            .find(|entry| entry.adoptable_for(owner))
+            .ok_or(WindowError::OriginalSourceUnavailable)?;
+        let existing = entry
+            .original_selection
+            .as_ref()
+            .ok_or(WindowError::OriginalSourceUnavailable)?;
+        if !std::sync::Arc::ptr_eq(&existing.selection, selection)
+            || existing.selection.window_key() != selection.window_key()
+            || existing.preload_image.additional_arguments() != additional_arguments
+            || existing.preload_image.versions() != selection.runtime_versions()
+        {
+            return Err(WindowError::OriginalSourceUnavailable);
+        }
+        entry.adoptable = false;
+        Ok(CreateOutcome::Adopted(entry.window))
+    }
+
     /// Exact image/source association for the same entry the existing Create
     /// owner admitted. The caller prepared immutable bytes before this method.
     #[cfg(any(target_os = "macos", windows))]
@@ -799,7 +881,7 @@ impl WindowRegistry {
                 return Err(WindowError::OriginalSourceUnavailable);
             }
         }
-        let outcome = self.create(owner, correlation, width, height, x, y)?;
+        let outcome = self.create_for_kind(owner, correlation, (width, height), (x, y), true)?;
         if let CreateOutcome::Build { window, .. } = outcome {
             let entry = self
                 .entries
@@ -976,6 +1058,15 @@ impl WindowRegistry {
             .ok_or(WindowError::StaleWindow)?;
         entry.adoptable = false;
         Ok(entry)
+    }
+    /// Retained Destroy correlations across every window, including a scoped
+    /// original-document Destroy. Derived from the entries so no separate
+    /// counter can drift from the per-window calls it bounds.
+    fn pending_destroy_calls(&self) -> usize {
+        self.entries
+            .values()
+            .map(Entry::pending_destroy_count)
+            .sum()
     }
     fn admitted_view(
         &mut self,
@@ -1605,12 +1696,32 @@ impl WindowRegistry {
         Self::begin_close(entry)
     }
     fn begin_close(entry: &mut Entry) -> CloseOutcome {
+        #[cfg(any(target_os = "macos", windows))]
+        if entry.original_destroy.as_ref().is_some_and(|pending| {
+            use keld_wv::renderer_contract::OriginalDocumentDestroyDecision::{Accepted, Pending};
+            matches!(pending.admission.decision(), Pending | Accepted)
+        }) {
+            // The scoped teardown already owns this close attempt. A second
+            // attempt cannot overtake native admission of the first one.
+            return CloseOutcome::AlreadyClosing;
+        }
         match entry.phase {
             Phase::Open(native) => {
                 let Some(close_seq) = entry.last_close_seq.checked_add(1) else {
                     return CloseOutcome::Exhausted;
                 };
                 entry.last_close_seq = close_seq;
+                #[cfg(any(target_os = "macos", windows))]
+                {
+                    entry.original_close_document = entry
+                        .renderer
+                        .committed
+                        .filter(|_| {
+                            entry.renderer.registered
+                                && entry.renderer.bound_owner == Some(entry.owner)
+                        })
+                        .map(|document| (close_seq, document.observed_generation()));
+                }
                 entry.phase = Phase::ClosePending(native, close_seq);
                 CloseOutcome::Requested {
                     close_seq,
@@ -1698,19 +1809,30 @@ impl WindowRegistry {
         owner: WindowOwner,
         correlation: CorrelationId,
         window: WindowRef,
+        document_generation: u32,
+        close_seq: u64,
         admission: std::sync::Arc<keld_wv::renderer_contract::OriginalDocumentDestroyAdmission>,
     ) -> Result<WebviewId, WindowError> {
         use keld_wv::renderer_contract::OriginalDocumentDestroyDecision;
         let entry = self.checked_entry(owner, window)?;
-        let view = match entry.phase {
-            Phase::Open(native) | Phase::ClosePending(native, _) => native.view,
-            _ => return Err(WindowError::OriginalDocumentCloseRefused),
+        // Only the matching Veto reopens a live window without clearing its
+        // captured close witness. Pending, retired and superseded attempts
+        // cannot transfer native teardown custody.
+        let Phase::Open(native) = entry.phase else {
+            return Err(WindowError::OriginalDocumentCloseRefused);
         };
-        if entry.original_destroy.is_some()
+        if close_seq == 0
+            || entry.original_close_document != Some((close_seq, document_generation))
+            || entry.original_destroy.is_some()
             || entry.pending_destroy_count() >= MAX_PENDING_DESTROYS_PER_WINDOW
             || admission.decision() != OriginalDocumentDestroyDecision::Pending
         {
             return Err(WindowError::OriginalDocumentCloseRefused);
+        }
+        // The scoped call counts toward the same session budget as a generic
+        // Destroy; refuse before the reservation, like `destroy_with_retirement`.
+        if self.pending_destroy_calls() >= MAX_PENDING_DESTROYS_PER_SESSION {
+            return Err(WindowError::PendingDestroySessionCapacity);
         }
         let entry = self
             .entries
@@ -1720,7 +1842,7 @@ impl WindowRegistry {
             call: Some(PendingWindowCall { owner, correlation }),
             admission,
         });
-        Ok(view)
+        Ok(native.view)
     }
     #[cfg(any(target_os = "macos", windows))]
     pub(super) fn original_document_destroy_decision(
@@ -1801,14 +1923,21 @@ impl WindowRegistry {
         mut abandoned: impl FnMut(AbandonedClose),
         before_clear: impl FnOnce(&Self),
     ) -> Result<CloseOutcome, WindowError> {
-        let entry = self.admitted_entry(owner, window)?;
-        // Refuse before abandoning an existing close, enqueuing a correlation,
-        // or sending an additional UI command. Prior admitted calls retain
-        // their eventual correlated replies; this fresh call receives a typed
-        // nonterminal ERR over the same authenticated writer.
+        let entry = self.checked_entry(owner, window)?;
+        // Both budgets are checked against read-only state before mutating the
+        // entry, abandoning a pending close, appending a correlation, or
+        // issuing the one physical teardown. Prior admitted calls retain their
+        // eventual correlated replies; this fresh call receives a typed
+        // nonterminal ERR over the same authenticated writer. Preserve the
+        // per-window refusal precedence; the session ceiling is a separate
+        // aggregate budget.
         if entry.pending_destroy_count() >= MAX_PENDING_DESTROYS_PER_WINDOW {
             return Err(WindowError::PendingDestroyCapacity);
         }
+        if self.pending_destroy_calls() >= MAX_PENDING_DESTROYS_PER_SESSION {
+            return Err(WindowError::PendingDestroySessionCapacity);
+        }
+        let entry = self.admitted_entry(owner, window)?;
         let native = match entry.phase {
             Phase::Open(native) => Some(native),
             Phase::ClosePending(native, close_seq) => {
@@ -1964,6 +2093,7 @@ impl WindowRegistry {
             entry.destroy_calls.clear();
             #[cfg(any(target_os = "macos", windows))]
             {
+                entry.original_close_document = None;
                 entry.renderer.bound_owner = None;
             }
             #[cfg(any(target_os = "macos", windows, test))]
@@ -2022,6 +2152,9 @@ impl WindowRegistry {
                 let outcome = entry.reconcile_original_destroy(false);
                 if let Some(close) = outcome.abandoned {
                     emit(SessionEffect::CloseAbandoned(close));
+                }
+                if let Some(call) = outcome.interrupted {
+                    emit(SessionEffect::OriginalLoadInterrupted(call));
                 }
             }
             entry.adoptable = false;

@@ -1,6 +1,6 @@
 //! Real Core publication/pipe controls with the existing modeled native lease.
 //! This does not claim a `WebView` callback or application consumer executed.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use crate::app_session::compat_router::RendererRequestDisposition;
 use crate::app_session::primary_writer::{ControlMessage, PrimaryWriter, WriterLink};

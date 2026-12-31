@@ -99,6 +99,32 @@ fn signing_request(manifest: &Path, signature: &Path, bytes: &[u8]) -> Result<Ve
     }
     Ok(wire)
 }
+/// Waits up to [`WAIT`] for the controller's closed ready leaf.
+///
+/// A retained `FILE_SHARE_READ` directory guard correctly refuses Windows
+/// hard-link/rename publication. Instead the controller closes and fsyncs the
+/// create-new JSON, then creates a zero-byte ready leaf. Until ready is closed,
+/// even an existing JSON name is NOT eligible for observation.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Deliberate bounded 50 ms poll up to WAIT: the external controller's ready marker has no event to wait on."
+)]
+fn await_ready_marker(ready: &Path) -> Result<File, BuildError> {
+    let start = Instant::now();
+    loop {
+        if start.elapsed() >= WAIT {
+            break None;
+        }
+        if let Some(pin) = open_ready_marker(ready)? {
+            // A filesystem read can finish after the last eligible poll.
+            break (start.elapsed() < WAIT).then_some(pin);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    .ok_or_else(|| {
+        refuse("signature session timed out; no retry, rebuild or installation performed")
+    })
+}
 pub(super) fn wait<'candidate, 'images>(
     candidate: &'candidate LocalArchiveCandidate<'images>,
     manifest_file: &File,
@@ -150,24 +176,7 @@ pub(super) fn wait<'candidate, 'images>(
         serde_json::json!({"event":"manifest-signing-request","request":request_path,"publicHex":local_source::observed_hex(&pair.release_public_key),"timeoutSeconds":WAIT.as_secs()})
     );
     std::io::stdout().flush().map_err(refuse)?;
-    let start = Instant::now();
-    // A retained FILE_SHARE_READ directory guard correctly refuses Windows
-    // hard-link/rename publication. Instead the controller closes and fsyncs
-    // the create-new JSON, then creates a zero-byte ready leaf. Until ready is
-    // closed, even an existing JSON name is NOT eligible for observation.
-    let ready_pin = loop {
-        if start.elapsed() >= WAIT {
-            break None;
-        }
-        if let Some(pin) = open_ready_marker(&ready)? {
-            // A filesystem read can finish after the last eligible poll.
-            break (start.elapsed() < WAIT).then_some(pin);
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    .ok_or_else(|| {
-        refuse("signature session timed out; no retry, rebuild or installation performed")
-    })?;
+    let ready_pin = await_ready_marker(&ready)?;
     let mut complete = local_source::pin_file(&completion, 1024)?;
     let mut complete_bytes = Vec::new();
     complete

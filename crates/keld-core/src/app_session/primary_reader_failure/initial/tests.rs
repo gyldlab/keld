@@ -1,5 +1,5 @@
 //! The initial command owns only its original metadata/reply until real attach.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use super::*;
 use crate::app_session as app;

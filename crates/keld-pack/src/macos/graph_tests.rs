@@ -208,7 +208,6 @@ fn native_graph_transaction_signs_and_copy_verifies_only_the_compiled_fixed_leav
     run_tool(sign);
     input.host.sha256 = digest_file(&host).expect("independent fixture Host pin");
     input.bun.sha256 = digest_file(&bun).expect("independent fixture Bun pin");
-    input.metadata.bun_sha256 = input.bun.sha256;
     let calls = Cell::new(0);
     let output = produce_macos_local_with_graph(&input, |path, _, members| {
         calls.set(calls.get() + 1);

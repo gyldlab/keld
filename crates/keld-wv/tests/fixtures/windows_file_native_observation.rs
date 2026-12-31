@@ -34,6 +34,19 @@ fn one<'a>(receipt: &'a Value, phase: &str, kind: &str) -> Result<&'a Value, Str
     Ok(found[0])
 }
 
+// Tie a qualifying DOCUMENT request to this navigation, not merely to its
+// phase/URI. The native trace gives one contiguous event sequence.
+fn document_during_navigation(start: &Value, request: &Value, end: &Value) -> bool {
+    match (
+        start["seq"].as_u64(),
+        request["seq"].as_u64(),
+        end["seq"].as_u64(),
+    ) {
+        (Some(start), Some(request), Some(end)) => start < request && request < end,
+        _ => false,
+    }
+}
+
 fn successful_navigation(receipt: &Value, phase: &str) -> Result<(), String> {
     let start = one(receipt, phase, "navigation-starting")?;
     let content = one(receipt, phase, "content-loading")?;
@@ -76,6 +89,10 @@ fn successful_navigation(receipt: &Value, phase: &str) -> Result<(), String> {
     require(
         resources[0]["data"]["resource_context"] == 1,
         "owned document was not reported as DOCUMENT",
+    )?;
+    require(
+        document_during_navigation(start, resources[0], end),
+        "owned DOCUMENT request is outside the completed navigation lifecycle",
     )?;
     check_page(receipt, phase)
 }
@@ -208,9 +225,22 @@ fn check_same_uri_frame(receipt: &Value) -> Result<(), String> {
         frame_start["data"]["uri"] == receipt["uri"] && frame_end["data"]["success"] == true,
         "same-URI iframe lacks native start/success evidence",
     )?;
+    let frame_id = frame_start["data"]["navigation_id"]
+        .as_u64()
+        .ok_or("missing native iframe navigation identity")?;
     require(
-        frame_start["data"]["navigation_id"] == frame_end["data"]["navigation_id"],
+        frame_end["data"]["navigation_id"].as_u64() == Some(frame_id),
         "iframe native identities differ",
+    )?;
+    let start_seq = frame_start["seq"]
+        .as_u64()
+        .ok_or("missing native iframe starting event sequence")?;
+    let end_seq = frame_end["seq"]
+        .as_u64()
+        .ok_or("missing native iframe completed event sequence")?;
+    require(
+        start_seq < end_seq,
+        "native iframe completion precedes its navigation start",
     )?;
     require(
         rows(receipt, "iframe", "navigation-starting").is_empty(),
@@ -226,14 +256,19 @@ fn check_same_uri_frame(receipt: &Value) -> Result<(), String> {
             && frames[0]["href"] == receipt["uri"],
         "owned iframe did not independently report its file content",
     )?;
-    let frame_resources = rows(receipt, "iframe", "resource-request");
+    let frame_resources: Vec<_> = rows(receipt, "iframe", "resource-request")
+        .into_iter()
+        .filter(|event| {
+            event["data"]["uri"] == receipt["uri"] && event["data"]["resource_context"] == 1
+        })
+        .collect();
     require(
-        frame_resources
-            .iter()
-            .filter(|event| event["data"]["uri"] == receipt["uri"])
-            .count()
-            == 1,
+        frame_resources.len() == 1,
         "iframe cell lacks one exact-URI resource observation",
+    )?;
+    require(
+        document_during_navigation(frame_start, frame_resources[0], frame_end),
+        "iframe DOCUMENT request is outside the completed frame lifecycle",
     )?;
     Ok(())
 }
@@ -297,12 +332,28 @@ fn host_header_observations(receipt: &Value) -> Result<(bool, bool), String> {
         if navigation == "S_OK" {
             let start = one(receipt, "host-header", "navigation-starting")?;
             let end = one(receipt, "host-header", "navigation-completed")?;
+            let start_id = start["data"]["navigation_id"]
+                .as_u64()
+                .ok_or("missing native Host navigation identity")?;
             require(
                 start["data"]["uri"] == receipt["uri"]
-                    && start["data"]["navigation_id"] == end["data"]["navigation_id"],
+                    && end["data"]["navigation_id"].as_u64() == Some(start_id),
                 "custom native request terminal is not attributed to its start",
             )?;
-            if end["data"]["success"] == true {
+            let succeeded = end["data"]["success"]
+                .as_bool()
+                .ok_or("missing native Host navigation success Boolean")?;
+            let start_seq = start["seq"]
+                .as_u64()
+                .ok_or("missing native Host navigation starting sequence")?;
+            let completed_seq = end["seq"]
+                .as_u64()
+                .ok_or("missing native Host navigation completion sequence")?;
+            require(
+                start_seq < completed_seq,
+                "native Host navigation completed before its start",
+            )?;
+            if succeeded {
                 successful_navigation(receipt, "host-header")?;
                 host_start_header = header_is(start, Some(nonce));
                 let resources = rows(receipt, "host-header", "resource-request");
@@ -335,6 +386,15 @@ pub(super) fn assess(receipt: &Value) -> Result<Value, String> {
         receipt["helper"] == "windows_file_native_probe_child",
         "native helper did not execute",
     )?;
+    let events = receipt["events"]
+        .as_array()
+        .ok_or("native global event sequence is missing")?;
+    for (position, event) in events.iter().enumerate() {
+        require(
+            event["seq"].as_u64() == Some(position as u64 + 1),
+            "native global event sequence is missing, duplicated, or reordered",
+        )?;
+    }
     require(
         receipt["errors"].as_array().is_some_and(Vec::is_empty),
         "native run recorded errors or timed out",

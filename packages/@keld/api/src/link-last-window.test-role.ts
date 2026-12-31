@@ -33,7 +33,7 @@ const worker = {
   },
   close() {},
 };
-mock.module("@keld/kipc", () => ({
+await mock.module("@keld/kipc", () => ({
   ...transport,
   WorkerLink: { open: async () => worker },
 }));

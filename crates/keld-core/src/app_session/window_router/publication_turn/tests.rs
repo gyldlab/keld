@@ -1,6 +1,6 @@
 //! Actual `WindowSession` turn/CV controls. No native completion is simulated by
 //! the turn; caller/Registry authority is still checked by each final publisher.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use crate::app_session::compat_router::owned_tests::fixture;
 use std::sync::mpsc;

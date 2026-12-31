@@ -170,6 +170,10 @@ impl PrimaryRouterHandle {
         let Some(compat) = &self.compat else {
             return Ok(NativePublicationDisposition::Handled);
         };
+        // Core's own dispatcher wake names no document and carries no effect.
+        if matches!(request.operation(), RendererBridgeOperation::LaneReleased) {
+            return Ok(NativePublicationDisposition::Handled);
+        }
         let key = key(request).ok_or_else(|| {
             app_detail(
                 "compat native request",
@@ -220,10 +224,12 @@ impl PrimaryRouterHandle {
                 }
                 Ok(NativePublicationDisposition::Handled)
             }
-            RendererBridgeOperation::Invoke => Err(app_detail(
-                "compat native request",
-                "numeric request entered named dispatcher",
-            )),
+            RendererBridgeOperation::Invoke | RendererBridgeOperation::LaneReleased => {
+                Err(app_detail(
+                    "compat native request",
+                    "numeric request or dispatcher wake entered named dispatcher",
+                ))
+            }
         }
     }
 

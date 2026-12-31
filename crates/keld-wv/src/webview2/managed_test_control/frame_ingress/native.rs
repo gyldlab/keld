@@ -15,7 +15,10 @@ use super::{FrameCapture, FrameIngress, callback, trace};
 use crate::webview2::native_text::read_task_text;
 use crate::webview2::original_callbacks::callback_credit;
 
-#[allow(unsafe_code)] // Exact creating-STA FrameCreated registration on the retained View.
+#[allow(
+    unsafe_code,
+    reason = "Exact creating-STA FrameCreated registration on the retained View."
+)]
 pub(super) fn install(owner: &Rc<FrameIngress>) -> windows::core::Result<()> {
     owner
         .top_identity
@@ -37,7 +40,10 @@ pub(super) fn install(owner: &Rc<FrameIngress>) -> windows::core::Result<()> {
     owner.ready()
 }
 
-#[allow(unsafe_code)] // Actual FrameCreated.Frame and two frame event Add operations only.
+#[allow(
+    unsafe_code,
+    reason = "Actual FrameCreated.Frame and two frame event Add operations only."
+)]
 fn created(
     owner: &Rc<FrameIngress>,
     sender: Option<&ICoreWebView2>,
@@ -98,7 +104,10 @@ fn created(
     owner.ready()
 }
 
-#[allow(unsafe_code)] // Actual same-frame IsDestroyed getter, with a fail-closed output.
+#[allow(
+    unsafe_code,
+    reason = "Actual same-frame IsDestroyed getter, with a fail-closed output."
+)]
 pub(super) fn is_destroyed(frame: &ICoreWebView2Frame) -> windows::core::Result<bool> {
     let mut destroyed = BOOL(1);
     // SAFETY: same retained STA frame and writable initialized BOOL.
@@ -106,7 +115,10 @@ pub(super) fn is_destroyed(frame: &ICoreWebView2Frame) -> windows::core::Result<
     Ok(destroyed.as_bool())
 }
 
-#[allow(unsafe_code)] // Actual frame message Source/WebMessageAsJson getters only.
+#[allow(
+    unsafe_code,
+    reason = "Actual frame message Source/WebMessageAsJson getters only."
+)]
 fn received(
     owner: &Rc<FrameIngress>,
     sender: Option<&ICoreWebView2Frame>,

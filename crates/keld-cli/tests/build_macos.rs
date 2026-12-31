@@ -1,7 +1,10 @@
 //! Native CLI refusal controls for the first GH-1404 local packaging cell.
 
-#![cfg(target_os = "macos")]
-#![allow(clippy::expect_used)] // Integration fixture setup failures must fail the test.
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#![allow(
+    clippy::expect_used,
+    reason = "Integration fixture setup failures must fail the test"
+)]
 
 use std::fs;
 use std::path::Path;
@@ -136,6 +139,27 @@ fn missing_policy_and_unsupported_signing_refuse_without_mutation() {
     )
     .expect("write unsupported signing");
     refused_without_output(signing.path(), "adhoc-local");
+}
+
+#[test]
+fn an_ordinary_build_checks_accepted_compiler_warnings_and_ignores_them() {
+    let project = tempfile::tempdir().expect("tempdir");
+    write_inputs(project.path());
+    for (warning, expected) in [
+        ("TS100096 fflate", "acceptedCompilerWarnings"),
+        // The absent Host input is the next check, so the warning was no obstacle.
+        ("TS100096 fflate@0.8.2", "macOS assembly"),
+    ] {
+        fs::write(
+            project.path().join("keld.build.ts"),
+            build_source().replace(
+                "outDir:",
+                &format!("acceptedCompilerWarnings:['{warning}'],outDir:"),
+            ),
+        )
+        .expect("write an accepted warning");
+        refused_without_output(project.path(), expected);
+    }
 }
 
 #[test]

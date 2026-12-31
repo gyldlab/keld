@@ -4,8 +4,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -18,6 +18,7 @@ import {
   renderAuthBinding,
   renderEchoDeclarations,
   renderFsBinding,
+  renderLifecycleUnitEvents,
   renderRuntimeProcessBinding,
 } from "./echo-codegen.ts";
 import {
@@ -39,6 +40,7 @@ const generationOutputs = [
   "packages/@keld/api/src/dialog.generated.ts",
   "packages/@keld/kipc/src/compat-control.generated.ts",
   "packages/@keld/api/src/window-codec.ts",
+  "packages/@keld/api/src/types/wire.ts",
   "packages/@keld/api/src/menu.generated.ts",
   "packages/@keld/kipc/src/runtime-process.generated.ts",
 ];
@@ -123,30 +125,58 @@ test("generator checkout preserves caller Git configuration and excludes templat
     mkdirSync(dirname(xdgConfig));
     for (const path of [sentinel, homeConfig, xdgConfig])
       writeFileSync(path, config);
+    // A real external Git directory catches inherited location controls that
+    // would redirect `git init` or `git config --local` outside the checkout.
+    const externalGitDir = resolve(caller, "external.git");
+    withGeneratorCheckout((root) => {
+      cpSync(resolve(root, ".git"), externalGitDir, { recursive: true });
+    });
+    const externalGitFiles = [
+      resolve(externalGitDir, "config"),
+      resolve(externalGitDir, "HEAD"),
+    ];
+    const externalGitBefore = externalGitFiles.map((path) =>
+      readFileSync(path),
+    );
+    const externalIndex = resolve(caller, "external.index");
     // Separate cases prove environment template redirection and HOME/XDG lookup
-    // cannot populate either .git directory; caller configuration is never a target.
+    // cannot populate either .git directory or modify the caller's own Git files.
     for (const templateControl of [false, true]) {
-      const env = {
-        ...process.env,
-        HOME: caller,
-        USERPROFILE: caller,
-        XDG_CONFIG_HOME: caller,
-        GIT_CONFIG: sentinel,
-        ...(templateControl ? { GIT_TEMPLATE_DIR: template } : {}),
-      };
-      withGeneratorCheckout((root) => {
-        for (const repository of [dirname(root), root]) {
-          expect(existsSync(resolve(repository, ".git/HEAD"))).toBe(true);
-          expect(
-            existsSync(resolve(repository, ".git/caller-template-marker")),
-          ).toBe(false);
-          expect(
-            readFileSync(resolve(repository, ".git/config"), "utf8"),
-          ).toContain("auto = false");
-        }
-      }, env);
-      for (const path of [sentinel, homeConfig, xdgConfig])
-        expect(readFileSync(path, "utf8"), path).toBe(config);
+      for (const redirectGitDir of [false, true]) {
+        const env = {
+          ...process.env,
+          HOME: caller,
+          USERPROFILE: caller,
+          XDG_CONFIG_HOME: caller,
+          GIT_CONFIG: sentinel,
+          ...(templateControl ? { GIT_TEMPLATE_DIR: template } : {}),
+          ...(redirectGitDir
+            ? {
+                GIT_DIR: externalGitDir,
+                GIT_COMMON_DIR: externalGitDir,
+                GIT_WORK_TREE: caller,
+                GIT_INDEX_FILE: externalIndex,
+              }
+            : {}),
+        };
+        withGeneratorCheckout((root) => {
+          for (const repository of [dirname(root), root]) {
+            expect(existsSync(resolve(repository, ".git/HEAD"))).toBe(true);
+            expect(
+              existsSync(resolve(repository, ".git/caller-template-marker")),
+            ).toBe(false);
+            expect(
+              readFileSync(resolve(repository, ".git/config"), "utf8"),
+            ).toContain("auto = false");
+          }
+        }, env);
+        for (const path of [sentinel, homeConfig, xdgConfig])
+          expect(readFileSync(path, "utf8"), path).toBe(config);
+        externalGitFiles.forEach((path, index) =>
+          expect(readFileSync(path), path).toEqual(externalGitBefore[index]),
+        );
+        expect(existsSync(externalIndex)).toBe(false);
+      }
     }
   } finally {
     rmSync(caller, { recursive: true, force: true });
@@ -232,7 +262,16 @@ options = { semi = false, printWidth = 120 }
     );
     for (const path of generationOutputs.slice(0, 4)) {
       const check = Bun.spawnSync(
-        [process.execPath, "fmt", "--no-script", "--check", path],
+        [
+          process.execPath,
+          "fmt",
+          "--no-script",
+          "--no-config",
+          "--no-editorconfig",
+          "--ignore-path=.gitignore",
+          "--check",
+          path,
+        ],
         { cwd: root },
       );
       expect(
@@ -1031,4 +1070,34 @@ test("GH563 lifecycle generation retains old unit tags and appends only QuitRequ
       ),
     ),
   ).toThrow();
+});
+
+test("lifecycle units retain their Rust tags across an appended structured event", () => {
+  const events = [
+    { name: "Ready", fields: [] },
+    { name: "LastWindowClosed", fields: [] },
+    { name: "QuitRequested", fields: [] },
+    { name: "ReopenRequested", fields: [] },
+    {
+      name: "OpenFileRequested",
+      fields: [{ name: "path", rustType: "String" as const }],
+    },
+    { name: "FutureUnit", fields: [] },
+  ];
+  const names = {
+    Ready: "ready",
+    LastWindowClosed: "last-window-closed",
+    QuitRequested: "quit-requested",
+    ReopenRequested: "reopen-requested",
+    FutureUnit: "future-unit",
+  };
+  const output = renderLifecycleUnitEvents(events, names);
+  expect(output.cases).toContain('case 3: return "reopen-requested";');
+  expect(output.cases).not.toContain("case 4:");
+  expect(output.cases).toContain('case 5: return "future-unit";');
+  expect(output.names).toContain('"future-unit"');
+  const { FutureUnit: _future, ...unapproved } = names;
+  expect(() => renderLifecycleUnitEvents(events, unapproved)).toThrow(
+    "unsupported lifecycle unit event FutureUnit",
+  );
 });

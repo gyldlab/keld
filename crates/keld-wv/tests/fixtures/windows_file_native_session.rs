@@ -71,7 +71,10 @@ fn record_result(trace: &SharedTrace, kind: &str, data: NativeResult<Value>) {
     trace.borrow_mut().record(kind, observed);
 }
 
-#[allow(unsafe_code)] // Test-only bounded Win32 message pump on the current STA.
+#[allow(
+    unsafe_code,
+    reason = "Test-only bounded Win32 message pump on the current STA"
+)]
 fn pump_until(deadline: Instant, mut ready: impl FnMut() -> bool) -> bool {
     while !ready() {
         let now = Instant::now();
@@ -179,7 +182,9 @@ impl Session {
         let deadline = self
             .work_deadline
             .min(Instant::now() + Duration::from_secs(20));
-        if !pump_until(deadline, || slot.borrow().is_some()) {
+        // pump_until credits readiness before expiry; work must still beat its deadline.
+        // A late result stays in the slot for creation cleanup.
+        if !pump_until(deadline, || slot.borrow().is_some()) || Instant::now() >= deadline {
             return Err(format!(
                 "{operation}: absolute observation deadline expired"
             ));
@@ -208,11 +213,10 @@ impl Session {
                 .iter()
                 .any(|event| event["phase"] == phase && event["kind"] == kind)
         };
-        if pump_until(
-            self.work_deadline
-                .min(Instant::now() + Duration::from_secs(10)),
-            ready,
-        ) {
+        let deadline = self
+            .work_deadline
+            .min(Instant::now() + Duration::from_secs(10));
+        if pump_until(deadline, ready) && Instant::now() < deadline {
             Ok(())
         } else {
             Err(format!(
@@ -221,7 +225,10 @@ impl Session {
         }
     }
 
-    #[allow(unsafe_code)] // Test-only COM/window acquisition; fields retain every acquired object.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only COM/window acquisition; fields retain every acquired object"
+    )]
     pub(super) fn start(&mut self) -> Result<(), String> {
         // SAFETY: this helper thread initializes and subsequently owns its single STA.
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
@@ -306,7 +313,10 @@ impl Session {
         self.configure_view(&controller)
     }
 
-    #[allow(unsafe_code)] // Test-only configuration of the controller retained by this STA.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only configuration of the controller retained by this STA"
+    )]
     fn configure_view(&mut self, controller: &wv::ICoreWebView2Controller) -> Result<(), String> {
         // SAFETY: owned controller and view remain on this STA. No foreground/focus operation occurs.
         unsafe {
@@ -347,7 +357,10 @@ impl Session {
         Ok(())
     }
 
-    #[allow(unsafe_code)] // Test-only environment callback registration before controller/browser creation.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only environment callback registration before controller/browser creation"
+    )]
     fn register_browser_exit(
         &mut self,
         environment: &wv::ICoreWebView2Environment,
@@ -382,7 +395,10 @@ impl Session {
         Ok(())
     }
 
-    #[allow(unsafe_code)] // Test-only late-creation cleanup uses only objects returned to this STA.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only late-creation cleanup uses only objects returned to this STA"
+    )]
     fn collect_late_creations(&mut self, faults: &mut Vec<String>) {
         if let Some(slot) = self.pending_environment.take() {
             if pump_until(self.cleanup_deadline, || slot.borrow().is_some()) {
@@ -442,7 +458,10 @@ impl Session {
         }
     }
 
-    #[allow(unsafe_code)] // Test-only normal shutdown of owned objects; no external process is signalled.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only normal shutdown of owned objects; no external process is signalled"
+    )]
     pub(super) fn shutdown(&mut self) -> Value {
         self.phase("cleanup");
         let mut faults = Vec::new();

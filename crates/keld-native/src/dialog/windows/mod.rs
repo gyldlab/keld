@@ -89,7 +89,10 @@ pub fn show(
     Ok(result)
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
 fn checked_parent(raw: isize) -> Result<HWND, WindowsDialogError> {
     let parent = HWND(raw as *mut std::ffi::c_void);
     let mut process = 0;
@@ -120,7 +123,10 @@ struct Cancellation {
 }
 
 impl Cancellation {
-    #[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+    #[allow(
+        unsafe_code,
+        reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+    )]
     fn check(&self) -> bool {
         if self.requested.get() {
             return true;

@@ -1,6 +1,6 @@
 //! Real Windows pipe fixture plus the canonical Core transition/current owner.
 //! These schedule checks prove the fence composition, not native COM delivery.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use super::*;
 use std::sync::TryLockError;

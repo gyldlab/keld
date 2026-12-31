@@ -61,6 +61,11 @@ fn observation_deadline(setup_limit: Instant, move_started: Instant) -> Instant 
     setup_limit.min(move_started + Duration::from_secs(5))
 }
 
+/// A match read at or beyond the original limit receives no acceptance credit.
+fn matched_before_limit(read_at: Instant, limit: Instant) -> bool {
+    read_at < limit
+}
+
 fn native_displacement_agrees(
     native_before: [i32; 4],
     native_after: [i32; 4],
@@ -267,6 +272,12 @@ fn position_case(hello: bool) -> Result<(), WvError> {
                     let Some(reading) = samples.poll(&browser, hwnd)? else {
                         return Ok(());
                     };
+                    if !matched_before_limit(Instant::now(), limit) {
+                        samples.report_timeout(stage);
+                        return Err(failure(
+                            "native parent move/page position observation deadline",
+                        ));
+                    }
                     samples.report_match(hello, &reading);
                     stage = 3;
                     *outcome.borrow_mut() = Some(Ok(()));
@@ -398,4 +409,16 @@ fn position_deadline_is_five_seconds_from_move_without_renewing_setup() {
         now + Duration::from_secs(2)
     );
     assert_eq!(observation_deadline(now, now), now);
+}
+
+#[test]
+fn position_match_at_or_beyond_the_limit_receives_no_credit() {
+    let start = Instant::now();
+    let limit = start + Duration::from_secs(1);
+    assert!(matched_before_limit(start, limit));
+    assert!(!matched_before_limit(limit, limit));
+    assert!(!matched_before_limit(
+        limit + Duration::from_nanos(1),
+        limit
+    ));
 }

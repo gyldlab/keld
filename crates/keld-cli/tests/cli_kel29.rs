@@ -1,6 +1,9 @@
 //! CLI wiring for `keld create` / `keld dev` / `keld doctor` (KEL-29).
 
-#![allow(clippy::expect_used)] // extra test crate: expect is the assertion oracle
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is the assertion oracle"
+)]
 
 use std::fs;
 #[cfg(unix)]
@@ -727,6 +730,8 @@ fn keld_build_requires_the_explicit_supported_target_before_io() {
         // Windows x64 is now an admitted developer build target.
         vec!["build", "--target", "linux-x64"],
         vec!["build", "--target", "macos-arm64", "--sign"],
+        vec!["build", "--target", "windows-x64", "--aot"],
+        vec!["build", "--target", "macos-arm64", "--aot", "--trim"],
     ] {
         let output = keld()
             .args(&args)

@@ -52,7 +52,10 @@ fn processing_unwind_retains_actual_partial_state_in_the_join_result() {
         assert_eq!(value.bytes.as_ptr(), pointer);
         value.bytes[0] = 19;
         panic!("bounded owned processing fault");
-        #[allow(unreachable_code)]
+        #[allow(
+            unreachable_code,
+            reason = "The closure type needs a result after the modeled panic"
+        )]
         Ok::<(), ()>(())
     });
     assert!(matches!(returned.result, Err(RunFailure::Panicked)));

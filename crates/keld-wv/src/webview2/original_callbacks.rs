@@ -59,7 +59,10 @@ struct FailureObservation {
     previous: Option<NativeDocumentStamp>,
 }
 
-#[allow(unsafe_code)] // Same creating-STA subscription, getters and cancellation.
+#[allow(
+    unsafe_code,
+    reason = "Same creating-STA subscription, getters and cancellation."
+)]
 fn install_starting(
     owner: &NavigationCallbacks,
     identity: usize,
@@ -158,7 +161,10 @@ fn starting_result(
     observed.map(|_| ())
 }
 
-#[allow(unsafe_code)] // Same creating-STA subscription and actual native getters.
+#[allow(
+    unsafe_code,
+    reason = "Same creating-STA subscription and actual native getters."
+)]
 fn install_loading(
     owner: &NavigationCallbacks,
     identity: usize,
@@ -192,11 +198,9 @@ fn install_loading(
                     }
                     let id = NonZeroU64::new(id).ok_or(E_INVALIDARG)?;
                     let uri = source_uri(sender)?;
-                    let source = state
-                        .try_borrow()
-                        .map_err(|_| E_UNEXPECTED)?
-                        .source()
-                        .clone();
+                    let source = std::sync::Arc::clone(
+                        state.try_borrow().map_err(|_| E_UNEXPECTED)?.source(),
+                    );
                     let native_url = NativeNavigationUrl::capture_bounded(
                         &uri,
                         uri.encode_utf16().count(),
@@ -251,7 +255,10 @@ fn install_loading(
     )
 }
 
-#[allow(unsafe_code)] // Same creating-STA subscription and actual native getters.
+#[allow(
+    unsafe_code,
+    reason = "Same creating-STA subscription and actual native getters."
+)]
 fn install_completed(
     owner: &NavigationCallbacks,
     identity: usize,
@@ -360,11 +367,7 @@ fn checked_sender(
 pub(super) fn callback_credit(
     state: &Rc<RefCell<OriginalNavigation>>,
 ) -> windows::core::Result<RetainedByteCredit> {
-    let source = state
-        .try_borrow()
-        .map_err(|_| E_UNEXPECTED)?
-        .source()
-        .clone();
+    let source = std::sync::Arc::clone(state.try_borrow().map_err(|_| E_UNEXPECTED)?.source());
     // The existing ceiling includes the bounded URI, sole-parser descriptor
     // capacity and transient NLS scratch, not just the UTF8 string itself.
     let charge = MAX_PENDING_METADATA_BYTES;
@@ -372,7 +375,10 @@ pub(super) fn callback_credit(
         .map_err(|_| E_INVALIDARG.into())
 }
 
-#[allow(unsafe_code)] // Exact native source getter on the callback's retained STA view.
+#[allow(
+    unsafe_code,
+    reason = "Exact native source getter on the callback's retained STA view."
+)]
 pub(super) fn source_uri(view: &ICoreWebView2) -> windows::core::Result<String> {
     // SAFETY: view is the identity-checked actual sender. The bounded helper
     // owns/frees its returned COM task allocation and rejects invalid UTF16.
@@ -383,7 +389,10 @@ pub(super) fn source_uri(view: &ICoreWebView2) -> windows::core::Result<String> 
     )
 }
 
-#[allow(unsafe_code)] // Exact bounded request-header getter, no new native object.
+#[allow(
+    unsafe_code,
+    reason = "Exact bounded request-header getter, no new native object."
+)]
 pub(super) fn attempt_header(
     headers: &ICoreWebView2HttpRequestHeaders,
 ) -> windows::core::Result<Option<String>> {
@@ -403,7 +412,10 @@ pub(super) fn attempt_header(
     .map(Some)
 }
 
-#[allow(unsafe_code)] // Actual NavigationStarting getters/cancellation on the owning STA.
+#[allow(
+    unsafe_code,
+    reason = "Actual NavigationStarting getters/cancellation on the owning STA."
+)]
 fn starting(
     state: &Rc<RefCell<OriginalNavigation>>,
     identity: usize,
@@ -448,7 +460,10 @@ fn starting(
     Ok((id, admitted))
 }
 
-#[allow(unsafe_code)] // Deny the same callback while its state hold remains live.
+#[allow(
+    unsafe_code,
+    reason = "Deny the same callback while its state hold remains live."
+)]
 fn cancel_start(
     state: &Rc<RefCell<OriginalNavigation>>,
     args: &ICoreWebView2NavigationStartingEventArgs,

@@ -5,10 +5,11 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, sep } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 
 type Run = (
   command: string[],
@@ -89,6 +90,83 @@ export function prepareTypeConsumer(consumer: string): void {
   assert(!existsSync(join(consumer, "node_modules/bun-types")));
 }
 
+type DirectoryIdentity = { dev: bigint; ino: bigint };
+
+function directoryIdentity(root: string): DirectoryIdentity {
+  const directory = statSync(realpathSync(root), { bigint: true });
+  assert(
+    directory.isDirectory(),
+    "Trusted installed type root must be a directory",
+  );
+  assert(directory.ino !== 0n, "Trusted root inode unavailable");
+  return { dev: directory.dev, ino: directory.ino };
+}
+
+function hasPhysicalAncestor(
+  physical: string,
+  roots: readonly DirectoryIdentity[],
+): boolean {
+  let parent = dirname(physical);
+  while (true) {
+    const directory = statSync(parent, { bigint: true });
+    if (
+      roots.some(
+        (root) => root.dev === directory.dev && root.ino === directory.ino,
+      )
+    ) {
+      return true;
+    }
+    const next = dirname(parent);
+    if (next === parent) return false;
+    parent = next;
+  }
+}
+
+/** Prove the compiler loaded declarations from the consumer's installed Node types. */
+export function hasInstalledNodeTypeFile(
+  files: readonly string[],
+  consumer: string,
+): boolean {
+  const root = directoryIdentity(join(consumer, "node_modules/@types/node"));
+  return files.some((file) => {
+    const physical = realpathSync(file);
+    return (
+      /\.d\.[cm]?ts$/i.test(physical) && hasPhysicalAncestor(physical, [root])
+    );
+  });
+}
+
+/**
+ * Admit only physical descendants of the installed consumer or the pinned
+ * TypeScript compiler library. On Windows an 8.3 root and its long spelling
+ * can refer to the same directory, so comparing pathname prefixes is unsound.
+ */
+export function assertInstalledTypeFilesWithinRoots(
+  files: readonly string[],
+  consumer: string,
+  compilerLib: string,
+): void {
+  const roots = [consumer, compilerLib].map(directoryIdentity);
+  for (const file of files) {
+    // Resolve junctions/symlinks before walking the actual physical ancestors.
+    const physical = realpathSync(file);
+    assert(
+      hasPhysicalAncestor(physical, roots),
+      "Compiler escaped the installed graph: " + physical,
+    );
+    // A junction can hide a forbidden segment in the physical path; also
+    // inspect the original path named by the compiler before resolving it.
+    for (const candidate of [file, physical]) {
+      const slashPath = candidate.replaceAll("\\", "/").toLowerCase();
+      assert(
+        !slashPath.includes("/bun-types/") &&
+          !slashPath.includes("/@types/bun/"),
+        "Compiler loaded Bun declarations: " + candidate,
+      );
+    }
+  }
+}
+
 export function checkInstalledDeclarations(
   source: string,
   consumer: string,
@@ -130,18 +208,11 @@ export function checkInstalledDeclarations(
   const files = compiled.stdout
     .split(/\r?\n/)
     .filter((line) => isAbsolute(line));
+  assertInstalledTypeFilesWithinRoots(files, consumer, compilerLib);
   assert(
-    files.some((file) => file.includes("/node_modules/@types/node/")),
+    hasInstalledNodeTypeFile(files, consumer),
     "Consumer must use its installed Node declarations",
   );
-  for (const file of files) {
-    const path = realpathSync(file);
-    assert(
-      path.startsWith(consumer + sep) || path.startsWith(compilerLib + sep),
-      "Compiler escaped the installed graph: " + path,
-    );
-    assert(!path.includes("/bun-types/") && !path.includes("/@types/bun/"));
-  }
   const installed = join(consumer, "node_modules/@types/node");
   const removed = join(scratch, "removed-node-types");
   renameSync(installed, removed);

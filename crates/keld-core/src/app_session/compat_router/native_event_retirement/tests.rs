@@ -1,6 +1,6 @@
 //! Actual Core records/pipes with explicitly modeled native proof. No test here
 //! manufactures a production `NativeEventRetirement` or claims native Close.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use crate::app_session::primary_writer::{
     ControlMessage, ValueFreeTerminal, WriterRefusal, admit_locked,

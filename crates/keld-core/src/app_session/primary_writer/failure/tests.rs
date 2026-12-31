@@ -1,5 +1,5 @@
 //! Real pipe failures plus the exact existing `DirectPrimaryOwner` decision seam.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use super::super::{
     AppWindowCommand, ControlMessage, CorrelationId, HostAppError, PrimaryCallerContext,

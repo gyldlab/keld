@@ -43,7 +43,7 @@ fn typed_schema_acceptance_and_exact_values_match_the_existing_owner() {
         format!(r#"{{"v":2,"kind":"invoke","document":"{DOC}","request":4294967295,"channel":65535,"payload":[0,255]}}"#).into_bytes(),
         format!(r#"{{"v":1,"kind":"registered","document":"{DOC}","methods":["request","registerMsgListener","sendMessage","listenOnce"]}}"#).into_bytes(),
         call(r#"[{"x":[null,true,false,-9223372036854775808,18446744073709551615,1793581255029.1807,"plain","\u00e9","\ud83d\ude00"]}]"#),
-        format!(r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"mainResp","payload":[]}}"#).into_bytes(),
+        format!(r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"mainResp","payload":"AP8="}}"#).into_bytes(),
         format!(r#"{{"v":2,"kind":"consumed","document":"{DOC}","delivery":1,"disposition":{{"status":"refused","code":"KELD-IPC-001","message":"\u0078"}}}}"#).into_bytes(),
     ];
     for input in good {
@@ -394,13 +394,14 @@ fn bounded_typed_overflow_cannot_be_spoofed_or_hide_malformed_input() {
         );
     }
     let payload = std::iter::repeat_n("0", 4097).collect::<Vec<_>>().join(",");
-    let send = format!(
-        r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"mainResp","payload":[{payload}]}}"#
+    // A named Send is base64 now; the numeric invoke keeps the typed array bound.
+    let invoke = format!(
+        r#"{{"v":2,"kind":"invoke","document":"{DOC}","request":1,"channel":1,"payload":[{payload}]}}"#
     );
-    parity(send.as_bytes());
-    let (result, retained) = decode(send.as_bytes(), 524_288);
+    parity(invoke.as_bytes());
+    let (result, retained) = decode(invoke.as_bytes(), 524_288);
     assert_eq!(result.err(), Some(WvLinkRejectReason::PayloadTooLarge));
-    assert!(retained > layout::initial_bytes(send.len()).unwrap());
+    assert!(retained > layout::initial_bytes(invoke.len()).unwrap());
     for tail in [",256]}", r#"],"unknown":0}"#] {
         let input = format!(
             r#"{{"v":2,"kind":"invoke","document":"{DOC}","request":1,"channel":1,"payload":[{payload}{tail}"#

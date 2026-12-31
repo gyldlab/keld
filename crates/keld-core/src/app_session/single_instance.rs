@@ -46,6 +46,10 @@ fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
+fn native_root_mode_allowed(metadata: &Metadata) -> bool {
+    metadata.permissions().mode() & 0o022 == 0
+}
+
 #[derive(Clone, Copy)]
 enum DirectoryKind {
     SharedNamespace,
@@ -107,7 +111,7 @@ impl SelectedLease {
         if !root_metadata.is_dir()
             || !named.is_dir()
             || identity(&root_metadata) != identity(&named)
-            || root_metadata.permissions().mode() & 0o022 != 0
+            || !native_root_mode_allowed(&root_metadata)
         {
             return Err(failure(
                 "native user directory was substituted or is group/other writable",
@@ -190,6 +194,15 @@ impl SelectedLease {
         if !named_root.is_dir() || identity(&named_root) != identity(&self.root_metadata) {
             return Err(failure(
                 "native user directory changed during lock admission",
+            ));
+        }
+        let root = self
+            .parents
+            .first()
+            .ok_or_else(|| failure("retained native directory unavailable"))?;
+        if !native_root_mode_allowed(&root.metadata().map_err(failure)?) {
+            return Err(failure(
+                "native user directory is group/other writable during lock admission",
             ));
         }
         for (directory, (path, kind)) in self.parents.iter().skip(1).zip(&self.selected) {

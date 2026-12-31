@@ -124,7 +124,7 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         if self.ready {
             return Ok(());
         }
-        self.write_event(LifecycleEvent::Ready)?;
+        self.write_event(&LifecycleEvent::Ready)?;
         self.ready = true;
         Ok(())
     }
@@ -146,7 +146,7 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         }
         self.windows -= 1;
         if self.windows == 0 {
-            self.write_event(LifecycleEvent::LastWindowClosed)?;
+            self.write_event(&LifecycleEvent::LastWindowClosed)?;
         }
         Ok(())
     }
@@ -171,8 +171,8 @@ impl<W: Write + Send + AppLinkDeadlines + 'static> LifecycleSession<W> {
         }
     }
 
-    fn write_event(&self, event: LifecycleEvent) -> Result<(), IpcError> {
-        let payload = encode(&event)?;
+    fn write_event(&self, event: &LifecycleEvent) -> Result<(), IpcError> {
+        let payload = encode(event)?;
         let mut guard = self.writer.lock().map_err(|_| IpcError::Protocol {
             detail: "lifecycle writer lock poisoned",
         })?;
@@ -301,13 +301,19 @@ mod tests {
     type Stream = std::net::TcpStream;
 
     #[cfg(unix)]
-    #[allow(clippy::expect_used)] // test helper: pair() failing is a fixture bug
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: pair() failing is a fixture bug"
+    )]
     fn connected_pair() -> (Stream, Stream) {
         std::os::unix::net::UnixStream::pair().expect("unix pair")
     }
 
     #[cfg(windows)]
-    #[allow(clippy::expect_used)] // test helper: loopback bind/accept is the fixture
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: loopback bind/accept is the fixture"
+    )]
     fn connected_pair() -> (Stream, Stream) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = listener.local_addr().expect("addr");
@@ -317,7 +323,10 @@ mod tests {
         (client, server)
     }
 
-    #[allow(clippy::expect_used)] // test helper: handshake failure is a fixture bug
+    #[allow(
+        clippy::expect_used,
+        reason = "test helper: handshake failure is a fixture bug"
+    )]
     fn begin_session(server: Stream) -> LifecycleSession<Stream> {
         let writer = server.try_clone().expect("clone");
         LifecycleSession::handshake(server, writer, &test_token()).expect("handshake")

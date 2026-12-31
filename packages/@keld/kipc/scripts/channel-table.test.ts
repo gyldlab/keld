@@ -9,13 +9,13 @@
  * single-mutation controls on the real files.
  */
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 
 import {
+  assertChannelTableRegionFresh,
   CHANNEL_REGION_BEGIN,
   CHANNEL_REGION_END,
-  assertChannelTableRegionFresh,
   channelRegionBounds,
   parseChannelTable,
   renderChannelTableRegion,

@@ -1,6 +1,6 @@
 //! Actual Windows pipe plus modeled already-settled native records. These cases
 //! qualify Core storage/admission ordering, not `WebView2` completion or Runtime identity.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use super::*;
 use crate::app_session::primary_writer::{PrimaryWriter, PrimaryWriterWorker, WriterLink};

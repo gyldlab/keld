@@ -136,7 +136,11 @@ pub(super) fn relative_path(path: &str) -> Result<PathBuf, HostAppError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used, clippy::panic)] // fixture assertions report contract failures
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "fixture assertions report contract failures"
+)]
 mod tests {
     use super::*;
 

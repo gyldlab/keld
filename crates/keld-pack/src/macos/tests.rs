@@ -1,6 +1,9 @@
 //! Native builder controls. The small compiled binaries exercise packaging only;
 //! installed Host/Guardian behavior has independent acceptance owners.
-#![allow(clippy::expect_used)] // Test fixtures and OS tool oracles must fail loudly on setup faults.
+#![allow(
+    clippy::expect_used,
+    reason = "Test fixtures and OS tool oracles must fail loudly on setup faults"
+)]
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -10,10 +13,14 @@ use std::process::Command;
 
 use tempfile::TempDir;
 
+use super::assemble::{
+    DmgCopyFailure, create_image, create_image_with, inventory, retry_busy_creation,
+};
 use super::capture::{Capture, ReceiptKind, copy_executable, create_0755_directory, digest_file};
+use super::tool_output::{ToolOutput, run};
 use super::{
-    MacosExecutableInput, MacosGeneratedFile, MacosPackageInput, ProducedMacosLocal,
-    produce_macos_local, validate_macos_executable_metadata,
+    MacosExecutableInput, MacosGeneratedFile, MacosMainRequest, MacosPackError, MacosPackageInput,
+    ProducedMacosLocal, produce_macos_local, validate_macos_executable_metadata,
 };
 use crate::MacosBundleMetadata;
 
@@ -31,8 +38,10 @@ fn fixture(root: &Path) -> MacosPackageInput {
             version: "1.2.3".to_owned(),
             bundle_version: "4".to_owned(),
             minimum_system_version: "13.0".to_owned(),
-            icon: false,
-            bun_sha256: [0; 32],
+            compiled_main: false,
+            bun_tree_sha256: [0; 32],
+            boot_sha256: [0; 32],
+            icon_sha256: None,
         },
         host: MacosExecutableInput {
             path: PathBuf::from("host"),
@@ -44,6 +53,7 @@ fn fixture(root: &Path) -> MacosPackageInput {
             sha256: [0; 32],
             version: "test-bun-1".to_owned(),
         },
+        main: MacosMainRequest::Ordinary,
         entry: "assets/main.js".to_owned(),
         renderer: None,
         resources: vec!["assets".to_owned()],
@@ -55,11 +65,35 @@ fn fixture(root: &Path) -> MacosPackageInput {
     }
 }
 
-fn must_fail_before_publication(input: &MacosPackageInput) {
+/// The fixture has no Host or Bun file, so packaging it always fails in the end. Only the
+/// phase shows that it failed for the reason under test.
+fn must_fail_before_publication(input: &MacosPackageInput, phase: &str) {
     let output = input.project_root.join("output");
     let error = produce_macos_local(input).expect_err("invalid build must refuse");
-    assert_eq!(error.code(), "KELD-PACK-014", "{error}");
+    assert_eq!(
+        (error.code(), error.phase),
+        ("KELD-PACK-014", phase),
+        "{error}"
+    );
     assert!(!output.exists(), "failed build must not publish: {error}");
+}
+
+#[test]
+fn a_directory_that_holds_only_declarations_is_left_out_with_them() {
+    let dir = TempDir::new().expect("temporary project");
+    let request = fixture(dir.path());
+    let package = request.project_root.join("assets/node_modules/a");
+    fs::create_dir_all(package.join("types/deep")).expect("declaration folders");
+    fs::create_dir(package.join("empty")).expect("folder that was empty before");
+    for file in ["index.js", "types/a.d.ts", "types/deep/b.d.ts"] {
+        fs::write(package.join(file), b"x").expect("package file");
+    }
+    let capture = Capture::plan(&request).expect("plan");
+    let below: Vec<_> = capture
+        .paths()
+        .filter_map(|path| path.strip_prefix("assets/node_modules/a/"))
+        .collect();
+    assert_eq!(below, ["empty", "index.js"]);
 }
 
 #[test]
@@ -72,7 +106,7 @@ fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
         Capture::plan(&request).is_err(),
         "symlink traversal must refuse"
     );
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "no-follow resource open");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
@@ -90,7 +124,7 @@ fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
         Capture::plan(&request).is_err(),
         "a generated file cannot also be a parent directory"
     );
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "generated leaf");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
@@ -98,12 +132,12 @@ fn rejects_project_symlinks_escaping_paths_and_generated_collisions() {
         path: "keld.permissions.jsonc".into(),
         bytes: vec![1],
     });
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "generated leaf");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
     request.resources.push("../outside".to_owned());
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "path admission");
 }
 
 #[test]
@@ -117,7 +151,7 @@ fn qualified_stage_graph_leaf_is_generated_only() {
         Capture::plan(&request).is_err(),
         "a selected authoring resource must not own the generated graph destination"
     );
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "resource plan");
 
     request.resources = vec!["assets".to_owned()];
     request.generated.push(MacosGeneratedFile {
@@ -250,6 +284,10 @@ fn rejects_conventional_secret_resources_even_beneath_selected_asset_directories
         "SERVICE-ACCOUNT.JSON",
         "id_rsa",
         "ID_ED25519",
+        "id_ecdsa",
+        "ID_DSA",
+        ".git-credentials",
+        ".envrc",
         "server.PEM",
         "client.key",
         "Auth.P8",
@@ -316,7 +354,7 @@ fn rejects_modified_source_native_resource_and_overlapping_output() {
         b"\xcf\xfa\xed\xfe\x0c\x00\x00\x01",
     )
     .expect("native resource");
-    must_fail_before_publication(&request);
+    must_fail_before_publication(&request, "resource native code");
 
     let dir = TempDir::new().expect("temporary project");
     request = fixture(dir.path());
@@ -343,7 +381,6 @@ fn refuses_preexisting_output_with_real_native_pinned_inputs() {
     run_tool(sign_bun);
     request.host.sha256 = digest_file(&host).expect("qualified test Host hash");
     request.bun.sha256 = digest_file(&bun).expect("qualified signed test Bun hash");
-    request.metadata.bun_sha256 = request.bun.sha256;
     let output = request.project_root.join("output");
     fs::create_dir(&output).expect("existing output");
     fs::write(output.join("keep"), b"must survive").expect("existing output contents");
@@ -471,7 +508,6 @@ fn native_assembly_verifies_app_image_copy_and_rejects_mutations() {
     run_tool(sign_bun);
     request.host.sha256 = digest_file(&host).expect("fixture Host hash");
     request.bun.sha256 = digest_file(&bun).expect("fixture Bun hash");
-    request.metadata.bun_sha256 = request.bun.sha256;
     let original_bun = request.bun.sha256;
     let output = produce_macos_local(&request).expect("real native package, DMG and copy");
     assert_signed_package_receipt(&output, &original_bun);
@@ -629,7 +665,7 @@ fn assert_corrupted_image_rejected(directory: &Path, dmg: &Path) {
         .expect("disposable corrupted image");
     let length = image.metadata().expect("size").len();
     assert!(length > 4096, "a real disk image is required");
-    // UDZO carries its required 512-byte UDIF trailer at EOF. A midpoint
+    // The image carries its required 512-byte UDIF trailer at EOF. A midpoint
     // bit flip can hit an unchecked extent; remove known container data instead.
     let trailer_offset = length - 512;
     image
@@ -671,4 +707,167 @@ fn assert_corrupted_image_rejected(directory: &Path, dmg: &Path) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn disk_image_is_sized_from_file_lengths_not_from_occupied_blocks() {
+    let temp = TempDir::new().expect("image fixture");
+    let root = fs::canonicalize(temp.path()).expect("canonical fixture root");
+    let source = root.join("source");
+    let app = source.join("Fixture.app");
+    fs::create_dir_all(&app).expect("image source");
+    for directory in [&source, &app] {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o755)).expect("directory mode");
+    }
+    let file = File::create(app.join("payload")).expect("payload");
+    file.set_len(64 * 1024 * 1024).expect("payload length");
+    file.set_permissions(fs::Permissions::from_mode(0o644))
+        .expect("payload mode");
+    let metadata = file.metadata().expect("payload metadata");
+    assert!(
+        metadata.blocks() * 512 < metadata.len() / 2,
+        "the payload must occupy fewer blocks than its length"
+    );
+    let members = inventory(&app).expect("exact file lengths");
+    let image = root.join("fixture.dmg");
+    create_image(&source, "Keld Image Size Fixture", &members, &image)
+        .expect("an image that holds every file at its full length");
+}
+
+#[test]
+fn a_failed_image_creation_detaches_the_volume_it_leaves() {
+    let directory = tempfile::tempdir().expect("owned image fixture");
+    let root = fs::canonicalize(directory.path()).expect("canonical fixture root");
+    let source = root.join("image-source");
+    fs::create_dir(&source).expect("image folder");
+    fs::write(source.join("member"), b"member").expect("image member");
+    let image = root.join("fixture.dmg");
+    let create = || create_image(&source, "Keld Image Recovery Fixture", &[], &image);
+    create().expect("first image");
+    // A killed `hdiutil create` leaves its image attached at this same path.
+    // Attaching the finished image gives that state without a timed kill.
+    let attached = Command::new("/usr/bin/hdiutil")
+        .args(["attach", "-nomount", "-readonly"])
+        .arg(&image)
+        .output()
+        .expect("attach fixture image");
+    assert!(attached.status.success(), "{attached:?}");
+    let listed = || {
+        let info = Command::new("/usr/bin/hdiutil")
+            .arg("info")
+            .output()
+            .expect("attached images");
+        String::from_utf8_lossy(&info.stdout).contains(image.to_str().expect("UTF-8 image path"))
+    };
+    assert!(listed(), "the fixture image must be attached first");
+
+    let failure = create().expect_err("the image already exists");
+
+    assert!(!listed(), "{failure:?}");
+}
+
+/// Hold the first working volume until the native command finishes. Release
+/// it before Pack checks for a leftover attachment, even on creation failure.
+#[test]
+fn an_image_whose_working_volume_was_busy_is_created_again() {
+    let directory = tempfile::tempdir().expect("owned image fixture");
+    let root = fs::canonicalize(directory.path()).expect("canonical fixture root");
+    let source = root.join("image-source");
+    fs::create_dir(&source).expect("image folder");
+    fs::write(source.join("member"), vec![7_u8; 4 * 1024 * 1024]).expect("image member");
+    let image = root.join("fixture.dmg");
+    let name = root.file_name().expect("unique fixture name");
+    let volume = format!(
+        "Keld Busy Volume {}",
+        name.to_string_lossy().trim_start_matches('.')
+    );
+    let working = Path::new("/Volumes").join(&volume);
+    assert!(
+        matches!(fs::symlink_metadata(&working), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+        "the fixture mount path must be absent"
+    );
+    let system = fs::metadata("/Volumes").expect("mount directory").dev();
+    let mut first_held = None;
+    let created = create_image_with(&source, &volume, &[], &image, |cmd, phase| {
+        if first_held.is_some() {
+            return run(cmd, phase);
+        }
+        std::thread::scope(|scope| {
+            let creating = scope.spawn(|| run(cmd, phase));
+            let mut held = None;
+            while !creating.is_finished() {
+                if let Ok(mount) = fs::symlink_metadata(&working)
+                    && mount.is_dir()
+                    && mount.dev() != system
+                    && let Ok(file) = File::open(&working)
+                    && file.metadata().is_ok_and(|opened| {
+                        opened.dev() == mount.dev() && opened.ino() == mount.ino()
+                    })
+                {
+                    held = Some(file);
+                    break;
+                }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "poll the mount only while the bounded native command runs"
+                )]
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let result = creating.join().expect("native image creation");
+            // The handle survives until we collect the first result. The
+            // second attempt proves busy, but cannot identify its cause.
+            first_held = Some(held.is_some());
+            drop(held);
+            result
+        })
+    });
+    assert_eq!(
+        first_held,
+        Some(true),
+        "the fixture must hold the first working volume until it collects the result"
+    );
+    let output = created.expect("the image is created once the volume is free");
+    assert!(
+        output.stderr.contains("created on attempt 2"),
+        "the first attempt must have found the volume busy: {output:?}"
+    );
+    assert!(image.is_file());
+}
+
+#[test]
+fn a_busy_attempt_removes_only_the_unfinished_image_it_wrote() {
+    let directory = tempfile::tempdir().expect("owned image fixture");
+    let image = directory.path().join("fixture.dmg");
+    let busy = || {
+        let detail = "hdiutil: create failed - Resource busy";
+        DmgCopyFailure::Clean(MacosPackError::new("DMG creation", detail))
+    };
+    let mut attempts = 0;
+    let created = retry_busy_creation(&image, || {
+        attempts += 1;
+        assert!(
+            !image.exists(),
+            "`hdiutil create` refuses a path that exists"
+        );
+        fs::write(&image, b"image").expect("fixture image");
+        if attempts == 1 {
+            Err(busy())
+        } else {
+            Ok(ToolOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+            })
+        }
+    })
+    .expect("the second attempt succeeds");
+    assert!(created.stderr.contains("created on attempt 2"));
+
+    let mut attempts = 0;
+    retry_busy_creation(&image, || {
+        attempts += 1;
+        Err(busy())
+    })
+    .expect_err("an image that was there before is not ours to replace");
+    assert_eq!(attempts, 1);
+    assert_eq!(fs::read(&image).expect("earlier image"), b"image");
 }

@@ -16,11 +16,17 @@ pub use host_messages::HostRendererMessage;
 use core::fmt;
 use core::num::{NonZeroU16, NonZeroU32};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Maximum application bytes admitted by one renderer invoke.
 pub const MAX_RENDERER_PAYLOAD_LEN: usize = 4096;
+
+/// Maximum endpoint value bytes one named Send or addressed event carries.
+/// Equals `keld_ipc::compat_control::COMPAT_VALUE_BYTES`; keld-core asserts it.
+pub const MAX_COMPAT_PAYLOAD_LEN: usize = 8 * 1024 * 1024;
 
 /// Maximum encoded private renderer envelope accepted by the pure decoder.
 ///
@@ -30,8 +36,9 @@ pub const MAX_RENDERER_PAYLOAD_LEN: usize = 4096;
 pub const MAX_WV_LINK_ENVELOPE_LEN: usize = 64 * 1024;
 
 /// Maximum copied app-role local argument envelope before strict decoding.
-/// Transport v2 still uses its narrower own envelope/control bounds.
-pub const MAX_APP_WV_LINK_ENVELOPE_LEN: usize = 512 * 1024;
+/// JSON escaping at most doubles document text (quote, backslash, newline), and
+/// one base64 Send is smaller. Every other v2 kind keeps its narrower bound.
+pub const MAX_APP_WV_LINK_ENVELOPE_LEN: usize = 2 * MAX_COMPAT_PAYLOAD_LEN + 512 * 1024;
 
 /// Fail-closed reason produced before renderer work reaches app dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +47,8 @@ pub enum WvLinkRejectReason {
     MalformedEnvelope,
     /// The private envelope version is not `1`.
     UnsupportedVersion,
-    /// The application payload exceeds [`MAX_RENDERER_PAYLOAD_LEN`].
+    /// The payload exceeds [`MAX_RENDERER_PAYLOAD_LEN`] for an invoke or
+    /// [`MAX_COMPAT_PAYLOAD_LEN`] for a named Send.
     PayloadTooLarge,
     /// The renderer-local request identifier is zero.
     ZeroRequest,
@@ -137,6 +145,53 @@ impl<'de> Deserialize<'de> for BoundedPayload {
         }
 
         deserializer.deserialize_seq(PayloadVisitor)
+    }
+}
+
+/// A numeric invoke carries a byte array; a named Send carries base64 text, so a
+/// document does not cross the JSON boundary as one number per byte.
+#[derive(Debug)]
+enum CompatPayload {
+    Bytes(BoundedPayload),
+    Base64(BoundedPayload),
+}
+
+impl<'de> Deserialize<'de> for CompatPayload {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PayloadVisitor;
+        impl<'de> Visitor<'de> for PayloadVisitor {
+            type Value = CompatPayload;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a bounded byte array or base64 text")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                BoundedPayload::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))
+                    .map(CompatPayload::Bytes)
+            }
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<Self::Value, E> {
+                let too_large = |bytes| BoundedPayload {
+                    bytes,
+                    too_large: true,
+                };
+                if text.len() > MAX_COMPAT_PAYLOAD_LEN.div_ceil(3) * 4 {
+                    return Ok(CompatPayload::Base64(too_large(Vec::new())));
+                }
+                let bytes = BASE64
+                    .decode(text)
+                    .map_err(|_| E::custom("payload is not canonical base64"))?;
+                Ok(CompatPayload::Base64(
+                    if bytes.len() > MAX_COMPAT_PAYLOAD_LEN {
+                        too_large(Vec::new())
+                    } else {
+                        BoundedPayload {
+                            bytes,
+                            too_large: false,
+                        }
+                    },
+                ))
+            }
+        }
+        deserializer.deserialize_any(PayloadVisitor)
     }
 }
 
@@ -240,15 +295,6 @@ pub fn decode_wv_link(input: &[u8]) -> Result<WvLinkEnvelope, WvLinkRejectReason
     }
 }
 
-/// Endpoint construction selects a protocol; hostile input cannot downgrade it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WvLinkMode {
-    /// Existing KEL142 numeric-only protocol.
-    LegacyV1,
-    /// Approved GH540 closed extension on the same endpoint/ledger.
-    CompatV2,
-}
-
 /// Exact addressed event consumer terminal state, independent of transport release.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "status", deny_unknown_fields)]
@@ -282,7 +328,7 @@ enum CompatChannel {
 // depth adds at most3 JSON levels. Fixed tag/key spelling adds less than16KiB.
 const MAX_LOCAL_SYNTAX_NODES: usize = 2_048;
 const MAX_LOCAL_SYNTAX_DEPTH: usize = 64;
-const MAX_LOCAL_SYNTAX_BYTES: usize = 65_536 + 16_384;
+const MAX_LOCAL_SYNTAX_BYTES: usize = MAX_COMPAT_PAYLOAD_LEN + 16_384;
 #[derive(Default)]
 struct LocalSyntaxBudget {
     nodes: usize,
@@ -424,13 +470,13 @@ impl<'de> Deserialize<'de> for BoundedLocalArguments {
         impl<'de> DeserializeSeed<'de> for RejectSeventeenth {
             type Value = ();
             fn deserialize<D: Deserializer<'de>>(self, _deserializer: D) -> Result<(), D::Error> {
-                Err(D::Error::custom("more than16 local arguments"))
+                Err(D::Error::custom("more than 16 local arguments"))
             }
         }
         impl<'de> Visitor<'de> for Arguments {
             type Value = BoundedLocalArguments;
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("at most16 bounded local arguments")
+                f.write_str("at most 16 bounded local arguments")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut budget = LocalSyntaxBudget::default();
@@ -469,7 +515,7 @@ struct RawCompatEnvelope {
     #[serde(default)]
     channel: Field<CompatChannel>,
     #[serde(default)]
-    payload: Field<BoundedPayload>,
+    payload: Field<CompatPayload>,
     #[serde(default)]
     disposition: Field<WvConsumerDisposition>,
     #[serde(default)]
@@ -482,6 +528,26 @@ struct RawCompatEnvelope {
     methods: Field<Vec<String>>,
 }
 
+/// Accept only named fields without replacing the bounded field decoders:
+/// serde would otherwise also admit a positional array for the same struct.
+fn require_named_root(input: &[u8]) -> Result<(), WvLinkRejectReason> {
+    if input
+        .iter()
+        .copied()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+        == Some(b'{')
+    {
+        Ok(())
+    } else {
+        Err(WvLinkRejectReason::MalformedEnvelope)
+    }
+}
+
+fn decode_named_compat_envelope(input: &[u8]) -> Result<RawCompatEnvelope, WvLinkRejectReason> {
+    require_named_root(input)?;
+    serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)
+}
+
 fn valid_document(value: &str) -> bool {
     value.len() == 32
         && value
@@ -489,20 +555,15 @@ fn valid_document(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-/// Decode the construction-selected private protocol using this one parser owner.
-/// The legacy entry point below remains exact v1 and never auto-negotiates input.
-pub fn decode_wv_link_for_mode(
-    input: &[u8],
-    mode: WvLinkMode,
-) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
-    if mode == WvLinkMode::LegacyV1 {
-        return decode_wv_link(input);
-    }
+/// Decode the v2 protocol of a compatibility endpoint. Endpoint construction
+/// selects it: [`decode_wv_link`] stays exact v1, and input never negotiates.
+pub fn decode_compat_wv_link(input: &[u8]) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
     if input.len() > MAX_WV_LINK_ENVELOPE_LEN {
         return Err(WvLinkRejectReason::MalformedEnvelope);
     }
-    let raw: RawCompatEnvelope =
-        serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)?;
+    // Keep the v1 security fix: serde diagnostics can contain hostile field
+    // names, so no error text may decide whether payload overflow occurred.
+    let raw = decode_named_compat_envelope(input)?;
     decode_raw_compat(raw, input.len())
 }
 fn local_fields_absent(raw: &RawCompatEnvelope) -> bool {
@@ -520,7 +581,8 @@ fn decode_raw_compat(
     raw: RawCompatEnvelope,
     input_len: usize,
 ) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
-    if input_len > MAX_WV_LINK_ENVELOPE_LEN || !local_fields_absent(&raw) {
+    // Only a named Send carries a document; its payload has its own bound.
+    if (input_len > MAX_WV_LINK_ENVELOPE_LEN && raw.kind != "send") || !local_fields_absent(&raw) {
         return Err(WvLinkRejectReason::MalformedEnvelope);
     }
     if raw.v != 2 {
@@ -538,7 +600,7 @@ fn decode_raw_compat(
                 Field::Present(document),
                 Field::Present(request),
                 Field::Present(CompatChannel::Numeric(channel)),
-                Field::Present(payload),
+                Field::Present(CompatPayload::Bytes(payload)),
             ) = (raw.document, raw.request, raw.channel, raw.payload)
             else {
                 return Err(WvLinkRejectReason::MalformedEnvelope);
@@ -548,6 +610,9 @@ fn decode_raw_compat(
             }
             if !valid_document(&document) {
                 return Err(WvLinkRejectReason::InvalidDocument);
+            }
+            if payload.too_large {
+                return Err(WvLinkRejectReason::PayloadTooLarge);
             }
             Ok(WvLinkEnvelope::Invoke {
                 document,
@@ -566,7 +631,7 @@ fn decode_raw_compat(
                 Field::Present(document),
                 Field::Present(message),
                 Field::Present(CompatChannel::Named(channel)),
-                Field::Present(payload),
+                Field::Present(CompatPayload::Base64(payload)),
             ) = (raw.document, raw.message, raw.channel, raw.payload)
             else {
                 return Err(WvLinkRejectReason::MalformedEnvelope);
@@ -579,6 +644,9 @@ fn decode_raw_compat(
             }
             if channel.len() > 256 {
                 return Err(WvLinkRejectReason::InvalidNamedChannel);
+            }
+            if payload.too_large {
+                return Err(WvLinkRejectReason::PayloadTooLarge);
             }
             Ok(WvLinkEnvelope::Send {
                 document,
@@ -665,7 +733,13 @@ mod compat_v2_tests {
     use super::*;
     const DOC: &str = "0123456789abcdef0123456789abcdef";
     fn decode(value: &str) -> Result<WvLinkEnvelope, WvLinkRejectReason> {
-        decode_wv_link_for_mode(value.as_bytes(), WvLinkMode::CompatV2)
+        decode_compat_wv_link(value.as_bytes())
+    }
+    fn send_of(payload: &[u8]) -> String {
+        format!(
+            r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"el:x","payload":"{}"}}"#,
+            BASE64.encode(payload)
+        )
     }
     #[test]
     fn protocol_mode_never_negotiates_or_downgrades() {
@@ -680,11 +754,45 @@ mod compat_v2_tests {
         assert_eq!(decode(r#"{"v":2,"kind":"bind"}"#), Ok(WvLinkEnvelope::Bind));
     }
     #[test]
+    fn compat_envelope_requires_a_named_root() {
+        let named = b" \t\r\n{\"v\":2,\"kind\":\"bind\"}";
+        assert_eq!(decode_compat_wv_link(named), Ok(WvLinkEnvelope::Bind));
+        assert!(matches!(
+            decode_app_wv_link(named),
+            Ok(AppWvLinkEnvelope::Transport(WvLinkEnvelope::Bind))
+        ));
+        for positional in [br#"[2,"bind"]"#.as_slice(), b"[]"] {
+            assert_eq!(
+                decode_compat_wv_link(positional),
+                Err(WvLinkRejectReason::MalformedEnvelope)
+            );
+            assert!(matches!(
+                decode_app_wv_link(positional),
+                Err(WvLinkRejectReason::MalformedEnvelope)
+            ));
+        }
+    }
+    #[test]
     fn named_send_and_consumer_have_closed_distinct_shapes() {
         let send = format!(
-            r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"el:rendererReq","payload":[0,255]}}"#
+            r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"el:rendererReq","payload":"AP8="}}"#
         );
-        assert!(matches!(decode(&send),Ok(WvLinkEnvelope::Send {message,..}) if message.get()==1));
+        assert!(
+            matches!(decode(&send),Ok(WvLinkEnvelope::Send {message, payload, ..}) if message.get()==1 && payload == [0, 255])
+        );
+        // One encoding per kind: no number list, padding-free or stray base64.
+        for payload in [
+            "[0,255]",
+            r#""AP8""#,
+            r#""AP9=""#,
+            r#""AP8=\n""#,
+            r#""A P8=""#,
+        ] {
+            assert!(
+                decode(&send.replace(r#""AP8=""#, payload)).is_err(),
+                "{payload}"
+            );
+        }
         for extra in [
             r#", "request":1"#,
             r#", "message":2"#,
@@ -707,13 +815,24 @@ mod compat_v2_tests {
     }
     #[test]
     fn payload_and_literal_utf8_channel_boundaries_are_independent() {
-        for (size, allowed) in [(4096, true), (4097, false)] {
-            let payload = vec![255_u8; size];
-            let value = format!(
-                r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"el:x","payload":{}}}"#,
-                serde_json::to_string(&payload).expect("JSON")
-            );
-            assert_eq!(decode(&value).is_ok(), allowed);
+        for (size, allowed) in [
+            (4097, true),
+            (MAX_COMPAT_PAYLOAD_LEN, true),
+            (MAX_COMPAT_PAYLOAD_LEN + 1, false),
+            (MAX_COMPAT_PAYLOAD_LEN + 64, false),
+        ] {
+            let value = send_of(&vec![255_u8; size]);
+            // The app role alone carries a document; the trusted role cannot.
+            assert_eq!(decode(&value).is_ok(), size == 4097);
+            match decode_app_wv_link(value.as_bytes()) {
+                Ok(AppWvLinkEnvelope::Transport(WvLinkEnvelope::Send { payload, .. })) => {
+                    assert!(allowed && payload.len() == size);
+                }
+                other => assert!(
+                    !allowed && matches!(other, Err(WvLinkRejectReason::PayloadTooLarge)),
+                    "{size}"
+                ),
+            }
         }
         for (count, allowed) in [(128, true), (129, false)] {
             let topic = "\u{00e9}".repeat(count);
@@ -723,9 +842,64 @@ mod compat_v2_tests {
                 "fixture has exactly two UTF-8 bytes per scalar"
             );
             let value = format!(
-                r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"{topic}","payload":[]}}"#
+                r#"{{"v":2,"kind":"send","document":"{DOC}","message":1,"channel":"{topic}","payload":""}}"#
             );
             assert_eq!(decode(&value).is_ok(), allowed);
+        }
+    }
+    #[test]
+    fn v2_typed_payload_overflow_cannot_be_spoofed_by_json_diagnostics() {
+        // Serde includes hostile field names in its diagnostic text. The old
+        // text-sentinel classifier returned PayloadTooLarge for this key.
+        let spoofed = br#"{"v":2,"kind":"bind","keld-wv-link-payload-too-large":true}"#;
+        assert_eq!(
+            decode_compat_wv_link(spoofed),
+            Err(WvLinkRejectReason::MalformedEnvelope)
+        );
+        assert!(matches!(
+            decode_app_wv_link(spoofed),
+            Err(WvLinkRejectReason::MalformedEnvelope)
+        ));
+        let spoofed_kind = br#"{"v":2,"kind":"keld-wv-link-payload-too-large"}"#;
+        assert_eq!(
+            decode_compat_wv_link(spoofed_kind),
+            Err(WvLinkRejectReason::MalformedEnvelope)
+        );
+        assert!(matches!(
+            decode_app_wv_link(spoofed_kind),
+            Err(WvLinkRejectReason::MalformedEnvelope)
+        ));
+
+        {
+            let kind = "invoke";
+            for count in [MAX_RENDERER_PAYLOAD_LEN, MAX_RENDERER_PAYLOAD_LEN + 1] {
+                let payload = vec![255_u8; count];
+                let input = serde_json::to_vec(&serde_json::json!({
+                    "v": 2, "kind": "invoke", "document": DOC,
+                    "request": 1, "channel": 1, "payload": payload,
+                }))
+                .expect("bounded test envelope");
+                assert!(input.len() <= MAX_WV_LINK_ENVELOPE_LEN);
+
+                let v2 = decode_compat_wv_link(&input);
+                let app = decode_app_wv_link(&input);
+                if count == MAX_RENDERER_PAYLOAD_LEN {
+                    assert!(
+                        matches!(&v2, Ok(WvLinkEnvelope::Invoke { payload, .. }) if payload.len() == count),
+                        "{kind} must admit its exact 4096-byte bound"
+                    );
+                    assert!(
+                        matches!(app, Ok(AppWvLinkEnvelope::Transport(_))),
+                        "{kind} must reach the app-role transport"
+                    );
+                } else {
+                    assert_eq!(v2, Err(WvLinkRejectReason::PayloadTooLarge), "{kind}");
+                    assert!(
+                        matches!(app, Err(WvLinkRejectReason::PayloadTooLarge)),
+                        "{kind} must report a typed payload overflow in the app role"
+                    );
+                }
+            }
         }
     }
 }
@@ -796,15 +970,15 @@ pub enum AppWvLinkEnvelope {
         /// Actual exact four-function registry.
         methods: Vec<String>,
     },
-    /// Actual local cleanup completed; transport credit is independently owned.
-    ReleaseCall {
+    /// Original Function invocation turn ended, possibly with retained bookkeeping.
+    CallFinished {
         /// Current world credential.
         document: String,
         /// Original local correlation.
         call: u32,
     },
-    /// Original Function invocation turn ended, possibly with retained bookkeeping.
-    CallFinished {
+    /// Actual local cleanup completed; transport credit is independently owned.
+    ReleaseCall {
         /// Current world credential.
         document: String,
         /// Original local correlation.
@@ -817,8 +991,9 @@ pub fn decode_app_wv_link(input: &[u8]) -> Result<AppWvLinkEnvelope, WvLinkRejec
     if input.len() > MAX_APP_WV_LINK_ENVELOPE_LEN {
         return Err(WvLinkRejectReason::MalformedEnvelope);
     }
-    let raw: RawCompatEnvelope =
-        serde_json::from_slice(input).map_err(|_| WvLinkRejectReason::MalformedEnvelope)?;
+    // The shared bounded payload visitor carries typed overflow state.
+    // Error text may include attacker-controlled keys and is never evidence.
+    let raw = decode_named_compat_envelope(input)?;
     decode_raw_app(raw, input.len())
 }
 
@@ -1011,7 +1186,7 @@ mod app_local_decode_tests {
             decode_app_wv_link(call),
             Ok(AppWvLinkEnvelope::Call(_))
         ));
-        assert!(decode_wv_link_for_mode(call, WvLinkMode::CompatV2).is_err());
+        assert!(decode_compat_wv_link(call).is_err());
         for field in [
             r#", "channel":"rendererReq""#,
             r#", "call":2"#,

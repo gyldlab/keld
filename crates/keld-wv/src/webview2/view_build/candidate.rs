@@ -33,6 +33,7 @@ impl NativeBuild {
             saved_permissions_reconciled,
             candidate: None,
             completed: None,
+            diagnostic_runtime_version: None,
         }
     }
 

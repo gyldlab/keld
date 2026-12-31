@@ -1,5 +1,5 @@
 //! Actual `RolePreparer` and bootstrap provisioning, without executing a child.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::RoleSourceRecheck;
 use crate::ChildPreparer;
 use crate::role::{RoleConfig, RoleEvent, RoleGenerationOwner, RoleOwner, RolePreparer};
@@ -51,7 +51,7 @@ fn preparer(config: RoleConfig) -> (RolePreparer, mpsc::Receiver<RoleEvent>) {
 fn initial_recheck_refusal_cannot_provision_a_bootstrap_generation() {
     let source = source(true);
     let (mut owner, observed) =
-        preparer(RoleConfig::new("unused-no-child").source_recheck(source.clone()));
+        preparer(RoleConfig::new("unused-no-child").source_recheck(Arc::<Source>::clone(&source)));
     let Err(error) = owner.prepare(1) else {
         panic!("changed input must refuse");
     };
@@ -71,7 +71,7 @@ fn initial_recheck_refusal_cannot_provision_a_bootstrap_generation() {
 fn repeated_actual_preparation_rechecks_before_any_successor_provision() {
     let source = source(false);
     let (mut owner, observed) =
-        preparer(RoleConfig::new("unused-no-child").source_recheck(source.clone()));
+        preparer(RoleConfig::new("unused-no-child").source_recheck(Arc::<Source>::clone(&source)));
     let first = owner.prepare(1).expect("actual first bootstrap listener");
     assert!(matches!(
         observed.try_recv(),

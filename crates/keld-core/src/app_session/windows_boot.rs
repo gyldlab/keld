@@ -95,7 +95,9 @@ pub(super) fn original_primary_config(
             || std::ffi::OsString::from("bun"),
             |path| path.as_os_str().to_owned(),
         ))
-        .source_recheck(graph.clone())
+        .source_recheck(Arc::<super::graph_contract::AdmittedStageGraph>::clone(
+            graph,
+        ))
         .env_remove(keld_runtime::primary::BUN_OPTIONS_ENV)
         .arg("--define=process.env.KELD_NATIVE_WINDOW_FACADE:\"1\"")
         .arg("--define=__KELD_RUNTIME_PROCESS_FACTS__:true"),

@@ -47,7 +47,10 @@ impl Refusal {
     }
 }
 
-#[allow(unsafe_code)] // UI-owned SDK event registration; no pointer escapes its owner.
+#[allow(
+    unsafe_code,
+    reason = "UI-owned SDK event registration; no pointer escapes its owner."
+)]
 pub(super) fn register(
     core: &ICoreWebView2,
     handler: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2WebResourceRequestedEventHandler,
@@ -59,7 +62,10 @@ pub(super) fn register(
     Ok(token)
 }
 
-#[allow(unsafe_code)] // Fixed file-only filter on the retained UI-owned core.
+#[allow(
+    unsafe_code,
+    reason = "Fixed file-only filter on the retained UI-owned core."
+)]
 pub(super) fn add_filter(core: &ICoreWebView2, workers: bool) -> WinResult<()> {
     let core = core.cast::<ICoreWebView2_22>()?;
     let kinds = if workers {
@@ -80,7 +86,10 @@ pub(super) fn add_filter(core: &ICoreWebView2, workers: bool) -> WinResult<()> {
     }
 }
 
-#[allow(unsafe_code)] // Remove only the exact worker filter after a successor owns it.
+#[allow(
+    unsafe_code,
+    reason = "Remove only the exact worker filter after a successor owns it."
+)]
 pub(super) fn remove_worker_filter(core: &ICoreWebView2) -> WinResult<()> {
     let core = core.cast::<ICoreWebView2_22>()?;
     // SAFETY: same retained core, fixed filter and flags used at registration.
@@ -94,7 +103,10 @@ pub(super) fn remove_worker_filter(core: &ICoreWebView2) -> WinResult<()> {
     }
 }
 
-#[allow(unsafe_code)] // Bounded getters on callback-owned native request objects.
+#[allow(
+    unsafe_code,
+    reason = "Bounded getters on callback-owned native request objects."
+)]
 pub(super) fn capture(
     args: &ICoreWebView2WebResourceRequestedEventArgs,
     source_kind: COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS,
@@ -175,7 +187,10 @@ pub(super) fn capture(
     })
 }
 
-#[allow(unsafe_code)] // Scalar source-kind getter on the exact callback object.
+#[allow(
+    unsafe_code,
+    reason = "Scalar source-kind getter on the exact callback object."
+)]
 pub(super) fn source_kind(
     args: &ICoreWebView2WebResourceRequestedEventArgs,
 ) -> WinResult<COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS> {
@@ -193,7 +208,10 @@ pub(super) fn source_kind(
     Ok(source_kind)
 }
 
-#[allow(unsafe_code)] // Bounded actual method and nullable body presence, without reading content.
+#[allow(
+    unsafe_code,
+    reason = "Bounded actual method and nullable body presence, without reading content."
+)]
 pub(in super::super) fn require_get_without_body(
     request: &ICoreWebView2WebResourceRequest,
 ) -> WinResult<()> {
@@ -211,7 +229,10 @@ pub(in super::super) fn require_get_without_body(
     Ok(())
 }
 
-#[allow(unsafe_code)] // Preserve nullable COM content without reading a body/stream.
+#[allow(
+    unsafe_code,
+    reason = "Preserve nullable COM content without reading a body/stream."
+)]
 fn has_content(request: &ICoreWebView2WebResourceRequest) -> WinResult<bool> {
     let mut raw = std::ptr::null_mut();
     // SAFETY: same UI-owned request and one initialized nullable out-pointer.
@@ -230,7 +251,10 @@ fn has_content(request: &ICoreWebView2WebResourceRequest) -> WinResult<bool> {
     Ok(content.is_some())
 }
 
-#[allow(unsafe_code)] // Native deferral remains entirely with the UI pending record.
+#[allow(
+    unsafe_code,
+    reason = "Native deferral remains entirely with the UI pending record."
+)]
 pub(super) fn defer(
     args: &ICoreWebView2WebResourceRequestedEventArgs,
 ) -> WinResult<ICoreWebView2Deferral> {
@@ -239,7 +263,10 @@ pub(super) fn defer(
     unsafe { args.GetDeferral() }
 }
 
-#[allow(unsafe_code)] // Fixed empty refusal prevents fallback to Chromium's file loader.
+#[allow(
+    unsafe_code,
+    reason = "Fixed empty refusal prevents fallback to Chromium's file loader."
+)]
 pub(super) fn refuse(
     environment: &ICoreWebView2Environment,
     args: &ICoreWebView2WebResourceRequestedEventArgs,
@@ -258,7 +285,10 @@ pub(super) fn refuse(
     unsafe { args.SetResponse(&response) }
 }
 
-#[allow(unsafe_code)] // SDK-owned memory stream is created and passed only on the STA.
+#[allow(
+    unsafe_code,
+    reason = "SDK-owned memory stream is created and passed only on the STA."
+)]
 pub(super) fn response(
     environment: &ICoreWebView2Environment,
     body: &VerifiedBytes,
@@ -293,7 +323,10 @@ pub(super) fn response(
     unsafe { environment.CreateWebResourceResponse(&stream, 200, w!("OK"), &headers) }
 }
 
-#[allow(unsafe_code)] // One checked response effect on the exact pending native request.
+#[allow(
+    unsafe_code,
+    reason = "One checked response effect on the exact pending native request."
+)]
 pub(super) fn set_response(
     args: &ICoreWebView2WebResourceRequestedEventArgs,
     response: &ICoreWebView2WebResourceResponse,
@@ -302,7 +335,10 @@ pub(super) fn set_response(
     unsafe { args.SetResponse(response) }
 }
 
-#[allow(unsafe_code)] // Caller consumes the sole deferral before crossing this boundary.
+#[allow(
+    unsafe_code,
+    reason = "Caller consumes the sole deferral before crossing this boundary."
+)]
 pub(super) fn complete(deferral: ICoreWebView2Deferral) -> WinResult<()> {
     // SAFETY: this is the unique pending record's real deferral. It is moved out
     // before entry, so failure/reentry never retries Complete on the same object.

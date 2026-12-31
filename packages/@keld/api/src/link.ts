@@ -1,8 +1,8 @@
 import {
-  encodeMenuRequest,
   decodeMenuInstallReceipt,
-  type MenuRequestV1,
+  encodeMenuRequest,
   type MenuInstallReceipt,
+  type MenuRequestV1,
 } from "./menu.generated.ts";
 /**
  * Host-lifecycle channel adapter over the canonical kipc transport (KEL-72 / KEL-136).
@@ -40,88 +40,77 @@ export {
 } from "@keld/kipc";
 
 import {
-  decodeRuntimeInitialized,
   decodeLifecycleEvent as decodeEvent,
+  decodeRuntimeInitialized,
 } from "@keld/kipc/runtime-process-facts";
 import { resolveEchoCall } from "./echo-call.ts";
 import {
   decodeDialogReply,
-  encodeDialogRequest,
   type DialogReplyV1,
   type DialogRequestV1,
+  encodeDialogRequest,
   type MessageOptions,
   type OpenDialogOptions,
   type SaveDialogOptions,
 } from "./dialog.generated.ts";
-import type { WindowRef } from "./window-codec.ts";
 import { attachMirror } from "./mirror.ts";
 import { WindowSource } from "./window-source.ts";
-import { CompatSource, type CompatConsumer } from "./compat-source.ts";
+import { CompatSource } from "./compat-source.ts";
 import {
-  decodeCompatControlResponse,
-  encodeCompatControlRequest,
   type CompatControlRequest,
   type CompatControlResponse,
+  decodeCompatControlResponse,
+  encodeCompatControlRequest,
 } from "@keld/kipc/compat-control";
-import {
-  decodeWindowResponse,
-  encodeWindowRequest,
-  type WindowEvent,
-  type WindowRequest,
-  type WindowResponse,
-} from "./window-codec.ts";
+import { ENDPOINT_VALUE_LIMIT } from "@keld/kipc/endpoint-value-codec";
+import { decodeWindowResponse, encodeWindowRequest } from "./window-codec.ts";
 
 import {
   APP_LINK_IO_DEADLINE_MS,
-  ECHO_CHANNEL,
-  FS_CHANNEL,
   AUTH_CHANNEL,
   COMPAT_CONTROL_CHANNEL,
   DIALOG_CHANNEL,
-  MENU_CHANNEL,
-  LIFECYCLE_CHANNEL,
-  WINDOW_CHANNEL,
-  WorkerLink,
+  ECHO_CHANNEL,
   encodeVarint,
+  FS_CHANNEL,
+  type KeldCallError,
   kipcError,
+  LIFECYCLE_CHANNEL,
   linkError,
+  MAX_BLOCKING_CALL_DEADLINE_MS,
+  MENU_CHANNEL,
   nativeFacadeBootSelected,
   quitAndCloseLink,
   stateFreeze,
-  type KeldCallError,
+  WINDOW_CHANNEL,
+  WorkerLink,
   type WorkerReceiveTable,
 } from "@keld/kipc";
+import type { CompatConsumer } from "./types/compat-source.ts";
+import type { LifecycleHandler } from "./types/link.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "./types/wire.ts";
 
 export type { LifecycleEventName } from "@keld/kipc/runtime-process-facts";
-
-export type LifecycleHandler = {
-  /** Endpoint consumer of native-stamped facts; never an authority minter. */
-  onCompatEvent?: CompatConsumer;
-  onCompatError?: (error: unknown) => void;
-  onReady: () => void;
-  onLastWindowClosed: () => void;
-  /** Scoped Host intent; the captured live session is rechecked by the consumer. */
-  onQuitRequested?: (session: LifecycleLink) => void;
-  /** The singleton belongs to @keld/api before a Ready callback may construct. */
-  onConnected?: (session: LifecycleLink) => void;
-  /** Host-owned window facts, dispatched only after the mirror applied them. */
-  onWindowFact?: (fact: WindowEvent) => void;
-  onApplicationCall?: (
-    channel: number,
-    payload: Uint8Array,
-  ) => Promise<Uint8Array>;
-  /**
-   * The link ended after HELLO without a local `close()` or `quit()`.
-   * `app.whenReady()` waiters must reject here.
-   */
-  onLinkDead: (err: Error) => void;
-};
 
 /** What the host may send this role besides replies to its own calls (GH-527 §4.7). */
 const LIFECYCLE_RECEIVE: WorkerReceiveTable = {
   eventChannels: [LIFECYCLE_CHANNEL],
   callReceivers: [{ policy: "echoReceiver" }],
 };
+
+/** Native work whose length the user or the page decides: a dialog, a page load.
+ * The Host answers when it ends; this only bounds a Host that never does. */
+const NATIVE_COMPLETION_DEADLINE_MS = 600_000;
+
+/** Main-to-renderer deliveries one link retains; past either bound it refuses.
+ * The byte bound holds four documents of the largest size (GH-545). */
+const MAX_RETAINED_DELIVERIES = 4_096;
+const MAX_RETAINED_DELIVERY_BYTES = 4 * ENDPOINT_VALUE_LIMIT + 65_536;
 
 /**
  * The role's one app-link, owned by the GH-527 transport Worker: lifecycle
@@ -132,6 +121,11 @@ export class LifecycleLink {
   readonly #link: WorkerLink;
   readonly #windowSource: WindowSource | undefined;
   #compatSource: CompatSource | undefined;
+  /** Settles when the newest admitted or waiting delivery releases the Host lane. */
+  #lastDelivery: Promise<void> | undefined;
+  /** Admitted deliveries that have not ended, the one on the lane included. */
+  #retainedDeliveries = 0;
+  #retainedDeliveryBytes = 0;
   #closed = false;
   /** The error that ended the link without a local close: later quits rethrow it. */
   #dead: Error | undefined;
@@ -198,6 +192,9 @@ export class LifecycleLink {
     // Bun. This hint does not grant window authority: the existing authenticated
     // primary link, host Subscribe admission and per-window owner still do that.
     const facadeWindows = nativeFacadeBootSelected;
+    // The Host exposes the compat subscription only on macOS. Other native
+    // facades still require their window replay before they publish Ready.
+    const facadeCompat = facadeWindows && process.platform === "darwin";
     const workerLink = await WorkerLink.open({
       link,
       receive: facadeWindows
@@ -206,7 +203,7 @@ export class LifecycleLink {
             eventChannels: [
               LIFECYCLE_CHANNEL,
               WINDOW_CHANNEL,
-              COMPAT_CONTROL_CHANNEL,
+              ...(facadeCompat ? [COMPAT_CONTROL_CHANNEL] : []),
             ],
           }
         : LIFECYCLE_RECEIVE,
@@ -216,7 +213,7 @@ export class LifecycleLink {
       : undefined;
     const session = new LifecycleLink(workerLink, windowSource);
     if (windowSource) attachMirror(workerLink, windowSource);
-    if (windowSource) {
+    if (windowSource && facadeCompat) {
       const compatSource = new CompatSource(
         COMPAT_CONTROL_CHANNEL,
         windowSource,
@@ -239,9 +236,22 @@ export class LifecycleLink {
             })
             .catch((error: unknown) => {
               // Unconfirmed release never refunds Host capacity or retries.
+              // Preserve the first cause before local close makes onEnd skip
+              // link-death notification; a later close must not replace it.
+              if (session.#closed) return;
+              const failure =
+                error instanceof Error
+                  ? error
+                  : linkError("KELD-IPC-005", "compat release failed");
+              session.#dead = failure;
               session.close();
               try {
-                handlers.onCompatError?.(error);
+                handlers.onLinkDead(failure);
+              } catch {
+                /* an observer cannot replace the terminal cause */
+              }
+              try {
+                handlers.onCompatError?.(failure);
               } catch {
                 /* diagnostic only */
               }
@@ -254,10 +264,15 @@ export class LifecycleLink {
     let rawReady = false;
     let replayComplete = !facadeWindows;
     let readyPublished = false;
+    let pendingNativeQuit = false;
     const maybePublishReady = (): void => {
       if (!rawReady || !replayComplete || readyPublished) return;
       readyPublished = true;
       handlers.onReady();
+      const dispatchQuit = pendingNativeQuit;
+      pendingNativeQuit = false;
+      if (dispatchQuit && session.windowAdmissionOpen)
+        handlers.onQuitRequested?.(session);
     };
     // A lifecycle EVENT this role cannot decode ends the link (a throwing
     // applier, §4.6) before any listener runs; the listener then dispatches it.
@@ -270,12 +285,28 @@ export class LifecycleLink {
       const event = decodeEvent(payload);
       if (event === "ready") {
         rawReady = true;
+        handlers.onRawReady?.(session);
         maybePublishReady();
       } else if (event === "quit-requested") {
         // A buffered old/terminal event cannot become a successor's app effect.
         // The API owner additionally selects the exact original composition.
-        if (readyPublished && session.windowAdmissionOpen)
+        if (!rawReady || !session.windowAdmissionOpen) return;
+        if (readyPublished || handlers.onRawReady !== undefined) {
           handlers.onQuitRequested?.(session);
+        } else if (facadeCompat) {
+          // Direct consumers keep the parent replay gate. The API's raw-Ready
+          // handoff instead owns Quit ordering with the other original intents.
+          pendingNativeQuit = true;
+        }
+      } else if (event === "reopen-requested") {
+        if (rawReady && session.windowAdmissionOpen)
+          handlers.onReopenRequested?.(session);
+      } else if (
+        typeof event === "object" &&
+        event.kind === "open-file-requested"
+      ) {
+        if (rawReady && session.windowAdmissionOpen)
+          handlers.onOpenFileRequested?.(session, event.path);
       } else {
         session.#dispatchedLastWindowClosed += 1;
         // A native Destroy may already have claimed this Host milestone
@@ -294,6 +325,7 @@ export class LifecycleLink {
       resolveEchoCall(ECHO_CHANNEL, payload, handlers.onApplicationCall),
     );
     workerLink.onEnd((err: KeldCallError) => {
+      pendingNativeQuit = false;
       session.#compatSource?.end();
       // onEnd follows the earlier-record drain even when local Quit already
       // marked the session closed. Always release the retained source here.
@@ -347,16 +379,18 @@ export class LifecycleLink {
                 "Host returned an invalid native window subscription reply",
               );
         }
-        const compatReply = await workerLink.call(
-          LIFECYCLE_CHANNEL,
-          Uint8Array.of(1, ...encodeVarint(COMPAT_CONTROL_CHANNEL)),
-          APP_LINK_IO_DEADLINE_MS,
-        );
-        if (compatReply.length !== 1 || compatReply[0] !== 1)
-          throw linkError(
-            "KELD-CORE-045",
-            "Host refused the compat subscription",
+        if (facadeCompat) {
+          const compatReply = await workerLink.call(
+            LIFECYCLE_CHANNEL,
+            Uint8Array.of(1, ...encodeVarint(COMPAT_CONTROL_CHANNEL)),
+            APP_LINK_IO_DEADLINE_MS,
           );
+          if (compatReply.length !== 1 || compatReply[0] !== 1)
+            throw linkError(
+              "KELD-CORE-045",
+              "Host refused the compat subscription",
+            );
+        }
         replayComplete = true;
         maybePublishReady();
       } catch (error) {
@@ -367,11 +401,51 @@ export class LifecycleLink {
     return session;
   }
 
-  /** Existing single-link carriage; native/role/Guard admission remains Host-owned. */
+  /** Existing single-link carriage; native/role/Guard admission remains Host-owned.
+   * The Host owns one main-to-renderer lane for all windows and this link is its
+   * only producer. Each delivery therefore waits, in order, for the previous
+   * terminal: a busy lane is backpressure, never a lost reply. A page that stops
+   * consuming cannot grow the wait: work past the bound is refused, not queued. */
   async callCompat(
     request: CompatControlRequest,
     current: () => boolean,
     payload = encodeCompatControlRequest(request),
+  ): Promise<CompatControlResponse> {
+    const operation = request.variant;
+    if (operation === "ReleaseConsumed")
+      return this.#callCompatNow(operation, current, payload);
+    const bytes = payload.byteLength;
+    if (
+      this.#retainedDeliveries >= MAX_RETAINED_DELIVERIES ||
+      this.#retainedDeliveryBytes + bytes > MAX_RETAINED_DELIVERY_BYTES
+    )
+      throw linkError(
+        "KELD-IPC-005",
+        `delivery was not queued: ${this.#retainedDeliveries} deliveries (${this.#retainedDeliveryBytes} bytes) already wait for a page to consume them. Send less, or wait for the page.`,
+      );
+    this.#retainedDeliveries += 1;
+    this.#retainedDeliveryBytes += bytes;
+    const previous = this.#lastDelivery;
+    let release!: () => void;
+    const turn = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.#lastDelivery = turn;
+    try {
+      if (previous !== undefined) await previous;
+      return await this.#callCompatNow(operation, current, payload);
+    } finally {
+      this.#retainedDeliveries -= 1;
+      this.#retainedDeliveryBytes -= bytes;
+      if (this.#lastDelivery === turn) this.#lastDelivery = undefined;
+      release();
+    }
+  }
+
+  async #callCompatNow(
+    operation: CompatControlRequest["variant"],
+    current: () => boolean,
+    payload: Uint8Array,
   ): Promise<CompatControlResponse> {
     if (
       this.#closed ||
@@ -391,14 +465,18 @@ export class LifecycleLink {
         "KELD-CORE-043",
         "compat target retired before link admission",
       );
+    // A delivery ends when its page consumes it or its document or link ends,
+    // not after an I/O interval: abandoning a slow page would let the next
+    // delivery meet a Host lane that is still occupied.
     const raw = await this.#link.call(
       COMPAT_CONTROL_CHANNEL,
       payload,
-      APP_LINK_IO_DEADLINE_MS,
+      operation === "ReleaseConsumed"
+        ? APP_LINK_IO_DEADLINE_MS
+        : MAX_BLOCKING_CALL_DEADLINE_MS,
     );
     const response = decodeCompatControlResponse(raw);
-    const expected =
-      request.variant === "ReleaseConsumed" ? "Released" : "Deliver";
+    const expected = operation === "ReleaseConsumed" ? "Released" : "Deliver";
     if (response.variant !== expected) {
       this.close();
       throw linkError(
@@ -406,15 +484,38 @@ export class LifecycleLink {
         "compat reply variant does not match its operation",
       );
     }
+    // A successful frame can carry a negative delivery result. Check it here
+    // so captured replies and current-window sends observe the same terminal.
+    if (
+      operation === "DeliverToOriginalDocument" &&
+      response.variant === "Deliver" &&
+      response.disposition.variant !== "Consumed"
+    ) {
+      const outcome = response.disposition;
+      // Report the codec-validated code, never the peer's diagnostic text.
+      // A retired route can have an unknown effect and must not be replayed.
+      if (outcome.variant === "RouteRetired")
+        throw linkError(
+          "KELD-CORE-043",
+          `original renderer route retired (${outcome.certainty.variant}). Do not replay the delivery.`,
+        );
+      throw linkError(
+        outcome.variant === "Refused" ? outcome.error.code : "KELD-COMPAT-103",
+        `original renderer delivery was not consumed (${outcome.variant}). Check the original document and its listener.`,
+      );
+    }
     return response;
   }
 
   /** @internal Observe the existing unique, authenticated document association.
    * This reads the compat owner; it grants no delivery or filesystem authority. */
-  captureCurrentWindowDocument(
-    ref: Readonly<WindowRef>,
-  ):
-    | Readonly<{ webview: number; navigation: number; current(): boolean }>
+  captureCurrentWindowDocument(ref: Readonly<WindowRef>):
+    | Readonly<{
+        webview: number;
+        navigation: number;
+        url: string | undefined;
+        current(): boolean;
+      }>
     | undefined {
     const source = this.#compatSource;
     if (!this.windowAdmissionOpen || !source) return undefined;
@@ -423,6 +524,7 @@ export class LifecycleLink {
     return stateFreeze({
       webview: selected.webview,
       navigation: selected.navigation,
+      url: selected.url,
       current: (): boolean =>
         this.windowAdmissionOpen &&
         this.#compatSource === source &&
@@ -468,17 +570,7 @@ export class LifecycleLink {
       this.#quitPromise === undefined &&
       sessionCurrent() &&
       selected.current();
-    return this.callCompat(request, current, encoded).then((reply) => {
-      if (
-        reply.variant !== "Deliver" ||
-        reply.disposition.variant !== "Consumed"
-      ) {
-        throw linkError(
-          "KELD-CORE-043",
-          "original renderer event was not confirmed consumed by its current document",
-        );
-      }
-    });
+    return this.callCompat(request, current, encoded).then(() => undefined);
   }
 
   /** Synchronous Electron constructor/Destroy over the existing authenticated link. */
@@ -516,7 +608,10 @@ export class LifecycleLink {
       .call(
         WINDOW_CHANNEL,
         encodeWindowRequest(request),
-        APP_LINK_IO_DEADLINE_MS,
+        // The Host answers LoadUrl only once the page has finished loading.
+        request.variant === "LoadUrl"
+          ? NATIVE_COMPLETION_DEADLINE_MS
+          : APP_LINK_IO_DEADLINE_MS,
       )
       .then(decodeWindowResponse);
   }
@@ -647,7 +742,7 @@ export class LifecycleLink {
     }
     const nonce = this.#nextDialogNonce++;
     const payload = encodeDialogRequest(request(nonce));
-    const deadlineMs = 600_000;
+    const deadlineMs = NATIVE_COMPLETION_DEADLINE_MS;
     const receive = (raw: Uint8Array): DialogReplyV1 => {
       const value = decodeDialogReply(raw);
       if (value.variant !== expected) {

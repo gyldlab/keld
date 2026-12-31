@@ -1,6 +1,7 @@
 /**
  * `app` session facts: GH-452 typed absence/development records plus the installed
- * extension in docs/specs/macos-local-app-packaging.md §4.5.
+ * extension in
+ * docs/specs/gh1404-macos-local-app-packaging/design.md §4.5.
  *
  * Electron reads `getPath`, `getVersion`, `getName`/`name`, `getAppPath`,
  * `getLocale` and `isPackaged` from the loaded application's package.json, from
@@ -27,6 +28,12 @@
  * values are data, not filesystem grants; Guard still owns all authorization.
  */
 import { hostLaunchFacts } from "@keld/kipc";
+import type {
+  AppSessionFact,
+  AppSessionFactAccessors,
+  AppSessionFactCode,
+  ElectronPathName,
+} from "./types/app-session-facts.ts";
 
 /**
  * Names documented for `app.getPath(name)` in the pinned Electron v44.4.5
@@ -56,28 +63,12 @@ export const ELECTRON_PATH_NAMES = [
   "crashDumps",
 ] as const;
 
-export type ElectronPathName = (typeof ELECTRON_PATH_NAMES)[number];
-
-/** One Host-minted fact; each session-fact member of `app` reads exactly one. */
-export type AppSessionFact =
-  | "name"
-  | "version"
-  | "appPath"
-  | "locale"
-  | "isPackaged"
-  | `path.${ElectronPathName}`;
-
 /** The Host delivered no session facts to this role, so the named fact is missing. */
 export const SESSION_FACT_NOT_DELIVERED = "KELD-COMPAT-040";
 /** `app.getPath(name)` was called with a non-string or an undocumented name. */
 export const UNKNOWN_PATH_NAME = "KELD-COMPAT-041";
 /** `app.name` was assigned (Electron's `setName`), which this slice does not support. */
 export const NAME_ASSIGNMENT_REFUSED = "KELD-COMPAT-042";
-
-export type AppSessionFactCode =
-  | typeof SESSION_FACT_NOT_DELIVERED
-  | typeof UNKNOWN_PATH_NAME
-  | typeof NAME_ASSIGNMENT_REFUSED;
 
 const ISSUE_URL = "https://github.com/gyldlab/keld/issues/452";
 const FORBIDDEN_SOURCES =
@@ -202,17 +193,6 @@ function nameAssignmentRefused(value: unknown): AppSessionFactError {
       `(${ISSUE_URL}). Fix: remove the assignment and declare the name in ` +
       `keld.config.ts.`,
   );
-}
-
-/** The two Electron `app` properties this slice defines as accessors. */
-export interface AppSessionFactAccessors {
-  /**
-   * Electron defines `app.name` as an accessor with a `setName` setter. Reading
-   * fails closed (KELD-COMPAT-040); assigning is refused (KELD-COMPAT-042).
-   */
-  name: string;
-  /** Electron's read-only boolean property. Reading fails closed (KELD-COMPAT-040). */
-  readonly isPackaged: boolean;
 }
 
 /**

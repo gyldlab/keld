@@ -12,14 +12,37 @@
  * Electron-style do-not-quit handler belongs to the lifecycle unit (#476 § Notes).
  */
 
+import type {
+  TrackingIssue,
+  UnsupportedKind,
+  UnsupportedMember,
+  UnsupportedSurface,
+} from "./types/unsupported.ts";
+
 /** The registered code every refusal carries (`docs/engineering/keld-error-codes.md`). */
 export const UNSUPPORTED_MEMBER_CODE = "KELD-COMPAT-013";
 
-/** The gyldlab/keld issue that owns a member's implementation, as `GH-<n>`. */
-export type TrackingIssue = `GH-${number}`;
+/** @internal Names a refused option in an error, bounded because the app chose it. */
+export function optionName(value: unknown): string {
+  return typeof value === "string"
+    ? JSON.stringify(value.slice(0, 64))
+    : `of type ${typeof value}`;
+}
 
-/** How the refused member is reached, which decides the sentence in the message. */
-export type UnsupportedKind = "method" | "promise" | "property" | "constructor";
+/** The canonical positive-decimal GitHub issue form accepted by the public error guard. */
+function isTrackingIssue(value: unknown): value is TrackingIssue {
+  return typeof value === "string" && /^GH-[1-9][0-9]*$/.test(value);
+}
+
+/** Runtime predicate for the closed `kind` field accepted by the public error guard. */
+function isUnsupportedKind(value: unknown): value is UnsupportedKind {
+  return (
+    value === "method" ||
+    value === "promise" ||
+    value === "property" ||
+    value === "constructor"
+  );
+}
 
 function describe(kind: UnsupportedKind, member: string): string {
   switch (kind) {
@@ -42,6 +65,11 @@ export class UnsupportedMemberError extends Error {
   readonly kind: UnsupportedKind;
 
   constructor(kind: UnsupportedKind, member: string, ticket: TrackingIssue) {
+    if (!isTrackingIssue(ticket)) {
+      throw new TypeError(
+        "Tracking issue must be a positive decimal GH issue ID",
+      );
+    }
     super(
       `${UNSUPPORTED_MEMBER_CODE}: ${describe(kind, member)} is not implemented by @keld/electron yet; it is tracked on gyldlab/keld#${ticket.slice(3)}. Follow that issue for the first supported release and guard or remove this call site until then: the binding exists so the module links, and a silent stub is forbidden.`,
     );
@@ -60,15 +88,17 @@ export function isUnsupportedMemberError(
   value: unknown,
 ): value is UnsupportedMemberError {
   if (!(value instanceof Error)) return false;
-  const { code, member, ticket } = value as Error & {
+  const { code, kind, member, ticket } = value as Error & {
     code?: unknown;
+    kind?: unknown;
     member?: unknown;
     ticket?: unknown;
   };
   return (
     code === UNSUPPORTED_MEMBER_CODE &&
+    isUnsupportedKind(kind) &&
     typeof member === "string" &&
-    typeof ticket === "string"
+    isTrackingIssue(ticket)
   );
 }
 
@@ -87,15 +117,6 @@ export function refuseLater(
   ticket: TrackingIssue,
 ): Promise<never> {
   return Promise.reject(new UnsupportedMemberError("promise", member, ticket));
-}
-
-/** The documented shape of one member of a refusing module object. */
-export type MemberKind = "method" | "promise" | "property" | "writableProperty";
-
-/** One row of a binding's member table: its documented shape and its owning issue. */
-export interface UnsupportedMember {
-  readonly kind: MemberKind;
-  readonly ticket: TrackingIssue;
 }
 
 /** A member documented without a `Promise` return: the call throws. */
@@ -125,18 +146,6 @@ export function writableProperty<T extends TrackingIssue>(
 ): { readonly kind: "writableProperty"; readonly ticket: T } {
   return { kind: "writableProperty", ticket };
 }
-
-/**
- * The public type of a refusing module object: a method or Promise member is a function
- * that never returns normally, and a property has no readable value.
- */
-export type UnsupportedSurface<T extends Record<string, UnsupportedMember>> = {
-  readonly [K in keyof T]: T[K]["kind"] extends "promise"
-    ? (...args: unknown[]) => Promise<never>
-    : T[K]["kind"] extends "method"
-      ? (...args: unknown[]) => never
-      : never;
-};
 
 function named<F extends (...args: never[]) => unknown>(
   name: string,

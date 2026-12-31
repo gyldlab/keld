@@ -25,6 +25,7 @@ const claim = Object.freeze(
 );
 mock.module("@keld/kipc", () => ({
   hasOriginalResourcePolicy,
+  nativeFacadeBootSelected: phase !== "renderer",
   hostLaunchFacts:
     phase === "missing"
       ? { schema: 4 }

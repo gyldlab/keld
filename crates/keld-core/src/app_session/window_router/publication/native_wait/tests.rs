@@ -1,6 +1,6 @@
 //! Real Registry/source transitions and actual `WindowSession` wait, with fake UI
 //! commands only. This does not claim native HWND/Close qualification.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use crate::app_session::CorrelationId;
 use crate::app_session::compat_router::owned_tests::fixture;

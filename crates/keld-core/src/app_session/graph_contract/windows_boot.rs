@@ -132,8 +132,7 @@ pub(super) fn bind_with_qualification(
     }
     verify_provider_rows(&graph.files, &qualified.provider_trees)?;
     // One physical census/package validation owns the same parsed graph.
-    let mut admitted =
-        bind_bound_graph(root_path, &retained, &bytes, expected_graph_sha256, graph)?;
+    let mut admitted = bind_bound_graph(root_path, &retained, expected_graph_sha256, graph)?;
     admitted.bind_selected_source(selected)?;
     admitted.retain_windows_runtime_entry()?;
     if root_identity(&admitted.root, &admitted.retained_root)? != admitted.root_identity {

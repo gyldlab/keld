@@ -94,8 +94,14 @@ fn cancel_index(options: &MessageOptions) -> u32 {
     })
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
-#[allow(clippy::too_many_lines)] // Keep all FFI backing storage visibly live through Show.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Keep all FFI backing storage visibly live through Show."
+)]
 pub(super) fn show(
     parent: HWND,
     options: &MessageOptions,
@@ -268,7 +274,10 @@ pub(super) fn show(
     }))
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+)]
 unsafe extern "system" fn callback(
     window: HWND,
     notification: TASKDIALOG_NOTIFICATIONS,

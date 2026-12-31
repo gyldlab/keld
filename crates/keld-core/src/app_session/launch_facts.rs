@@ -49,16 +49,78 @@ pub const fn macos_local_launch_bootstrap_sources() -> [(&'static str, &'static 
             MACOS_LOCAL_LAUNCH_PRELOAD_PATH,
             include_bytes!("../../../../packages/@keld/electron/src/installed-launch-preload.ts"),
         ),
-        // Non-graph builds retain exact inert template bytes, preserving the
-        // existing three production owner modules plus the fourth checked
-        // generated leaf. Only an independently admitted original graph
-        // replaces its two template slots using the closed boot-selected
-        // relative original path *before* Pack captures and signs the app.
+        // Only original-graph builds stage and admit this fourth owner leaf.
+        // Ordinary bundles keep three generated modules and may include a
+        // user-owned file at the same app-root name without an owner collision.
+        // A graph build replaces the marker using its sealed boot-selected
+        // original before Pack captures and signs the application.
         (
             MACOS_LOCAL_RUNTIME_ENTRY_PATH,
             BOOT_ENTRY_TEMPLATE.as_bytes(),
         ),
     ]
+}
+
+/// Development-only view of the canonical closed launch-facts codec.
+/// It cannot carry installed origin or permission authority.
+#[derive(Debug)]
+pub struct DevelopmentLaunchFacts(LaunchFacts);
+
+impl DevelopmentLaunchFacts {
+    pub(super) fn from_validated_development(
+        name: &str,
+        root: &Path,
+        has_dev_lease: bool,
+    ) -> Result<Option<Self>, HostAppError> {
+        if !has_dev_lease {
+            return Ok(None);
+        }
+        let facts = LaunchFacts {
+            schema: 1,
+            kind: String::from("development"),
+            name: name.to_owned(),
+            root: root
+                .to_str()
+                .ok_or_else(|| invalid("development root is not UTF-8"))?
+                .to_owned(),
+            version: None,
+            locale: None,
+            paths: None,
+            resources_root: None,
+            single_instance: None,
+            original_resource_policy: None,
+        };
+        facts.validate(root)?;
+        facts.private_argument()?;
+        Ok(Some(Self(facts)))
+    }
+
+    /// Decode the private development record and bind it to the validated stage.
+    /// # Errors
+    /// Refuses malformed, foreign-root or installed records.
+    pub fn from_private_argument(text: &str, root: &Path) -> Result<Self, HostAppError> {
+        let facts = LaunchFacts::from_private_argument(text, root)?;
+        if !matches!(facts.schema, 1..=3) {
+            return Err(invalid(
+                "development Guardian cannot consume installed facts",
+            ));
+        }
+        Ok(Self(facts))
+    }
+
+    /// Encode the bounded record for the authenticated Guardian argument.
+    /// # Errors
+    /// Refuses an oversized or unencodable record.
+    pub fn private_argument(&self) -> Result<String, HostAppError> {
+        self.0.private_argument()
+    }
+
+    /// Emit the immutable Bun literal before application evaluation.
+    /// # Errors
+    /// Refuses an oversized or unencodable record.
+    pub fn bun_define_argument(&self) -> Result<String, HostAppError> {
+        self.0.bun_define_argument()
+    }
 }
 
 /// One closed Host record. Construction requires an independently admitted origin.
@@ -586,36 +648,44 @@ mod tests {
             sources[3].0, MACOS_LOCAL_RUNTIME_ENTRY_PATH,
             "fourth exact owner is app-root bootstrap"
         );
+        let template = std::str::from_utf8(sources[3].1).expect("compiled JS template");
+        let (prefix, suffix) = template
+            .split_once("__KELD_SELECTED_ENTRY__")
+            .expect("one compiled original-entry literal slot");
         assert!(
-            std::str::from_utf8(sources[3].1)
-                .expect("compiled JS template")
-                .contains("__KELD_SELECTED_ENTRY__")
+            !suffix.contains("__KELD_SELECTED_ENTRY__"),
+            "no second selector slot"
         );
         for relative in [
             "main.js",
             "src/main.ts",
             "src/deep/main.mjs",
             "src/main.cjs",
+            "src/with space.mjs",
+            "src/with\"quote.mjs",
+            "src/entry#fragment.mjs",
+            "src/%2e%2e/not-traversal.mjs",
+            "src/entry\nline.mjs",
+            "src/über.mjs",
         ] {
             let bytes = macos_local_original_entry_bootstrap_source(relative)
-                .expect("URL-neutral main can be rendered");
-            let text = std::str::from_utf8(&bytes).expect("valid generated UTF-8");
+                .expect("graph-approved main can be rendered");
+            let literal = serde_json::to_string(relative).expect("string literal is encodable");
+            // Core owns deterministic, literal-only rendering, not the local
+            // variables of the Bun preload. Compare the entire rendered owner
+            // to an independently assembled prefix/literal/suffix. The packed
+            // startup subprocess tests own main/argv, Init/subscription order,
+            // and physical identity/containment/alias refusal behavior.
+            let expected = [prefix.as_bytes(), literal.as_bytes(), suffix.as_bytes()].concat();
+            assert_eq!(
+                bytes, expected,
+                "only the graph-selected filesystem literal may change"
+            );
             assert_eq!(
                 bytes,
                 macos_local_original_entry_bootstrap_source(relative)
                     .expect("render cannot depend on mutable state"),
                 "producer and installed reader need identical bytes"
-            );
-            assert!(!text.contains("__KELD_SELECTED_ENTRY__"));
-            assert!(
-                text.contains(&format!(
-                    "await bootHostSelectedEntry(() => import(\"./{relative}\"));"
-                )),
-                "the import argument must be a literal in generated source"
-            );
-            assert!(
-                text.contains(&format!("join(canonicalRoot, \"{relative}\")")),
-                "the runtime arg check must bind the same original member"
             );
         }
         for invalid in [
@@ -625,22 +695,62 @@ mod tests {
             "src/../other.mjs",
             "src/./entry.js",
             "src\\entry.js",
-            "src/entry#fragment.mjs",
+            "src//entry.js",
+            "src/entry:stream.mjs",
             "src/entry?query.mjs",
-            "src/%2e%2e/outside.mjs",
-            "src/with space.mjs",
-            "src/\"injected\".mjs",
-            "src/entry\n.js",
+            "src/folder?name/entry.mjs",
+            "src/entry\0.js",
         ] {
             assert!(
                 macos_local_original_entry_bootstrap_source(invalid).is_err(),
-                "unsafe or unsupported import spelling must refuse: {invalid:?}"
+                "the shared graph path contract must refuse: {invalid:?}"
             );
         }
+        assert!(
+            macos_local_original_entry_bootstrap_source(&"a".repeat(4097)).is_err(),
+            "graph path length budget must be preserved"
+        );
     }
 
     fn original() -> serde_json::Value {
         serde_json::from_str(ORIGINAL_FIXTURE).expect("shared literal schema-7 fixture")
+    }
+
+    #[test]
+    fn development_record_requires_a_lease_and_never_accepts_installed_origin() {
+        use super::DevelopmentLaunchFacts;
+        let root = Path::new("/stage");
+        assert!(
+            DevelopmentLaunchFacts::from_validated_development("Dev", root, false)
+                .expect("absence")
+                .is_none()
+        );
+        let facts = DevelopmentLaunchFacts::from_validated_development("Dev", root, true)
+            .expect("admitted lease")
+            .expect("facts");
+        let encoded = facts.private_argument().expect("encoded");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&encoded).expect("JSON"),
+            serde_json::json!({"schema":1,"kind":"development","name":"Dev","root":"/stage"})
+        );
+        assert!(
+            DevelopmentLaunchFacts::from_private_argument(&encoded, Path::new("/other")).is_err()
+        );
+        assert!(
+            DevelopmentLaunchFacts::from_private_argument(
+                ORIGINAL_FIXTURE,
+                Path::new("/Applications/Paper Map.app/Contents/Resources/app")
+            )
+            .is_err()
+        );
+        let installed = serde_json::json!({"schema":6,"kind":"local-development","name":"Installed","version":"1.0.0","root":"/Applications/Installed.app/Contents/Resources/app","resourcesRoot":"/Applications/Installed.app/Contents/Resources"}).to_string();
+        let installed_root = Path::new("/Applications/Installed.app/Contents/Resources/app");
+        assert!(LaunchFacts::from_private_argument(&installed, installed_root).is_ok());
+        assert!(DevelopmentLaunchFacts::from_private_argument(&installed, installed_root).is_err());
+        assert_eq!(
+            facts.bun_define_argument().expect("literal"),
+            format!("--define=__KELD_HOST_LAUNCH_FACTS__:{encoded}")
+        );
     }
 
     #[test]

@@ -211,7 +211,7 @@ pub(super) fn cleanup(
     witness: &mut ExitWitness,
     deadline: Instant,
 ) -> Result<bool, WvError> {
-    // SAFETY: read only the parent/children captured while this fixture was live.
+    // read only the parent/children captured while this fixture was live.
     // No successor window is constructed before this case's cleanup finishes.
     let parent_live = is_window(capture.hwnd);
     let child_live = capture.children.iter().any(|hwnd| is_window(*hwnd));
@@ -241,7 +241,7 @@ pub(super) fn cleanup(
         // SAFETY: this exact SYNCHRONIZE handle was captured while alive.
         // https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-waitforsingleobject
         let process = unsafe { WaitForSingleObject(HANDLE(capture.browser.as_raw_handle()), 0) };
-        // SAFETY: read-only retirement check of the captured fixture tree.
+        // read-only retirement check of the captured fixture tree.
         let native_dead =
             !is_window(capture.hwnd) && capture.children.iter().all(|hwnd| !is_window(*hwnd));
         let progress = (witness.normal, process, native_dead);

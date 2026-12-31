@@ -149,11 +149,21 @@ export type HostLaunchFacts =
   | WindowsOriginalDevelopmentHostLaunchFacts;
 
 function invalidLaunchFacts(): never {
-  throw Object.assign(
+  // Define the typed code directly: inherited setters or read-only fields
+  // must not intercept refusal. Keep the former own property attributes.
+  const descriptor = {
+    __proto__: null,
+    value: "KELD-IPC-029",
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  };
+  throw Object.defineProperty(
     new Error(
       "KELD-IPC-029: invalid Host launch facts; restage through the qualified Host startup path",
     ),
-    { code: "KELD-IPC-029" },
+    "code",
+    descriptor,
   );
 }
 
@@ -165,14 +175,15 @@ export function captureHostLaunchFacts(
   if (
     value === null ||
     typeof value !== "object" ||
-    Array.isArray(value) ||
-    isLaunchFactsProxy(value)
+    isLaunchFactsProxy(value) ||
+    Array.isArray(value)
   )
     return invalidLaunchFacts();
   const keys = Reflect.ownKeys(value);
   const baseKeys = ["schema", "kind", "name", "root"];
   for (const key of keys) {
-    if (!Object.getOwnPropertyDescriptor(value, key)?.hasOwnProperty("value"))
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
       return invalidLaunchFacts();
   }
   const record = value as Record<string, unknown>;
@@ -213,7 +224,13 @@ export function captureHostLaunchFacts(
   const validText = (text: unknown): text is string =>
     typeof text === "string" &&
     text.length > 0 &&
+    // UTF-8 uses at least as many bytes as the input has UTF-16 code units.
+    // Refuse an already overlong string before allocating an encoded copy.
+    text.length <= 4096 &&
     !text.includes("\0") &&
+    // Native installed-original facts contain Unicode scalar values only.
+    // Older schema admission retains its original string contract.
+    (schema !== 7 || text.isWellFormed()) &&
     encoder.encode(text).byteLength <= 4096;
   if (
     !validText(record.name) ||
@@ -276,8 +293,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const copied: Partial<
@@ -287,7 +304,8 @@ export function captureHostLaunchFacts(
       if (key !== "appData" && key !== "userData" && key !== "documents")
         return invalidLaunchFacts();
       const descriptor = Object.getOwnPropertyDescriptor(input, key);
-      if (!descriptor?.hasOwnProperty("value")) return invalidLaunchFacts();
+      if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
+        return invalidLaunchFacts();
       const path: unknown = descriptor.value;
       if (
         !validText(path) ||
@@ -308,8 +326,8 @@ export function captureHostLaunchFacts(
       (schema !== 4 && schema !== 5 && schema !== 7) ||
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = Reflect.ownKeys(input);
@@ -317,7 +335,8 @@ export function captureHostLaunchFacts(
     if (
       fields.length !== 1 ||
       fields[0] !== "verdict" ||
-      !descriptor?.hasOwnProperty("value") ||
+      descriptor === undefined ||
+      !Object.hasOwn(descriptor, "value") ||
       (descriptor.value !== "acquired" && descriptor.value !== "contended")
     )
       return invalidLaunchFacts();
@@ -336,8 +355,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = [
@@ -363,7 +382,11 @@ export function captureHostLaunchFacts(
     >;
     for (const key of fields) {
       const descriptor = Object.getOwnPropertyDescriptor(input, key);
-      if (!descriptor?.hasOwnProperty("value") || !validText(descriptor.value))
+      if (
+        descriptor === undefined ||
+        !Object.hasOwn(descriptor, "value") ||
+        !validText(descriptor.value)
+      )
         return invalidLaunchFacts();
       copied[key] = descriptor.value;
     }

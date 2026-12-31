@@ -132,13 +132,14 @@ fn verified_profile_preflight_checks_both_version_and_entry_before_admission() {
                         "{name}/{schema}/{diagnostic}"
                     );
                 } else if !cfg!(any(target_os = "macos", windows)) && explicit {
-                    // The shared preflight refuses unqualified explicit profiles.
-                    // Facade availability is checked by the platform boot gate
-                    // (see windows_boot_files_refuse_a_schema_2_facade_boot),
-                    // not by this profile state decision.
+                    // Only a declared profile is refused KELD-CORE-034 here.
+                    // Facade boots without one stay admitted:
+                    // `profile_preflight::validate_profile` deliberately does
+                    // not veto the existing Windows facade debug qualification
+                    // route, and Windows admits a declared Legacy profile.
                     assert_eq!(
                         result
-                            .expect_err("unsupported explicit profile stays refused")
+                            .expect_err("unsupported target/mode stays refused")
                             .code(),
                         "KELD-CORE-034"
                     );

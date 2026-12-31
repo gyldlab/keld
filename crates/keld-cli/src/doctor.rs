@@ -163,7 +163,7 @@ fn check_security_profile(root: &Path) -> Check {
                 error: Some(KeldErrorObject::new(
                     source.code(),
                     &detail,
-                    "Correct the bounded permissions JSONC; root /profile accepts only strict or legacy, with no duplicate or misplaced declarations.",
+                    "Correct the bounded permissions JSONC; root /profile accepts only strict or legacy, with no duplicate or misplaced declarations. Under /windows, channels accepts only exact el: names without wildcards, and web.csp accepts only original-editor-offline or original-editor-offline-empty-style.",
                 )),
                 detail,
             };

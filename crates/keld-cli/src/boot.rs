@@ -253,7 +253,7 @@ pub fn compile_boot_descriptor_bytes(
         keld_core::auth_configuration_from_config_ts(config_source).map_err(|source| {
             BootCompileError::new("project auth configuration", source.to_string())
         })?;
-    let digest = Sha256::digest(permissions_bytes);
+    let digest = crate::template::hex(&Sha256::digest(permissions_bytes));
     let mut descriptor = serde_json::json!({
         "schema": schema,
         "name": name,
@@ -261,7 +261,7 @@ pub fn compile_boot_descriptor_bytes(
         "renderer": renderer,
         "permissions": {
             "file": PERMISSIONS_FILE,
-            "content_sha256": format!("sha256:{digest:x}"),
+            "content_sha256": format!("sha256:{digest}"),
         }
     });
     if facade {
@@ -519,8 +519,8 @@ pub fn compile_installed_graph_boot_descriptor_bytes(
     let (source_root, source_entry, preload_path) =
         require_installed_graph_renderer_source(&root, selected)?;
     require_installed_graph_legacy_permissions(permissions_bytes)?;
-    let permissions_sha256 = Sha256::digest(permissions_bytes);
-    let graph_sha256 = Sha256::digest(graph_bytes);
+    let permissions_sha256 = crate::template::hex(&Sha256::digest(permissions_bytes));
+    let graph_sha256 = crate::template::hex(&Sha256::digest(graph_bytes));
     let preload_sha256 = encode_installed_graph_preload_sha256(selected);
     let mut descriptor = serde_json::json!({
         "schema": 6,
@@ -528,11 +528,11 @@ pub fn compile_installed_graph_boot_descriptor_bytes(
         "entry": main_entry,
         "permissions": {
             "file": PERMISSIONS_FILE,
-            "content_sha256": format!("sha256:{permissions_sha256:x}"),
+            "content_sha256": format!("sha256:{permissions_sha256}"),
         },
         "graph": {
             "file": keld_core::app_session::GRAPH_FILE,
-            "content_sha256": format!("sha256:{graph_sha256:x}"),
+            "content_sha256": format!("sha256:{graph_sha256}"),
         },
         "rendererSource": {
             "root": source_root,
@@ -928,7 +928,10 @@ mod packaging_boot_tests {
 
     // Fixture construction must fail the test when an expected valid input is
     // refused; no production error path uses this assertion-only helper.
-    #[allow(clippy::expect_used)]
+    #[allow(
+        clippy::expect_used,
+        reason = "test-only helper: a failed setup must fail the test"
+    )]
     fn compile(config: &str, renderer: Option<&str>, policy: &[u8]) -> Value {
         let bytes = compile_boot_descriptor_bytes(config, "Demo", "src/main.ts", renderer, policy)
             .expect("shared compiler");
@@ -1100,7 +1103,10 @@ fn stage_dev_boot_platform(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // one atomic staging transaction keeps cleanup and integrity checks contiguous
+#[allow(
+    clippy::too_many_lines,
+    reason = "one atomic staging transaction keeps cleanup and integrity checks contiguous"
+)]
 fn stage_dev_boot_platform_with_owner_check<F>(
     project_root: &Path,
     developer_host: &Path,
@@ -1152,7 +1158,10 @@ fn stage_dev_boot_with_approved_graph(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-#[allow(clippy::too_many_lines)] // the one StageGuard transaction owns rollback and publication
+#[allow(
+    clippy::too_many_lines,
+    reason = "the one StageGuard transaction owns rollback and publication"
+)]
 fn stage_dev_boot_platform_with_owner_check_and_graph<F>(
     project_root: &Path,
     developer_host: &Path,
@@ -1923,7 +1932,10 @@ fn write_new_file(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // reviewed Windows-only atomic creation boundary; see SAFETY proof at CreateDirectoryW
+#[allow(
+    unsafe_code,
+    reason = "reviewed Windows-only atomic creation boundary; see SAFETY proof at CreateDirectoryW"
+)]
 pub(crate) fn create_windows_stage_root(path: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
 
@@ -1951,6 +1963,56 @@ pub(crate) fn create_windows_stage_root(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(all(test, windows))]
+#[allow(
+    unsafe_code,
+    reason = "Test-only atomic creation of a new file in disposable scratch"
+)]
+pub(super) fn create_owned_windows_project_fixture(root: &Path) -> io::Result<()> {
+    use std::os::windows::{ffi::OsStrExt as _, io::FromRawHandle as _};
+    use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL};
+
+    // Default object ownership can differ from TokenUser. Set the existing
+    // current-user policy when creating each new object; never repair an ACL.
+    create_windows_stage_root(root)?;
+    create_windows_stage_root(&root.join("src"))?;
+    let descriptor = keld_guard::windows_owner_private_file_security()?;
+    let mut path = root
+        .join("keld.config.ts")
+        .as_os_str()
+        .encode_wide()
+        .collect::<Vec<_>>();
+    path.push(0);
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: u32::try_from(std::mem::size_of::<SECURITY_ATTRIBUTES>())
+            .map_err(io::Error::other)?,
+        lpSecurityDescriptor: descriptor.as_ptr().cast(),
+        bInheritHandle: 0,
+    };
+    // SAFETY: The NUL-terminated path, attributes and self-relative descriptor
+    // are live throughout the call. CREATE_NEW refuses a pre-existing path and
+    // the caller's TempDir owns the newly created app hierarchy.
+    let handle = unsafe {
+        CreateFileW(
+            path.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &raw const attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: A successful CreateFileW returns a new owned handle. Transfer
+    // it exactly once to File, which closes it before the fixture is observed.
+    let mut config = unsafe { File::from_raw_handle(handle) };
+    config.write_all(b"export default {}\n")
+}
+
 #[cfg(windows)]
 fn verify_windows_stage_acl(path: &Path) -> Result<(), BootCompileError> {
     keld_core::app_session::validate_windows_dev_stage_acl(path)
@@ -1958,7 +2020,7 @@ fn verify_windows_stage_acl(path: &Path) -> Result<(), BootCompileError> {
 }
 
 #[cfg(test)]
-#[allow(clippy::panic)] // rendered diagnostics are assertion oracles
+#[allow(clippy::panic, reason = "rendered diagnostics are assertion oracles")]
 mod error_tests {
     use super::*;
 
@@ -1982,7 +2044,11 @@ mod error_tests {
 }
 
 #[cfg(all(test, unix))]
-#[allow(clippy::expect_used, clippy::panic)] // unit-test fixture failures are assertion oracles
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "unit-test fixture failures are assertion oracles"
+)]
 mod tests {
     #[test]
     fn explicit_profile_staging_never_discards_the_project_request() {
@@ -2147,10 +2213,10 @@ mod tests {
             "empty auth preserves legacy shape"
         );
         assert_eq!(descriptor["permissions"]["file"], "keld.permissions.jsonc");
-        let digest = Sha256::digest(b"{}\n");
+        let digest = crate::template::hex(&Sha256::digest(b"{}\n"));
         assert_eq!(
             descriptor["permissions"]["content_sha256"],
-            format!("sha256:{digest:x}")
+            format!("sha256:{digest}")
         );
         // Contract regression: the shipping renderer-declared descriptor is
         // byte-identical, including the existing JSON map key order.
@@ -2161,7 +2227,7 @@ mod tests {
             "renderer": "index.html",
             "permissions": {
                 "file": "keld.permissions.jsonc",
-                "content_sha256": format!("sha256:{digest:x}"),
+                "content_sha256": format!("sha256:{digest}"),
             }
         }))
         .expect("expected schema-one bytes");
@@ -2231,7 +2297,10 @@ mod tests {
             );
             assert_eq!(
                 descriptor["permissions"]["content_sha256"],
-                format!("sha256:{:x}", Sha256::digest(permissions.as_bytes()))
+                format!(
+                    "sha256:{}",
+                    crate::template::hex(&Sha256::digest(permissions.as_bytes()))
+                )
             );
         }
     }
@@ -2538,12 +2607,19 @@ mod tests {
 }
 
 #[cfg(all(test, target_os = "macos"))]
-#[allow(clippy::expect_used, clippy::panic)]
-// test fixture failures are assertion oracles, as in the sibling unit-test module
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test fixture failures are assertion oracles, as in the sibling unit-test module"
+)]
 mod permissions_tests;
 
 #[cfg(all(test, windows))]
-#[allow(clippy::expect_used, clippy::panic)] // test-owned temporary fixtures
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test-owned temporary fixtures"
+)]
 mod windows_profile_capture_tests {
     use super::*;
     #[test]

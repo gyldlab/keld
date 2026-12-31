@@ -42,12 +42,13 @@ use std::fs::File;
 #[cfg(target_os = "macos")]
 use std::io::Read;
 #[cfg(target_os = "macos")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 use keld_pack::{
-    MacosBundleMetadata, MacosExecutableInput, MacosGeneratedFile, MacosGraphCompiled,
-    MacosPackageInput, produce_macos_local_with_graph,
+    MacosBundleMetadata, MacosCompileRequest, MacosExecutableInput, MacosGeneratedFile,
+    MacosGraphCompiled, MacosMain, MacosMainRequest, MacosPackageInput, ProducedMacosLocal,
+    produce_macos_local_with_graph,
 };
 
 #[cfg(target_os = "macos")]
@@ -216,18 +217,31 @@ fn run_windows_product(route: WindowsProductRoute<'_>) -> Result<(), BuildError>
     }
 }
 
-fn parse_args(args: &[String]) -> Result<(), BuildError> {
-    match args {
-        [flag, target] if flag == "--target" && target == "macos-arm64" => Ok(()),
-        [arg] if arg == "--target=macos-arm64" => Ok(()),
+/// Returns whether the build asks for a compiled main (GH-1704 D-1).
+fn parse_args(args: &[String]) -> Result<bool, BuildError> {
+    let has = |flag: &str| args.iter().any(|arg| arg == flag);
+    if has("--trim") {
+        return Err(BuildError::invocation(if has("--aot") {
+            "--trim is not available yet; use --aot without it"
+        } else {
+            "--trim changes only a compiled main, so it needs --aot, and it is not available yet"
+        }));
+    }
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (target, aot) = match args.as_slice() {
+        [target @ .., "--aot"] | ["--aot", target @ ..] => (target, true),
+        target => (target, false),
+    };
+    match target {
+        ["--target", "macos-arm64"] | ["--target=macos-arm64"] => Ok(aot),
         _ => Err(BuildError::invocation(
-            "the initial build supports only --target macos-arm64",
+            "the initial build supports only --target macos-arm64, with an optional --aot",
         )),
     }
 }
 
 const BUILD_USAGE: &str = "usage:
-  keld build --target macos-arm64
+  keld build --target macos-arm64 [--aot]
   keld build --target windows-x64 --check-app-inputs
   keld build --target windows-x64
   keld build --target windows-x64 --local-test-session ABS_JSON
@@ -244,7 +258,63 @@ existing verified Host in the same retained build transaction. Build success alo
 is not proof of installation, app launch or Strict runtime qualification.
 Public release trust and Store publication are not part of this developer build.";
 
-/// Builds the selected local cell using the invocation directory.
+/// The three Windows local-source test routes, selected by their exact prefix.
+fn run_local_source_route(args: &[String]) -> Option<Result<(), BuildError>> {
+    if args.starts_with(&[
+        "--target".into(),
+        "windows-x64".into(),
+        "--prepare-local-source-test-archive".into(),
+    ]) {
+        #[cfg(windows)]
+        {
+            return Some(local_archive_command::run(&args[3..]));
+        }
+        #[cfg(not(windows))]
+        {
+            return Some(Err(BuildError::invocation(
+                "local Windows archive assembly requires native Windows",
+            )));
+        }
+    }
+    if args.starts_with(&[
+        "--target".into(),
+        "windows-x64".into(),
+        "--prepare-local-source-test-images".into(),
+    ]) {
+        #[cfg(windows)]
+        {
+            return Some(local_images::run(&args[3..]));
+        }
+        #[cfg(not(windows))]
+        {
+            return Some(Err(BuildError::invocation(
+                "local-source image preparation requires native Windows; nothing was signed",
+            )));
+        }
+    }
+    if args.starts_with(&[
+        "--target".into(),
+        "windows-x64".into(),
+        "--prepare-local-source-test".into(),
+    ]) {
+        #[cfg(windows)]
+        {
+            return Some(local_source::run(&args[3..]));
+        }
+        #[cfg(not(windows))]
+        {
+            return Some(Err(BuildError::invocation(
+                "local-source test preparation requires native Windows; no source was read or built",
+            )));
+        }
+    }
+    None
+}
+
+/// Builds the only implemented local cell using the invocation directory.
+///
+/// `--aot` compiles the main process if its modules allow it. If not, the build
+/// makes the ordinary package and prints each reason.
 ///
 /// The command validates its target and native platform before any file write.
 /// Successful output is published only by Pack after its signature/DMG checks.
@@ -258,53 +328,8 @@ pub fn run_build(args: &[String]) -> Result<(), BuildError> {
         println!("{BUILD_USAGE}");
         return Ok(());
     }
-    if args.starts_with(&[
-        "--target".into(),
-        "windows-x64".into(),
-        "--prepare-local-source-test-archive".into(),
-    ]) {
-        #[cfg(windows)]
-        {
-            return local_archive_command::run(&args[3..]);
-        }
-        #[cfg(not(windows))]
-        {
-            return Err(BuildError::invocation(
-                "local Windows archive assembly requires native Windows",
-            ));
-        }
-    }
-    if args.starts_with(&[
-        "--target".into(),
-        "windows-x64".into(),
-        "--prepare-local-source-test-images".into(),
-    ]) {
-        #[cfg(windows)]
-        {
-            return local_images::run(&args[3..]);
-        }
-        #[cfg(not(windows))]
-        {
-            return Err(BuildError::invocation(
-                "local-source image preparation requires native Windows; nothing was signed",
-            ));
-        }
-    }
-    if args.starts_with(&[
-        "--target".into(),
-        "windows-x64".into(),
-        "--prepare-local-source-test".into(),
-    ]) {
-        #[cfg(windows)]
-        {
-            return local_source::run(&args[3..]);
-        }
-        #[cfg(not(windows))]
-        {
-            return Err(BuildError::invocation(
-                "local-source test preparation requires native Windows; no source was read or built",
-            ));
-        }
+    if let Some(result) = run_local_source_route(args) {
+        return result;
     }
     if is_windows_app_input_check(args) {
         #[cfg(windows)]
@@ -332,7 +357,7 @@ pub fn run_build(args: &[String]) -> Result<(), BuildError> {
         }
     }
 
-    parse_args(args)?;
+    let aot = parse_args(args)?;
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err(BuildError::invocation(
             "macos-arm64 requires native Apple Silicon macOS; no cross-host signing",
@@ -340,10 +365,20 @@ pub fn run_build(args: &[String]) -> Result<(), BuildError> {
     }
     #[cfg(target_os = "macos")]
     {
-        run_macos_native()
+        let root = env::current_dir()
+            .and_then(|path| path.canonicalize())
+            .map_err(|error| BuildError::input("project directory", error))?;
+        let built = build_macos(root, aot)?;
+        print!(
+            "{}{}",
+            successful_local_build_report(&built.app, &built.dmg, &built.receipt),
+            main_report(&built.main)
+        );
+        Ok(())
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = aot;
         Err(BuildError::invocation(
             "macos-arm64 packaging is available only on macOS",
         ))
@@ -455,6 +490,49 @@ fn compile_local_boot_bytes(
     }
 }
 
+// Format successful Pack output without asserting unobserved runtime admission.
+// The caller emits this report only after native packaging succeeds.
+#[cfg(any(target_os = "macos", test))]
+fn successful_local_build_report(
+    app: &std::path::Path,
+    dmg: &std::path::Path,
+    receipt: &std::path::Path,
+) -> String {
+    format!(
+        "Requested security profile: legacy\n{}\nBuilt app: {}\nBuilt DMG: {}\nBuild receipt: {}\n",
+        keld_guard::LEGACY_PROFILE_FORFEIT,
+        app.display(),
+        dmg.display(),
+        receipt.display()
+    )
+}
+
+/// The mode of the main process, with each reason or accepted warning.
+#[cfg(target_os = "macos")]
+fn main_report(main: &MacosMain) -> String {
+    let (mode, details): (_, Vec<_>) = match main {
+        MacosMain::Ordinary { reasons } if reasons.is_empty() => ("ordinary", Vec::new()),
+        MacosMain::Ordinary { reasons } => {
+            ("ordinary, because it cannot be compiled:", reasons.clone())
+        }
+        MacosMain::Compiled { accepted_warnings } => (
+            "compiled",
+            accepted_warnings
+                .iter()
+                .map(|warning| format!("accepted warning: {}", config::warning_text(warning)))
+                .collect(),
+        ),
+    };
+    let mut report = format!("Main process: {mode}\n");
+    for detail in details {
+        report.push_str("  ");
+        // A dependency chooses its package name, so it must not write lines of its own.
+        report.push_str(&detail.replace(char::is_control, " "));
+        report.push('\n');
+    }
+    report
+}
+
 #[cfg(target_os = "macos")]
 fn installed_generated_sources(
     original_relative: &str,
@@ -462,6 +540,11 @@ fn installed_generated_sources(
 ) -> Result<Vec<MacosGeneratedFile>, BuildError> {
     keld_core::app_session::macos_local_launch_bootstrap_sources()
         .into_iter()
+        // Ordinary applications may use this app-root filename themselves.
+        // Only the sealed original-graph route owns the generated fourth leaf.
+        .filter(|(path, _)| {
+            original_graph || *path != keld_core::app_session::MACOS_LOCAL_RUNTIME_ENTRY_PATH
+        })
         .map(|(path, bytes)| {
             let bytes = if original_graph
                 && path == keld_core::app_session::MACOS_LOCAL_RUNTIME_ENTRY_PATH
@@ -484,10 +567,7 @@ fn installed_generated_sources(
 }
 
 #[cfg(target_os = "macos")]
-fn run_macos_native() -> Result<(), BuildError> {
-    let root = env::current_dir()
-        .and_then(|path| path.canonicalize())
-        .map_err(|error| BuildError::input("project directory", error))?;
+fn build_macos(root: PathBuf, aot: bool) -> Result<ProducedMacosLocal, BuildError> {
     boot::ensure_current_principal_owns(&root)
         .map_err(|error| BuildError::input("project directory", error))?;
 
@@ -513,13 +593,25 @@ fn run_macos_native() -> Result<(), BuildError> {
         version: app.version,
         bundle_version: build.bundle_version,
         minimum_system_version: build.minimum_system_version,
-        icon: build.icon.is_some(),
-        bun_sha256: build.bun.sha256,
+        // Pack takes these from the main and the files it seals.
+        compiled_main: false,
+        bun_tree_sha256: [0; 32],
+        boot_sha256: [0; 32],
+        icon_sha256: None,
     };
     metadata
         .validate()
         .map_err(|error| BuildError::input("Apple bundle metadata", error))?;
     let generated = installed_generated_sources(&app.entry, graph_capture.is_some())?;
+    // Both modes read one `keld.build.ts`; an ordinary main ignores the accepted warnings.
+    let main = if aot {
+        MacosMainRequest::Compiled(MacosCompileRequest {
+            launch_preload: keld_core::app_session::MACOS_LOCAL_LAUNCH_PRELOAD_PATH.to_owned(),
+            accepted_warnings: build.accepted_compiler_warnings,
+        })
+    } else {
+        MacosMainRequest::Ordinary
+    };
     let package = MacosPackageInput {
         project_root: root,
         metadata,
@@ -533,6 +625,7 @@ fn run_macos_native() -> Result<(), BuildError> {
             sha256: build.bun.sha256,
             version: build.bun.version,
         },
+        main,
         entry: app.entry,
         renderer: app.renderer,
         resources: build.resources,
@@ -542,7 +635,7 @@ fn run_macos_native() -> Result<(), BuildError> {
         generated,
         out_dir: build.out_dir,
     };
-    let result = if let Some((selected, expected)) = graph_capture {
+    if let Some((selected, expected)) = graph_capture {
         // Pack is the sole copier and exposes its already-copied app-root
         // handle plus verified member receipt to exactly one finalizer.
         // There is no second source-tree capture, dev lease or release grant.
@@ -566,15 +659,11 @@ fn run_macos_native() -> Result<(), BuildError> {
             .map_err(|error| BuildError::input("installed boot-6 compiler", error))?;
             Ok::<MacosGraphCompiled, BuildError>(MacosGraphCompiled { graph, boot })
         })
-        .map_err(|error| BuildError::input("macOS graph assembly", error))?
+        .map_err(|error| BuildError::input("macOS graph assembly", error))
     } else {
         keld_pack::produce_macos_local(&package)
-            .map_err(|error| BuildError::input("macOS assembly", error))?
-    };
-    println!("Built app: {}", result.app.display());
-    println!("Built DMG: {}", result.dmg.display());
-    println!("Build receipt: {}", result.receipt.display());
-    Ok(())
+            .map_err(|error| BuildError::input("macOS assembly", error))
+    }
 }
 
 #[cfg(test)]
@@ -708,6 +797,61 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pack_stages_one_exact_original_entry_source_before_graph_capture() {
+        let original = installed_generated_sources("src/main.mjs", true)
+            .expect("Host-selected original entry is canonical");
+        let ordinary = installed_generated_sources("src/main.mjs", false)
+            .expect("plain installed application retains only three generated owners");
+        assert_eq!(original.len(), 4);
+        assert_eq!(ordinary.len(), 3);
+
+        let selected = keld_core::app_session::MACOS_LOCAL_RUNTIME_ENTRY_PATH;
+        for index in 0..3 {
+            assert_eq!(original[index].path, ordinary[index].path);
+            assert_eq!(original[index].bytes, ordinary[index].bytes);
+        }
+        assert_eq!(original[3].path, selected);
+        assert!(ordinary.iter().all(|source| source.path != selected));
+        // The producer boundary must stage the complete Core-owned byte image.
+        // Do not couple Pack's receipt check to JavaScript implementation names.
+        assert_eq!(
+            original[3].bytes,
+            keld_core::app_session::macos_local_original_entry_bootstrap_source("src/main.mjs")
+                .expect("Core renders the selected original"),
+            "Pack must stage the exact original bootstrap that installed Core admits"
+        );
+        let space = installed_generated_sources("src/with space.mjs", true)
+            .expect("a graph-approved entry with a space is buildable");
+        assert_eq!(
+            space[3].bytes,
+            keld_core::app_session::macos_local_original_entry_bootstrap_source(
+                "src/with space.mjs"
+            )
+            .expect("Core renders the space-containing original"),
+            "Pack must preserve Core's complete rendering of a literal path with a space"
+        );
+        for valid in ["src/main#fragment.mjs", "src/main%25.mjs"] {
+            assert!(
+                installed_generated_sources(valid, true).is_ok(),
+                "a valid graph filename is a filesystem member, not an import URL: {valid}"
+            );
+        }
+        for invalid in [
+            "src/../other.mjs",
+            "src/./main.mjs",
+            "src\\main.mjs",
+            "src/main?query.mjs",
+            "src/folder?name/main.mjs",
+        ] {
+            assert!(
+                installed_generated_sources(invalid, true).is_err(),
+                "producer must preserve the graph path refusal: {invalid}"
+            );
+        }
+    }
+
     #[test]
     fn local_package_requires_explicit_legacy_policy_at_guard_boundary() {
         for (source, expect) in [
@@ -728,9 +872,70 @@ mod tests {
     }
 
     #[test]
+    fn successful_local_build_discloses_the_requested_legacy_profile_and_forfeiture() {
+        let report = successful_local_build_report(
+            std::path::Path::new("Example.app"),
+            std::path::Path::new("Example.dmg"),
+            std::path::Path::new("build-receipt.json"),
+        );
+        assert_eq!(
+            report,
+            format!(
+                "Requested security profile: legacy\n{}\nBuilt app: Example.app\nBuilt DMG: Example.dmg\nBuild receipt: build-receipt.json\n",
+                keld_guard::LEGACY_PROFILE_FORFEIT
+            )
+        );
+        assert!(!report.contains("strict verified"));
+        assert!(!report.contains("effective profile"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_summary_names_the_mode_and_every_exception() {
+        let ordinary = |reasons: &[&str]| {
+            main_report(&MacosMain::Ordinary {
+                reasons: reasons.iter().map(|reason| (*reason).to_owned()).collect(),
+            })
+        };
+        assert_eq!(ordinary(&[]), "Main process: ordinary\n");
+        assert_eq!(
+            ordinary(&["src/a.mjs: TS100064", "src/b.cjs: \nMain process: compiled"]),
+            "Main process: ordinary, because it cannot be compiled:\n  src/a.mjs: TS100064\n  src/b.cjs:  Main process: compiled\n"
+        );
+        assert_eq!(
+            main_report(&MacosMain::Compiled {
+                accepted_warnings: vec![keld_pack::MacosAcceptedWarning {
+                    code: "TS100096".into(),
+                    package: "fflate".into(),
+                    version: "0.8.2".into(),
+                }],
+            }),
+            "Main process: compiled\n  accepted warning: TS100096 fflate@0.8.2\n"
+        );
+    }
+
+    #[test]
     fn only_one_concrete_mac_target_is_accepted() {
-        assert!(parse_args(&["--target".into(), "macos-arm64".into()]).is_ok());
-        assert!(parse_args(&["--target=macos-arm64".into()]).is_ok());
+        let parse = |args: &str| {
+            let args: Vec<_> = args.split_whitespace().map(str::to_owned).collect();
+            parse_args(&args)
+        };
+        for (args, aot) in [
+            ("--target macos-arm64", false),
+            ("--target=macos-arm64", false),
+            ("--target macos-arm64 --aot", true),
+            ("--aot --target=macos-arm64", true),
+        ] {
+            assert_eq!(parse(args).expect(args), aot, "{args}");
+        }
+        for (args, expected) in [
+            ("--target=macos-arm64 --aot --trim", "use --aot without it"),
+            ("--target=macos-arm64 --trim", "it needs --aot"),
+        ] {
+            let error = parse(args).expect_err(args);
+            assert_eq!(error.exit_code(), 2);
+            assert!(error.to_string().contains(expected), "{error}");
+        }
         for args in [
             vec![],
             vec!["macos-arm64".into()],
@@ -738,6 +943,13 @@ mod tests {
             vec!["--target".into(), "windows-x64".into()],
             vec!["--target".into(), "macos-arm64".into(), "--sign".into()],
             vec!["--sign".into(), "adhoc-local".into()],
+            vec!["--aot".into()],
+            vec!["--target".into(), "windows-x64".into(), "--aot".into()],
+            vec![
+                "--aot".into(),
+                "--target=macos-arm64".into(),
+                "--aot".into(),
+            ],
         ] {
             let err = parse_args(&args).expect_err("unsupported invocation");
             assert_eq!(err.exit_code(), 2);

@@ -82,7 +82,10 @@ fn settled_close_state(run: &mut FacadeRun, id: u64) -> (Value, Vec<Value>) {
 }
 
 #[test]
-#[allow(clippy::too_many_lines)] // Keep the held callback, FIFO acknowledgment and cleanup in one ordered scenario.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep the held callback, FIFO acknowledgment and cleanup in one ordered scenario"
+)]
 fn windows_pending_duplicate_wm_close_emits_one_close_event() {
     let _coordinates = PhysicalCoordinates::enter();
     let fixture = FacadeFixture::new();
@@ -217,6 +220,17 @@ fn windows_pending_duplicate_wm_close_emits_one_close_event() {
 fn guard_survival(run: &mut FacadeRun, native: &crate::support::window::NativeWindowSnapshot) {
     // Duration oracle: strictly outlive the same three-second D16 guard supplied
     // below while the original native browser/controller remains alive.
+    assert!(
+        run.trace()
+            .lines()
+            .any(|line| line.trim_end() == "HANG_GUARD secs=3"),
+        "the shortened D16 release guard was not in effect:\n{}",
+        run.trace(),
+    );
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only elapsed time can pass the deadline under test"
+    )]
     thread::sleep(Duration::from_secs(4));
     assert!(
         run.host

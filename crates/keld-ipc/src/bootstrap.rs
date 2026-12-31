@@ -47,7 +47,7 @@ use crate::windows_named_pipe::{
 };
 
 #[cfg(unix)]
-const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(2);
 #[cfg(unix)]
 static UNIQUE_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -423,6 +423,25 @@ impl BootstrapListener {
         }
     }
 
+    /// Admits a Unix stream only after its handshake and the caller's peer check succeed.
+    ///
+    /// A peer check that returns `false` closes only that stream. Admission keeps
+    /// the original generation deadline and cancellation state.
+    ///
+    /// # Errors
+    ///
+    /// Returns host-side listener or peer-inspection errors. A peer that does
+    /// not match the caller's policy is a rejection, not a listener error.
+    #[cfg(unix)]
+    pub fn accept_authenticated_with_unix_peer_until(
+        &self,
+        deadline: Instant,
+        observer: &dyn BootstrapRejectionObserver,
+        peer_check: impl Fn(&BootstrapStream) -> io::Result<bool>,
+    ) -> io::Result<BootstrapAdmission> {
+        self.accept_loop_with_peer_check(Some(deadline), APP_LINK_IO_DEADLINE, observer, peer_check)
+    }
+
     /// Stops a blocked [`Self::accept_authenticated`] call.
     ///
     /// The platform cancellation primitive wakes the blocked accept or active
@@ -447,12 +466,150 @@ impl BootstrapListener {
 }
 
 #[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+enum UnixPeerDecision {
+    Accept,
+    Continue,
+    Cancelled,
+    DeadlineElapsed,
+}
+
+#[cfg(unix)]
+fn assess_unix_peer(
+    stopping: &AtomicBool,
+    expired: impl Fn() -> bool,
+    peer_check: impl FnOnce() -> io::Result<bool>,
+) -> io::Result<UnixPeerDecision> {
+    let stopped = || {
+        if stopping.load(Ordering::SeqCst) {
+            Some(UnixPeerDecision::Cancelled)
+        } else if expired() {
+            Some(UnixPeerDecision::DeadlineElapsed)
+        } else {
+            None
+        }
+    };
+    if let Some(decision) = stopped() {
+        return Ok(decision);
+    }
+    let peer = peer_check();
+    if let Some(decision) = stopped() {
+        return Ok(decision);
+    }
+    peer.map(|matches| {
+        if matches {
+            UnixPeerDecision::Accept
+        } else {
+            UnixPeerDecision::Continue
+        }
+    })
+}
+
+#[cfg(all(test, unix))]
+mod unix_peer_decision_tests {
+    use super::{UnixPeerDecision, assess_unix_peer};
+    use std::cell::Cell;
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn unix_peer_decision_keeps_waiting_until_a_candidate_is_ready() {
+        let stopping = AtomicBool::new(false);
+        assert_eq!(
+            assess_unix_peer(&stopping, || false, || Ok(false)).expect("decision"),
+            UnixPeerDecision::Continue,
+        );
+        assert_eq!(
+            assess_unix_peer(&stopping, || false, || Ok(true)).expect("decision"),
+            UnixPeerDecision::Accept,
+        );
+    }
+
+    #[test]
+    fn unix_peer_decision_propagates_inspection_failure_without_accepting() {
+        let stopping = AtomicBool::new(false);
+        let error = assess_unix_peer(
+            &stopping,
+            || false,
+            || Err(io::Error::other("inspection unavailable")),
+        )
+        .expect_err("inspection failure");
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn unix_peer_decision_skips_inspection_after_deadline() {
+        let stopping = AtomicBool::new(false);
+        assert_eq!(
+            assess_unix_peer(&stopping, || true, || panic!("already expired")).expect("decision"),
+            UnixPeerDecision::DeadlineElapsed,
+        );
+    }
+
+    #[test]
+    fn unix_peer_decision_checks_deadline_again_after_inspection() {
+        let stopping = AtomicBool::new(false);
+        let expired = Cell::new(false);
+        assert_eq!(
+            assess_unix_peer(
+                &stopping,
+                || expired.get(),
+                || {
+                    expired.set(true);
+                    Ok(true)
+                }
+            )
+            .expect("decision"),
+            UnixPeerDecision::DeadlineElapsed,
+        );
+    }
+
+    #[test]
+    fn unix_peer_decision_keeps_cancellation_priority_after_inspection() {
+        let stopping = AtomicBool::new(false);
+        let expired = Cell::new(false);
+        assert_eq!(
+            assess_unix_peer(
+                &stopping,
+                || expired.get(),
+                || {
+                    expired.set(true);
+                    stopping.store(true, Ordering::SeqCst);
+                    Ok(true)
+                }
+            )
+            .expect("decision"),
+            UnixPeerDecision::Cancelled,
+        );
+    }
+
+    #[test]
+    fn unix_peer_decision_skips_inspection_after_cancellation() {
+        let stopping = AtomicBool::new(true);
+        assert_eq!(
+            assess_unix_peer(&stopping, || true, || panic!("already cancelled")).expect("decision"),
+            UnixPeerDecision::Cancelled,
+        );
+    }
+}
+
+#[cfg(unix)]
 impl BootstrapListener {
     fn accept_loop(
         &self,
         deadline: Option<Instant>,
         handshake_deadline: Duration,
         observer: &dyn BootstrapRejectionObserver,
+    ) -> io::Result<BootstrapAdmission> {
+        self.accept_loop_with_peer_check(deadline, handshake_deadline, observer, |_| Ok(true))
+    }
+
+    fn accept_loop_with_peer_check(
+        &self,
+        deadline: Option<Instant>,
+        handshake_deadline: Duration,
+        observer: &dyn BootstrapRejectionObserver,
+        peer_check: impl Fn(&BootstrapStream) -> io::Result<bool>,
     ) -> io::Result<BootstrapAdmission> {
         loop {
             if self.stopping.load(Ordering::SeqCst) {
@@ -526,18 +683,25 @@ impl BootstrapListener {
                 Ok(true) => {
                     #[cfg(test)]
                     wait_at_test_consume_gate(&self.before_consume);
-                    if self.stopping.load(Ordering::SeqCst) {
-                        drop(stream);
-                        self.close_endpoint()?;
-                        return Ok(BootstrapAdmission::Cancelled);
-                    }
-                    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                        drop(stream);
-                        self.close_endpoint()?;
-                        return Ok(BootstrapAdmission::DeadlineElapsed);
-                    }
+                    let terminal = match assess_unix_peer(
+                        self.stopping.as_ref(),
+                        || deadline.is_some_and(|deadline| Instant::now() >= deadline),
+                        || peer_check(&stream),
+                    )? {
+                        UnixPeerDecision::Accept => {
+                            self.close_endpoint()?;
+                            return Ok(BootstrapAdmission::Authenticated(stream));
+                        }
+                        UnixPeerDecision::Continue => {
+                            observer.rejected(BootstrapRejection::HelloAuth);
+                            continue;
+                        }
+                        UnixPeerDecision::Cancelled => BootstrapAdmission::Cancelled,
+                        UnixPeerDecision::DeadlineElapsed => BootstrapAdmission::DeadlineElapsed,
+                    };
+                    drop(stream);
                     self.close_endpoint()?;
-                    return Ok(BootstrapAdmission::Authenticated(stream));
+                    return Ok(terminal);
                 }
                 Ok(false) => {
                     self.close_endpoint()?;
@@ -2113,7 +2277,10 @@ mod endpoint_shape_tests;
 
 #[cfg(all(test, windows))]
 mod named_pipe_tests {
-    #![allow(unsafe_code)] // test-only independent Win32 descriptor/handle oracle
+    #![allow(
+        unsafe_code,
+        reason = "test-only independent Win32 descriptor/handle oracle"
+    )]
 
     use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
@@ -2456,9 +2623,9 @@ mod named_pipe_tests {
             .peer_session_id()
             .expect("read exact keeper peer session");
         let mut server_session = 0_u32;
-        // SAFETY: current PID and writable session output are valid for this
-        // synchronous process-session query.
         assert_ne!(
+            // SAFETY: current PID and writable session output are valid for this
+            // synchronous process-session query.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0,
             "query server session"
@@ -2502,8 +2669,8 @@ mod named_pipe_tests {
         );
         let endpoint = listener.endpoint().to_owned();
         let mut server_session = 0_u32;
-        // SAFETY: this test process is live and the session output is writable.
         assert_ne!(
+            // SAFETY: this test process is live and the session output is writable.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0
         );
@@ -2718,8 +2885,8 @@ mod named_pipe_tests {
         );
         let endpoint = listener.endpoint().to_owned();
         let mut server_session = 0_u32;
-        // SAFETY: this test process is live and the session output is writable.
         assert_ne!(
+            // SAFETY: this test process is live and the session output is writable.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0
         );
@@ -2925,8 +3092,8 @@ mod named_pipe_tests {
             .expect("bind lifecycle keeper endpoint");
         let endpoint = listener.endpoint().to_owned();
         let mut server_session = 0_u32;
-        // SAFETY: this test process is live and the session output is writable.
         assert_ne!(
+            // SAFETY: this test process is live and the session output is writable.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0
         );
@@ -3005,8 +3172,8 @@ mod named_pipe_tests {
             .expect("bind lifecycle deadline endpoint");
         let endpoint = listener.endpoint().to_owned();
         let mut server_session = 0_u32;
-        // SAFETY: this live process PID and writable session output are valid.
         assert_ne!(
+            // SAFETY: this live process PID and writable session output are valid.
             unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
             0
         );
@@ -3625,18 +3792,18 @@ socket.end();
                 assert_eq!(ace.mask().bits() & 0x4, 0);
 
                 let mut handle_flags = 0;
-                // SAFETY: the borrowed server handle is live for this closure
-                // and `handle_flags` is a valid writable u32.
                 assert_ne!(
+                    // SAFETY: the borrowed server handle is live for this closure
+                    // and `handle_flags` is a valid writable u32.
                     unsafe { GetHandleInformation(handle.as_raw_handle(), &raw mut handle_flags) },
                     0
                 );
                 assert_eq!(handle_flags & HANDLE_FLAG_INHERIT, 0);
 
                 let mut pipe_flags = 0;
-                // SAFETY: the borrowed server handle is live, `pipe_flags` is
-                // writable, and the remaining outputs are documented optional.
                 assert_ne!(
+                    // SAFETY: the borrowed server handle is live, `pipe_flags` is
+                    // writable, and the remaining outputs are documented optional.
                     unsafe {
                         GetNamedPipeInfo(
                             handle.as_raw_handle(),

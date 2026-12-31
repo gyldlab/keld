@@ -99,8 +99,10 @@ impl PrimaryRouterHandle {
             #[cfg(windows)]
             window,
         });
-        let witness =
-            RendererRoleWitness::with_fence(Arc::clone(&caller.reader_stop), owner.clone());
+        let witness = RendererRoleWitness::with_fence(
+            Arc::clone(&caller.reader_stop),
+            Arc::<CanonicalRendererRoleFence>::clone(&owner),
+        );
         #[cfg(windows)]
         let witness = witness.with_controls(owner);
         witness

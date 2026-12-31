@@ -2,9 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,14 +13,20 @@ use sha2::Digest as _;
 
 use crate::{
     MACOS_APP_RELATIVE_PATH, MACOS_BUN_RELATIVE_PATH, MACOS_HOST_EXECUTABLE, MACOS_LOCAL_TARGET,
+    macos_bun_tree_sha256,
 };
 
 use super::capture::{
-    Capture, FileReceipt, Identity, copy_executable, create_0755_directory, digest_file,
-    digest_retained_file, enforce_0755_directory, executable_mode, hex, open_absolute,
+    Capture, FileReceipt, Identity, MAX_BUNDLE_COMPONENTS, copy_executable, create_0755_directory,
+    digest_file, digest_retained_file, enforce_0755_directory, executable_mode, hex, open_absolute,
+    write_new,
 };
+use super::compile::{Compilation, Staged, compile_main};
 use super::tool_output::{ToolOutput, command, plist_json, run, run_with_timeout};
-use super::{MacosGraphCompiled, MacosPackError, MacosPackageInput, ProducedMacosLocal};
+use super::{
+    MacosGraphCompiled, MacosMain, MacosMainRequest, MacosPackError, MacosPackageInput,
+    ProducedMacosLocal,
+};
 
 type NoGraphCompiler =
     fn(&Path, &File, &[FileReceipt]) -> Result<MacosGraphCompiled, MacosPackError>;
@@ -28,22 +34,11 @@ type NoGraphCompiler =
 struct AppAssembly {
     input_host: FileReceipt,
     input_bun: FileReceipt,
+    main: MacosMain,
+    supervised_sha256: [u8; 32],
     captured: Vec<FileReceipt>,
     signed: Vec<FileReceipt>,
     tools: BTreeMap<&'static str, ToolOutput>,
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), MacosPackError> {
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o644)
-        .open(path)
-        .map_err(|error| MacosPackError::new("generated output", error))?;
-    file.write_all(bytes)
-        .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o644)))
-        .and_then(|()| file.sync_all())
-        .map_err(|error| MacosPackError::new("generated output", error))
 }
 
 pub(super) fn produce(input: &MacosPackageInput) -> Result<ProducedMacosLocal, MacosPackError> {
@@ -78,13 +73,6 @@ where
         .metadata
         .validate()
         .map_err(|error| MacosPackError::new("metadata", error))?;
-    if input.metadata.bun_sha256 != input.bun.sha256 || input.metadata.icon != input.icon.is_some()
-    {
-        return Err(MacosPackError::new(
-            "metadata",
-            "sealed Bun/icon facts do not match the admitted inputs",
-        ));
-    }
     let app_name = artifact_name(&input.metadata.name, "app")?;
     let dmg_name = artifact_name(&input.metadata.name, "dmg")?;
     let capture = if finalize.is_some() {
@@ -108,22 +96,20 @@ where
         .and_then(|()| fs::create_dir(&dmg_source))
         .map_err(|error| MacosPackError::new("owned staging", error))?;
     let app = dmg_source.join(&app_name);
-    let mut assembly = assemble_signed_app(input, &capture, &app, finalize)?;
+    let mut assembly = assemble_signed_app(input, &capture, staging.path(), &app, finalize)?;
     symlink("/Applications", dmg_source.join("Applications"))
         .map_err(|error| MacosPackError::new("Applications shortcut", error))?;
     let dmg = publish.join(&dmg_name);
-    assembly.tools.insert(
-        "dmg-create",
-        run(
-            command("/usr/bin/hdiutil")
-                .args(["create", "-srcfolder"])
-                .arg(&dmg_source)
-                .args(["-format", "UDZO", "-volname"])
-                .arg(&input.metadata.name)
-                .arg(&dmg),
-            "DMG creation",
-        )?,
-    );
+    let full = staging.path().join("uncompressed.dmg");
+    let created = match create_image(&dmg_source, &input.metadata.name, &assembly.signed, &full) {
+        Ok(output) => output,
+        Err(failure) => return Err(failure.finish(staging)),
+    };
+    assembly.tools.insert("dmg-create", created);
+    assembly
+        .tools
+        .insert("dmg-compress", compress_image(&full, &dmg)?);
+    fs::remove_file(&full).map_err(|error| MacosPackError::new("owned staging", error))?;
     assembly.tools.insert(
         "dmg-verify",
         run(
@@ -133,13 +119,16 @@ where
             "DMG integrity",
         )?,
     );
-    let dmg_round_trip = verify_dmg_copy(
+    let dmg_round_trip = match verify_dmg_copy(
         staging.path(),
         &dmg,
         &app_name,
         &assembly.signed,
-        input.bun.sha256,
-    )?;
+        assembly.supervised_sha256,
+    ) {
+        Ok(outputs) => outputs,
+        Err(failure) => return Err(failure.finish(staging)),
+    };
     assembly.tools.extend(dmg_round_trip);
     write_receipt(input, &app, &dmg, &app_name, &assembly, &publish)?;
     fs::rename(&app, publish.join(&app_name))
@@ -170,6 +159,7 @@ where
         dmg: output.join(dmg_name),
         receipt: output.join("artifact-receipt.json"),
         directory: output,
+        main: assembly.main,
     })
 }
 
@@ -178,6 +168,7 @@ where
 fn assemble_signed_app<F>(
     input: &MacosPackageInput,
     capture: &Capture,
+    work: &Path,
     app: &Path,
     finalize: Option<F>,
 ) -> Result<AppAssembly, MacosPackError>
@@ -230,19 +221,18 @@ where
         "bun-build-commands",
         verify_macho(&bun_path, &input.metadata.minimum_system_version)?,
     );
-    let plist = input
-        .metadata
-        .to_plist()
-        .map_err(|error| MacosPackError::new("metadata", error))?;
-    let plist_path = app.join("Contents/Info.plist");
-    write_new(&plist_path, &plist)?;
-    tools.insert(
-        "plist",
-        run(
-            command("/usr/bin/plutil").arg("-lint").arg(&plist_path),
-            "Info.plist validation",
-        )?,
-    );
+    let main = select_main(input, work, &app_root, &bun_path, graph_snapshot.is_some())?;
+    let compiled_main = matches!(main, MacosMain::Compiled { .. });
+    let supervised_sha256 = if compiled_main {
+        tools.insert(
+            "compiled-main-build-commands",
+            verify_macho(&bun_path, &input.metadata.minimum_system_version)?,
+        );
+        digest_file(&bun_path)?
+    } else {
+        input.bun.sha256
+    };
+    tools.insert("plist", write_metadata(input, compiled_main, app)?);
     if let Some(snapshot) = &graph_snapshot {
         snapshot.recheck()?;
     }
@@ -265,19 +255,92 @@ where
     tools.insert("outer-verification", verify_app(app)?);
     executable_mode(&host_path)?;
     executable_mode(&bun_path)?;
-    if digest_file(&bun_path)? != input.bun.sha256 {
+    if digest_file(&bun_path)? != supervised_sha256 {
         return Err(MacosPackError::new(
             "post-sign Bun pin",
-            "outer signing changed the independently pinned Bun bytes",
+            "outer signing changed the pinned Bun or the compiled main",
         ));
     }
     Ok(AppAssembly {
         input_host,
         input_bun,
+        main,
+        supervised_sha256,
         captured,
         signed: inventory(app)?,
         tools,
     })
+}
+
+/// Writes the sealed Info.plist. It starts the digest chain that installed
+/// admission follows, so it names the files as they are in the bundle.
+fn write_metadata(
+    input: &MacosPackageInput,
+    compiled_main: bool,
+    app: &Path,
+) -> Result<ToolOutput, MacosPackError> {
+    let mut metadata = input.metadata.clone();
+    metadata.compiled_main = compiled_main;
+    let bun = open_absolute(&app.join(MACOS_BUN_RELATIVE_PATH), false)?;
+    metadata.bun_tree_sha256 = bun
+        .metadata()
+        .and_then(|found| macos_bun_tree_sha256(&bun, found.len()))
+        .map_err(|error| MacosPackError::new("bundled Bun digest", error))?;
+    metadata.boot_sha256 = digest_file(&app.join(MACOS_APP_RELATIVE_PATH).join("keld.boot.json"))?;
+    metadata.icon_sha256 = match &input.icon {
+        Some(_) => Some(digest_file(&app.join("Contents/Resources/app.icns"))?),
+        None => None,
+    };
+    let plist = metadata
+        .to_plist()
+        .map_err(|error| MacosPackError::new("metadata", error))?;
+    let plist_path = app.join("Contents/Info.plist");
+    write_new(&plist_path, &plist)?;
+    run(
+        command("/usr/bin/plutil").arg("-lint").arg(&plist_path),
+        "Info.plist validation",
+    )
+}
+
+/// Builds the main that the request names, once and before signing (GH-1704 D-1).
+///
+/// A compiled program takes the place of the copied Bun, so installed admission
+/// binds it like an ordinary Bun.
+fn select_main(
+    input: &MacosPackageInput,
+    work: &Path,
+    app_root: &Path,
+    bun_path: &Path,
+    graph: bool,
+) -> Result<MacosMain, MacosPackError> {
+    let MacosMainRequest::Compiled(request) = &input.main else {
+        return Ok(MacosMain::Ordinary { reasons: vec![] });
+    };
+    if !graph {
+        return Ok(MacosMain::Ordinary {
+            reasons: vec![String::from(
+                "the application has no approved module graph (graphSource in keld.build.ts)",
+            )],
+        });
+    }
+    let staged = Staged {
+        app_root,
+        bun: bun_path,
+        work,
+        entry: &input.entry,
+        generated: input.generated.iter().map(|file| &*file.path).collect(),
+    };
+    match compile_main(&staged, request)? {
+        Compilation::Ineligible(reasons) => Ok(MacosMain::Ordinary { reasons }),
+        Compilation::Program(program) => {
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+                .and_then(|()| fs::rename(&program, bun_path))
+                .map_err(|error| MacosPackError::new("compiled main", error))?;
+            Ok(MacosMain::Compiled {
+                accepted_warnings: request.accepted_warnings.clone(),
+            })
+        }
+    }
 }
 
 /// Verify already signed nested Bun before signing the containing application.
@@ -376,6 +439,119 @@ fn normalize_generated_file_mode(path: &Path) -> Result<(), MacosPackError> {
     Ok(())
 }
 
+/// Writes one staged folder to an uncompressed disk image.
+///
+/// Left alone, `hdiutil` sizes its working volume from the disk blocks the
+/// files occupy at that moment. A file with fewer blocks than its length then
+/// fails with "No space left on device" on a disk that has room.
+///
+/// A failed or killed `hdiutil create` can leave its working volume attached,
+/// so a failure recovers that exact image before the caller drops the staging.
+///
+/// Another process, such as Spotlight or a malware scan, can hold that volume for
+/// longer than `hdiutil` waits to detach it. That "Resource busy" is not about the
+/// input, so the whole step runs again, three times at most.
+pub(super) fn create_image(
+    source: &Path,
+    volume: &str,
+    members: &[FileReceipt],
+    image: &Path,
+) -> Result<ToolOutput, DmgCopyFailure> {
+    create_image_with(source, volume, members, image, run)
+}
+
+pub(super) fn retry_busy_creation(
+    image: &Path,
+    mut create: impl FnMut() -> Result<ToolOutput, DmgCopyFailure>,
+) -> Result<ToolOutput, DmgCopyFailure> {
+    // Only a file that these attempts wrote may be removed.
+    let ours = !image.exists();
+    let mut attempt = 1;
+    loop {
+        match create() {
+            Err(DmgCopyFailure::Clean(mut error))
+                if ours && error.detail.ends_with("Resource busy") =>
+            {
+                // Some `hdiutil` versions leave the unfinished image behind, and
+                // the next attempt refuses a path that exists.
+                if let Err(cause) = fs::remove_file(image)
+                    && cause.kind() != std::io::ErrorKind::NotFound
+                {
+                    let note = format!("; the unfinished image stays: {cause}");
+                    error.detail.push_str(&note);
+                    return Err(DmgCopyFailure::Clean(error));
+                }
+                if attempt == 3 {
+                    error.detail.push_str(" on each of 3 attempts");
+                    return Err(DmgCopyFailure::Clean(error));
+                }
+                attempt += 1;
+            }
+            Ok(mut output) if attempt > 1 => {
+                // The build receipt keeps this line.
+                let note = format!("keld: created on attempt {attempt}\n");
+                output.stderr.push_str(&note);
+                return Ok(output);
+            }
+            settled => return settled,
+        }
+    }
+}
+
+pub(super) fn create_image_with(
+    source: &Path,
+    volume: &str,
+    members: &[FileReceipt],
+    image: &Path,
+    mut create: impl FnMut(
+        &mut std::process::Command,
+        &'static str,
+    ) -> Result<ToolOutput, MacosPackError>,
+) -> Result<ToolOutput, DmgCopyFailure> {
+    retry_busy_creation(image, || {
+        create(
+            command("/usr/bin/hdiutil")
+                .args(["create", "-srcfolder"])
+                .arg(source)
+                .args(["-format", "UDRO", "-volname"])
+                .arg(volume)
+                .arg("-size")
+                .arg(format!("{}k", image_kib(members)))
+                .arg(image),
+            "DMG creation",
+        )
+        .map_err(|error| cleanup_early_attachment(error, image, image))
+    })
+}
+
+/// Compresses a finished image with LZMA, which every supported macOS can open.
+///
+/// `hdiutil create` compresses while it still writes the volume, so its result keeps
+/// what was overwritten: 16 MB of draw.io's image. A separate step has none of it.
+fn compress_image(full: &Path, image: &Path) -> Result<ToolOutput, MacosPackError> {
+    run(
+        command("/usr/bin/hdiutil")
+            .arg("convert")
+            .arg(full)
+            .args(["-format", "ULMO", "-o"])
+            .arg(image),
+        "DMG compression",
+    )
+}
+
+/// Working volume size from exact file lengths: whole 4 KiB blocks, one more
+/// per member for its records, then a tenth and 16 MiB for the file system.
+/// Unused space compresses away.
+fn image_kib(members: &[FileReceipt]) -> u64 {
+    let blocks = members.iter().fold(0_u64, |total, member| {
+        total.saturating_add(member.size.unwrap_or(0).div_ceil(4096).saturating_add(1))
+    });
+    let content = blocks.saturating_mul(4);
+    content
+        .saturating_add(content / 10)
+        .saturating_add(16 * 1024)
+}
+
 /// An external evidence record: only the installed Core/Guardian seal and
 /// same opened inputs may grant launch authority, never this JSON receipt.
 fn write_receipt(
@@ -418,6 +594,7 @@ fn write_receipt(
         "imagePayload": { "application": app_name, "applicationsShortcut": "/Applications" },
         "capturedApplicationFiles": assembly.captured,
         "signedApplicationFiles": assembly.signed,
+        "main": assembly.main,
         "finalHostSha256": final_host, "finalBunSha256": final_bun,
         "dmgSha256": dmg_sha256,
         "osVersion": os.stdout.trim(), "developerTools": developer_tools.stdout.trim(),
@@ -767,7 +944,7 @@ fn observe_member(
     observed: &mut TreeObservation,
     bytes: &mut u64,
 ) -> Result<(), MacosPackError> {
-    if observed.members.len() >= 100_032 || relative.split('/').count() > 64 {
+    if observed.members.len() >= 100_032 || relative.split('/').count() > MAX_BUNDLE_COMPONENTS {
         return Err(MacosPackError::new(
             "inventory bound",
             "bundle inventory member or depth limit exceeded",
@@ -886,10 +1063,18 @@ fn attached_device(entities: &[serde_json::Value]) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn recover_observed_attachment(dmg: &Path) -> Result<Option<MountedImage>, MacosPackError> {
-    let output = run(
+fn observed_image_path_matches(image: &serde_json::Value, expected: &str) -> bool {
+    image.get("image-path").and_then(serde_json::Value::as_str) == Some(expected)
+}
+
+fn recover_observed_attachment(dmg: &Path) -> Result<Option<String>, MacosPackError> {
+    let expected = dmg
+        .to_str()
+        .ok_or_else(|| MacosPackError::new("DMG attachment recovery", "image path is not UTF-8"))?;
+    let output = run_with_timeout(
         command("/usr/bin/hdiutil").args(["info", "-plist"]),
         "DMG attachment recovery",
+        Duration::from_secs(15),
     )?;
     let value = plist_json(&output.stdout, "DMG attachment recovery")?;
     let images = value
@@ -898,14 +1083,17 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<MountedImage>, Macos
         .ok_or_else(|| MacosPackError::new("DMG attachment recovery", "missing images array"))?;
     let mut observed = None;
     for image in images {
-        if image.get("image-path").and_then(serde_json::Value::as_str) != dmg.to_str() {
+        if !observed_image_path_matches(image, expected) {
             continue;
         }
         let Some(entities) = image
             .get("system-entities")
             .and_then(serde_json::Value::as_array)
         else {
-            continue;
+            return Err(MacosPackError::new(
+                "DMG attachment recovery",
+                "matching image is missing system entities",
+            ));
         };
         // The image path is unique to this transaction. An attach failure can
         // leave a device with no mounted volume; ownership is still observable
@@ -923,26 +1111,84 @@ fn recover_observed_attachment(dmg: &Path) -> Result<Option<MountedImage>, Macos
             ));
         }
     }
-    Ok(observed.map(|device| MountedImage {
-        device,
-        attached: true,
-    }))
+    Ok(observed)
 }
 
-fn cleanup_early_attachment(failure: MacosPackError, dmg: &Path) -> MacosPackError {
-    match recover_observed_attachment(dmg) {
-        Ok(Some(mut observed)) => match observed.detach() {
-            Ok(_) => failure,
-            Err(error) => MacosPackError::new(
+#[derive(Debug)]
+pub(super) enum DmgCopyFailure {
+    Clean(MacosPackError),
+    Unconfirmed(MacosPackError),
+}
+
+impl DmgCopyFailure {
+    fn after_detach_failure(
+        error: &MacosPackError,
+        device: &str,
+        mountpoint: &Path,
+        retry: Result<(), MacosPackError>,
+    ) -> Self {
+        let detail = format!(
+            "{error}; observed device {device}; owned mount path {}",
+            mountpoint.display()
+        );
+        match retry {
+            Ok(()) => Self::Clean(MacosPackError::new("DMG cleanup", detail)),
+            Err(retry) => Self::Unconfirmed(MacosPackError::new(
                 "DMG cleanup",
-                format!("{failure}; observed device detach failed: {error}"),
-            ),
-        },
-        Ok(None) => failure,
-        Err(error) => MacosPackError::new(
+                format!("{detail}; bounded cleanup not confirmed: {retry}"),
+            )),
+        }
+    }
+
+    fn finish(self, staging: tempfile::TempDir) -> MacosPackError {
+        match self {
+            Self::Clean(error) => error,
+            Self::Unconfirmed(error) => {
+                let path = staging.keep();
+                MacosPackError::new(
+                    "DMG cleanup",
+                    format!(
+                        "{error}; attachment cleanup unconfirmed; retained staging at {}",
+                        path.display()
+                    ),
+                )
+            }
+        }
+    }
+}
+
+fn cleanup_early_attachment(
+    failure: MacosPackError,
+    dmg: &Path,
+    mountpoint: &Path,
+) -> DmgCopyFailure {
+    match recover_observed_attachment(dmg) {
+        Ok(Some(device)) => {
+            let mut observed = MountedImage {
+                device,
+                attached: true,
+            };
+            match observed.detach() {
+                Ok(_) => DmgCopyFailure::Clean(failure),
+                Err(error) => {
+                    let retry = observed.retry_owned_detach(dmg);
+                    DmgCopyFailure::after_detach_failure(
+                        &MacosPackError::new("DMG cleanup", format!("{failure}; {error}")),
+                        &observed.device,
+                        mountpoint,
+                        retry,
+                    )
+                }
+            }
+        }
+        Ok(None) => DmgCopyFailure::Clean(failure),
+        Err(error) => DmgCopyFailure::Unconfirmed(MacosPackError::new(
             "DMG cleanup",
-            format!("{failure}; could not establish whether a device remains mounted: {error}"),
-        ),
+            format!(
+                "{failure}; could not establish attachment state at {}: {error}",
+                mountpoint.display()
+            ),
+        )),
     }
 }
 
@@ -954,6 +1200,25 @@ impl MountedImage {
         )?;
         self.attached = false;
         Ok(output)
+    }
+
+    fn retry_owned_detach(&mut self, dmg: &Path) -> Result<(), MacosPackError> {
+        // Explicit recovery takes over from Drop. Never retry a device number
+        // without confirming it still belongs to the exact backing image.
+        self.attached = false;
+        match recover_observed_attachment(dmg)? {
+            None => Ok(()),
+            Some(device) if device == self.device => run_with_timeout(
+                command("/usr/bin/hdiutil").arg("detach").arg(&device),
+                "DMG bounded error cleanup",
+                Duration::from_secs(15),
+            )
+            .map(|_| ()),
+            Some(device) => Err(MacosPackError::new(
+                "DMG attachment recovery",
+                format!("backing image now reports a different device {device}"),
+            )),
+        }
     }
 }
 
@@ -978,9 +1243,16 @@ fn verify_dmg_copy(
     app_name: &str,
     expected: &[FileReceipt],
     bun_digest: [u8; 32],
-) -> Result<BTreeMap<&'static str, ToolOutput>, MacosPackError> {
+) -> Result<BTreeMap<&'static str, ToolOutput>, DmgCopyFailure> {
+    if dmg.to_str().is_none() {
+        return Err(DmgCopyFailure::Clean(MacosPackError::new(
+            "DMG attachment identity",
+            "image path is not UTF-8",
+        )));
+    }
     let mountpoint = staging.join("mounted-image");
-    fs::create_dir(&mountpoint).map_err(|error| MacosPackError::new("DMG mountpoint", error))?;
+    fs::create_dir(&mountpoint)
+        .map_err(|error| DmgCopyFailure::Clean(MacosPackError::new("DMG mountpoint", error)))?;
     let attachment = run(
         command("/usr/bin/hdiutil")
             .args([
@@ -995,9 +1267,9 @@ fn verify_dmg_copy(
             .arg(dmg),
         "read-only DMG attach",
     )
-    .map_err(|error| cleanup_early_attachment(error, dmg))?;
+    .map_err(|error| cleanup_early_attachment(error, dmg, &mountpoint))?;
     let value = plist_json(&attachment.stdout, "DMG attachment identity")
-        .map_err(|error| cleanup_early_attachment(error, dmg))?;
+        .map_err(|error| cleanup_early_attachment(error, dmg, &mountpoint))?;
     let entities = value
         .get("system-entities")
         .and_then(serde_json::Value::as_array)
@@ -1005,12 +1277,14 @@ fn verify_dmg_copy(
             cleanup_early_attachment(
                 MacosPackError::new("DMG attachment identity", "missing system entities"),
                 dmg,
+                &mountpoint,
             )
         })?;
     let device = attached_device(entities).ok_or_else(|| {
         cleanup_early_attachment(
             MacosPackError::new("DMG attachment identity", "no valid observed device"),
             dmg,
+            &mountpoint,
         )
     })?;
     let mut mounted_image = MountedImage {
@@ -1028,18 +1302,37 @@ fn verify_dmg_copy(
             ("copied-app-signature", signature),
         ]))
     })();
-    let detached = mounted_image.detach();
+    let detached = mounted_image.detach().map_err(|detach| {
+        let retry = mounted_image.retry_owned_detach(dmg);
+        (detach, retry)
+    });
+    finish_dmg_checks(checks, detached, &mounted_image.device, &mountpoint)
+}
+
+fn finish_dmg_checks(
+    checks: Result<BTreeMap<&'static str, ToolOutput>, MacosPackError>,
+    detached: Result<ToolOutput, (MacosPackError, Result<(), MacosPackError>)>,
+    device: &str,
+    mountpoint: &Path,
+) -> Result<BTreeMap<&'static str, ToolOutput>, DmgCopyFailure> {
     match (checks, detached) {
         (Ok(mut outputs), Ok(detach)) => {
             outputs.insert("dmg-detach", detach);
             Ok(outputs)
         }
-        (Err(check), Ok(_)) => Err(check),
-        (Ok(_), Err(detach)) => Err(detach),
-        (Err(check), Err(detach)) => Err(MacosPackError::new(
-            "DMG cleanup",
-            format!("{check}; observed-device detach also failed: {detach}"),
-        )),
+        (Err(check), Ok(_)) => Err(DmgCopyFailure::Clean(check)),
+        (checks, Err((detach, retry))) => {
+            let failure = match checks {
+                Ok(_) => detach,
+                Err(check) => MacosPackError::new(
+                    "DMG cleanup",
+                    format!("{check}; observed-device detach also failed: {detach}"),
+                ),
+            };
+            Err(DmgCopyFailure::after_detach_failure(
+                &failure, device, mountpoint, retry,
+            ))
+        }
     }
 }
 
@@ -1146,7 +1439,70 @@ fn verify_mounted_app(
 mod tests {
     use serde_json::json;
 
-    use super::{ToolOutput, attached_device, valid_disk_device, verify_signature_facts};
+    use super::{
+        MacosPackError, ToolOutput, attached_device, finish_dmg_checks,
+        observed_image_path_matches, valid_disk_device, verify_signature_facts,
+    };
+
+    #[test]
+    fn dmg_copy_failure_retains_staging_only_when_detach_is_unconfirmed() {
+        for (detached, recovered) in [(true, false), (false, true), (false, false)] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().to_owned();
+            let dmg = path.join("image.dmg");
+            std::fs::write(&dmg, b"fixture").unwrap();
+            let detach = if detached {
+                Ok(ToolOutput {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            } else {
+                Err((
+                    MacosPackError::new("detach", "fixture detach failure"),
+                    if recovered {
+                        Ok(())
+                    } else {
+                        Err(MacosPackError::new("retry", "fixture retry failure"))
+                    },
+                ))
+            };
+            let Err(failure) = finish_dmg_checks(
+                Err(MacosPackError::new("verification", "fixture check failure")),
+                detach,
+                "/dev/disk42",
+                &path.join("fixture-mounted"),
+            ) else {
+                panic!("verification failure must not publish");
+            };
+            let error = failure.finish(temp).to_string();
+            assert!(error.contains("fixture check failure"));
+            if !detached {
+                assert!(error.contains("observed device /dev/disk42"));
+                assert!(error.contains("fixture-mounted"));
+            }
+            if detached || recovered {
+                assert!(!path.exists());
+                assert!(!error.contains("retained staging"));
+            } else {
+                assert_eq!(std::fs::read(&dmg).unwrap(), b"fixture");
+                assert!(error.contains("fixture detach failure"));
+                assert!(error.contains(&*path.to_string_lossy()));
+                std::fs::remove_dir_all(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn observed_image_path_requires_a_present_exact_match() {
+        let expected = "/images/owned.dmg";
+        let missing = serde_json::json!({});
+        let different = serde_json::json!({ "image-path": "/images/other.dmg" });
+        let exact = serde_json::json!({ "image-path": expected });
+
+        assert!(!observed_image_path_matches(&missing, expected));
+        assert!(!observed_image_path_matches(&different, expected));
+        assert!(observed_image_path_matches(&exact, expected));
+    }
 
     #[test]
     fn attached_image_detach_identity_is_observed_and_does_not_accept_commands() {

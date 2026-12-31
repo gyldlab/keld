@@ -1,43 +1,53 @@
 /** Local dispatch semantics only; no native/Host provenance or grants are proved. */
 import { expect, test } from "bun:test";
 import {
-  encodeEndpointValue,
+  decodeEndpointArguments,
   decodeEndpointValue,
+  encodeEndpointValue,
 } from "@keld/kipc/endpoint-value-codec";
 import type {
   CompatControlEvent,
   CompatControlRequest,
 } from "@keld/kipc/compat-control";
 import {
-  ipcMain,
-  installIpcMainDelivery,
-  destroyOriginalIpcDocument,
   awaitOriginalIpcCloseVeto,
+  destroyOriginalIpcDocument,
+  installIpcMainDelivery,
+  ipcMain,
   isCurrentOriginalIpcDocument,
-  type IpcMainEvent,
 } from "./ipc-main.ts";
-import type { WebContents } from "./browser-window.ts";
+import type { WebContents } from "./types/browser-window.ts";
+import type { IpcMainEvent } from "./types/ipc-main.ts";
 
 let consume:
   ((event: CompatControlEvent, current: () => boolean) => unknown) | undefined;
 let live = true;
 let pair = { id: 7, incarnation: 258n };
 const sent: CompatControlRequest[] = [];
+let sendFailure: Error | undefined;
+const reports: unknown[][] = [];
 const destroyed: {
   request: {
     variant: "DestroyOriginalDocument";
     window: { id: number; incarnation: bigint };
     document_generation: number;
+    close_seq: bigint;
   };
   current: () => boolean;
 }[] = [];
 const vetoWaits: {
   window: { id: number; incarnation: bigint };
+  closeSeq: bigint;
   current: () => boolean;
 }[] = [];
+let closeSeq = 3n;
 let vetoResult: Promise<void> = Promise.resolve();
 let destroyResult: Promise<void> = Promise.resolve();
-const sender = { isDestroyed: () => false } as WebContents;
+let pageUrl = "keld-app://actual/index.html";
+const sender = {
+  isDestroyed: () => false,
+  getURL: () => pageUrl,
+} as WebContents;
 installIpcMainDelivery({
   register(consumer) {
     consume = consumer;
@@ -49,19 +59,26 @@ installIpcMainDelivery({
   },
   send(request) {
     sent.push(request);
+    if (sendFailure) return Promise.reject(sendFailure);
     return Promise.resolve();
   },
   destroyOriginalDocument(request, current) {
     destroyed.push({ request, current });
     return destroyResult;
   },
-  awaitCloseVeto(window, current) {
-    vetoWaits.push({ window, current });
+  captureCloseSeq: () => closeSeq,
+  awaitCloseVeto(window, attempt, current) {
+    vetoWaits.push({ window, closeSeq: attempt, current });
     return vetoResult;
   },
-  report() {},
+  report(...facts) {
+    reports.push(facts);
+  },
 });
-function message(): CompatControlEvent {
+function message(): Extract<
+  CompatControlEvent,
+  { variant: "RendererMessage" }
+> {
   return {
     variant: "RendererMessage",
     webview: 1,
@@ -104,6 +121,11 @@ test("actual shared registry receives decoded values and replies to captured ori
     expect(decodeEndpointValue(response.payload)).toEqual([
       { success: true, data: false, reqId: 73 },
     ]);
+  // A held event must still agree with `sender.getURL()` after the page changes its
+  // own fragment: draw.io drops a message when the two differ.
+  pageUrl = "keld-app://actual/index.html#moved";
+  expect(seen!.senderFrame!.url).toBe(seen!.sender.getURL());
+  pageUrl = "keld-app://actual/index.html";
   live = false;
   expect(seen!.senderFrame).toBeNull();
   seen!.reply("mainResp", { reqId: 73 });
@@ -111,14 +133,45 @@ test("actual shared registry receives decoded values and replies to captured ori
   expect(() => seen!.processId).toThrow("KELD-COMPAT-013");
 });
 
+test("a failed reply reports only its immutable source IDs once and allows a follow-up", async () => {
+  live = true;
+  reports.length = 0;
+  sent.length = 0;
+  const failure = Object.assign(new Error("capacity"), {
+    code: "KELD-IPC-005",
+  });
+  const first = message();
+  ipcMain.once("rendererReq", (event) => {
+    first.message = 999;
+    first.navigation = 777;
+    event.reply("private-topic", "private-value");
+  });
+  sendFailure = failure;
+  try {
+    expect(consume!(first, () => live)).toEqual({ variant: "Consumed" });
+  } finally {
+    sendFailure = undefined;
+  }
+  await Promise.resolve();
+  ipcMain.once("rendererReq", (event) => event.reply("next", true));
+  expect(consume!({ ...message(), message: 4 }, () => live)).toEqual({
+    variant: "Consumed",
+  });
+  await Promise.resolve();
+  expect(sent).toHaveLength(2);
+  expect(reports).toEqual([
+    [failure, { webview: 1, navigation: 2, message: 3 }],
+  ]);
+});
+
 test("wrong pair and stale original perform zero callback/send; async callback return is no reply", async () => {
   sent.length = 0;
   live = true;
   let calls = 0;
-  ipcMain.on("rendererReq", async () => {
+  ipcMain.on("rendererReq", (async () => {
     calls += 1;
     return true;
-  });
+  }) as () => unknown);
   pair = { id: 7, incarnation: 259n };
   expect(consume!(message(), () => live)).toEqual({ variant: "NoListener" });
   pair = { id: 7, incarnation: 258n };
@@ -132,6 +185,49 @@ test("wrong pair and stale original perform zero callback/send; async callback r
   ipcMain.removeAllListeners("rendererReq");
 });
 
+test("a reply that cannot be encoded is reported and never thrown at the listener", async () => {
+  live = true;
+  reports.length = 0;
+  sent.length = 0;
+  let survived = false;
+  ipcMain.once("rendererReq", (event) => {
+    event.reply("mainResp", () => {});
+    survived = true;
+  });
+  expect(consume!(message(), () => live)).toEqual({ variant: "Consumed" });
+  expect(survived).toBe(true);
+  expect(sent).toEqual([]);
+  expect(reports).toHaveLength(1);
+  expect(String(reports[0]![0])).toContain("KELD-COMPAT-100");
+});
+
+for (const [name, data, code] of [
+  ["over the size limit", "x".repeat(8_388_608), "KELD-COMPAT-102"],
+  // draw.io answers a .vsdx open with the file's Buffer.
+  ["with a Buffer", Buffer.from("PK"), "KELD-COMPAT-100"],
+] as const)
+  test(`a reply ${name} is thrown, so the listener can answer with the error`, () => {
+    live = true;
+    reports.length = 0;
+    sent.length = 0;
+    // draw.io's shape: its page waits for one `mainResp` with this `reqId`.
+    ipcMain.once("rendererReq", (event) => {
+      try {
+        event.reply("mainResp", { reqId: 9, data });
+      } catch (error) {
+        event.reply("mainResp", { reqId: 9, error: true, msg: String(error) });
+      }
+    });
+    expect(consume!(message(), () => live)).toEqual({ variant: "Consumed" });
+    expect(reports).toEqual([]);
+    expect(sent).toHaveLength(1);
+    const [answer] = decodeEndpointArguments(
+      (sent[0] as { payload: Uint8Array }).payload,
+    );
+    expect(answer).toMatchObject({ reqId: 9, error: true });
+    expect((answer as { msg: string }).msg).toContain(code);
+  });
+
 test("reply after an actual async listener continuation cannot target a retired document", async () => {
   live = true;
   sent.length = 0;
@@ -139,10 +235,12 @@ test("reply after an actual async listener continuation cannot target a retired 
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  ipcMain.once("rendererReq", async (event) => {
+  ipcMain.once("rendererReq", (async (event) => {
     await held;
     event.reply("mainResp", { reqId: 73 });
-  });
+  }) satisfies (event: IpcMainEvent) => unknown as (
+    event: IpcMainEvent,
+  ) => unknown);
   consume!(message(), () => live);
   live = false;
   release();
@@ -176,6 +274,7 @@ test("private original teardown retains immutable A selector through app mutatio
     variant: "DestroyOriginalDocument",
     window: { id: 7, incarnation: 258n },
     document_generation: 2,
+    close_seq: 3n,
   });
   expect(Object.isFrozen(destroyed[0]!.request)).toBe(true);
   expect(Object.isFrozen(destroyed[0]!.request.window)).toBe(true);
@@ -336,11 +435,15 @@ test("original veto wait shares the held owner verdict, never local completion o
   await waiting;
   expect(settled).toBe(true);
   expect(vetoWaits[0]!.window).toEqual({ id: 7, incarnation: 258n });
-  // A later same-document attempt must consult the owning current close attempt,
-  // never reuse this event capability's already-resolved old verdict.
-  vetoResult = Promise.resolve();
-  await awaitOriginalIpcCloseVeto(event!);
-  expect(vetoWaits).toHaveLength(2);
+  // The event's retained selector does not change when the owner advances.
+  closeSeq = 4n;
+  try {
+    await awaitOriginalIpcCloseVeto(event!);
+    expect(vetoWaits).toHaveLength(2);
+    expect(vetoWaits.map((wait) => wait.closeSeq)).toEqual([3n, 3n]);
+  } finally {
+    closeSeq = 3n;
+  }
 });
 test("original veto continuation rechecks retirement after the actual async owner settlement", async () => {
   live = true;

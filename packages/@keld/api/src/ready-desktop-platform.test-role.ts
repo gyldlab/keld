@@ -17,7 +17,7 @@ import {
 } from "@keld/kipc";
 import { encodeWindowEvent } from "./window-codec.ts";
 import { WindowSource } from "./window-source.ts";
-import type { LifecycleHandler } from "./link.ts";
+import type { LifecycleHandler } from "./types/link.ts";
 
 const mode = process.argv[2];
 const electronSourceRoot = process.argv[3];
@@ -31,6 +31,12 @@ assert.ok(
     "windows-desktop-missing",
     "windows-desktop-invalidated",
     "windows-desktop-no-mirror",
+    "installed-basic",
+    "installed-original",
+    "installed-original-missing",
+    "installed-original-invalidated",
+    "installed-original-no-mirror",
+    "installed-renderer",
     "mac-valid",
     "mac-missing",
     "mac-no-mirror",
@@ -50,7 +56,9 @@ for (const name of ["screen.ts", "native-theme.ts", "unsupported.ts"]) {
 }
 assert.equal(
   hostLaunchFacts !== undefined,
-  mode?.startsWith("mac-") || mode?.startsWith("windows-"),
+  mode?.startsWith("mac-") ||
+    mode?.startsWith("windows-") ||
+    mode?.startsWith("installed-"),
 );
 if (mode?.startsWith("windows-")) {
   assert.equal(hostLaunchFacts?.schema, 3);
@@ -58,7 +66,7 @@ if (mode?.startsWith("windows-")) {
   assert.equal(hostLaunchFacts?.version, "31.7.0");
   assert.equal(hostLaunchFacts?.locale, "en-US");
 }
-assert.equal(nativeFacadeBootSelected, mode !== "other-renderer");
+assert.equal(nativeFacadeBootSelected, !mode?.endsWith("renderer"));
 assert.equal(windowsHostSelected, mode?.startsWith("windows-"));
 assert.equal(
   windowsDesktopSnapshotSelected,
@@ -74,6 +82,7 @@ const session = {
     return mode === "mac-no-mirror" ||
       mode === "windows-no-mirror" ||
       mode === "windows-desktop-no-mirror" ||
+      mode === "installed-original-no-mirror" ||
       mode === "other-renderer"
       ? undefined
       : source;
@@ -93,7 +102,7 @@ const session = {
   },
 };
 
-mock.module("./link.ts", () => ({
+await mock.module("./link.ts", () => ({
   LifecycleLink: {
     connect: async (_address: string, handlers: LifecycleHandler) => {
       callbacks = handlers;
@@ -107,7 +116,12 @@ process.env.KELD_APP_LINK = `/controlled-no-socket#${"a".repeat(64)}`;
 const { app, getDesktopSnapshot, isDesktopS1Selected } =
   await import("./app.ts");
 const selectedDesktop =
-  mode?.startsWith("mac-") || mode?.startsWith("windows-desktop-");
+  mode?.startsWith("mac-") ||
+  mode?.startsWith("windows-desktop-") ||
+  mode === "installed-original" ||
+  mode === "installed-original-missing" ||
+  mode === "installed-original-invalidated" ||
+  mode === "installed-original-no-mirror";
 assert.equal(isDesktopS1Selected(), selectedDesktop);
 const ready = app.whenReady();
 assert.ok(callbacks, "the real app installs exactly one lifecycle handler");
@@ -137,16 +151,40 @@ if (
   mode === "mac-valid" ||
   mode === "mac-invalidated" ||
   mode === "windows-desktop-valid" ||
-  mode === "windows-desktop-invalidated"
+  mode === "windows-desktop-invalidated" ||
+  mode === "installed-original" ||
+  mode === "installed-original-invalidated" ||
+  mode === "installed-renderer"
 ) {
   apply(captured(1n, false));
 }
-if (mode === "mac-invalidated" || mode === "windows-desktop-invalidated") {
+if (
+  mode === "mac-invalidated" ||
+  mode === "windows-desktop-invalidated" ||
+  mode === "installed-original-invalidated"
+) {
   apply({ variant: "DesktopSnapshot", epoch: 2n, snapshot: null });
 }
 
-callbacks.onReady();
-assert.equal(app.isReady(), false, "raw Ready cannot commit synchronously");
+// The application realm can overwrite globals after the canonical Host preload
+// imported app.ts. Public Ready must still defer beyond this raw callback stack.
+const originalQueueMicrotask = globalThis.queueMicrotask;
+let applicationSchedulerCalls = 0;
+try {
+  globalThis.queueMicrotask = (callback: VoidFunction): void => {
+    applicationSchedulerCalls += 1;
+    callback();
+  };
+  callbacks.onReady();
+  assert.equal(app.isReady(), false, "raw Ready cannot commit synchronously");
+} finally {
+  globalThis.queueMicrotask = originalQueueMicrotask;
+}
+assert.equal(
+  applicationSchedulerCalls,
+  0,
+  "Host Ready must not consult the application-replaced scheduler",
+);
 
 if (
   mode === "mac-missing" ||
@@ -155,12 +193,16 @@ if (
   mode === "windows-no-mirror" ||
   mode === "windows-desktop-missing" ||
   mode === "windows-desktop-invalidated" ||
-  mode === "windows-desktop-no-mirror"
+  mode === "windows-desktop-no-mirror" ||
+  mode === "installed-original-missing" ||
+  mode === "installed-original-invalidated" ||
+  mode === "installed-original-no-mirror"
 ) {
   const expectedCode =
     mode === "mac-no-mirror" ||
     mode === "windows-no-mirror" ||
-    mode === "windows-desktop-no-mirror"
+    mode === "windows-desktop-no-mirror" ||
+    mode === "installed-original-no-mirror"
       ? "KELD-CORE-045"
       : "KELD-CORE-049";
   await assert.rejects(
@@ -188,10 +230,14 @@ if (
 if (
   mode === "other-facade" ||
   mode === "other-renderer" ||
-  (mode?.startsWith("windows-") && !selectedDesktop)
+  (mode?.startsWith("windows-") && !selectedDesktop) ||
+  mode === "installed-basic" ||
+  mode === "installed-renderer"
 ) {
   // Unselected desktop getters still refuse even when Windows carries real
-  // launch facts. Readiness is not a fabricated desktop snapshot.
+  // launch facts. Readiness is not a fabricated desktop snapshot. Ordinary
+  // installed schema 6, non-facade renderer and unqualified platforms cannot
+  // use the Host's authenticated installed-original mirror.
   const { screen } = await import(
     pathToFileURL(join(privateElectronSource, "screen.ts")).href
   );
@@ -209,7 +255,11 @@ if (
         (error as { code?: string } | null)?.code === "KELD-COMPAT-013",
     );
   }
-} else if (mode === "mac-valid" || mode === "windows-desktop-valid") {
+} else if (
+  mode === "mac-valid" ||
+  mode === "windows-desktop-valid" ||
+  mode === "installed-original"
+) {
   const { screen } = await import(
     pathToFileURL(join(privateElectronSource, "screen.ts")).href
   );
@@ -235,17 +285,60 @@ if (
     assert.equal(screen.getPrimaryDisplay().workArea.y, 24);
   }
   assert.equal(hostCalls, 0, "local getter read must not call the Host seam");
-  apply({ variant: "DesktopSnapshot", epoch: 2n, snapshot: null });
-  assert.throws(
-    () => getDesktopSnapshot(),
-    (error: unknown) =>
-      (error as { code?: string } | null)?.code === "KELD-CORE-049",
-  );
-  assert.equal(
-    app.isReady(),
-    true,
-    "post-Ready loss only invalidates desktop reads",
-  );
+  if (mode === "mac-valid") {
+    apply({ variant: "DesktopSnapshot", epoch: 2n, snapshot: null });
+    assert.throws(
+      () => getDesktopSnapshot(),
+      (error: unknown) =>
+        (error as { code?: string } | null)?.code === "KELD-CORE-049",
+    );
+    assert.equal(
+      app.isReady(),
+      true,
+      "post-Ready loss only invalidates desktop reads",
+    );
+  }
+}
+if (mode?.startsWith("installed-")) {
+  const diagnostics: string[] = [];
+  const oldWarn = console.warn;
+  console.warn = (message: unknown) => {
+    diagnostics.push(String(message));
+  };
+  try {
+    const { session: facade } = await import(
+      pathToFileURL(join(privateElectronSource, "session.ts")).href
+    );
+    const register = () =>
+      facade.defaultSession.webRequest.onBeforeRequest(null);
+    if (mode === "installed-original") {
+      assert.doesNotThrow(register);
+      assert.equal(diagnostics.length, 1);
+      apply({ variant: "DesktopSnapshot", epoch: 2n, snapshot: null });
+      assert.throws(
+        register,
+        (error: unknown) =>
+          (error as { code?: string })?.code === "KELD-CORE-049",
+      );
+      assert.equal(diagnostics.length, 1);
+      assert.throws(
+        () => getDesktopSnapshot(),
+        (error: unknown) =>
+          (error as { code?: string })?.code === "KELD-CORE-049",
+      );
+    } else {
+      // Missing/invalid desktop S1 already rejected public Ready above.
+      // No unready facade registration may reach native effects.
+      assert.throws(
+        register,
+        (error: unknown) =>
+          (error as { code?: string })?.code === "KELD-COMPAT-013",
+      );
+      assert.equal(diagnostics.length, 0);
+    }
+  } finally {
+    console.warn = oldWarn;
+  }
 }
 assert.equal(
   hostCalls,

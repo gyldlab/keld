@@ -1,5 +1,8 @@
 //! Actual `ManagedCustody` state with injected observations; no native execution or credit.
-#![allow(clippy::unwrap_used)] // Test fixture setup and actual-state oracles.
+#![allow(
+    clippy::unwrap_used,
+    reason = "Test fixture setup and actual-state oracles."
+)]
 
 use std::convert::Infallible;
 use std::time::Instant;
@@ -25,7 +28,7 @@ fn create(build: u64) -> DeferredCreate<()> {
 fn armed(now: Instant) -> Custody {
     let mut custody = Custody::default();
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .unwrap();
     custody.arm_destroyed_prefill(1).unwrap();
     custody
@@ -143,8 +146,9 @@ fn missing_actual_destroyed_stays_missing_after_both_admissions_and_terminal() {
     assert!(!custody.exit_ready(true, true));
     let mut expired = Vec::new();
     assert_eq!(
-        custody.expire(now + RELEASING_DESTROYED_BOUND, |key, hwnd| expired
-            .push((key, hwnd))),
+        custody.expire(now + RELEASING_DESTROYED_BOUND, |key, hwnd, _children| {
+            expired.push((key, hwnd));
+        }),
         1
     );
     assert_eq!(
@@ -250,6 +254,7 @@ fn selection_refuses_missing_failed_staged_or_second_rows_without_replacing_one(
         .park(
             1,
             101,
+            Vec::new(),
             Releasing::FailedBuild {
                 build: 7,
                 stage: BuildStage::Webview,
@@ -259,7 +264,7 @@ fn selection_refuses_missing_failed_staged_or_second_rows_without_replacing_one(
         .unwrap();
     assert!(custody.arm_destroyed_prefill(1).is_err());
     custody
-        .park(2, 202, Releasing::Destroy(WebviewId(2)), now)
+        .park(2, 202, Vec::new(), Releasing::Destroy(WebviewId(2)), now)
         .unwrap();
     assert!(matches!(
         custody.stage_destroyed(2, || true),
@@ -267,11 +272,11 @@ fn selection_refuses_missing_failed_staged_or_second_rows_without_replacing_one(
     ));
     assert!(custody.arm_destroyed_prefill(2).is_err());
     custody
-        .park(3, 303, Releasing::Destroy(WebviewId(3)), now)
+        .park(3, 303, Vec::new(), Releasing::Destroy(WebviewId(3)), now)
         .unwrap();
     custody.arm_destroyed_prefill(3).unwrap();
     custody
-        .park(4, 404, Releasing::Destroy(WebviewId(4)), now)
+        .park(4, 404, Vec::new(), Releasing::Destroy(WebviewId(4)), now)
         .unwrap();
     assert!(custody.arm_destroyed_prefill(4).is_err());
     assert!(custody.arm_destroyed_prefill(3).is_err());
@@ -299,8 +304,9 @@ fn receipt_handling_does_not_reset_the_real_parked_expiry() {
     );
     let mut expired = Vec::new();
     assert_eq!(
-        custody.expire(now + RELEASING_DESTROYED_BOUND, |key, hwnd| expired
-            .push((key, hwnd))),
+        custody.expire(now + RELEASING_DESTROYED_BOUND, |key, hwnd, _children| {
+            expired.push((key, hwnd));
+        }),
         1
     );
     assert_eq!(expired, [(1, 101)]);
@@ -321,7 +327,7 @@ fn a_different_owned_destroyed_row_cannot_supply_the_selected_receipt() {
     let now = Instant::now();
     let mut custody = armed(now);
     custody
-        .park(2, 202, Releasing::Destroy(WebviewId(2)), now)
+        .park(2, 202, Vec::new(), Releasing::Destroy(WebviewId(2)), now)
         .unwrap();
     assert!(matches!(
         custody.stage_destroyed(2, || true),

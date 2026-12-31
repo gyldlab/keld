@@ -1,6 +1,6 @@
 //! Real sole-writer pipes and exact Core state. Native DTOs here are modeled;
 //! these controls do not qualify OS acquisition, `PMv2` or native display identity.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use crate::app_session::compat_router::owned_tests::fixture;
 use crate::app_session::primary_writer::ControlMessage;

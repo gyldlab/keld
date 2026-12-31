@@ -12,7 +12,7 @@ mod visitor;
 
 use super::{
     AppWvLinkEnvelope, MAX_APP_WV_LINK_ENVELOPE_LEN, RawCompatEnvelope, WvLinkRejectReason,
-    decode_raw_app,
+    decode_raw_app, require_named_root,
 };
 use error::DecodeError;
 
@@ -64,6 +64,7 @@ impl<'a, F: FnMut(usize) -> bool> AppDecodeAdmission<'a, F> {
     /// Run the one canonical schema once, then its unchanged validation.
     /// No credit is released here, even after a syntax/allocation failure.
     pub(crate) fn decode(mut self, input: &[u8]) -> Result<AppWvLinkEnvelope, WvLinkRejectReason> {
+        require_named_root(input)?;
         let raw = self.decode_owned::<RawCompatEnvelope>(input)?;
         decode_raw_app(raw, input.len())
     }

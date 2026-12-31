@@ -295,6 +295,10 @@ mod admitted {
 
         // A duration oracle, not a synchronization wait: an Init that already happened
         // disarms the entire startup deadline, even with no view.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "only elapsed time can pass the deadline under test"
+        )]
         thread::sleep(keld_wv::INITIAL_MILESTONE_DEADLINE + Duration::from_secs(1));
         assert!(
             host.child_mut()
@@ -419,7 +423,10 @@ mod admitted {
     /// so no preload: the first thing this entry does is delete the live environment,
     /// and only the launch define can still select the facade barrier.
     #[test]
-    #[allow(clippy::too_many_lines)] // Keep zero-Ready, transport and native cleanup in the same staged boot.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep zero-Ready, transport and native cleanup in the same staged boot"
+    )]
     fn windows_direct_entry_boot_mode_survives_environment_deletion() {
         for inherited in [None, Some("0"), Some("1"), Some("unknown-caller-value")] {
             let fixture = ProductFixture::new();
@@ -520,7 +527,10 @@ mod admitted {
     /// AC5 NC 1b and AC20: `--preload` for every boot kind whose stage has the sidecar,
     /// so the transport captures its intrinsics before the app's first module.
     #[test]
-    #[allow(clippy::too_many_lines)] // Compare transport capture on both boots with their explicit cleanup.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "compare transport capture on both boots with their explicit cleanup"
+    )]
     fn windows_primary_preloads_the_staged_transport_before_the_first_module() {
         for facade in [true, false] {
             let fixture = StageFixture::legacy_api_ready();
@@ -806,7 +816,10 @@ mod admitted {
         let mut permissions = fs::metadata(&path)
             .expect("descriptor metadata")
             .permissions();
-        #[allow(clippy::permissions_set_readonly_false)] // a test-owned stage file on Windows
+        #[allow(
+            clippy::permissions_set_readonly_false,
+            reason = "a test-owned stage file on Windows"
+        )]
         permissions.set_readonly(false);
         fs::set_permissions(&path, permissions).expect("writable test descriptor");
         fs::write(

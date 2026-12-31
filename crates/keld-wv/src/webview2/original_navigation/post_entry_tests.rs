@@ -6,7 +6,8 @@ use crate::resource_source::windows::tests::Fixture;
 fn committed() -> (Fixture, OriginalNavigation, CheckedNativeDocumentLease) {
     let fixture = Fixture::new();
     let source = fixture.source_arc();
-    let mut nav = OriginalNavigation::new(crate::WebviewId(83), source.clone()).unwrap();
+    let mut nav =
+        OriginalNavigation::new(crate::WebviewId(83), std::sync::Arc::clone(&source)).unwrap();
     let attempt = nav
         .document_mut()
         .begin_host_load(source.source_id())

@@ -22,7 +22,7 @@ pub use hello::{
     DEFAULT_RENDERER, InitialWindowConfigError, LiteralConfigValue, RendererSourceConfigError,
     SingleInstanceConfigError, SingleInstanceDeclaration, StaticConfigError,
     application_name_for_user_agent_from_config_ts, auth_configuration_from_config_ts,
-    entry_from_config_ts, hello_title_from_args, host_hello_unknown_arg,
+    entry_from_config_ts, hello_title_from_args, host_hello_requested, host_hello_unknown_arg,
     initial_window_from_config_ts, literal_config_from_ts, prepare_webview_process,
     read_config_entry, read_config_renderer, read_config_title, renderer_from_config_ts,
     renderer_source_declared_from_config_ts, resolve_hello_title, run_hello_window,

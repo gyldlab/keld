@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
-  readFileSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire, isBuiltin } from "node:module";
 import { join, sep } from "node:path";
 
-function json(path: string): any {
+interface PackageManifest {
+  dependencies: Record<string, string | undefined>;
+  exports: Record<string, string>;
+  name: string;
+  version: string;
+}
+
+function json(path: string): PackageManifest {
   return JSON.parse(readFileSync(path, "utf8"));
 }
 function hash(path: string): string {

@@ -1,10 +1,10 @@
 /** GH-569 package-resolution observation, without evaluating any foreign module. */
 import {
   cpSync,
-  mkdtempSync,
   mkdirSync,
-  rmSync,
+  mkdtempSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";

@@ -4,7 +4,7 @@ use std::time::Instant;
 use tao::event_loop::EventLoopWindowTarget;
 use tao::platform::windows::WindowExtWindows as _;
 
-use super::super::managed_windows::{DeferredCreate, Releasing};
+use super::super::managed_windows::{DeferredCreate, Releasing, child_windows};
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 use super::super::t2_test_observation as observe;
 use super::super::view_build::{
@@ -55,7 +55,7 @@ impl ManagedWindows {
             Some(&ManagedBuild {
                 create: &create,
                 release,
-                sender: self.receipt_sender.clone(),
+                sender: std::sync::Weak::clone(&self.receipt_sender),
             }),
             navigation,
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -118,6 +118,7 @@ impl ManagedWindows {
             let parked = self.custody.park(
                 window.id(),
                 window.hwnd(),
+                child_windows(window.hwnd()),
                 Releasing::FailedBuild { build, stage },
                 Instant::now(),
             );

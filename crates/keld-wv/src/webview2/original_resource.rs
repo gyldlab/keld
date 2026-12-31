@@ -221,11 +221,12 @@ impl ResourceView {
         if session.retiring.get() || session.fault.get().is_some() {
             return Err(failure("resource session is unavailable"));
         }
-        let source = navigation
-            .try_borrow()
-            .map_err(|_| failure("source binding is busy"))?
-            .source()
-            .clone();
+        let source = Arc::clone(
+            navigation
+                .try_borrow()
+                .map_err(|_| failure("source binding is busy"))?
+                .source(),
+        );
         if !session.custody.shares_windows_resource_custody(&source) {
             return Err(failure(
                 "window source does not share the Host's actual resource custody",

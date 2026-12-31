@@ -298,10 +298,10 @@ fn original_projection_preserves_once_captured_optional_facts_and_generic_record
     expected["originalResourcePolicy"] = serde_json::json!({
         "contract":"gh473-original-editor-offline/v1",
         "graphSha256":format!("sha256:{}", "23".repeat(32)),
-        "policySha256": format!("sha256:{:x}", {
+        "policySha256": format!("sha256:{}", crate::app_session::tests::worker_link_e2e::hex_of(&{
             use sha2::{Digest as _, Sha256};
             Sha256::digest(br#"{"profile":"legacy","windows":{"editor":{"web":{"csp":"original-editor-offline-empty-style"}}}}"#)
-        }),
+        })),
         "windowKey":"editor",
         "selector":"original-editor-offline-empty-style"
     });

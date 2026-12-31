@@ -248,6 +248,10 @@ fn a_natural_last_window_close_does_not_start_the_handover_deadline() {
     let natural_returned = Instant::now();
     // Only time passing on the monotonic clock can put the natural close more than D
     // before the handover's write; bounded by TEST_D, never a synchronization wait.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only elapsed time can pass the deadline under test"
+    )]
     thread::sleep(TEST_D + PAST_DEADLINE);
     assert!(
         handle.shutdown.is_running(),
@@ -335,6 +339,10 @@ fn a_quit_admitted_inside_d_keeps_its_claim_through_its_fs_drain() {
 
     let deadline = handover_write(&handle.shutdown.handover_clock) + TEST_D;
     // Time must pass the deadline while the Quit drains; bounded, not a sync wait.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only elapsed time can pass the deadline under test"
+    )]
     thread::sleep(deadline.saturating_duration_since(Instant::now()) + PAST_DEADLINE);
     let running_past_deadline = handle.shutdown.is_running();
     let forced_past_deadline = set(&handle.shutdown.handover_clock.forced);
@@ -401,12 +409,18 @@ fn a_quit_that_fails_in_its_fs_drain_past_d_lets_the_deadline_claim() {
         read_lifecycle_event(&mut client),
         LifecycleEvent::LastWindowClosed
     );
+    let (drain_tx, drain_rx) = std::sync::mpsc::sync_channel(1);
+    fs.observe_next_drain_wait(drain_tx);
     let (quit, quit_peer) = send_quit(&handle);
     let application = application_reader(client, quit_peer);
     poll_until("the Quit handler's entry", || {
         pending_quit(&handle) == Some(QUIT_CORRELATION)
     });
-    // The drain releases the state lock while it waits; poison it there.
+    drain_rx
+        .recv_timeout(KILL_SWITCH)
+        .expect("Quit reached the filesystem drain wait");
+    // The observer signals while the drain holds this same state mutex. The
+    // poisoner can take it only after the condvar wait releases it.
     let poisoner = Arc::clone(&fs);
     let poison_outcome = thread::spawn(move || {
         let _state = poisoner.state.lock().expect("FS state");
@@ -417,6 +431,10 @@ fn a_quit_that_fails_in_its_fs_drain_past_d_lets_the_deadline_claim() {
 
     let deadline = handover_write(&handle.shutdown.handover_clock) + TEST_D;
     // Time must pass the deadline while the Quit drains; bounded, not a sync wait.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "only elapsed time can pass the deadline under test"
+    )]
     thread::sleep(deadline.saturating_duration_since(Instant::now()) + PAST_DEADLINE);
     let running_past_deadline = handle.shutdown.is_running();
 
@@ -489,14 +507,19 @@ fn a_quit_retired_during_its_fs_drain_no_longer_holds_the_deadline() {
     poll_until("the deadline claim", || {
         set(&handle.shutdown.handover_clock.forced)
     });
-    let claimed_after_deadline = Instant::now().saturating_duration_since(deadline);
     let fs_in_flight_at_claim = !fs_drained(&fs);
 
     drop(admitted);
     let quit_result = join("the Quit handler", quit);
     let handover_result = join("the stand-in main thread", waiter);
-    let (cause, _clock) = release(handle);
+    let (cause, clock) = release(handle);
     let frames = join("the application reader", application);
+    let claimed_after_deadline = clock
+        .forced
+        .get()
+        .expect("polled above")
+        .checked_duration_since(deadline)
+        .expect("retiring a Quit must not force handover before D");
     eprintln!(
         "P1-2 retirement control: claim_after_deadline_ms={} \
          fs_in_flight_at_claim={fs_in_flight_at_claim} cause={cause} quit={quit_result:?} \
@@ -570,6 +593,10 @@ fn an_admitted_quit_holds_an_expired_deadline_until_it_is_released() {
     let waiter_state = shutdown.clone();
     let waiter = thread::spawn(move || waiter_state.await_quit_or_claim_handover(Instant::now()));
     // Bounded observation that the expired deadline does not claim; not a sync wait.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "bounded observation that nothing happens; not synchronization"
+    )]
     thread::sleep(Duration::from_millis(200));
     assert!(
         !waiter.is_finished() && shutdown.is_running(),

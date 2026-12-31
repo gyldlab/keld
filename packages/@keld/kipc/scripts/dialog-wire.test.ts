@@ -63,11 +63,15 @@ test("Open filters keep groups and the exact combined file/directory properties"
     },
   };
   const bytes = encodeDialogRequest(source);
-  expect(bytes[0]).toBe(2);
-  expect(bytes[1]).toBe(12);
-  expect(bytes.byteLength).toBeLessThanOrEqual(16 * 1024 + 32);
-  expect([...bytes].slice(-4)).toEqual([3, 0, 1, 2]);
-  expect([...bytes].filter((value) => value === 3).length).toBeGreaterThan(0);
+  const text = (value: string) => [value.length, ...Buffer.from(value)];
+  expect([...bytes]).toEqual([
+    ...[2, 12, 0], // Open, nonce, no parent
+    ...[1, ...text("file.drawio")],
+    2, // filter groups
+    ...[...text("draw.io"), 2, ...text("drawio"), ...text("xml")],
+    ...[...text("SVG"), 1, ...text("svg")],
+    ...[3, 0, 1, 2], // properties
+  ]);
 });
 
 test("Open/Save rejects unsafe filters, bookmark authority and excess vectors before native call", () => {
@@ -139,19 +143,23 @@ test("native Open/Save replies reject empty successes, leaking canceled paths an
       : "/tmp/diagram.drawio";
   const foreignPath =
     process.platform === "win32" ? "/tmp/file" : "C:\\Windows";
-  expect(
-    decodeDialogReply(Uint8Array.from([2, 0, 1, ...postcardString(path)])),
-  ).toEqual({ variant: "Open", canceled: false, file_paths: [path] });
-  expect(
-    decodeDialogReply(Uint8Array.from([3, 0, ...postcardString(path)])),
-  ).toEqual({ variant: "Save", canceled: false, file_path: path });
+  // macOS allows a backslash in a file name; Windows treats it as a separator.
+  const chosenPaths =
+    process.platform === "win32" ? [path] : [path, "/tmp/a\\b.drawio"];
+  for (const chosen of chosenPaths) {
+    expect(
+      decodeDialogReply(Uint8Array.from([2, 0, 1, ...postcardString(chosen)])),
+    ).toEqual({ variant: "Open", canceled: false, file_paths: [chosen] });
+    expect(
+      decodeDialogReply(Uint8Array.from([3, 0, ...postcardString(chosen)])),
+    ).toEqual({ variant: "Save", canceled: false, file_path: chosen });
+  }
   for (const invalid of [
     "",
     "./relative",
     "../escape",
     foreignPath,
     "/tmp/a\0b",
-    "/tmp/a\\b",
     "/a/../b",
   ]) {
     expect(() =>

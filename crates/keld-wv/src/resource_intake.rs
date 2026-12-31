@@ -35,7 +35,10 @@ pub(crate) const ORIGINAL_WEBAPP_LIMITS: IntakeLimits = IntakeLimits {
     max_header_utf16_units: 4_096,
     max_asset_bytes: 32 * 1024 * 1024,
     buffer_copies: 4,
-    task_slots: 64,
+    // WebKit starts every request of a page at once and never retries a refused
+    // one, so this only stops a runaway page. The byte budget bounds the memory:
+    // waiting tasks hold metadata alone, and reads run one at a time.
+    task_slots: 4_096,
     max_retained_bytes: 256 * 1024 * 1024,
 };
 
@@ -645,13 +648,11 @@ mod tests {
         let b = ledger.begin(2).expect("second native asset");
         ledger.reserve_bytes(a, charge).expect("source charge");
         ledger.reserve_bytes(b, charge).expect("two source copies");
-        let pending: Vec<_> = (3..=ORIGINAL_WEBAPP_LIMITS.task_slots)
+        let slots = ORIGINAL_WEBAPP_LIMITS.task_slots;
+        let pending: Vec<_> = (3..=slots)
             .map(|identity| ledger.begin(identity).expect("bounded pending metadata"))
             .collect();
-        assert_eq!(
-            ledger.begin(ORIGINAL_WEBAPP_LIMITS.task_slots + 1),
-            Err(IntakeReject::NoTaskCapacity)
-        );
+        assert_eq!(ledger.begin(slots + 1), Err(IntakeReject::NoTaskCapacity));
         for ticket in pending {
             assert!(ledger.begin_terminal_callback(ticket));
             ledger.release(ticket).expect("metadata retired");
@@ -876,11 +877,18 @@ impl RetainedByteCredit {
     }
 
     pub(crate) fn reserve(account: &Arc<AtomicUsize>, bytes: usize) -> Result<Self, IntakeReject> {
+        Self::reserve_within(account, bytes, ORIGINAL_WEBAPP_LIMITS.max_retained_bytes)
+    }
+
+    /// Reserve under a tighter caller-owned share of the same aggregate account.
+    pub(crate) fn reserve_within(
+        account: &Arc<AtomicUsize>,
+        bytes: usize,
+        limit: usize,
+    ) -> Result<Self, IntakeReject> {
         account
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                current
-                    .checked_add(bytes)
-                    .filter(|next| *next <= ORIGINAL_WEBAPP_LIMITS.max_retained_bytes)
+                current.checked_add(bytes).filter(|next| *next <= limit)
             })
             .map_err(|_| IntakeReject::RetainedByteLimit)?;
         Ok(Self {

@@ -14,9 +14,9 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { isCallError } from "../../kipc/src/transport.ts";
-import { AppUpdater, NoOpLogger, autoUpdater } from "./index.ts";
+import { AppUpdater, autoUpdater, NoOpLogger } from "./index.ts";
 import { UPDATE_CHECK_REFUSED } from "./error.ts";
-import type { AppAdapter, Logger, UpdaterEvent } from "./types.ts";
+import type { AppAdapter, Logger, UpdaterEvent } from "./types/updater.ts";
 
 const EVENT_NAMES: readonly UpdaterEvent[] = [
   "error",
@@ -211,7 +211,7 @@ test("electron-updater.check-for-updates.facade-missing-facts: both module check
   ] as const) {
     let failure: unknown;
     try {
-      autoUpdater[method]();
+      void autoUpdater[method]();
     } catch (error) {
       failure = error;
     }
@@ -248,8 +248,16 @@ test("electron-updater.check-for-updates.packaged-no-host-updater-error: with fa
   expect(emitted?.error.message.startsWith(`${UPDATE_CHECK_REFUSED}: `)).toBe(
     true,
   );
+  expect(emitted?.error.message).toContain(
+    "update availability was not checked",
+  );
   // The message states the fix (arch 07 §2).
-  expect(emitted?.error.message).toContain("DRAWIO_DISABLE_UPDATE=true");
+  expect(emitted?.error.message).toContain(
+    "disable the update check in the app's own code before packaging it",
+  );
+  expect(emitted?.error.message).toContain(
+    "An installed app does not receive environment settings",
+  );
   // Upstream's second argument shape (:265-268).
   expect(emitted?.message?.startsWith("Cannot check for updates: ")).toBe(true);
   expect(emitted?.message).toContain(UPDATE_CHECK_REFUSED);

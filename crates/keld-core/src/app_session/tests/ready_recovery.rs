@@ -47,6 +47,7 @@ pub(in crate::app_session) fn initial_ready_router_with_window_loop() -> (
     let (server, client) = primary_test_stream_pair();
     let (command_tx, command_rx) = mpsc::channel();
     let (window_tx, window_rx) = mpsc::channel();
+    let shutdown = SessionShutdownState::new();
     let handle = PrimaryRouterHandle {
         #[cfg(windows)]
         primary_writer: None,
@@ -58,7 +59,7 @@ pub(in crate::app_session) fn initial_ready_router_with_window_loop() -> (
             profile_binding: None,
             attempt: 1,
             writer: server,
-            reader_stop: Arc::new(AtomicBool::new(false)),
+            reader_stop: shutdown.register_generation_reader(),
             #[cfg(any(target_os = "macos", windows))]
             dialog_nonce_high_water: 0,
             pending_quit: None,
@@ -78,7 +79,7 @@ pub(in crate::app_session) fn initial_ready_router_with_window_loop() -> (
         recovery_armed: Arc::new(AtomicBool::new(false)),
         last_revoked_attempt: Arc::new(AtomicU32::new(0)),
         pre_ready_link_failed: Arc::new(AtomicBool::new(false)),
-        shutdown: SessionShutdownState::new(),
+        shutdown,
         fs: None,
         fs_worker_commands: None,
         #[cfg(target_os = "macos")]
@@ -361,7 +362,7 @@ fn failed_close_write_cannot_mint_ready_replay_recovery() {
     let (handle, client, _owner_rx) = initial_ready_router();
     drop(client);
     let error = handle
-        .write_event_guarded(LifecycleEvent::LastWindowClosed)
+        .write_event_guarded(&LifecycleEvent::LastWindowClosed)
         .expect_err("closed primary must fail Close");
     assert!(
         error.error.to_string().contains("lifecycle event"),

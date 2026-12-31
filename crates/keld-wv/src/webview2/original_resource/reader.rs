@@ -345,6 +345,10 @@ fn retain_result(result: &Mutex<Option<Completed>>, completed: Completed) {
     } else {
         // Two owned results contradict the single-worker invariant. Keep
         // the unaccounted owner rather than releasing unknown live credit.
+        #[expect(
+            clippy::mem_forget,
+            reason = "a contradictory second result keeps its credit owned forever instead of releasing unknown live credit"
+        )]
         std::mem::forget(completed);
     }
 }

@@ -1,6 +1,6 @@
 //! Same actual DATA ownership and Runtime installation. Native callback/status
 //! inputs are explicitly modeled by the existing debug/profile document fixture.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 use super::*;
 use crate::app_session::compat_router::native_event_retirement::tests::fixture::fixture;
 use crate::app_session::primary_writer::ControlMessage;

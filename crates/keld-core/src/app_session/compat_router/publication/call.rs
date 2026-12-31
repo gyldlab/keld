@@ -53,9 +53,6 @@ impl PrimaryRouterHandle {
                 Some((
                     correlation.0,
                     match &request {
-                        compat_control::CompatControlRequest::DeliverToCurrentMain { .. } => {
-                            "deliver-current"
-                        }
                         compat_control::CompatControlRequest::DeliverToOriginalDocument {
                             ..
                         } => "deliver-original",

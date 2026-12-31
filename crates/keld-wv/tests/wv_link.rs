@@ -1,8 +1,8 @@
 //! Contract tests for the private KEL-142 WebView-link envelope decoder.
 
 use keld_wv::wv_link::{
-    MAX_RENDERER_PAYLOAD_LEN, MAX_WV_LINK_ENVELOPE_LEN, WvLinkEnvelope, WvLinkMode,
-    WvLinkRejectReason, decode_app_wv_link, decode_wv_link, decode_wv_link_for_mode,
+    MAX_RENDERER_PAYLOAD_LEN, MAX_WV_LINK_ENVELOPE_LEN, WvLinkEnvelope, WvLinkRejectReason,
+    decode_app_wv_link, decode_compat_wv_link, decode_wv_link,
 };
 
 fn invoke(document: &str, request: &str, channel: &str, payload: &str) -> String {
@@ -170,16 +170,15 @@ fn payload_boundary_is_exact_and_large_envelopes_are_prebounded() {
 #[test]
 fn compat_and_app_decoders_share_typed_payload_overflow() {
     let document = "0123456789abcdef0123456789abcdef";
-    for (kind, id, channel) in [
-        ("invoke", "request", "1"),
-        ("send", "message", r#""mainResp""#),
-    ] {
+    // Main carries a named Send payload as base64 under its own bound; the
+    // wv_link unit tests own that matrix. A byte-array invoke stays here.
+    for (kind, id, channel) in [("invoke", "request", "1")] {
         for count in [CONTRACT_PAYLOAD_MAX, CONTRACT_PAYLOAD_MAX + 1] {
             let payload = repeated_byte_json(0, count);
             let input = format!(
                 r#"{{"v":2,"kind":"{kind}","document":"{document}","{id}":1,"channel":{channel},"payload":[{payload}]}}"#
             );
-            let transport = decode_wv_link_for_mode(input.as_bytes(), WvLinkMode::CompatV2);
+            let transport = decode_compat_wv_link(input.as_bytes());
             let app = decode_app_wv_link(input.as_bytes());
             if count == CONTRACT_PAYLOAD_MAX {
                 assert!(transport.is_ok(), "{kind} exact boundary");
@@ -199,7 +198,7 @@ fn displayed_json_keys_cannot_spoof_overflow_in_v2_or_app_roles() {
         br#"{"v":2,"kind":"bind","keld-wv-link-payload-\u0074oo-large":0}"#.as_slice(),
     ] {
         assert_eq!(
-            decode_wv_link_for_mode(input, WvLinkMode::CompatV2).err(),
+            decode_compat_wv_link(input).err(),
             Some(WvLinkRejectReason::MalformedEnvelope)
         );
         assert_eq!(
@@ -222,7 +221,7 @@ fn payload_overflow_does_not_hide_a_malformed_tail() {
             r#"{{"v":2,"kind":"invoke","document":"0123456789abcdef0123456789abcdef","request":1,"channel":1,"payload":[{payload}{tail}"#
         );
         assert_eq!(
-            decode_wv_link_for_mode(input.as_bytes(), WvLinkMode::CompatV2).err(),
+            decode_compat_wv_link(input.as_bytes()).err(),
             Some(WvLinkRejectReason::MalformedEnvelope)
         );
         assert_eq!(

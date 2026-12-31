@@ -169,11 +169,11 @@ impl CapturedGraphInput {
             "entry": self.app.entry,
             "permissions": {
                 "file": "keld.permissions.jsonc",
-                "content_sha256": format!("sha256:{:x}", Sha256::digest(&self.permissions)),
+                "content_sha256": format!("sha256:{}", crate::template::hex(&Sha256::digest(&self.permissions))),
             },
             "graph": {
                 "file": keld_core::app_session::GRAPH_FILE,
-                "content_sha256": format!("sha256:{:x}", Sha256::digest(graph_bytes)),
+                "content_sha256": format!("sha256:{}", crate::template::hex(&Sha256::digest(graph_bytes))),
             },
             "rendererSource": {
                 "root": relative(self.selected.root())?,

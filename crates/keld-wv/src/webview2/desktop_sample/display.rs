@@ -103,8 +103,11 @@ pub(super) fn logical(rect: [i32; 4], scale: f64) -> Result<AppDesktopRect, WvEr
         if !(0.0..=f64::from(u32::MAX)).contains(&n) {
             return Err(unavailable("logical edge out of range"));
         }
-        // Range and integrality are established above; the first-primary subset has no negative edges.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "range and integrality are established above; the first-primary subset has no negative edges"
+        )]
         let integral = n as u32;
         Ok(integral)
     };

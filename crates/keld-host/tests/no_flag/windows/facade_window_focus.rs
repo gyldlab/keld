@@ -1,5 +1,5 @@
-//! AC13: initial active-child and inactive snapshots, with independent Host-thread
-//! activation and the approved pre-configure controller-pump hold.
+//! AC13: initial foreground-child and inactive snapshots, with independent system
+//! foreground and Host-thread activation plus the approved controller-pump hold.
 
 use super::controller::state_until;
 use super::destroy;
@@ -50,15 +50,29 @@ fn release_build(run: &mut FacadeRun, hold: &Path, build: u64, cursor: usize) ->
 }
 
 fn activate_anchor(run: &mut FacadeRun, anchor: usize) -> bool {
-    native_control::foreground(anchor, run.pid());
     let deadline = Instant::now() + OBSERVATION_BOUND;
+    native_control::foreground(anchor, run.pid());
+    // A background harness cannot always transfer the system foreground. Give
+    // the input to our own comparator, then use the same ordinary request.
+    // Only prepare the anchor; never activate either window whose Created is measured.
+    let mut input = (native_control::read(anchor, run.pid()).foreground != anchor).then(|| {
+        let helper = native_control::FocusComparator::for_caption_input();
+        helper.click_caption(deadline);
+        native_control::foreground(anchor, run.pid());
+        helper
+    });
     loop {
         let focus = initial_focus::read(anchor, run.pid());
-        if focus.active == anchor && focus.focus_is_child {
+        let foreground = native_control::read(anchor, run.pid()).foreground;
+        let eligible = foreground == anchor && focus.active == anchor && focus.focus_is_child;
+        // After the comparator drops, reobserve the anchor before allowing a build.
+        if eligible && input.take().is_none() {
             return true;
         }
         if Instant::now() >= deadline {
-            println!("KELD_GH1188_AC13_VOID reason=anchor-activation-refused actual={focus:?}");
+            println!(
+                "KELD_GH1188_AC13_VOID reason=anchor-activation-refused foreground={foreground} actual={focus:?}"
+            );
             return false;
         }
         native_control::pump();
@@ -72,12 +86,18 @@ struct InitialTrial {
     active_created: Value,
     active_settled: Value,
     active_native: ThreadFocus,
+    active_foreground: usize,
     inactive_created: Value,
     inactive_before: ThreadFocus,
+    inactive_foreground_before: usize,
     inactive_after: ThreadFocus,
+    inactive_foreground_after: usize,
 }
 
-#[allow(clippy::too_many_lines)] // Keep the native preconditions, snapshot interval and normal cleanup ordered.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep the native preconditions, snapshot interval and normal cleanup ordered"
+)]
 fn initial_trial() -> InitialTrial {
     let _coordinates = PhysicalCoordinates::enter();
     let fixture = FacadeFixture::new();
@@ -95,8 +115,11 @@ fn initial_trial() -> InitialTrial {
     let (active_created, cursor) = release_build(&mut run, &hold, build, cursor);
     // No test activation occurs between release and this native observation.
     let active_native = initial_focus::read(active.hwnd, run.pid());
-    let active_at_risk =
-        anchor_was_active && active_native.active == active.hwnd && active_native.focus_is_child;
+    let active_foreground = native_control::read(active.hwnd, run.pid()).foreground;
+    let active_at_risk = anchor_was_active
+        && active_foreground == active.hwnd
+        && active_native.active == active.hwnd
+        && active_native.focus_is_child;
     let active_id = number(&active_created, "id");
     // A subsequent move is only an ordered drain for the initial Focus facts.
     // It cannot repair the immutable Created snapshot captured above.
@@ -115,28 +138,29 @@ fn initial_trial() -> InitialTrial {
     );
     destroy(&mut run, active_id);
     assert_retired(&active);
-    let anchor_was_active = activate_anchor(&mut run, anchor.hwnd);
-
-    let inactive_build = build.checked_add(1).expect("next exact build identity");
-    fs::write(
-        hold.join(format!("{inactive_build}.initially-inactive")),
-        b"inactive\n",
-    )
-    .expect("request one native first-show stimulus");
+    // A Host outside the system foreground creates this window: our different-process
+    // comparator owns the foreground across the first show, so Windows' foreground
+    // lock, not a test hook, keeps the new HWND from becoming the foreground window.
     let (build, cursor, inactive) = held_build(&mut run, &[anchor.hwnd], cursor);
-    assert_eq!(build, inactive_build, "stimulus belongs to this build only");
+    let comparator = native_control::FocusComparator::new();
+    comparator.activate();
     let inactive_before = initial_focus::read(inactive.hwnd, run.pid());
+    let inactive_foreground_before = native_control::read(inactive.hwnd, run.pid()).foreground;
     let (inactive_created, _) = release_build(&mut run, &hold, build, cursor);
     // The fixture has not activated any window since releasing this build.
-    // Inspect the Host UI queue, not GetForegroundWindow from another queue.
+    // Observe both the Host UI queue and independent system foreground ownership.
     let inactive_after = initial_focus::read(inactive.hwnd, run.pid());
+    let inactive_foreground_after = native_control::read(inactive.hwnd, run.pid()).foreground;
     let shown = app_top_level_windows(run.pid()).iter().any(|window| {
         usize::try_from(window.hwnd).expect("HWND") == inactive.hwnd && window.visible
     });
-    let inactive_at_risk = anchor_was_active
-        && shown
-        && inactive_before.active == anchor.hwnd
-        && inactive_after.active == anchor.hwnd;
+    // At risk only when the Host thread did activate the new HWND: a snapshot
+    // built from thread activation instead of system foreground would then be wrong.
+    let inactive_at_risk = shown
+        && inactive_foreground_before == comparator.hwnd()
+        && inactive_foreground_after == comparator.hwnd()
+        && inactive_after.active == inactive.hwnd;
+    drop(comparator);
     run.retain_descendants();
     destroy(&mut run, number(&inactive_created, "id"));
     assert_retired(&inactive);
@@ -151,9 +175,12 @@ fn initial_trial() -> InitialTrial {
         active_created,
         active_settled,
         active_native,
+        active_foreground,
         inactive_created,
         inactive_before,
+        inactive_foreground_before,
         inactive_after,
+        inactive_foreground_after,
     }
 }
 
@@ -164,13 +191,16 @@ fn windows_initial_focus_snapshots_cover_active_child_and_inactive_windows() {
     for attempt in 1..=3 {
         let trial = initial_trial();
         println!(
-            "KELD_GH1188_AC13_INITIAL attempt={attempt} active_at_risk={} inactive_at_risk={} active_thread={} active_focus={} active_native={:?} inactive_before={:?} inactive_after={:?}",
+            "KELD_GH1188_AC13_INITIAL attempt={attempt} active_at_risk={} inactive_at_risk={} active_thread={} active_focus={} active_foreground={} active_native={:?} inactive_foreground_before={} inactive_before={:?} inactive_foreground_after={} inactive_after={:?}",
             u8::from(trial.active),
             u8::from(trial.inactive),
             trial.active_native.thread,
             trial.active_native.focus,
+            trial.active_foreground,
             trial.active_native,
+            trial.inactive_foreground_before,
             trial.inactive_before,
+            trial.inactive_foreground_after,
             trial.inactive_after,
         );
         // Every trial has completed native/process/profile cleanup first.
@@ -178,7 +208,7 @@ fn windows_initial_focus_snapshots_cover_active_child_and_inactive_windows() {
             active += 1;
             assert_eq!(
                 trial.active_created["createdState"]["focused"], true,
-                "initial Created sampled Tao keyboard focus rather than actual Host-thread activation",
+                "initial Created disagreed with independent foreground and Host-thread child focus",
             );
             assert_eq!(
                 trial.active_settled["facts"]["focusFalse"], 0,
@@ -199,7 +229,7 @@ fn windows_initial_focus_snapshots_cover_active_child_and_inactive_windows() {
             );
         } else {
             println!(
-                "KELD_GH1188_AC13_VOID reason=noactivate-or-anchor-precondition-did-not-hold-across-build"
+                "KELD_GH1188_AC13_VOID reason=background-host-precondition-did-not-hold-across-build"
             );
         }
         if active > 0 && inactive > 0 {

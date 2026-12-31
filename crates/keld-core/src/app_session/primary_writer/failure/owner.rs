@@ -69,7 +69,7 @@ impl PrimaryRouterHandle {
         if self.shutdown.is_running() {
             transition.failed_writer = Some(RetiredWriterFailure {
                 target: Arc::downgrade(target),
-                owner: owner.clone(),
+                owner: Weak::clone(owner),
                 kind: FailureKind::UnknownWrite,
             });
         }
@@ -102,7 +102,7 @@ impl PrimaryRouterHandle {
         let owner = Arc::downgrade(&writer.shared);
         transition.failed_writer = Some(RetiredWriterFailure {
             target: Arc::downgrade(target),
-            owner: owner.clone(),
+            owner: Weak::clone(&owner),
             kind: FailureKind::ReadyRefused,
         });
         Ok(PrimaryReadyFailure {

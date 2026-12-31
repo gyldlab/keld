@@ -22,6 +22,8 @@ const electronFiles = [
   "screen.ts",
   "native-theme.ts",
   "unsupported.ts",
+  "session.ts",
+  "session-unsupported.ts",
 ] as const;
 const apiManifest = JSON.parse(
   readFileSync(join(apiRoot, "package.json"), "utf8"),
@@ -69,7 +71,10 @@ function sourceFixture(withMapping: boolean): {
           compilerOptions: {
             module: "Preserve",
             moduleResolution: "Bundler",
-            paths: { "@keld/api/internal/app": [canonicalApp] },
+            paths: {
+              "@keld/api/internal/app": [canonicalApp],
+              "@keld/kipc": [transport],
+            },
           },
         },
         null,
@@ -133,6 +138,12 @@ for (const mode of [
   "windows-desktop-missing",
   "windows-desktop-invalidated",
   "windows-desktop-no-mirror",
+  "installed-basic",
+  "installed-original",
+  "installed-original-missing",
+  "installed-original-invalidated",
+  "installed-original-no-mirror",
+  "installed-renderer",
   "mac-valid",
   "mac-missing",
   "mac-no-mirror",
@@ -144,19 +155,41 @@ for (const mode of [
       // Use the same immutable target and canonical schema3 decoder as Host.
       // Facts alone do not select Windows desktop S1. The added modes carry
       // its separate immutable Host capability; the old nine oracles remain.
-      // This process-level contract does not prove physical desktop capture.
+      // Synthetic development facts exercise the selector, not a shipping
+      // producer: historical Guardian dev currently emits undefined. Installed
+      // input reuses the codec fixture. No case claims native qualification.
       const windows = mode.startsWith("windows-");
+      const installed = JSON.parse(
+        readFileSync(
+          resolve(
+            import.meta.dir,
+            "../../kipc/test/fixtures/installed-launch-facts-v7.json",
+          ),
+          "utf8",
+        ),
+      );
       const payload = windows
         ? JSON.stringify(qualifiedWindowsDevFacts)
-        : mode.startsWith("mac-")
-          ? JSON.stringify(qualifiedMacDevFacts)
-          : "undefined";
+        : mode === "installed-basic"
+          ? JSON.stringify({
+              schema: 6,
+              kind: installed.kind,
+              name: installed.name,
+              version: installed.version,
+              root: installed.root,
+              resourcesRoot: installed.resourcesRoot,
+            })
+          : mode.startsWith("installed-")
+            ? JSON.stringify(installed)
+            : mode.startsWith("mac-")
+              ? JSON.stringify(qualifiedMacDevFacts)
+              : "undefined";
       const child = Bun.spawnSync({
         cmd: [
           process.execPath,
           "--no-install",
           "--no-env-file",
-          `--define=process.env.KELD_NATIVE_WINDOW_FACADE:"${mode === "other-renderer" ? "0" : "1"}"`,
+          `--define=process.env.KELD_NATIVE_WINDOW_FACADE:"${mode.endsWith("renderer") ? "0" : "1"}"`,
           `--define=__KELD_WINDOWS_HOST__:${windows}`,
           `--define=__KELD_WINDOWS_DESKTOP_SNAPSHOT__:${mode.startsWith("windows-desktop-")}`,
           `--define=__KELD_HOST_LAUNCH_FACTS__:${payload}`,

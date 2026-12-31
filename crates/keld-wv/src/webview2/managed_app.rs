@@ -14,7 +14,9 @@ use tao::window::Fullscreen;
 
 use super::activation_observer::ActivationObserver;
 use super::browser_instance::BrowserExitReceipt;
-use super::managed_windows::{CreateAdmission, DeferredCreate, ManagedCustody, Releasing};
+use super::managed_windows::{
+    CreateAdmission, DeferredCreate, ManagedCustody, Releasing, child_windows,
+};
 use super::view_build::NativeBuild;
 use super::{ProfileReleaseFault, ProfileReleaseWait, View, WindowsLoopEvent};
 use crate::engine::{AppWindowCommand, AppWindowEvent};
@@ -162,8 +164,8 @@ impl ManagedWindows {
     }
 
     pub(super) fn expire(&mut self, release: &ProfileReleaseWait, now: Instant) {
-        if self.custody.expire(now, |_, hwnd| {
-            eprintln!("KELD_WV_RELEASING_EXPIRED hwnd={hwnd}");
+        if self.custody.expire(now, |_, hwnd, children| {
+            eprintln!("KELD_WV_RELEASING_EXPIRED hwnd={hwnd} children={children:?}");
         }) != 0
         {
             release.latch_fault(ProfileReleaseFault::ReleasingExpired);
@@ -407,6 +409,83 @@ impl ManagedWindows {
             AppWindowCommand::Quit | AppWindowCommand::Fatal => {
                 // Root's existing terminal owner performs Stopping and arming.
                 Ok(())
+            }
+        }
+    }
+
+    /// Refuse existing work within the callback that latched the fault. While
+    /// Tao unwinds, retain only obligations the ordinary exit gate would allow.
+    /// No controller, HWND or barrier action is performed here.
+    pub(super) fn fence_abnormal_event(
+        &mut self,
+        event: Option<&tao::event::Event<'_, WindowsLoopEvent>>,
+        // The stack's app wake bridge retains the delivered command outside
+        // the Tao event, so the caller passes that retained command here.
+        command: Option<&AppWindowCommand>,
+        fatal: &std::sync::atomic::AtomicBool,
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))] terminal_has_run: &mut bool,
+    ) {
+        use tao::event::{Event, WindowEvent};
+
+        let delivered = match command {
+            Some(AppWindowCommand::CreateWindow {
+                build,
+                width,
+                height,
+                x,
+                y,
+                ..
+            }) => Some(DeferredCreate {
+                build: *build,
+                width: *width,
+                height: *height,
+                x: *x,
+                y: *y,
+                // Refusal reports only the build; the borrowed event keeps and
+                // drops its original inputs without native construction.
+                original: None,
+            }),
+            _ => None,
+        };
+        let events = &self.events;
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let test_control = self.test_control.as_ref();
+        if let Err(error) = self.custody.refuse_abnormal_return(delivered, |event| {
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            if let AppWindowEvent::WindowBuildFailed { build, .. } = &event {
+                observe::build_refused(*build);
+            }
+            send_failure(
+                events,
+                event,
+                #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                test_control,
+            )
+        }) {
+            eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
+            fatal.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if self.custody.is_empty() {
+            return;
+        }
+        if let Some(Event::WindowEvent {
+            window_id, event, ..
+        }) = event
+            && matches!(event, WindowEvent::Destroyed)
+            && let Err(error) = self.window_event(*window_id, event)
+        {
+            eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
+            fatal.store(true, std::sync::atomic::Ordering::Release);
+        }
+        if let Some(command @ (AppWindowCommand::Quit | AppWindowCommand::Fatal)) = command {
+            let is_fatal = matches!(command, AppWindowCommand::Fatal);
+            if is_fatal {
+                fatal.store(true, std::sync::atomic::Ordering::Release);
+            }
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            {
+                *terminal_has_run = true;
+                observe::terminal(if is_fatal { "Fatal" } else { "Quit" });
             }
         }
     }

@@ -1,5 +1,5 @@
 //! Actual Windows pipe controls for lifecycle publication and failed-write retirement.
-#![allow(clippy::expect_used, clippy::panic)]
+#![allow(clippy::expect_used, clippy::panic, reason = "Test assertion oracles")]
 
 use std::io::Read as _;
 use std::sync::Arc;

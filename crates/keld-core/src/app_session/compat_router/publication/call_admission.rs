@@ -112,11 +112,6 @@ impl PrimaryRouterHandle {
                 return Ok(());
             }
             let (webview, navigation, topic, value) = match request {
-                CompatControlRequest::DeliverToCurrentMain {
-                    webview,
-                    topic,
-                    payload,
-                } => (webview, None, topic, payload),
                 CompatControlRequest::DeliverToOriginalDocument {
                     webview,
                     navigation,

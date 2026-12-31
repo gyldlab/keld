@@ -4,7 +4,10 @@
 //! validates the running code object. The profile identity is derived by the
 //! caller from these returned facts.
 
-#![allow(unsafe_code)] // Core AGENTS.md exact current-process SecCode/CF owner.
+#![allow(
+    unsafe_code,
+    reason = "Core AGENTS.md exact current-process SecCode/CF owner"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use core::ffi::c_void;
@@ -27,6 +30,7 @@ const SEC_CS_DEFAULT_FLAGS: u32 = 0;
 // CommandLineTools MacOSX26.2.sdk Security.framework/Headers/SecStaticCode.h.
 const SEC_CS_STRICT_VALIDATE: u32 = 1 << 4;
 const SEC_CS_CHECK_ALL_ARCHITECTURES: u32 = 1 << 0;
+const SEC_CS_DO_NOT_VALIDATE_RESOURCES: u32 = 1 << 2;
 const SEC_CS_CHECK_NESTED_CODE: u32 = 1 << 3;
 // CommandLineTools MacOSX26.2.sdk Security.framework/Headers/SecCode.h.
 const SEC_CS_USE_ALL_ARCHITECTURES: u32 = 1 << 0;
@@ -151,13 +155,25 @@ pub(crate) struct MacLocalSigningInfo {
     pub(crate) signing_identifier: String,
 }
 
-/// Validates the running process and all sealed code/resources at its disk origin.
+/// How much of the enclosing bundle one Apple static check reads.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MacBundleSeal {
+    /// The Host executable in every architecture and the sealed `Info.plist`.
+    /// The caller must check every other file against digests that start there.
+    HostAndMetadata,
+    /// Also every sealed resource and all nested code.
+    EveryFile,
+}
+
+/// Validates the running process and its sealed code at its disk origin.
 ///
 /// This never accepts a caller-selected path. The filesystem admission owner must
 /// compare the returned locations with retained, no-follow bundle handles and
 /// revalidate them for each generation. Static validity is a check at this point
 /// in time; it does not make a writable installation immutable.
-pub(crate) fn verified_current_local_bundle_signing_info() -> Result<MacLocalSigningInfo, String> {
+pub(crate) fn verified_current_local_bundle_signing_info(
+    seal: MacBundleSeal,
+) -> Result<MacLocalSigningInfo, String> {
     let running_code = current_process_code()?;
     // SAFETY: the retained object came only from SecCodeCopySelf. A null requirement
     // asks for validity of this running code, without claiming an Apple publisher.
@@ -176,13 +192,18 @@ pub(crate) fn verified_current_local_bundle_signing_info() -> Result<MacLocalSig
     let static_code = current_process_static_code(&running_code, SEC_CS_USE_ALL_ARCHITECTURES)?;
     let mut validation_error = ptr::null();
     // SAFETY: this retained static object was derived from the validated current
-    // process, using all architectures. The flags validate executable bytes,
-    // sealed resources and nested code, including strict bundle structure. The
+    // process, using all architectures. Every flag set validates the executable
+    // and the sealed Info.plist strictly; `seal` selects the other files. The
     // optional requirement is null; the writable error slot is owned below.
     let status = unsafe {
         SecStaticCodeCheckValidityWithErrors(
             static_code.as_CFTypeRef().cast(),
-            SEC_CS_STRICT_VALIDATE | SEC_CS_CHECK_ALL_ARCHITECTURES | SEC_CS_CHECK_NESTED_CODE,
+            SEC_CS_STRICT_VALIDATE
+                | SEC_CS_CHECK_ALL_ARCHITECTURES
+                | match seal {
+                    MacBundleSeal::HostAndMetadata => SEC_CS_DO_NOT_VALIDATE_RESOURCES,
+                    MacBundleSeal::EveryFile => SEC_CS_CHECK_NESTED_CODE,
+                },
             ptr::null(),
             &raw mut validation_error,
         )
@@ -196,7 +217,7 @@ pub(crate) fn verified_current_local_bundle_signing_info() -> Result<MacLocalSig
     };
     if status != 0 {
         return Err(format!(
-            "full local bundle signature/resource validation failed with OSStatus {status}"
+            "local bundle signature validation ({seal:?}) failed with OSStatus {status}"
         ));
     }
     let information = current_process_signing_information(&static_code)?;

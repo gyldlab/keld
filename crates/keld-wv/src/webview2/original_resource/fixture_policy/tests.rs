@@ -1,4 +1,7 @@
-#![allow(clippy::expect_used)] // Exact fixed inputs and pure contract assertions.
+#![allow(
+    clippy::expect_used,
+    reason = "Exact fixed inputs and pure contract assertions."
+)]
 use super::{
     BASE_POLICY, INLINE_DOCUMENT_BYTES, INLINE_DOCUMENT_SHA256, INLINE_POLICY,
     INLINE_SCRIPT_SHA256, InlineFixture, SCRIPT_SOURCE_TOKEN,

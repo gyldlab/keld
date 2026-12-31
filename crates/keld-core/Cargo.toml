@@ -31,6 +31,10 @@ serde_json = { workspace = true }
 nix = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# `dir` lists an installed application's directories through their retained
+# handles; std can only list a path, which then needs extra checks per directory.
+# `socket` enlarges the app socket's 8 KiB default send buffer; std cannot set it.
+nix = { workspace = true, features = ["dir", "poll", "socket"] }
 # GH-1404: producer and installed admission share one closed metadata codec.
 # keld-pack is Core-independent; this adds no third-party package or version.
 keld-pack = { workspace = true }
@@ -77,3 +81,8 @@ name = "native_renderer_joint_main"
 path = "src/native_renderer_joint_main.rs"
 harness = false
 required-features = ["native-renderer-acceptance"]
+
+# AppKit needs the process main thread, so this one runs its cases itself.
+[[test]]
+name = "macos_original_custody"
+harness = false

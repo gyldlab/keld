@@ -7,7 +7,10 @@ use tao::platform::windows::WindowExtWindows as _;
 use webview2_com::FocusChangedEventHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
 use windows::Win32::Foundation::{E_UNEXPECTED, HWND, RECT};
-use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo,
+};
 
 use super::{ICoreWebView2Controller, View, WindowsLoopEvent};
 use crate::{WebviewId, WvError};
@@ -17,9 +20,27 @@ pub(super) mod test_control;
 
 /// Read this UI thread's activation once for a coherent native observation.
 pub(super) fn active_window() -> HWND {
-    // SAFETY: GetActiveWindow observes only this thread's active window.
-    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getactivewindow
-    unsafe { GetActiveWindow() }
+    let mut gui = GUITHREADINFO {
+        cbSize: u32::try_from(std::mem::size_of::<GUITHREADINFO>()).unwrap_or(u32::MAX),
+        ..GUITHREADINFO::default()
+    };
+    // SAFETY: GetCurrentThreadId takes no input; GetGUIThreadInfo fills one local,
+    // size-stamped GUITHREADINFO for this UI thread. hwndActive is the thread's
+    // active window, the value GetActiveWindow returns; failure reads as none.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getguithreadinfo
+    match unsafe { GetGUIThreadInfo(GetCurrentThreadId(), &raw mut gui) } {
+        Ok(()) => gui.hwndActive,
+        Err(_) => HWND::default(),
+    }
+}
+
+/// Read system foreground ownership on the window's UI thread for public facts.
+pub(super) fn foreground_window() -> HWND {
+    // SAFETY: GetForegroundWindow takes no pointers and only reads global window
+    // state. Compare its numeric result with retained top-level HWNDs; never
+    // dereference it or use it to act on another process's window.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getforegroundwindow
+    unsafe { GetForegroundWindow() }
 }
 
 impl View {
@@ -27,6 +48,12 @@ impl View {
     /// keyboard focus. Read only on the window's UI thread.
     pub(super) fn is_active(&self) -> bool {
         self.is_active_at(active_window())
+    }
+
+    /// Public focus follows the system foreground window, even when another
+    /// input queue still names this HWND as its thread-local active window.
+    pub(super) fn is_foreground(&self) -> bool {
+        self.is_active_at(foreground_window())
     }
 
     pub(super) fn is_active_at(&self, active: HWND) -> bool {
@@ -93,13 +120,13 @@ impl View {
             );
         }
         if minimized {
-            // SAFETY: BOOL by value; controller remains owned on this UI thread.
-            // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#get_isvisible
             #[cfg(all(feature = "media-acceptance", test))]
             test_control::before(test_control::Step::Hide)?;
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.trace_host_step("hide.enter", None);
             // SAFETY: unchanged visibility value on the same retained UI-thread controller.
+            // BOOL by value; controller remains owned on this UI thread.
+            // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#get_isvisible
             let result = unsafe { self.controller.SetIsVisible(false) };
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.trace_host_step("hide.return", Some(&result));
@@ -109,13 +136,13 @@ impl View {
         }
         self.set_controller_bounds(size)?;
         if self.hidden_for_minimize.get() {
-            // Bounds must be restored before the compositor is made visible.
-            // SAFETY: same retained UI-thread controller; no asynchronous result borrow.
             #[cfg(all(feature = "media-acceptance", test))]
             test_control::before(test_control::Step::Show)?;
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.trace_host_step("show.enter", None);
             // SAFETY: unchanged visibility value on the same retained UI-thread controller.
+            // Bounds must be restored before the compositor is made visible.
+            // Same retained UI-thread controller; no asynchronous result borrow.
             let result = unsafe { self.controller.SetIsVisible(true) };
             #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
             self.trace_host_step("show.return", Some(&result));
@@ -136,13 +163,13 @@ impl View {
             right: i32::try_from(size.width).unwrap_or(i32::MAX),
             bottom: i32::try_from(size.height).unwrap_or(i32::MAX),
         };
-        // SAFETY: plain RECT value and controller retained on its UI thread.
-        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#put_bounds
         #[cfg(all(feature = "media-acceptance", test))]
         test_control::before(test_control::Step::Bounds)?;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         self.trace_host_step("bounds.enter", None);
         // SAFETY: the same retained UI-thread controller and plain initialized RECT.
+        // plain RECT value and controller retained on its UI thread.
+        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#put_bounds
         let result = unsafe { self.controller.SetBounds(rect) };
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         self.trace_host_step("bounds.return", Some(&result));
@@ -151,7 +178,7 @@ impl View {
     }
 
     pub(super) fn return_focus_if_active(&self) -> windows::core::Result<()> {
-        // SAFETY: thread-local activation query. A queued Focused(true) is not
+        // Thread-local activation query. A queued Focused(true) is not
         // authority to activate this window after a different HWND became active.
         // Keyboard focus may be on the WebView child without deactivating its parent.
         // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getactivewindow
@@ -167,14 +194,14 @@ impl View {
         if !active {
             return Ok(());
         }
-        // SAFETY: controller, top-level window and active-window query belong to
-        // this UI thread. MoveFocus returns keyboard focus, never calls activation.
-        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#movefocus
         #[cfg(all(feature = "media-acceptance", test))]
         test_control::before(test_control::Step::Focus)?;
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         self.trace_host_step("focus.enter", None);
         // SAFETY: the same retained UI-thread controller and unchanged focus reason.
+        // controller, top-level window and active-window query belong to
+        // this UI thread. MoveFocus returns keyboard focus, never calls activation.
+        // https://learn.microsoft.com/microsoft-edge/webview2/reference/win32/icorewebview2controller#movefocus
         let result = unsafe {
             self.controller
                 .MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)

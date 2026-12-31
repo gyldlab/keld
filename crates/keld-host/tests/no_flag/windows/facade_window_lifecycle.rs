@@ -78,7 +78,10 @@ fn windows_last_window_quit_with_a_missing_receipt_fails_without_profile_credit(
     }
 }
 
-#[allow(clippy::too_many_lines)] // Keep the last-window stimulus and native/profile oracles together.
+#[allow(
+    clippy::too_many_lines,
+    reason = "keep the last-window stimulus and native/profile oracles together"
+)]
 fn last_window_cycle(
     fixture: &FacadeFixture,
     action: LastWindowAction,

@@ -17,6 +17,9 @@ use windows::Win32::System::Threading::WaitForSingleObject;
 
 use super::observation;
 
+// Reuse the parent-owned receipt tests; loading them twice duplicates test cases.
+use super::parent_receipt::{verify_parent_binding, verify_profile_absent};
+
 const CHILD: &str = "windows_file_native_probe_child";
 const CHILD_MARKER: &str = "w3-q22-native-v2";
 
@@ -49,7 +52,7 @@ fn fixture_uri(path: &Path) -> Result<String, String> {
 }
 
 fn source_manifest() -> Value {
-    let sources: [(&str, &[u8]); 9] = [
+    let sources: [(&str, &[u8]); 10] = [
         (
             "tests/windows_file_native_probe.rs",
             include_bytes!("../windows_file_native_probe.rs"),
@@ -57,6 +60,10 @@ fn source_manifest() -> Value {
         (
             "tests/fixtures/windows_file_native_probe.rs",
             include_bytes!("windows_file_native_probe.rs"),
+        ),
+        (
+            "tests/fixtures/windows_file_native_parent_receipt.rs",
+            include_bytes!("windows_file_native_parent_receipt.rs"),
         ),
         (
             "tests/fixtures/windows_file_native_session.rs",
@@ -89,7 +96,7 @@ fn source_manifest() -> Value {
     ];
     let hashes: Vec<_> = sources
         .iter()
-        .map(|(path, bytes)| json!({"path":path,"sha256":format!("{:x}", Sha256::digest(bytes))}))
+        .map(|(path, bytes)| json!({"path":path,"sha256":sha256_hex(bytes)}))
         .collect();
     json!({
         "compiled_source_head":option_env!("KELD_W3_SOURCE_HEAD"),
@@ -98,7 +105,20 @@ fn source_manifest() -> Value {
     })
 }
 
-#[allow(unsafe_code)] // Test-only wait on the exact child process handle returned by Command::spawn.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut output, byte| {
+            let _ = write!(&mut output, "{byte:02x}");
+            output
+        })
+}
+
+#[allow(
+    unsafe_code,
+    reason = "Test-only wait on the exact child process handle returned by Command::spawn"
+)]
 pub(super) fn run_in_child() -> Result<(), String> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random).map_err(|error| format!("fixture nonce: {error}"))?;
@@ -113,10 +133,8 @@ pub(super) fn run_in_child() -> Result<(), String> {
     let stderr =
         File::create_new(root.join("child.stderr.log")).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    let executable_hash = format!(
-        "{:x}",
-        Sha256::digest(std::fs::read(&executable).map_err(|error| error.to_string())?)
-    );
+    let executable_hash =
+        sha256_hex(&std::fs::read(&executable).map_err(|error| error.to_string())?);
     let mut child = Command::new(&executable)
         .args([
             "--exact",
@@ -158,10 +176,17 @@ pub(super) fn run_in_child() -> Result<(), String> {
     })?;
     let receipt: Value = serde_json::from_slice(&receipt)
         .map_err(|error| format!("invalid native receipt: {error}"))?;
-    let assessment = observation::assess(&receipt).and_then(|value| {
-        assess_file_origin(&receipt)?;
-        Ok(value)
-    });
+    // The parent owns the invocation identity and checks absence after reaping.
+    // Neither the child-supplied flags nor its internal assessment prove either.
+    let binding = verify_parent_binding(&receipt, &nonce, child.id(), &source_manifest());
+    let profile = verify_profile_absent(&root.join("owned-webview2-profile"));
+    let assessment = binding
+        .and(profile)
+        .and_then(|()| observation::assess(&receipt))
+        .and_then(|value| {
+            assess_file_origin(&receipt)?;
+            Ok(value)
+        });
     let parent_receipt = json!({"child_pid":child.id(),"child_status":status.code(),"executable":executable,"executable_sha256":executable_hash,
         "receipt":receipt_path,"assessment":assessment.as_ref().ok(),"failure":assessment.as_ref().err()});
     create_file(

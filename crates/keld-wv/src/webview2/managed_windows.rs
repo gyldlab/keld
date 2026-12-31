@@ -11,15 +11,17 @@
 //! reactions/drain deferred requests; test the exit gate; dispatch this event;
 //! then post an admitted deferred head and schedule the earliest returned deadline.
 //! In particular, `stage_destroyed` is never followed by publication in that same
-//! callback. Native `IsWindow` proof is still required on the subsequent callback.
+//! callback. Native `IsWindow` proof, for the HWND and each parked child, is still required
+//! on the subsequent callback.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
 use std::time::{Duration, Instant};
 
 use tao::window::WindowId;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::IsWindow;
+use windows::Win32::Foundation::{HWND, LPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{EnumChildWindows, IsWindow};
+use windows::core::BOOL;
 
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 mod receipt_prefill;
@@ -97,6 +99,9 @@ pub(super) enum StageResult {
 struct ReleasingEntry {
     answer: Releasing,
     hwnd: isize,
+    /// Descendants read before the custodian dropped. The browser and GPU
+    /// processes own most of them and can outlive the parent's `IsWindow` FALSE.
+    children: Vec<isize>,
     parked_at: Instant,
     staged: bool,
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -140,6 +145,7 @@ impl<K: Ord + Copy, O> ManagedCustody<K, O> {
         &mut self,
         key: K,
         hwnd: isize,
+        children: Vec<isize>,
         answer: Releasing,
         now: Instant,
     ) -> Result<(), WvError> {
@@ -148,6 +154,7 @@ impl<K: Ord + Copy, O> ManagedCustody<K, O> {
                 entry.insert(ReleasingEntry {
                     answer,
                     hwnd,
+                    children,
                     parked_at: now,
                     staged: false,
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -207,13 +214,17 @@ impl<K: Ord + Copy, O> ManagedCustody<K, O> {
     /// Each expired entry is removed once. The caller records its HWND and maps
     /// a nonzero result to the existing barrier's `ReleasingExpired` first fault.
     /// Publication precedes this check, so a completed release wins at the bound.
-    pub(super) fn expire(&mut self, now: Instant, mut report: impl FnMut(K, isize)) -> usize {
+    pub(super) fn expire(
+        &mut self,
+        now: Instant,
+        mut report: impl FnMut(K, isize, &[isize]),
+    ) -> usize {
         let mut expired = 0;
         self.releasing.retain(|key, entry| {
             if now < entry.expires_at() {
                 return true;
             }
-            report(*key, entry.hwnd);
+            report(*key, entry.hwnd, &entry.children);
             expired += 1;
             false
         });
@@ -262,6 +273,22 @@ impl<K: Ord + Copy, O> ManagedCustody<K, O> {
         // Core registry admission bounds this queue. Do not duplicate its limit.
         self.deferred.push_back(create);
         CreateAdmission::Queued
+    }
+
+    /// Drain previously deferred requests even when retirement already emptied.
+    /// A currently delivered Create is owed a reply only if a parked/staged
+    /// release would have kept ordinary dispatch open. Older replies come first.
+    pub(super) fn refuse_abnormal_return<E>(
+        &mut self,
+        delivered: Option<DeferredCreate<O>>,
+        send: impl FnMut(AppWindowEvent) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if !self.is_empty()
+            && let Some(create) = delivered
+        {
+            self.deferred.push_back(create);
+        }
+        self.refuse_deferred(send)
     }
 
     /// Called only at the bottom of a loop callback. Some(deadline) means posting
@@ -329,7 +356,11 @@ impl<K: Ord + Copy, O> ManagedCustody<K, O> {
         let mut published = 0;
         let mut first_error = None;
         self.releasing.retain(|_, entry| {
-            if first_error.is_some() || !entry.staged || is_window(entry.hwnd) {
+            if first_error.is_some()
+                || !entry.staged
+                || is_window(entry.hwnd)
+                || entry.children.iter().any(|&child| is_window(child))
+            {
                 return true;
             }
             // Retain the entry through the send. It leaves after either result;
@@ -353,16 +384,42 @@ impl ManagedCustody<WindowId> {
     ) -> Result<usize, E> {
         self.publish_staged_with(
             |hwnd| {
-                // SAFETY: the UI owner captured this HWND before dropping its
-                // own native custodian. This is a value-only query, never a
-                // dereference or destroy. Handle reuse can only retain custody
-                // until the bound; builds cannot run while any release is pending.
+                // SAFETY: a value-only query, never a dereference or destroy, of
+                // an HWND the UI owner read before dropping its native custodian:
+                // the window, or a child the browser or GPU process owns. That
+                // process can create windows for other views at any time, so
+                // value reuse is possible; it can only retain custody until the bound.
                 // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-iswindow
                 unsafe { IsWindow(Some(HWND(hwnd as _))).as_bool() }
             },
             send,
         )
     }
+}
+
+/// Every descendant of a live window the caller still owns, read just before
+/// it parks and drops that window's custodian (D6).
+pub(super) fn child_windows(hwnd: isize) -> Vec<isize> {
+    unsafe extern "system" fn visit(child: HWND, state: LPARAM) -> BOOL {
+        // SAFETY: `child_windows` passes its one exclusive `Vec`, which outlives
+        // this synchronous enumeration; the callback is not retained after it.
+        let children = unsafe { &mut *(state.0 as *mut Vec<isize>) };
+        children.push(child.0 as isize);
+        BOOL(1)
+    }
+    let mut children = Vec::new();
+    // SAFETY: the caller still owns this nonzero HWND, so a null parent cannot
+    // enumerate the desktop. The callback borrows only the stack `Vec` for this
+    // call. The return value is unused, as the documentation says.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-enumchildwindows
+    unsafe {
+        let _ = EnumChildWindows(
+            Some(HWND(hwnd as _)),
+            Some(visit),
+            LPARAM(&raw mut children as isize),
+        );
+    }
+    children
 }
 
 #[cfg(test)]

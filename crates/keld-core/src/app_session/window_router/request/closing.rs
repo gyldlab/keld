@@ -184,7 +184,7 @@ impl PrimaryRouterHandle {
         _active: &ActivePrimaryGeneration,
         _correlation: CorrelationId,
         _window: keld_ipc::window::WindowRef,
-        _document_generation: u32,
+        _document: (u32, u64),
     ) -> WindowRequestOutcome {
         WindowRequestOutcome::Refused(WindowRefusal::fixed(
             "KELD-CORE-042",
@@ -199,7 +199,7 @@ impl PrimaryRouterHandle {
         active: &ActivePrimaryGeneration,
         correlation: CorrelationId,
         window: keld_ipc::window::WindowRef,
-        document_generation: u32,
+        (document_generation, close_seq): (u32, u64),
     ) -> WindowRequestOutcome {
         let caller = owner(active);
         let view = match session.registry.admitted_dialog_view(caller, window) {
@@ -229,6 +229,8 @@ impl PrimaryRouterHandle {
             caller,
             correlation,
             window,
+            document_generation,
+            close_seq,
             std::sync::Arc::clone(&admission),
         ) {
             return WindowRequestOutcome::Refused(WindowRefusal::Registry(error));

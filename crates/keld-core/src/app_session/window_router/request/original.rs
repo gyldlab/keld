@@ -74,6 +74,32 @@ impl PrimaryRouterHandle {
                 "KELD-CORE-051: verified source and original preload selection are unavailable; prepare the graph and resolved window policy before CreateWithPreload.",
             )));
         };
+        if session.registry.has_adoptable_window(owner(active)) {
+            if let Err(error) =
+                selection.revalidate_preload(&preload_absolute, &additional_arguments)
+            {
+                return Ok(WindowRequestOutcome::Refused(
+                    WindowRefusal::OriginalPreload(error),
+                ));
+            }
+            #[cfg(not(windows))]
+            let outcome = session.registry.adopt_with_original_preload(
+                owner(active),
+                &selection,
+                &additional_arguments,
+            );
+            #[cfg(windows)]
+            let outcome = session.registry.adopt_with_original_preload_for_caller(
+                &PrimaryCallerContext {
+                    identity: active.identity,
+                    attempt: active.attempt,
+                    reader_stop: std::sync::Arc::clone(&active.reader_stop),
+                },
+                &selection,
+                &additional_arguments,
+            );
+            return self.prepare_window_create_result(outcome, WindowBuildResources::default());
+        }
         let preload_image = match selection.prepare_preload(&preload_absolute, additional_arguments)
         {
             Ok(image) => image,

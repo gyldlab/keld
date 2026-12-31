@@ -17,7 +17,7 @@ fn parked_then_staged_then_native_absent_is_one_ordered_release() {
     let mut custody = ManagedCustody::<u8>::default();
     let view = WebviewId(71);
     custody
-        .park(1, 101, Releasing::Destroy(view), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(view), now)
         .expect("park");
     let mut answers = Vec::new();
     let mut native_reads = 0;
@@ -125,12 +125,13 @@ fn a_collision_preserves_the_original_answer_and_failed_build_stages() {
         stage: BuildStage::Window,
     };
     custody
-        .park(1, 101, original, now)
+        .park(1, 101, Vec::new(), original, now)
         .expect("original custodian");
     let error = custody
         .park(
             1,
             999,
+            Vec::new(),
             Releasing::Destroy(WebviewId(900)),
             now + Duration::from_secs(1),
         )
@@ -143,7 +144,7 @@ fn a_collision_preserves_the_original_answer_and_failed_build_stages() {
         stage: BuildStage::Webview,
     };
     custody
-        .park(2, 202, second, now)
+        .park(2, 202, Vec::new(), second, now)
         .expect("independent custodian");
     assert_eq!(
         custody.stage_destroyed(3, || panic!("foreign Destroyed")),
@@ -190,6 +191,7 @@ fn failed_publication_propagates_once_and_keeps_other_custody_visible() {
             .park(
                 key,
                 isize::from(key),
+                Vec::new(),
                 Releasing::Destroy(WebviewId(u32::from(key))),
                 now,
             )
@@ -268,7 +270,7 @@ fn both_release_kinds_expire_at_the_original_bound_in_both_stages() {
         ),
     ] {
         custody
-            .park(key, isize::from(key) * 100, answer, now)
+            .park(key, isize::from(key) * 100, Vec::new(), answer, now)
             .expect("park");
         if staged {
             assert!(matches!(
@@ -283,19 +285,19 @@ fn both_release_kinds_expire_at_the_original_bound_in_both_stages() {
         .checked_sub(Duration::from_nanos(1))
         .expect("expiry has a preceding instant");
     assert_eq!(
-        custody.expire(just_before, |key, hwnd| {
+        custody.expire(just_before, |key, hwnd, _| {
             expired.push((key, hwnd));
         }),
         0
     );
     assert_eq!(expired, Vec::<(u8, isize)>::new());
     assert_eq!(
-        custody.expire(deadline, |key, hwnd| expired.push((key, hwnd))),
+        custody.expire(deadline, |key, hwnd, _| expired.push((key, hwnd))),
         4
     );
     assert_eq!(expired, [(1, 100), (2, 200), (3, 300), (4, 400)]);
     assert_eq!(
-        custody.expire(deadline, |_, _| panic!("expiry reported twice")),
+        custody.expire(deadline, |_, _, _| panic!("expiry reported twice")),
         0
     );
     assert_eq!(custody.next_deadline(deadline), None);
@@ -306,12 +308,13 @@ fn staging_or_repeated_wakes_never_renew_the_parked_clock() {
     let now = Instant::now();
     let mut custody = ManagedCustody::<u8>::default();
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .expect("first");
     custody
         .park(
             2,
             202,
+            Vec::new(),
             Releasing::Destroy(WebviewId(2)),
             now + Duration::from_secs(3),
         )
@@ -335,7 +338,7 @@ fn staging_or_repeated_wakes_never_renew_the_parked_clock() {
     );
     let mut expired = Vec::new();
     assert_eq!(
-        custody.expire(original_deadline, |key, hwnd| expired.push((key, hwnd))),
+        custody.expire(original_deadline, |key, hwnd, _| expired.push((key, hwnd))),
         1
     );
     assert_eq!(expired, [(1, 101)]);
@@ -354,7 +357,7 @@ fn completed_native_release_is_published_before_the_same_turn_expiry_check() {
     let now = Instant::now();
     let mut custody = ManagedCustody::<u8>::default();
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .expect("park");
     assert!(matches!(
         custody.stage_destroyed(1, || true),
@@ -372,7 +375,7 @@ fn completed_native_release_is_published_before_the_same_turn_expiry_check() {
         Ok(1),
     );
     assert_eq!(
-        custody.expire(now + RELEASING_DESTROYED_BOUND, |_, _| {
+        custody.expire(now + RELEASING_DESTROYED_BOUND, |_, _, _| {
             panic!("a completed release cannot become a false expiry");
         }),
         0
@@ -396,7 +399,7 @@ fn exit_needs_terminal_barrier_and_an_empty_release_map() {
         assert_eq!(custody.exit_ready(terminal, barrier), expected);
     }
     custody
-        .park(1, 101, Releasing::Destroy(WebviewId(1)), now)
+        .park(1, 101, Vec::new(), Releasing::Destroy(WebviewId(1)), now)
         .expect("park");
     assert!(
         !custody.exit_ready(true, true),
@@ -422,7 +425,7 @@ fn a_stale_destroyed_key_cannot_stage_a_distinct_successor() {
     let now = Instant::now();
     let mut custody = ManagedCustody::<u8>::default();
     custody
-        .park(7, 707, Releasing::Destroy(WebviewId(40)), now)
+        .park(7, 707, Vec::new(), Releasing::Destroy(WebviewId(40)), now)
         .expect("old");
     assert!(matches!(
         custody.stage_destroyed(7, || true),
@@ -433,7 +436,7 @@ fn a_stale_destroyed_key_cannot_stage_a_distinct_successor() {
         Ok(1)
     );
     custody
-        .park(8, 808, Releasing::Destroy(WebviewId(41)), now)
+        .park(8, 808, Vec::new(), Releasing::Destroy(WebviewId(41)), now)
         .expect("successor");
     assert_eq!(
         custody.stage_destroyed(7, || panic!("stale wake")),
@@ -450,4 +453,39 @@ fn a_stale_destroyed_key_cannot_stage_a_distinct_successor() {
         custody.entry(8),
         Some((808, Releasing::Destroy(WebviewId(41))))
     );
+}
+
+/// AC24: a browser-process child can outlive its parent's `IsWindow` FALSE, so
+/// the owed answer waits until every parked child also reads FALSE.
+#[test]
+fn a_live_parked_child_holds_the_answer_until_it_retires() {
+    let now = Instant::now();
+    let mut custody = ManagedCustody::<u8>::default();
+    custody
+        .park(
+            1,
+            101,
+            vec![102, 103],
+            Releasing::Destroy(WebviewId(5)),
+            now,
+        )
+        .expect("park");
+    assert!(matches!(
+        custody.stage_destroyed(1, || true),
+        StageResult::Staged { .. }
+    ));
+    let mut answers = 0;
+    let mut publish = |live: isize| {
+        custody.publish_staged_with(
+            |hwnd| hwnd == live,
+            |_, _, _| {
+                answers += 1;
+                Ok::<(), Infallible>(())
+            },
+        )
+    };
+    assert_eq!(publish(103), Ok(0), "a live child holds the answer");
+    assert_eq!(publish(0), Ok(1), "all retired: answered once");
+    assert_eq!(publish(0), Ok(0));
+    assert_eq!(answers, 1);
 }

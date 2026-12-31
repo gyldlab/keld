@@ -5,11 +5,9 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { WindowSource } from "../../api/src/window-source.ts";
 import { CompatSource } from "../../api/src/compat-source.ts";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-} from "../../api/src/window-codec.ts";
+import { encodeWindowEvent } from "../../api/src/window-codec.ts";
 import vm from "node:vm";
+import type { WindowEvent } from "../../api/src/types/wire.ts";
 
 export const tree = resolve(import.meta.dir, "../../../..");
 export const sourceRoot = process.env.KELD_RECOVERY_SOURCE_ROOT ?? tree;
@@ -35,13 +33,19 @@ export function makeFixture() {
     join(sourceRoot, "packages/@keld/api/src/app.ts"),
     "utf8",
   );
-  const apiBegin = api.indexOf("function currentOriginalWindowSession()");
+  const apiBegin = api.indexOf("\nfunction currentOriginalWindowSession(");
   const apiEnd = api.indexOf(
     "/** Read-only scope for the same admitted original session",
     apiBegin,
   );
   assert(apiBegin > 0 && apiEnd > apiBegin, "existing API owner slice missing");
-  api = api.slice(apiBegin, apiEnd).replaceAll("export function ", "function ");
+  const urlBegin = api.indexOf("export function getWindowPageUrl(");
+  const urlEnd = api.indexOf("\n}\n", urlBegin) + 3;
+  assert(urlBegin > 0 && urlEnd > urlBegin, "document URL owner slice missing");
+  api = (api.slice(apiBegin, apiEnd) + api.slice(urlBegin, urlEnd)).replaceAll(
+    "export function ",
+    "function ",
+  );
   if (mutation === "omit-source-check")
     api = api.replace(
       "currentOriginalWindowSession() !== session ||\n      session.windowSource !== source",
@@ -106,6 +110,8 @@ export function makeFixture() {
         window_id: window.id,
         window_incarnation: window.incarnation,
       },
+      disposition: undefined,
+      released: false,
     });
   }
   function commit(
@@ -146,6 +152,8 @@ export function makeFixture() {
       console,
       stateDefineProperty: Object.defineProperty,
       stateFreeze: Object.freeze,
+      stateOwnData: (value: object | undefined, name: string) =>
+        value && Object.getOwnPropertyDescriptor(value, name)?.value,
       stateMap: () => new Map(),
       stateMapGet: (map: Map<unknown, unknown>, key: unknown) => map.get(key),
       stateMapSet: (map: Map<unknown, unknown>, key: unknown, value: unknown) =>
@@ -167,6 +175,7 @@ export function makeFixture() {
       sendCurrentWindowEvent: () => Promise.resolve(),
       getDispatchedPendingWindowCloses: () => [],
       flushAppliedLastWindowClosedAfterDestroy: () => {},
+      cancelQuitAfterClose: () => {},
       joinOriginalQuitBeforeClose: () => false,
       emitNativeAppEvent: (name: string) => appEvents.push(name),
       onWindowFactApplied: (listener: (event: HostFact) => void) => {

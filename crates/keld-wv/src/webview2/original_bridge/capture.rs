@@ -209,7 +209,10 @@ impl OriginalBridge {
         }
     }
 
-    #[allow(unsafe_code)] // Actual Source and WebMessageAsJson task-string getters only.
+    #[allow(
+        unsafe_code,
+        reason = "Actual Source and WebMessageAsJson task-string getters only."
+    )]
     fn capture_owned(
         &self,
         args: &ICoreWebView2WebMessageReceivedEventArgs,

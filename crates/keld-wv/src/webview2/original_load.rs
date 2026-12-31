@@ -80,7 +80,10 @@ pub(super) enum LoadDispatch {
 }
 
 impl NativeLoadCall {
-    #[allow(unsafe_code)] // Exact admitted GET on the retained creating-STA view.
+    #[allow(
+        unsafe_code,
+        reason = "Exact admitted GET on the retained creating-STA view."
+    )]
     #[expect(
         clippy::single_match_else,
         reason = "Preserve the explicit native-return and unwind arms with their original payload drop scopes"
@@ -116,7 +119,10 @@ impl NativeLoadCall {
     }
 }
 
-#[allow(unsafe_code)] // Exact request creation and bounded creating-STA readback.
+#[allow(
+    unsafe_code,
+    reason = "Exact request creation and bounded creating-STA readback."
+)]
 fn create_checked_request(
     environment: &ICoreWebView2Environment2,
     prepared: &PreparedLoad,

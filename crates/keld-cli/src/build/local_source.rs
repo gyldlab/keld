@@ -630,6 +630,12 @@ fn run_captured_with_options(
                             .wait(0)
                             .map_err(|error| failure("source capture wait", error));
                     }
+                    // Deliberate bounded poll: exit and reader refusal are two
+                    // events, and a descendant may hold the pipes past exit.
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "Bounded 10 ms poll of child exit and reader refusal up to the tool deadline."
+                    )]
                     std::thread::sleep(
                         Duration::from_millis(10).min(deadline.saturating_duration_since(now)),
                     );
@@ -1087,7 +1093,10 @@ fn copy_cache_at(
     Ok(())
 }
 
-#[allow(clippy::too_many_lines)] // one source/build transaction retains every input and output pin through completion
+#[allow(
+    clippy::too_many_lines,
+    reason = "one source/build transaction retains every input and output pin through completion"
+)]
 pub(super) fn prepare(
     request: Request,
     initial_install: bool,

@@ -29,6 +29,7 @@ fn graph_error(phase: &'static str, detail: impl std::fmt::Display) -> HostAppEr
 pub(super) struct GraphDocument {
     pub(super) schema: String,
     pub(super) entry: String,
+    #[serde(deserialize_with = "deserialize_graph_files")]
     pub(super) files: Vec<GraphFile>,
 }
 
@@ -38,6 +39,39 @@ pub(super) struct GraphFile {
     pub(super) path: String,
     pub(super) size: u64,
     pub(super) sha256: String,
+}
+
+// Serde derives enforce closed fields but also accept positional sequences.
+struct GraphObject<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for GraphObject<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
+            type Value = GraphObject<T>;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a closed graph JSON object")
+            }
+
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(GraphObject)
+            }
+        }
+
+        deserializer.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
+}
+
+fn deserialize_graph_files<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<GraphFile>, D::Error> {
+    Vec::<GraphObject<GraphFile>>::deserialize(deserializer)
+        .map(|rows| rows.into_iter().map(|GraphObject(row)| row).collect())
 }
 
 pub(super) fn parse_sha(value: &str) -> Result<[u8; 32], HostAppError> {
@@ -84,7 +118,7 @@ pub(super) fn validate_graph_shape(bytes: &[u8]) -> Result<GraphDocument, HostAp
             "8 MiB exact graph limit exceeded",
         ));
     }
-    let doc: GraphDocument =
+    let GraphObject(doc): GraphObject<GraphDocument> =
         serde_json::from_slice(bytes).map_err(|source| graph_error("closed graph JSON", source))?;
     if doc.schema != GRAPH_SCHEMA {
         return Err(graph_error("graph schema", "expected keld.stage.graph/v1"));
@@ -211,7 +245,11 @@ pub fn validate_stage_graph_shape(bytes: &[u8]) -> Result<(), HostAppError> {
 }
 
 #[cfg(all(test, windows))]
-#[allow(clippy::expect_used, clippy::panic)] // Literal assertions are test oracles.
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "Literal assertions are test oracles"
+)]
 mod tests {
     use super::validate_stage_graph_shape;
 

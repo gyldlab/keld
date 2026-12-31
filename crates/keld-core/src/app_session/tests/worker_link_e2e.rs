@@ -307,7 +307,8 @@ impl Drop for WorkerLinkRole {
     }
 }
 
-fn hex_of(bytes: &[u8]) -> String {
+/// Lowercase hex for test digests and payloads (sha2 0.11 digests are not `LowerHex`).
+pub(in crate::app_session) fn hex_of(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::new(), |mut out, byte| {
         let _ = write!(out, "{byte:02x}");
@@ -927,7 +928,7 @@ fn lifecycle_quit_reserves_without_accepting_before_owner_receipt() {
     let (t, mut client) = guarded_test_router();
     let handle = t.router.handle();
     handle.signal_ready().expect("initial framed Ready");
-    assert_lifecycle_event(&mut client, LifecycleEvent::Ready);
+    assert_lifecycle_event(&mut client, &LifecycleEvent::Ready);
     write_quit_call(&mut client, 143);
 
     let command = t

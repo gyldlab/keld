@@ -40,7 +40,10 @@ pub(in crate::webview2::original_bridge) fn post_prepared_with_entry(
     post_prepared_inner(phase, authority, target, &mut |_, _| true, enter)
 }
 
-#[allow(unsafe_code)] // The sole retained creating-STA PostWebMessageAsString.
+#[allow(
+    unsafe_code,
+    reason = "The sole retained creating-STA PostWebMessageAsString."
+)]
 #[expect(
     clippy::needless_pass_by_value,
     clippy::single_match_else,
@@ -88,7 +91,7 @@ fn post_prepared_inner(
             return None;
         }
         let uri = source_uri(view).ok()?;
-        let source = navigation.try_borrow().ok()?.source().clone();
+        let source = std::sync::Arc::clone(navigation.try_borrow().ok()?.source());
         // The shared parser performs Windows ordinal comparison. No
         // navigation interior borrow survives that native observation.
         if !document.belongs_to_source(&source) || source.qualify_document_url(&uri).is_err() {
@@ -150,7 +153,7 @@ fn post_prepared_inner(
         }
         return result;
     }
-    // SAFETY: retained creating-STA view; bounded immutable NUL-terminated
+    // Proof for the sole unsafe call below: retained creating-STA view; bounded immutable NUL-terminated
     // UTF16 backing lives through return. All QI/getters/source parsing ran
     // first. The canonical fence just committed this exact document/epoch
     // and posting sentinel, and all Rust/Core guards are now released.

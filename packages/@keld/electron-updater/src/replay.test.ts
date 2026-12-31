@@ -99,6 +99,7 @@ function runFixture(
   const child = Bun.spawnSync({
     cmd: [
       process.execPath,
+      "--no-env-file",
       // Fixture data through the canonical facts reader, not native Host proof.
       // Windows uses its explicit target selector and native namespace spelling.
       ...(launchFacts === "development"
@@ -126,18 +127,21 @@ function runFixture(
     killSignal: "SIGKILL",
   });
   const stdout = child.stdout.toString();
+  const stderr = child.stderr.toString();
   const line = (prefix: string): Record<string, unknown> => {
     const found = stdout
       .split("\n")
       .find((candidate) => candidate.startsWith(prefix));
     if (found === undefined) {
-      throw new Error(`${script}: no ${prefix.trim()} line in\n${stdout}`);
+      throw new Error(
+        `${script}: no ${prefix.trim()} line (exit=${String(child.exitCode)})\nstdout:\n${stdout}\nstderr:\n${stderr}`,
+      );
     }
     return JSON.parse(found.slice(prefix.length)) as Record<string, unknown>;
   };
   return {
     code: child.exitCode,
-    stderr: child.stderr.toString(),
+    stderr,
     result: line("GH491_RESULT "),
     probe: line("GH491_PROBE ") as unknown as Probe,
   };

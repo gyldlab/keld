@@ -1,6 +1,7 @@
 /**
  * Main-role Electron `process.*` facts — the GH-570 source owner, with the
- * installed extension in docs/specs/macos-local-app-packaging.md §4.5.
+ * installed extension in
+ * docs/specs/gh1404-macos-local-app-packaging/design.md §4.5.
  *
  * Values Electron v44.4.5 defines in its main process and Keld can state
  * truthfully from the Bun role alone:
@@ -31,15 +32,6 @@ export const ELECTRON_VERSION_SHIM = "0.0.1";
 
 /** Electron's `process.type` in the main process. */
 export const MAIN_PROCESS_TYPE = "browser";
-
-/** Electron leaves these `undefined` in the main process; Keld never defines them. */
-export const MAIN_ROLE_UNDEFINED_FLAGS = Object.freeze([
-  "mas",
-  "windowsStore",
-  "sandboxed",
-  "contextIsolated",
-  "isMainFrame",
-] as const);
 
 /** The `process`-shaped object the installer writes to; `process` satisfies it. */
 export interface ProcessFactsTarget {
@@ -98,7 +90,13 @@ const FIX =
  */
 function plan(fact: Fact): Plan {
   const existing = Object.getOwnPropertyDescriptor(fact.owner, fact.name);
-  if (existing === undefined) return { fact, write: true };
+  if (existing === undefined) {
+    if (!Object.isExtensible(fact.owner))
+      throw new Error(
+        `KELD-COMPAT-014: ${fact.label} is absent but its owner is not extensible. Fix: keep the process fact owner extensible until the Keld preload installs its facts.`,
+      );
+    return { fact, write: true };
+  }
   const sameValue = "value" in existing && existing.value === fact.value;
   if (!sameValue) {
     throw new Error(
@@ -123,9 +121,9 @@ function plan(fact: Fact): Plan {
  * installed the facts, writes nothing. A same-value definition that is still
  * configurable is adopted and frozen.
  *
- * @throws Error `KELD-COMPAT-014` when a fact is already defined with another
- * value, as an accessor, or in a shape that cannot be frozen; nothing is written
- * in that case.
+ * @throws Error `KELD-COMPAT-014` when a fact has a conflicting definition,
+ * cannot be frozen, or is absent on a non-extensible owner. A preflight
+ * refusal writes nothing.
  */
 export function installMainProcessFacts(
   target: ProcessFactsTarget = process,

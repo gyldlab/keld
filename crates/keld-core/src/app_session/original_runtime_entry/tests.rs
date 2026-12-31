@@ -1,49 +1,46 @@
-//! Byte receipts were derived from the exact pre-extraction template and rendering rule.
+//! The shared renderer changes only the graph-selected filesystem literal.
 use super::*;
-use sha2::{Digest, Sha256};
 
 #[test]
-fn shared_renderer_preserves_pre_extraction_bytes() {
+fn installed_original_literal_entry_is_deterministic_and_rejects_url_authority() {
     assert_eq!(
         ORIGINAL_RUNTIME_ENTRY_PATH,
         "keld-installed-runtime-entry.mjs"
     );
-    assert_eq!(
-        format!("{:x}", Sha256::digest(BOOT_ENTRY_TEMPLATE.as_bytes())),
-        "22f3cd586c17ecef697c09fe37e4e85fff12d8133e10f2dd548c9793e93cc429",
-        "the existing canonical template was not replaced"
+    let (prefix, suffix) = BOOT_ENTRY_TEMPLATE
+        .split_once(BOOT_ENTRY_MARKER)
+        .expect("one compiled original-entry literal slot");
+    assert!(
+        !suffix.contains(BOOT_ENTRY_MARKER),
+        "no second selector slot"
     );
-    for (relative, expected) in [
-        (
-            "main.js",
-            "133c8cf538c492b4162f7e109bf2ddef3538b3814322558e00b8cf26c22e277e",
-        ),
-        (
-            "src/main.ts",
-            "2cb569e86a3b1e3678d41ccace60bfdd592840b84788e843e1532d9681f0da5f",
-        ),
-        (
-            "src/deep/main.mjs",
-            "abc72f63047353a0d0252db91ff9afff4ebc1e552920549d534c1aee9ee0cca7",
-        ),
-        (
-            "src/main.cjs",
-            "ac47bfe96bc20a19af34c71077662021a1ab7b851caf65c2a6979c04f81ba63c",
-        ),
+    for relative in [
+        "main.js",
+        "src/main.ts",
+        "src/deep/main.mjs",
+        "src/main.cjs",
+        "src/with space.mjs",
+        "src/with\"quote.mjs",
+        "src/entry#fragment.mjs",
+        "src/%2e%2e/not-traversal.mjs",
+        "src/entry\nline.mjs",
+        "src/über.mjs",
     ] {
-        let source = original_entry_bootstrap_source(relative).unwrap();
-        assert_eq!(format!("{:x}", Sha256::digest(&source)), expected);
-        let text = std::str::from_utf8(&source).unwrap();
-        assert!(!text.contains("__KELD_SELECTED_ENTRY__"));
-        assert!(text.contains(&format!(
-            "await bootHostSelectedEntry(() => import(\"./{relative}\"));"
-        )));
-        assert!(text.contains(&format!("join(canonicalRoot, \"{relative}\")")));
+        let bytes =
+            original_entry_bootstrap_source(relative).expect("graph-approved main can be rendered");
+        let literal = serde_json::to_string(relative).expect("string literal is encodable");
+        let expected = [prefix.as_bytes(), literal.as_bytes(), suffix.as_bytes()].concat();
+        assert_eq!(
+            bytes, expected,
+            "only the graph-selected filesystem literal may change"
+        );
+        assert_eq!(
+            bytes,
+            original_entry_bootstrap_source(relative)
+                .expect("render cannot depend on mutable state"),
+            "producer and installed reader need identical bytes"
+        );
     }
-}
-
-#[test]
-fn shared_entry_refuses_noncanonical_or_url_sensitive_imports() {
     for invalid in [
         "",
         "/absolute.js",
@@ -51,18 +48,21 @@ fn shared_entry_refuses_noncanonical_or_url_sensitive_imports() {
         "src/../other.mjs",
         "src/./entry.js",
         "src\\entry.js",
-        "src/entry#fragment.mjs",
+        "src//entry.js",
+        "src/entry:stream.mjs",
         "src/entry?query.mjs",
-        "src/%2e%2e/outside.mjs",
-        "src/with space.mjs",
-        "src/\"injected\".mjs",
-        "src/entry\n.js",
+        "src/folder?name/entry.mjs",
+        "src/entry\0.js",
     ] {
         assert!(
             original_entry_bootstrap_source(invalid).is_err(),
-            "unsupported import spelling accepted: {invalid:?}"
+            "the shared graph path contract must refuse: {invalid:?}"
         );
     }
+    assert!(
+        original_entry_bootstrap_source(&"a".repeat(4097)).is_err(),
+        "graph path length budget must be preserved"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -75,8 +75,8 @@ fn historical_macos_aliases_preserve_the_same_owner_bytes() {
     );
     for relative in ["main.js", "src/main.ts"] {
         assert_eq!(
-            launch_facts::macos_local_original_entry_bootstrap_source(relative).unwrap(),
-            original_entry_bootstrap_source(relative).unwrap()
+            launch_facts::macos_local_original_entry_bootstrap_source(relative).expect("renders"),
+            original_entry_bootstrap_source(relative).expect("renders")
         );
     }
     let sources = launch_facts::macos_local_launch_bootstrap_sources();

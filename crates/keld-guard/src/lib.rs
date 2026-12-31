@@ -89,8 +89,9 @@ pub use windows_authenticode::{
 
 #[cfg(windows)]
 pub use windows_machine::{
-    WindowsInitiatingImpersonationToken, WindowsInitiatingPrimaryToken, WindowsInitiatingToken,
-    WindowsLogonSessionError, WindowsLogonSessionId, WindowsLogonTime, WindowsTokenError,
+    MAX_TOKEN_INFORMATION_BYTES, WindowsInitiatingImpersonationToken,
+    WindowsInitiatingPrimaryToken, WindowsInitiatingToken, WindowsLogonSessionError,
+    WindowsLogonSessionId, WindowsLogonTime, WindowsTokenError, bounded_token_information_buffer,
     require_windows_initiating_token_profile, require_windows_logon_session_ended,
     require_windows_machine_uac_owner_token, require_windows_non_system_token,
     require_windows_own_impersonate_privilege, require_windows_own_token_session,
@@ -412,6 +413,16 @@ impl DenyReason {
                 format!("Add a grant at `{json_pointer}` in keld.permissions.jsonc.")
             }
             Self::NotGranted {
+                capability,
+                json_pointer,
+                ..
+            } if matches!(capability.as_str(), capability::DIALOG | capability::MENU) => {
+                let literal = system_literal(capability);
+                format!(
+                    "Set `{json_pointer}` in keld.permissions.jsonc to a list that contains \"{literal}\" once and nothing except \"dialog\" and \"menu\"; any other entry denies both."
+                )
+            }
+            Self::NotGranted {
                 json_pointer,
                 requested,
                 ..
@@ -424,7 +435,8 @@ impl DenyReason {
                 "Widen `{json_pointer}` in keld.permissions.jsonc so it includes `{requested}`."
             ),
             Self::ChannelForbidden { channel } => format!(
-                "Add `{channel}` to this principal's channels list in keld.permissions.jsonc."
+                "Add `{}` to this principal's channels list in keld.permissions.jsonc.",
+                channel.escape_debug()
             ),
             Self::NotAppProcess { principal } => format!(
                 "v0 keld-guard only evaluates AppProcess grants; `{}` principals are denied. \
@@ -456,7 +468,8 @@ impl fmt::Display for DenyReason {
             ),
             Self::ChannelForbidden { channel } => write!(
                 f,
-                "KELD-GUARD003: channel `{channel}` is not granted to this principal. {}",
+                "KELD-GUARD003: channel `{}` is not granted to this principal. {}",
+                channel.escape_debug(),
                 self.fix()
             ),
             Self::NotAppProcess { principal } => write!(
@@ -729,6 +742,15 @@ pub fn json_pointer_for(capability: &str) -> String {
     pointer
 }
 
+/// The one `app.system` literal that grants the native dialog or menu capability.
+fn system_literal(capability: &str) -> &'static str {
+    if capability == capability::DIALOG {
+        "dialog"
+    } else {
+        "menu"
+    }
+}
+
 /// Parses a `keld.permissions.jsonc` document (JSON with `//` and `/* */`).
 ///
 /// # Errors
@@ -743,6 +765,33 @@ pub fn parse_manifest(text: &str) -> Result<PermissionsManifest, ManifestError> 
     parse_manifest_at(text, None)
 }
 
+fn open_regular_manifest(path: &Path) -> io::Result<File> {
+    let require_regular = |metadata: std::fs::Metadata| {
+        if metadata.is_file() {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "permissions manifest must be a regular file",
+            ))
+        }
+    };
+    // Preserve path resolution and the missing-file result. Reject known
+    // special inputs before open, then qualify the actual handle before read.
+    require_regular(std::fs::metadata(path)?)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A replacement between metadata and open must not wait for a writer.
+        options.custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits());
+    }
+    let file = options.open(path)?;
+    require_regular(file.metadata()?)?;
+    Ok(file)
+}
+
 /// Reads and parses `keld.permissions.jsonc` from `path`.
 ///
 /// # Errors
@@ -753,7 +802,7 @@ pub fn parse_manifest(text: &str) -> Result<PermissionsManifest, ManifestError> 
 /// the contents are ambiguous or malformed JSONC, or
 /// [`ManifestError::InvalidAuthScope`] for malformed auth issuer grants.
 pub fn load_manifest(path: &Path) -> Result<PermissionsManifest, ManifestError> {
-    let file = File::open(path).map_err(|e| {
+    let file = open_regular_manifest(path).map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             ManifestError::NotFound {
                 path: path.to_path_buf(),
@@ -892,11 +941,7 @@ pub fn evaluate(
         return Decision::Deny(DenyReason::NotAppProcess { principal });
     }
     if matches!(operation, capability::DIALOG | capability::MENU) {
-        let literal = if operation == capability::DIALOG {
-            "dialog"
-        } else {
-            "menu"
-        };
+        let literal = system_literal(operation);
         let Some(items) = manifest.app.get("system").and_then(Value::as_array) else {
             return deny_not_granted(operation, path);
         };
@@ -1105,7 +1150,10 @@ fn utf16(text: &str) -> Result<Vec<u16>, String> {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // The existing NLS operation and buffer proofs remain unchanged.
+#[allow(
+    unsafe_code,
+    reason = "FFI is limited to a checked Win32 NLS call on owned buffers below"
+)]
 fn ensure_nfc(component: &str) -> Result<(), String> {
     use windows_sys::Win32::Globalization::{NormalizationC, NormalizeString};
 
@@ -1146,7 +1194,10 @@ fn ensure_nfc(component: &str) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // The existing ordinal NLS operation and buffer proof remain unchanged.
+#[allow(
+    unsafe_code,
+    reason = "FFI is limited to a checked Win32 ordinal NLS call on owned buffers below"
+)]
 fn ordinal_order(left: &[u16], right: &[u16]) -> Result<std::cmp::Ordering, ()> {
     use std::cmp::Ordering;
     use windows_sys::Win32::Globalization::{
@@ -1813,6 +1864,14 @@ mod tests {
         assert!(msg.contains("KELD-GUARD004"), "{msg}");
         assert!(msg.contains("keld.permissions.jsonc"), "{msg}");
         assert!(msg.contains(&path.display().to_string()), "{msg}");
+    }
+
+    #[test]
+    fn manifest_loader_rejects_directory_during_admission() {
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let error = load_manifest(directory).expect_err("directory cannot be a manifest");
+        assert!(matches!(error, ManifestError::Read { detail, .. }
+                if detail == "permissions manifest must be a regular file"));
     }
 
     fn auth_grant_manifest_text(operation: &str, entry: &str) -> String {

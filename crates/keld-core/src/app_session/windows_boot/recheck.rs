@@ -6,6 +6,6 @@ impl keld_runtime::primary::RoleSourceRecheck for AdmittedStageGraph {
     fn recheck(&self) -> std::io::Result<()> {
         // The same canonical graph/root/selected-file checks used at startup
         // run before every attempted generation, including recovered Bun.
-        AdmittedStageGraph::recheck(self).map_err(|error| std::io::Error::other(error.to_string()))
+        Self::recheck(self).map_err(|error| std::io::Error::other(error.to_string()))
     }
 }

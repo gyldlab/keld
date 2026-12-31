@@ -15,7 +15,7 @@
     active = true,
     domLoaded = false,
     loaded = false,
-    reports = 0,
+    detailReports = 0,
     watched;
   const metadata = __KELD_BOOT_DIAGNOSTIC_COMMON__((kind) => snapshot(kind));
   const observer = new MutationObserver(() => snapshot("page"));
@@ -32,13 +32,18 @@
     return root;
   }
   function snapshot(phase) {
-    if (!active || !credential || reports >= 16) return;
+    if (!active || !credential) return;
+    // Bind and the two once-only lifecycle listeners each own one slot.
+    // Error and page metadata updates share only the other 13 slots.
+    if (phase !== "bound" && phase !== "dom" && phase !== "load") {
+      if (detailReports >= 13) return;
+      detailReports++;
+    }
     const root = observePage();
     const page = metadata.readAttribute(
       root ? apply(get, root, [attribute]) : null,
     );
     const own = metadata.state();
-    reports++;
     native.postMessage(
       stringify({
         v: 0,
@@ -94,6 +99,7 @@
   Object.defineProperty(globalThis, "__keldBootDiagnosticBind", {
     value: (document) => {
       if (
+        !active ||
         credential !== undefined ||
         typeof document !== "string" ||
         !/^[0-9a-f]{32}$/.test(document)

@@ -312,7 +312,11 @@ pub(super) fn decode_digest(value: &str) -> Result<[u8; 32], HostAppError> {
 }
 
 #[cfg(all(test, windows))]
-#[allow(clippy::expect_used, clippy::panic)] // Literal assertions are parser-contract oracles.
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "Literal assertions are parser-contract oracles"
+)]
 mod development_graph_tests {
     use super::parse_boot_bytes;
 

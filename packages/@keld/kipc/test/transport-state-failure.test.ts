@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ECHO_CHANNEL,
+  encodeHeader,
   FrameKind,
   FrameReader,
   LIFECYCLE_CHANNEL,
-  encodeHeader,
 } from "../src/transport.ts";
 
 for (const mode of [

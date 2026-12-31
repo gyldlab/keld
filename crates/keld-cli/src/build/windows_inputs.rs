@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(boot["renderer"], "renderer/index.html");
         assert_eq!(
             boot["permissions"]["content_sha256"],
-            format!("sha256:{:x}", Sha256::digest(literal))
+            format!("sha256:{}", crate::template::hex(&Sha256::digest(literal)))
         );
         assert_eq!(
             boot["schema"],

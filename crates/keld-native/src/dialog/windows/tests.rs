@@ -1,6 +1,9 @@
 //! Ignored real-OS adapter controls. These do not claim Core/W2 acceptance.
 #![deny(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::expect_used)] // Assertion-only integration fixture; callbacks contain unwinds.
+#![allow(
+    clippy::expect_used,
+    reason = "Assertion-only integration fixture; callbacks contain unwinds."
+)]
 
 use std::cell::{Cell, RefCell};
 use std::io::Read;
@@ -28,7 +31,10 @@ use keld_native::dialog::{
 
 struct Parent(Rc<Cell<Option<HWND>>>);
 impl Parent {
-    #[allow(unsafe_code)] // Test-only fixture creation in the nested allowance.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only fixture creation in the nested allowance."
+    )]
     fn new() -> Self {
         // SAFETY: this test thread creates/retains its own STA and visible built-in
         // STATIC window. No foreign HWND or application process is modified.
@@ -62,7 +68,7 @@ impl Parent {
     }
 }
 impl Drop for Parent {
-    #[allow(unsafe_code)] // Same test-owned parent and apartment.
+    #[allow(unsafe_code, reason = "Same test-owned parent and apartment.")]
     fn drop(&mut self) {
         // SAFETY: retained own window on its creating thread; a parent-destruction
         // control may already have destroyed it. Balance only this test's COM init.
@@ -128,7 +134,10 @@ fn probe() -> Option<Rc<Probe>> {
 
 struct Observer(Rc<Probe>);
 impl Observer {
-    #[allow(unsafe_code)] // A test-owned timer, not a production cancellation policy.
+    #[allow(
+        unsafe_code,
+        reason = "A test-owned timer, not a production cancellation policy."
+    )]
     fn start(parent: &Parent, action: Action, cancel: Arc<AtomicBool>) -> Self {
         let state = Rc::new(Probe {
             parent: parent.hwnd(),
@@ -152,7 +161,7 @@ impl Observer {
         Self(state)
     }
 
-    #[allow(unsafe_code)] // Independent actual HWND disappearance query.
+    #[allow(unsafe_code, reason = "Independent actual HWND disappearance query.")]
     fn drained(&self) {
         assert!(
             !self.0.failed.get(),
@@ -171,15 +180,18 @@ impl Observer {
             .seen
             .get()
             .expect("observer saw an actual visible owned panel");
-        // SAFETY: observation of an opaque handle only, no pointer adoption.
         assert!(
+            // SAFETY: observation of an opaque handle only, no pointer adoption.
             !unsafe { IsWindow(Some(panel)).as_bool() },
             "actual panel HWND survived Show"
         );
     }
 }
 impl Drop for Observer {
-    #[allow(unsafe_code)] // Only the timer allocated by start on this thread.
+    #[allow(
+        unsafe_code,
+        reason = "Only the timer allocated by start on this thread."
+    )]
     fn drop(&mut self) {
         // SAFETY: exact current-thread timer registration; queued callbacks use
         // a fallible TLS lookup and cannot access freed storage after removal.
@@ -190,7 +202,10 @@ impl Drop for Observer {
     }
 }
 
-#[allow(unsafe_code)] // Current-thread test enumeration and bounded cleanup control.
+#[allow(
+    unsafe_code,
+    reason = "Current-thread test enumeration and bounded cleanup control."
+)]
 unsafe extern "system" fn observe(_: HWND, _: u32, id: usize, _: u32) {
     let Some(state) = probe().filter(|state| state.id.get() == id) else {
         return;
@@ -227,14 +242,19 @@ unsafe extern "system" fn observe(_: HWND, _: u32, id: usize, _: u32) {
     }
 }
 
-#[allow(unsafe_code)] // Test-owned parent/child observation and actual control clicks.
+#[allow(
+    unsafe_code,
+    reason = "Test-owned parent/child observation and actual control clicks."
+)]
 unsafe extern "system" fn window(hwnd: HWND, _: LPARAM) -> BOOL {
     let Some(state) = probe() else { return BOOL(1) };
     let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: opaque native queries. Act only on a visible window owned by
         // our exact retained fixture parent; unrelated desktop windows are skipped.
         if state.parent_owner.get() != Some(state.parent)
+            // SAFETY: opaque owner query on the enumerated HWND; no pointer adoption.
             || unsafe { GetWindow(hwnd, GW_OWNER) }.ok() != Some(state.parent)
+            // SAFETY: opaque visibility query on the same HWND; no pointer adoption.
             || !unsafe { IsWindowVisible(hwnd).as_bool() }
         {
             return;
@@ -246,6 +266,8 @@ unsafe extern "system" fn window(hwnd: HWND, _: LPARAM) -> BOOL {
             let button = unsafe { GetDlgItem(Some(hwnd), IDCANCEL.0) }
                 .or_else(|_| unsafe { GetDlgItem(Some(hwnd), 102) });
             if let Ok(button) = button {
+                // SAFETY: the button was just resolved from the ownership-checked
+                // panel above; BM_CLICK carries no pointer parameters.
                 unsafe { SendMessageW(button, BM_CLICK, None, None) };
             }
             return;
@@ -285,6 +307,8 @@ unsafe extern "system" fn window(hwnd: HWND, _: LPARAM) -> BOOL {
                 // Cancel exercises the OS result, without setting Host cancellation.
                 if let Ok(button) = unsafe { GetDlgItem(Some(hwnd), id) } {
                     state.acted.set(true);
+                    // SAFETY: the control was just resolved in our own panel;
+                    // BM_CLICK carries no pointer parameters.
                     unsafe { SendMessageW(button, BM_CLICK, None, None) };
                 }
             }
@@ -314,7 +338,10 @@ unsafe extern "system" fn window(hwnd: HWND, _: LPARAM) -> BOOL {
     BOOL(1)
 }
 
-#[allow(unsafe_code)] // Actual button descendant of the freshly owned panel.
+#[allow(
+    unsafe_code,
+    reason = "Actual button descendant of the freshly owned panel."
+)]
 unsafe extern "system" fn click_message_button(hwnd: HWND, _: LPARAM) -> BOOL {
     let Some(state) = probe() else { return BOOL(1) };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -345,6 +372,7 @@ unsafe extern "system" fn click_message_button(hwnd: HWND, _: LPARAM) -> BOOL {
             2 => "Cancel",
             _ => return,
         };
+        // SAFETY: opaque visibility query on the current EnumChildWindows child.
         if label != expected || !unsafe { IsWindowVisible(hwnd).as_bool() } {
             return;
         }
@@ -456,7 +484,8 @@ impl Drop for Verification {
                 started.elapsed() < Duration::from_secs(2),
                 "UIA child did not stop"
             );
-            std::thread::sleep(Duration::from_millis(10));
+            // Observe exit, never use a sleep as synchronization.
+            std::thread::yield_now();
         }
     }
 }
@@ -511,7 +540,10 @@ fn run(
 
 #[test]
 #[ignore = "opens actual Windows native dialogs; run serially with desktop custody"]
-#[allow(clippy::too_many_lines)] // One serial real-OS sequence proves recovery after each control.
+#[allow(
+    clippy::too_many_lines,
+    reason = "One serial real-OS sequence proves recovery after each control."
+)]
 fn actual_windows_dialog_cancellation_selection_and_recovery() {
     let parent = Parent::new();
     let base = std::env::temp_dir().join(format!("keld-dialog-native-{}", std::process::id()));

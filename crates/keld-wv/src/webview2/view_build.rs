@@ -48,6 +48,8 @@ pub(super) struct NativeBuild {
     pub(super) environment: ICoreWebView2Environment,
     pub(super) next_id: u32,
     pub(super) saved_permissions_reconciled: bool,
+    /// The owning engine's loader preflight, for GH-814 timeout telemetry only.
+    pub(super) diagnostic_runtime_version: Option<String>,
 }
 
 pub(super) struct InitialNavigation {
@@ -133,7 +135,10 @@ impl NativeBuild {
         })
     }
 
-    #[allow(clippy::too_many_lines)] // One original deadline spans all native construction stages.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one original deadline spans all native construction stages"
+    )]
     #[cfg_attr(
         all(feature = "profile-test-hooks", debug_assertions),
         expect(
@@ -167,17 +172,6 @@ impl NativeBuild {
             .with_resizable(true)
             .with_minimizable(true)
             .with_closable(true);
-        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-        if let (Some(control), Some(build)) = (test_control.as_deref(), managed) {
-            // Tao 0.35.3 retains this flag through hidden construction and uses
-            // SW_SHOWNOACTIVATE for the real first show. No focus fact is supplied.
-            // https://docs.rs/tao/0.35.3/tao/window/struct.WindowBuilder.html#method.with_focused
-            builder = builder.with_focused(
-                control
-                    .initially_focused(build.create.build)
-                    .map_err(BuildFailure::window)?,
-            );
-        }
         if managed.is_none() {
             builder = builder.with_inner_size(LogicalSize::new(spec.size.width, spec.size.height));
         }
@@ -243,7 +237,7 @@ impl NativeBuild {
                 .and_then(|()| {
                     build.release.install_process_failed(
                         &webview,
-                        build.sender.clone(),
+                        std::sync::Weak::clone(&build.sender),
                         proxy.clone(),
                     )
                 })

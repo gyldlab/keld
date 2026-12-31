@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:1e4adbe9dfd49c1134ea6b3b9af69b834944d831d5890ba35c31ddb4d185203f
+// @keld/kipc-transport sha256:3491bc35e33f98036170c00ae324fd68692546d4e6566493362633ed53ad6620
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -18,15 +18,14 @@
  */
 
 import {
-  MessageChannel,
-  Worker,
   isMainThread,
+  MessageChannel,
+  MessagePort,
   parentPort,
   receiveMessageOnPort,
+  Worker,
   workerData,
-  MessagePort,
 } from "node:worker_threads";
-import { isProxy } from "node:util/types";
 
 /** @internal Host-selected launch mode captured by the qualified native preload. */
 export const nativeFacadeBootSelected =
@@ -191,11 +190,21 @@ export type HostLaunchFacts =
   | WindowsOriginalDevelopmentHostLaunchFacts;
 
 function invalidLaunchFacts(): never {
-  throw Object.assign(
+  // Define the typed code directly: inherited setters or read-only fields
+  // must not intercept refusal. Keep the former own property attributes.
+  const descriptor = {
+    __proto__: null,
+    value: "KELD-IPC-029",
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  };
+  throw Object.defineProperty(
     new Error(
       "KELD-IPC-029: invalid Host launch facts; restage through the qualified Host startup path",
     ),
-    { code: "KELD-IPC-029" },
+    "code",
+    descriptor,
   );
 }
 
@@ -207,14 +216,15 @@ export function captureHostLaunchFacts(
   if (
     value === null ||
     typeof value !== "object" ||
-    Array.isArray(value) ||
-    isLaunchFactsProxy(value)
+    isLaunchFactsProxy(value) ||
+    Array.isArray(value)
   )
     return invalidLaunchFacts();
   const keys = Reflect.ownKeys(value);
   const baseKeys = ["schema", "kind", "name", "root"];
   for (const key of keys) {
-    if (!Object.getOwnPropertyDescriptor(value, key)?.hasOwnProperty("value"))
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
       return invalidLaunchFacts();
   }
   const record = value as Record<string, unknown>;
@@ -255,7 +265,13 @@ export function captureHostLaunchFacts(
   const validText = (text: unknown): text is string =>
     typeof text === "string" &&
     text.length > 0 &&
+    // UTF-8 uses at least as many bytes as the input has UTF-16 code units.
+    // Refuse an already overlong string before allocating an encoded copy.
+    text.length <= 4096 &&
     !text.includes("\0") &&
+    // Native installed-original facts contain Unicode scalar values only.
+    // Older schema admission retains its original string contract.
+    (schema !== 7 || text.isWellFormed()) &&
     encoder.encode(text).byteLength <= 4096;
   if (
     !validText(record.name) ||
@@ -318,8 +334,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const copied: Partial<
@@ -329,7 +345,8 @@ export function captureHostLaunchFacts(
       if (key !== "appData" && key !== "userData" && key !== "documents")
         return invalidLaunchFacts();
       const descriptor = Object.getOwnPropertyDescriptor(input, key);
-      if (!descriptor?.hasOwnProperty("value")) return invalidLaunchFacts();
+      if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
+        return invalidLaunchFacts();
       const path: unknown = descriptor.value;
       if (
         !validText(path) ||
@@ -350,8 +367,8 @@ export function captureHostLaunchFacts(
       (schema !== 4 && schema !== 5 && schema !== 7) ||
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = Reflect.ownKeys(input);
@@ -359,7 +376,8 @@ export function captureHostLaunchFacts(
     if (
       fields.length !== 1 ||
       fields[0] !== "verdict" ||
-      !descriptor?.hasOwnProperty("value") ||
+      descriptor === undefined ||
+      !Object.hasOwn(descriptor, "value") ||
       (descriptor.value !== "acquired" && descriptor.value !== "contended")
     )
       return invalidLaunchFacts();
@@ -378,8 +396,8 @@ export function captureHostLaunchFacts(
     if (
       input === null ||
       typeof input !== "object" ||
-      Array.isArray(input) ||
-      isLaunchFactsProxy(input)
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
     )
       return invalidLaunchFacts();
     const fields = [
@@ -405,7 +423,11 @@ export function captureHostLaunchFacts(
     >;
     for (const key of fields) {
       const descriptor = Object.getOwnPropertyDescriptor(input, key);
-      if (!descriptor?.hasOwnProperty("value") || !validText(descriptor.value))
+      if (
+        descriptor === undefined ||
+        !Object.hasOwn(descriptor, "value") ||
+        !validText(descriptor.value)
+      )
         return invalidLaunchFacts();
       copied[key] = descriptor.value;
     }
@@ -544,7 +566,7 @@ const intrinsicFreeze = Object.freeze;
 const intrinsicSetPrototypeOf = Object.setPrototypeOf;
 const intrinsicDefineProperty = Object.defineProperty;
 const intrinsicDescriptor = Object.getOwnPropertyDescriptor;
-const intrinsicIsProxy = isProxy;
+const intrinsicIsProxy = isLaunchFactsProxy;
 const intrinsicInteger = Number.isInteger;
 const intrinsicBigInt = BigInt;
 const intrinsicMin = Math.min;
@@ -562,6 +584,7 @@ const intrinsicMapNext = Object.getPrototypeOf(
   new IntrinsicMap().values(),
 ).next;
 const intrinsicMapSize = intrinsicDescriptor(Map.prototype, "size")!.get!;
+const intrinsicArraySort = Array.prototype.sort;
 const intrinsicWeakMapGet = WeakMap.prototype.get;
 const intrinsicWeakMapSet = WeakMap.prototype.set;
 const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
@@ -617,9 +640,23 @@ export function stateApply<A extends unknown[], R>(
 }
 /** @internal Freeze an internal own-data fact/snapshot. */
 export const stateFreeze: <T>(value: T) => Readonly<T> = intrinsicFreeze;
+/** @internal Sort a Source-owned dense array with the captured preload method. */
+export function stateArraySort<T>(
+  values: T[],
+  compare: (a: T, b: T) => number,
+): void {
+  intrinsicApply(intrinsicArraySort, values, [compare]);
+}
 /** @internal Define an own framework property without application hooks. */
 export const stateDefineProperty: typeof Object.defineProperty =
   intrinsicDefineProperty;
+/** @internal Read an optional own-data Source property without inherited hooks. */
+export function stateOwnData<T extends object, K extends keyof T & string>(
+  value: T | undefined,
+  name: K,
+): T[K] | undefined {
+  return stateErrorData(value, name) as T[K] | undefined;
+}
 /** @internal Construct Source-owned state with the captured native constructor. */
 export function stateMap<K, V>(): Map<K, V> {
   return new IntrinsicMap<K, V>();
@@ -944,7 +981,7 @@ export function replyWaiter(
     channel,
     kinds: [FrameKind.Reply, FrameKind.Err],
     corr: { rule: "exactly", id: corr },
-    maxLen: channel === COMPAT_CONTROL_CHANNEL ? 4_096 : undefined,
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Reply),
   };
 }
 
@@ -953,7 +990,7 @@ function eventReceiverOn(channel: number): ReceivePolicy {
     channel,
     kinds: [FrameKind.Event],
     corr: { rule: "zero" },
-    maxLen: channel === COMPAT_CONTROL_CHANNEL ? 16_384 : undefined,
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Event),
     allowPing: true,
   };
 }
@@ -1000,13 +1037,41 @@ export function kipcError(code: string, detail: string): Error {
   return new IntrinsicError(`${code}: ${detail}`);
 }
 
+const FRAME_PAYLOAD_REMEDY =
+  "Shrink the payload to fit one frame. App-link has no bulk transport.";
+
 function payloadTooLarge(detail?: string): Error {
   return kipcError(
     "KELD-IPC-004",
     detail ??
       `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
-        "Shrink the payload or move large transfers to the bulk plane.",
+        FRAME_PAYLOAD_REMEDY,
   );
+}
+
+/** Compat CALL/EVENT payload budget; equals keld-ipc's `COMPAT_DATA_FRAME_BYTES`. */
+const COMPAT_DATA_FRAME_BYTES = 8_400_896;
+
+// Fixed transport envelope only. Worker role, channel subscriptions and
+// pending-correlation policy are still selected separately by the dispatcher.
+function compatControlPayloadLimit(
+  channel: number,
+  kind: number,
+): number | undefined {
+  if (channel !== COMPAT_CONTROL_CHANNEL) return undefined;
+  if (kind === FrameKind.Call || kind === FrameKind.Event)
+    return COMPAT_DATA_FRAME_BYTES;
+  if (kind === FrameKind.Reply || kind === FrameKind.Err) return 4_096;
+  return undefined;
+}
+
+function validateReadPayloadLen(header: FrameHeader): void {
+  if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+  const limit = compatControlPayloadLimit(header.channel, header.kind);
+  if (limit !== undefined && header.len > limit)
+    throw payloadTooLarge(
+      "compat-control header exceeds its admitted per-kind bound",
+    );
 }
 
 function ioDeadlineExceeded(): Error {
@@ -1496,7 +1561,6 @@ export class FrameReader {
       const avail = chunk.byteLength - this.#head;
       if (left < avail) {
         this.#head += left;
-        left = 0;
         break;
       }
       left -= avail;
@@ -1552,14 +1616,11 @@ export class FrameReader {
     let header: FrameHeader;
     try {
       header = decodeHeader(this.#copyOut(HEADER_LEN));
+      validateReadPayloadLen(header);
     } catch (err) {
       this.fail(
         err instanceof Error ? err : kipcError("KELD-IPC-002", String(err)),
       );
-      return;
-    }
-    if (header.len > MAX_FRAME_LEN) {
-      this.fail(payloadTooLarge());
       return;
     }
     const total = HEADER_LEN + header.len;
@@ -1764,7 +1825,7 @@ export class FrameReader {
         throw ioDeadlineExceeded();
       }
       const header = decodeHeader(encodedHeader);
-      if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+      validateReadPayloadLen(header);
       if (remaining < header.len) return startedAt;
       const completedAt =
         header.len === 0 ? headerCompletedAt : advance(header.len);
@@ -2260,7 +2321,10 @@ export const DEFAULT_REPLY_BYTES = 1 << 16;
 export const MAX_RING_BYTES = 1 << 30;
 /** Largest deadline `callBlocking` and `call` accept (§4.5). */
 export const MAX_BLOCKING_CALL_DEADLINE_MS = 24 * 60 * 60 * 1000;
-/** Transport Worker heartbeat period; a parked main re-checks at least this often. */
+/**
+ * Transport Worker heartbeat period while a call is parked; a parked main
+ * re-checks at least this often.
+ */
 export const WORKER_HEARTBEAT_INTERVAL_MS = 100;
 /** A heartbeat unchanged this long while parked is `KELD-IPC-025` (§4.5). */
 export const WORKER_LIVENESS_WINDOW_MS = 1_000;
@@ -2776,7 +2840,7 @@ function requireOutboundFrame(channel: number, payload: Uint8Array): void {
   if (payload.byteLength > MAX_FRAME_LEN) {
     throw linkError(
       "KELD-IPC-004",
-      `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). Shrink the payload or move large transfers to the bulk plane.`,
+      `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ${FRAME_PAYLOAD_REMEDY}`,
     );
   }
 }
@@ -3024,6 +3088,26 @@ type ToWorker =
 type FromWorker =
   { t: "open" } | { t: "open-failed"; message: string } | { t: "kick" };
 
+/**
+ * A compat EVENT payload above this travels beside the ring (GH-545). The ring
+ * keeps its record header, so order and release are unchanged, and a role that
+ * never receives a document does not pay for a document-sized ring.
+ */
+const DETACHED_PAYLOAD_BYTES = 65_536;
+
+function isDetached(header: FrameHeader): boolean {
+  return (
+    header.channel === COMPAT_CONTROL_CHANNEL &&
+    header.kind === FrameKind.Event &&
+    header.len > DETACHED_PAYLOAD_BYTES
+  );
+}
+
+/** Ring bytes one record occupies. */
+function recordBytes(header: FrameHeader): number {
+  return HEADER_LEN + (isDetached(header) ? 0 : header.len);
+}
+
 /** A cause the Worker posts before its `STATE` compare-and-exchange (§4.4 detail). */
 interface WorkerCause {
   state: number;
@@ -3118,6 +3202,8 @@ export class WorkerLink {
   #blockingCorr = 0;
   #localCause: string | undefined;
   #workerCause: string | undefined;
+  /** Received ahead of its record; the Worker keeps at most one outstanding. */
+  #detachedPayload: Uint8Array | undefined;
   #deliveryStopAt: number | undefined;
   #deliveryStopped = false;
   #finalized = false;
@@ -3528,10 +3614,38 @@ export class WorkerLink {
     while (this.#workerCause === undefined) {
       const received = receiveMessageOnPort(this.#causePort);
       if (received === undefined) break;
-      const cause = received.message as WorkerCause;
+      const cause = received.message as WorkerCause | Uint8Array;
+      if (stateIsUint8Array(cause)) {
+        this.#detachedPayload = cause;
+        continue;
+      }
       if (cause.state === state) this.#workerCause = cause.detail;
     }
     return this.#workerCause;
+  }
+
+  /**
+   * One record's payload, for its state applier and then its delivery. A
+   * detached payload is kept until `#drainRing` releases the record; the Worker
+   * admits no second one before that. `undefined` means the link has failed.
+   */
+  #recordPayload(pos: number, header: FrameHeader): Uint8Array | undefined {
+    if (!isDetached(header))
+      return ringCopy(this.#ring, this.#mask, pos + HEADER_LEN, header.len);
+    while (this.#detachedPayload === undefined) {
+      const received = receiveMessageOnPort(this.#causePort);
+      if (received === undefined) break;
+      const message = received.message as WorkerCause | Uint8Array;
+      if (stateIsUint8Array(message)) this.#detachedPayload = message;
+      else this.#workerCause ??= message.detail;
+    }
+    const payload = this.#detachedPayload;
+    if (payload !== undefined && stateByteLength(payload) === header.len)
+      return payload;
+    this.#deliveryStopAt = pos;
+    this.#deliveryStopped = true;
+    this.#failLink("a detached EVENT record has no matching payload");
+    return undefined;
   }
 
   /**
@@ -3726,7 +3840,7 @@ export class WorkerLink {
       if (!this.#applyRecord(a, header)) {
         throw this.#terminalError(atomicLoad(this.#ctrl, STATE));
       }
-      a = (a + HEADER_LEN + header.len) >>> 0;
+      a = (a + recordBytes(header)) >>> 0;
       atomicStore(this.#ctrl, A_BYTES, a | 0);
     }
   }
@@ -3736,9 +3850,11 @@ export class WorkerLink {
     if (header.kind !== stateEventKind) return true;
     const applier = stateMapGet(this.#appliers, header.channel);
     if (applier === undefined) return true;
+    const payload = this.#recordPayload(pos, header);
+    if (payload === undefined) return false;
     this.#applying = true;
     try {
-      applier(ringCopy(this.#ring, this.#mask, pos + HEADER_LEN, header.len));
+      applier(payload);
       return true;
     } catch (err) {
       // A mirror that cannot apply a fact must not serve stale state: stop
@@ -3806,7 +3922,7 @@ export class WorkerLink {
     let firstError: unknown;
     while (r !== end) {
       const header = ringHeader(this.#ring, this.#mask, r);
-      const envelope = HEADER_LEN + header.len;
+      const envelope = recordBytes(header);
       if (r === this.#deliveryStopAt) this.#deliveryStopped = true;
       // After finalize only frames that arrived after a main-recorded end
       // remain; the link is gone, so they are released, never delivered.
@@ -3816,9 +3932,8 @@ export class WorkerLink {
         if (deliver) atomicStore(ctrl, A_BYTES, (r + envelope) | 0);
         else this.#deliveryStopped = true;
       }
-      const payload = deliver
-        ? ringCopy(this.#ring, this.#mask, r + HEADER_LEN, header.len)
-        : undefined;
+      const payload = deliver ? this.#recordPayload(r, header) : undefined;
+      if (isDetached(header)) this.#detachedPayload = undefined;
       const release = (): void => {
         r = (r + envelope) >>> 0;
         rRecs = (rRecs + 1) >>> 0;
@@ -3838,12 +3953,13 @@ export class WorkerLink {
           let afterRelease: (() => void) | undefined;
           if (dispatch !== undefined) {
             try {
-              afterRelease = dispatch(payload);
-              if (typeof afterRelease !== "function")
+              const candidate = dispatch(payload);
+              if (typeof candidate !== "function")
                 throw linkError(
                   "KELD-IPC-005",
                   "EVENT consumer returned no release callback",
                 );
+              afterRelease = candidate;
             } catch (err) {
               if (!failed) {
                 failed = true;
@@ -4082,9 +4198,12 @@ class TransportWorker {
   readonly #drain = new DrainSignal();
   readonly #header = new Uint8Array(HEADER_LEN);
   readonly #headerView = new DataView(this.#header.buffer);
+  /** Ring position after a detached record main has not been seen to release. */
+  #detachedEnd: number | undefined;
   readonly #words: Int32Array | undefined;
   readonly #hooks: WorkerHookData | undefined;
-  readonly #heartbeat: ReturnType<typeof setInterval>;
+  /** Runs only from a blocking CALL to its settlement: only a parked main reads it. */
+  #heartbeat: ReturnType<typeof setInterval> | undefined;
   #socket: KipcSocket | undefined;
   #writes: WriteQueue | undefined;
   #lastWrite: Promise<void> = Promise.resolve();
@@ -4113,6 +4232,10 @@ class TransportWorker {
       typeof KELD_KIPC_RELEASE === "undefined" && boot.hooks !== undefined
         ? new Int32Array(boot.hooks.words)
         : undefined;
+  }
+
+  #startHeartbeat(): void {
+    clearInterval(this.#heartbeat);
     this.#heartbeat = setInterval(() => {
       Atomics.add(this.#ctrl, HEARTBEAT, 1);
     }, WORKER_HEARTBEAT_INTERVAL_MS);
@@ -4239,7 +4362,10 @@ class TransportWorker {
     const corr = frame.header.corr | 0;
     // A failed claim means main abandoned the call at its deadline: a late
     // reply, discarded whatever its size.
-    if (Atomics.compareExchange(ctrl, BLOCKING, corr, 0) !== corr) return;
+    if (Atomics.compareExchange(ctrl, BLOCKING, corr, 0) !== corr) {
+      clearInterval(this.#heartbeat);
+      return;
+    }
     if (typeof KELD_KIPC_RELEASE === "undefined" && this.#words !== undefined) {
       Atomics.store(this.#words, WORKER_LINK_TEST_WORDS.CLAIMED, 1);
       Atomics.notify(this.#words, WORKER_LINK_TEST_WORDS.CLAIMED);
@@ -4282,6 +4408,7 @@ class TransportWorker {
       Atomics.store(ctrl, REPLY_READY, 1);
       Atomics.add(ctrl, SEQ, 1);
       Atomics.notify(ctrl, SEQ);
+      clearInterval(this.#heartbeat);
     } catch (err) {
       this.#end(
         STATE_WORKER_LOST,
@@ -4293,8 +4420,8 @@ class TransportWorker {
   /** Appends one admitted frame as a ring record, or fails closed with 26 (§4.7). */
   #append(frame: DecodedFrame): void {
     const ctrl = this.#ctrl;
-    const len = frame.payload.byteLength;
-    const envelope = HEADER_LEN + len;
+    const envelope = recordBytes(frame.header);
+    const detached = isDetached(frame.header);
     const w = Atomics.load(ctrl, W_BYTES) >>> 0;
     const free =
       this.#ringBytes - ((w - (Atomics.load(ctrl, R_BYTES) >>> 0)) >>> 0);
@@ -4314,6 +4441,20 @@ class TransportWorker {
       );
       return;
     }
+    // Checked on every record: positions wrap at 2^32, so the comparison holds
+    // only while the two are less than half of that apart.
+    if (
+      this.#detachedEnd !== undefined &&
+      ((Atomics.load(ctrl, R_BYTES) - this.#detachedEnd) | 0) >= 0
+    )
+      this.#detachedEnd = undefined;
+    if (detached && this.#detachedEnd !== undefined) {
+      this.#end(
+        STATE_OVERFLOW,
+        "a second document-sized EVENT arrived before the first was released",
+      );
+      return;
+    }
     const view = this.#headerView;
     const header = frame.header;
     this.#header.set(MAGIC_BYTES, 0);
@@ -4324,7 +4465,16 @@ class TransportWorker {
     view.setUint32(8, header.corr, true);
     view.setUint32(12, header.len, true);
     this.#ringWrite(w, this.#header);
-    this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
+    if (detached) {
+      // Posted before W_BYTES publishes the record, as a cause is before STATE.
+      // FrameReader allocated this payload at its exact size and nothing in the
+      // Worker reads it again, so its buffer moves to main without a copy.
+      const { payload } = frame;
+      this.#causePort.postMessage(payload, [payload.buffer as ArrayBuffer]);
+      this.#detachedEnd = (w + envelope) >>> 0;
+    } else {
+      this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
+    }
     Atomics.store(ctrl, W_BYTES, (w + envelope) | 0);
     Atomics.store(ctrl, W_RECS, (wRecs + 1) | 0);
     this.#kick();
@@ -4394,6 +4544,7 @@ class TransportWorker {
           );
           return;
         }
+        if (message.blocking) this.#startHeartbeat();
         this.#pending.set(message.corr, {
           channel: message.channel,
           blocking: message.blocking,
@@ -4423,6 +4574,7 @@ class TransportWorker {
       case "abandon": {
         const entry = this.#pending.get(message.corr);
         if (entry === undefined || entry.abandoned) return; // already answered or discarded
+        if (entry.blocking) clearInterval(this.#heartbeat);
         entry.abandoned = true;
         this.#abandoned += 1;
         if (this.#abandoned > MAX_ABANDONED_CALLS) {

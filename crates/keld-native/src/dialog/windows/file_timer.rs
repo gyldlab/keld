@@ -35,7 +35,10 @@ impl Drop for Closing<'_> {
 }
 
 impl Registration {
-    #[allow(unsafe_code)] // Exact current-dialog HWND cancellation in the nested allowance.
+    #[allow(
+        unsafe_code,
+        reason = "Exact current-dialog HWND cancellation in the nested allowance."
+    )]
     fn request_close(&self) {
         if self.closing.replace(true) {
             return;
@@ -87,7 +90,10 @@ thread_local! {
 pub(super) struct FileTimer(Rc<Registration>);
 
 impl FileTimer {
-    #[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+    #[allow(
+        unsafe_code,
+        reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+    )]
     pub(super) fn start(dialog: &IFileDialog, cancel: Rc<Cancellation>) -> Result<Self, IpcError> {
         if ACTIVE.with_borrow(Option::is_some) {
             return Err(invalid("Windows file dialog timer already retained"));
@@ -117,7 +123,10 @@ impl FileTimer {
         self.stop()
     }
 
-    #[allow(unsafe_code)] // Exact Windows dialog ABI in this directory's AGENTS.md.
+    #[allow(
+        unsafe_code,
+        reason = "Exact Windows dialog ABI in this directory's AGENTS.md."
+    )]
     fn stop(&self) -> Result<(), IpcError> {
         let active = ACTIVE.with_borrow(|slot| {
             slot.as_ref()
@@ -146,7 +155,10 @@ impl Drop for FileTimer {
     }
 }
 
-#[allow(unsafe_code)] // Exact Windows dialog callback ABI in the nested allowance.
+#[allow(
+    unsafe_code,
+    reason = "Exact Windows dialog callback ABI in the nested allowance."
+)]
 unsafe extern "system" fn tick(_: HWND, _: u32, id: usize, _: u32) {
     // Drop the RefCell borrow before native dismissal can reenter.
     let retained = ACTIVE

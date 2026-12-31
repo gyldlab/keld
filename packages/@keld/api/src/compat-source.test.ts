@@ -2,8 +2,8 @@
 import { expect, test } from "bun:test";
 import { LIFECYCLE_CHANNEL } from "@keld/kipc";
 import {
-  encodeCompatControlEvent,
   type CompatControlEvent,
+  encodeCompatControlEvent,
 } from "@keld/kipc/compat-control";
 import { CompatSource } from "./compat-source.ts";
 import { WindowSource } from "./window-source.ts";
@@ -76,6 +76,31 @@ test("exact native facts apply once; receipt waits for independent ring-release 
       message: 1,
       disposition: { variant: "Consumed" },
     },
+  ]);
+});
+
+test("inherited application fields neither suppress a receipt nor invent its outcome", () => {
+  const f = fixture();
+  const prototype = Object.prototype as unknown as Record<string, unknown>;
+  try {
+    prototype.released = true;
+    prototype.disposition = { variant: "Refused" };
+    for (const message of [1, 2]) {
+      const fact = f.source.decode(
+        encodeCompatControlEvent(f.event(2, message)),
+      );
+      f.source.apply(fact);
+      f.source.dispatch(fact);
+      f.source.released(fact);
+      f.source.released(fact);
+    }
+  } finally {
+    delete prototype.released;
+    delete prototype.disposition;
+  }
+  expect(f.releases).toMatchObject([
+    { message: 1, disposition: { variant: "Consumed" } },
+    { message: 2, disposition: { variant: "Consumed" } },
   ]);
 });
 
@@ -234,7 +259,7 @@ test("bound observation rejects wrong native pairing, future generation and ambi
   expect(f.releases).toEqual([]);
 });
 
-test("bound observation needs a committed document and does not relax renderer URL checks", () => {
+test("bound observation needs a committed document", () => {
   const windows = new WindowSource(() => {});
   windows.apply({
     variant: "Created",
@@ -256,11 +281,22 @@ test("bound observation needs a committed document and does not relax renderer U
   expect(() =>
     source.apply(source.decode(Uint8Array.of(2, 1, 2, 7, 0x82, 2))),
   ).toThrow("KELD-IPC-005");
+});
+
+test("a page's own history change keeps the document and the app link", () => {
+  // The Host owns URL admission and lets a live page change its fragment or
+  // query. Refusing that URL here would let any page end the whole app link.
   const f = fixture();
-  f.source.apply(f.source.decode(Uint8Array.of(2, 1, 2, 7, 0x82, 2)));
-  const forged = { ...f.event(), url: "keld-app://other/index.html" };
-  expect(() =>
-    f.source.apply(f.source.decode(encodeCompatControlEvent(forged))),
-  ).toThrow("KELD-IPC-005");
-  expect(f.callbacks).toEqual([]);
+  const page = "keld-app://actual/index.html";
+  [page, `${page}#saved`, `${page}?file=2#saved`].forEach((url, index) => {
+    const event = { ...f.event(2, index + 1), url };
+    const fact = f.source.decode(encodeCompatControlEvent(event));
+    f.source.apply(fact);
+    f.source.dispatch(fact);
+  });
+  expect(f.callbacks).toEqual([1, 2, 3]);
+  // Another document is still another document, whatever URL it reports.
+  const future = f.source.decode(encodeCompatControlEvent(f.event(3, 4)));
+  expect(() => f.source.apply(future)).toThrow("KELD-IPC-005");
+  expect(f.callbacks).toEqual([1, 2, 3]);
 });

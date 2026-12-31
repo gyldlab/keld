@@ -259,11 +259,17 @@ pub(super) struct PreparedLocalPair {
     _image_directories: Vec<File>,
 }
 
-#[allow(clippy::too_many_lines)] // one transaction retains source, signer and both verified-image witnesses
+#[allow(
+    clippy::too_many_lines,
+    reason = "one transaction retains source, signer and both verified-image witnesses"
+)]
 pub(super) fn prepare(args: &[String]) -> Result<PreparedLocalPair, BuildError> {
     prepare_with_role(args, false)
 }
-#[allow(clippy::too_many_lines)] // same transaction; explicit build role never enables a qualification authority
+#[allow(
+    clippy::too_many_lines,
+    reason = "same transaction; explicit build role never enables a qualification authority"
+)]
 fn prepare_with_role(
     args: &[String],
     initial_install: bool,
@@ -290,7 +296,10 @@ pub(super) fn request_from_args(args: &[String]) -> Result<ImageRequest, BuildEr
         profile_admission: windows_inputs::ProfileAdmission::ExplicitStrict,
     })
 }
-#[allow(clippy::too_many_lines)] // Same existing source/sign/image-custody transaction, not a second pipeline.
+#[allow(
+    clippy::too_many_lines,
+    reason = "Same existing source/sign/image-custody transaction, not a second pipeline"
+)]
 pub(super) fn prepare_request(
     request: ImageRequest,
     initial_install: bool,

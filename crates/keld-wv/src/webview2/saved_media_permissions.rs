@@ -128,12 +128,12 @@ pub(super) fn set_profile_permission_state(
         tx.send(result)
             .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
     }));
+    check_launch_deadline(deadline)?;
     // SAFETY: the profile, NUL-terminated origin and one-shot handler live on
     // this STA through the pumped completion. The current v0 webview policy is
     // fail-closed, so persisted camera/microphone decisions are reconciled to
     // deny before any app navigation can consult them. A deadline bounds waiting,
     // not the asynchronous native write: timeout does not promise cancellation.
-    check_launch_deadline(deadline)?;
     unsafe {
         profile.SetPermissionState(permission.kind, PCWSTR(origin.as_ptr()), state, &handler)
     }

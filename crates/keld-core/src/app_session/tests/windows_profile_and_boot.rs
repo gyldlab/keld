@@ -360,7 +360,7 @@ fn pending_boot8_cannot_start_without_retained_graph_admission() {
     let mut boot = serde_json::json!({
         "schema":8, "name":"Editor", "entry":"missing-main.mjs",
         "permissions":{"file":"keld.permissions.jsonc","content_sha256":format!("sha256:{}", "11".repeat(32))},
-        "graph":{"file":"keld.stage-graph.json","content_sha256":format!("sha256:{:x}", sha2::Sha256::digest(&graph))},
+        "graph":{"file":"keld.stage-graph.json","content_sha256":format!("sha256:{}", crate::app_session::tests::worker_link_e2e::hex_of(&sha2::Sha256::digest(&graph)))},
         "rendererSource":{"root":"client/assets","entry":"index.html"},
         "preload":{"path":"runtime/preload.cjs","content_sha256":format!("sha256:{}", "33".repeat(32))}
     });
@@ -400,8 +400,10 @@ fn pending_boot8_cannot_start_without_retained_graph_admission() {
     let mut missing: serde_json::Value = serde_json::from_slice(&graph).expect("fixture graph");
     missing["files"].as_array_mut().expect("rows").remove(0);
     let missing = missing.to_string().into_bytes();
-    boot["graph"]["content_sha256"] =
-        serde_json::json!(format!("sha256:{:x}", sha2::Sha256::digest(&missing)));
+    boot["graph"]["content_sha256"] = serde_json::json!(format!(
+        "sha256:{}",
+        crate::app_session::tests::worker_link_e2e::hex_of(&sha2::Sha256::digest(&missing))
+    ));
     fs::write(root.path().join(super::GRAPH_FILE), missing).expect("missing selected entry");
     fs::write(root.path().join(BOOT_FILE), boot.to_string()).expect("updated boot digest");
     let error = super::validate_windows_boot_files_with_root(

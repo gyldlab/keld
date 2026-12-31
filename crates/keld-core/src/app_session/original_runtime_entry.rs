@@ -3,40 +3,49 @@
 
 use super::HostAppError;
 
-/// Fixed app-root ESM bootstrap with Core-compiled, exact-checked bytes.
-/// Its position beside the original entry keeps the installed API and user
-/// entry in one Bun module graph even where CLI preload caches are isolated.
+/// Fixed app-root ESM preload with Core-compiled, exact-checked bytes.
+/// The Host selects it before Bun executes the verified original main.
 pub const ORIGINAL_RUNTIME_ENTRY_PATH: &str = "keld-installed-runtime-entry.mjs";
 const BOOT_ENTRY_MARKER: &str = "__KELD_SELECTED_ENTRY__";
 pub(super) const BOOT_ENTRY_TEMPLATE: &str =
     include_str!("../../../../packages/@keld/api/src/installed-runtime-entry.mjs");
 
-/// Render the one graph/boot-selected original as a **literal** dynamic import
-/// in a KELD-authored, pre-sign app-root source file. The pinned Bun 1.4.4
-/// Windows loader creates a *different* package module cache for variable
-/// imports, even when they resolve to the same exact original file.
+/// Bind the one graph/boot-selected original to an exact compiled relative
+/// path in the pre-sign app-root preload. The original becomes Bun main only
+/// after the authenticated preload completes.
 ///
 /// This renderer is shared by CLI producer and Core installed admission; a
 /// caller cannot supply new executable source bytes. Boot/graph validation
 /// independently binds the original path before either use.
 ///
 /// # Errors
-/// Refuses noncanonical, escaping, or URL-sensitive paths that the pinned
-/// runtime cannot safely resolve as literal ESM module specifiers.
+/// Refuses noncanonical or escaping paths; the selected graph path is a
+/// filesystem path, not an ESM import specifier.
 pub fn original_entry_bootstrap_source(original_relative: &str) -> Result<Vec<u8>, HostAppError> {
     super::graph_selection::validate_graph_relative_path(original_relative)?;
-    if !original_relative
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'.' | b'-' | b'_'))
-    {
+    // Pinned Bun 1.5.0 refuses `bun run <existing-file-with-?>` with
+    // "Module not found" even though the literal path is an ordinary
+    // filename. Never sign an original-graph boot that cannot reach Ready.
+    if original_relative.contains('?') {
         return Err(HostAppError::new(
             "KELD-CORE-036",
-            "original entry import",
-            "the pinned Bun runtime requires URL-neutral original main source names",
-            "Choose a URL-neutral original main path before source capture; do not edit signed files.",
+            "installed original entry path",
+            "Bun 1.5.0 cannot launch an original entry containing '?'",
+            "Rename the original entry to a literal filename without '?' before building.",
         ));
     }
-    if BOOT_ENTRY_TEMPLATE.matches(BOOT_ENTRY_MARKER).count() != 2 {
+    // The Bun preload resolves a signed *filesystem* path with realpathSync.
+    // Serialize the graph-approved spelling as one JavaScript string literal,
+    // not as an import URL or an unescaped insertion into quoted source.
+    let escaped_relative = serde_json::to_string(original_relative).map_err(|error| {
+        HostAppError::new(
+            "KELD-CORE-036",
+            "original entry literal",
+            error.to_string(),
+            "Rebuild the original graph from reviewed inputs.",
+        )
+    })?;
+    if BOOT_ENTRY_TEMPLATE.matches(BOOT_ENTRY_MARKER).count() != 1 {
         return Err(HostAppError::new(
             "KELD-CORE-036",
             "original entry template",
@@ -45,7 +54,7 @@ pub fn original_entry_bootstrap_source(original_relative: &str) -> Result<Vec<u8
         ));
     }
     Ok(BOOT_ENTRY_TEMPLATE
-        .replace(BOOT_ENTRY_MARKER, original_relative)
+        .replace(BOOT_ENTRY_MARKER, &escaped_relative)
         .into_bytes())
 }
 

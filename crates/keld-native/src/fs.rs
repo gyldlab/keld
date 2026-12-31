@@ -899,7 +899,11 @@ fn walk(
 // directory ownership, and final no-follow opening in one auditable policy owner.
 // The test observer runs after metadata and before open; production supplies a
 // zero-sized no-op closure, so race oracles exercise the same state machine.
-#[allow(clippy::too_many_lines, clippy::needless_continue)]
+#[allow(
+    clippy::too_many_lines,
+    clippy::needless_continue,
+    reason = "one explicit state machine stays auditable in one place"
+)]
 fn walk_with_observer(
     grant: &RetainedGrant,
     requested: &str,
@@ -2338,7 +2342,10 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // Test-only WaitForSingleObject on a live owned Child, bounded outer kill switch.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only WaitForSingleObject on a live owned Child, bounded outer kill switch"
+    )]
     fn windows_observer_child(mode: &str) -> std::process::Output {
         use std::io::Seek as _;
         use std::os::windows::io::AsRawHandle as _;

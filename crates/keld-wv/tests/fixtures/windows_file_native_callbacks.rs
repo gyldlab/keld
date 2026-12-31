@@ -18,7 +18,10 @@ use windows::core::{BOOL, HSTRING, Interface, w};
 
 use super::{HEADER, NativeResult, Session, failure, read_string, record_result};
 
-#[allow(unsafe_code)] // Test-only native getters; every COM pointer remains on its creating STA.
+#[allow(
+    unsafe_code,
+    reason = "Test-only native getters; every COM pointer remains on its creating STA"
+)]
 pub(super) fn header(headers: &wv::ICoreWebView2HttpRequestHeaders) -> NativeResult<Value> {
     let mut present = BOOL(0);
     // SAFETY: live callback/request headers and a valid writable BOOL on this STA.
@@ -33,7 +36,10 @@ pub(super) fn header(headers: &wv::ICoreWebView2HttpRequestHeaders) -> NativeRes
     Ok(json!({"state":"present","value":value}))
 }
 
-#[allow(unsafe_code)] // Test-only native event getters on the callback's owning STA.
+#[allow(
+    unsafe_code,
+    reason = "Test-only native event getters on the callback's owning STA"
+)]
 fn navigation(args: &wv::ICoreWebView2NavigationStartingEventArgs) -> NativeResult<Value> {
     let mut id = 0;
     // SAFETY: event args are supplied by WebView2 for this callback; outputs are valid.
@@ -48,7 +54,10 @@ fn navigation(args: &wv::ICoreWebView2NavigationStartingEventArgs) -> NativeResu
 }
 
 impl Session {
-    #[allow(unsafe_code)] // Test-only WebView2 native event observers, all on the owning STA.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only WebView2 native event observers, all on the owning STA"
+    )]
     #[expect(
         clippy::too_many_lines,
         reason = "Keep this fixture owner registration sequence before the first navigation with its same native callback custody."
@@ -173,7 +182,10 @@ impl Session {
                 // These are observations of the owned immutable fixture only;
                 // no page-reported origin becomes production identity or a grant.
                 let source = read_string(|out| unsafe { args.Source(out) })?;
+                // SAFETY: same creating-STA sender; `read_string` passes a valid
+                // out pointer to a local PWSTR and frees the returned task string.
                 let view_source = read_string(|out| unsafe { sender.Source(out) })?;
+                // SAFETY: same creating-STA args and the same `read_string` out-pointer contract.
                 let body = read_string(|out| unsafe { args.TryGetWebMessageAsString(out) })?;
                 Ok(json!({"native_source":source,"view_source":view_source,
                     "canonical_sender":actual_identity==expected_identity,"raw_body":body}))
@@ -192,7 +204,10 @@ impl Session {
         Ok(())
     }
 
-    #[allow(unsafe_code)] // Test-only exact-fixture response and deny-all native permission/popup handlers.
+    #[allow(
+        unsafe_code,
+        reason = "Test-only exact-fixture response and deny-all native permission/popup handlers"
+    )]
     pub(super) fn register_resources(&self) -> Result<(), String> {
         let view = self.view()?;
         let mut token = 0;

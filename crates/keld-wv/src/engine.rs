@@ -150,8 +150,9 @@ impl OriginalEntryQuery {
     /// Accept the bounded original query without interpreting or decoding it.
     ///
     /// # Errors
-    /// Rejects overlong, fragment-bearing and control-character input.
-    pub fn new(query: &str) -> Result<Self, &'static str> {
+    /// [`NativeNavigationRefusal::InvalidQuery`] for overlong,
+    /// fragment-bearing or control-character input.
+    pub fn new(query: &str) -> Result<Self, NativeNavigationRefusal> {
         Self::from_optional_query(Some(query))
     }
 
@@ -161,8 +162,9 @@ impl OriginalEntryQuery {
     /// navigation spellings and must not be conflated when binding a request.
     ///
     /// # Errors
-    /// Rejects overlong, fragment-bearing and control-character input.
-    pub fn from_optional_query(query: Option<&str>) -> Result<Self, &'static str> {
+    /// [`NativeNavigationRefusal::InvalidQuery`] for overlong,
+    /// fragment-bearing or control-character input.
+    pub fn from_optional_query(query: Option<&str>) -> Result<Self, NativeNavigationRefusal> {
         if let Some(query) = query {
             Self::validate(query)?;
         }
@@ -171,9 +173,9 @@ impl OriginalEntryQuery {
         })
     }
 
-    fn validate(query: &str) -> Result<(), &'static str> {
+    fn validate(query: &str) -> Result<(), NativeNavigationRefusal> {
         if query.len() > 2048 || query.chars().any(|c| c == '#' || c.is_control()) {
-            return Err("invalid original source query");
+            return Err(NativeNavigationRefusal::InvalidQuery);
         }
         Ok(())
     }
@@ -181,17 +183,19 @@ impl OriginalEntryQuery {
     /// Borrow the exact originally admitted query without allocation/truncation.
     ///
     /// # Errors
-    /// Refuses absent or internally invalid storage; no partial query is returned.
-    pub fn as_str(&self) -> Result<&str, &'static str> {
+    /// [`NativeNavigationRefusal::InvalidQuery`] for absent or internally
+    /// invalid storage; no partial query is returned.
+    pub fn as_str(&self) -> Result<&str, NativeNavigationRefusal> {
         self.as_optional_str()?
-            .ok_or("original source query absent")
+            .ok_or(NativeNavigationRefusal::InvalidQuery)
     }
 
     /// Borrow the exact query and preserve an absent versus empty query.
     ///
     /// # Errors
-    /// Refuses internally invalid bounded storage; no partial query is returned.
-    pub fn as_optional_str(&self) -> Result<Option<&str>, &'static str> {
+    /// [`NativeNavigationRefusal::InvalidQuery`] for internally invalid
+    /// bounded storage; no partial query is returned.
+    pub fn as_optional_str(&self) -> Result<Option<&str>, NativeNavigationRefusal> {
         if let Some(query) = self.text.as_deref() {
             Self::validate(query)?;
         }
@@ -207,10 +211,10 @@ mod original_entry_query_tests {
     fn only_cold_query_payload_owns_indirection_and_hot_commands_stay_small() {
         assert!(std::mem::size_of::<super::AppWindowCommand>() <= 256);
         assert!(std::mem::size_of::<OriginalEntryQuery>() <= 2 * std::mem::size_of::<usize>());
-        let query = OriginalEntryQuery::new("appLang=?").expect("valid UTF8");
+        let query = OriginalEntryQuery::new("appLang=é").expect("valid UTF8");
         let owned = query.clone();
         drop(query);
-        assert_eq!(owned.as_str(), Ok("appLang=?"));
+        assert_eq!(owned.as_str(), Ok("appLang=é"));
         assert!(
             OriginalEntryQuery {
                 text: Some("#".into())
@@ -229,7 +233,12 @@ mod original_entry_query_tests {
         );
         assert!(OriginalEntryQuery::new(&(max + "x")).is_err());
         for denied in ["#", "key=bad\u{0000}value", "line\nfeed"] {
-            assert!(OriginalEntryQuery::new(denied).is_err(), "{denied:?}");
+            let refusal = OriginalEntryQuery::new(denied).expect_err(denied);
+            assert!(
+                refusal
+                    .to_string()
+                    .starts_with("KELD-WV-005: query is malformed")
+            );
             assert!(OriginalEntryQuery::from_optional_query(Some(denied)).is_err());
         }
         assert_eq!(
@@ -377,6 +386,10 @@ pub enum DialogUiOutcome {
 /// Existing macOS spelling for the shared dialog outcome.
 #[cfg(target_os = "macos")]
 pub type MacDialogUiOutcome = DialogUiOutcome;
+/// Files that macOS asks for before the app can hear about them. With the path limit
+/// of 4 KiB they take at most half of the app's 1 MiB ring when they are delivered.
+#[cfg(target_os = "macos")]
+pub const MAX_STARTUP_OPEN_FILES: usize = 128;
 
 /// Observable UI-owned milestone delivered to the host session coordinator.
 #[derive(Debug, PartialEq)]
@@ -409,6 +422,19 @@ pub enum AppWindowEvent {
     },
     /// The primary-window count transitioned from one to zero.
     LastWindowClosed,
+    /// OS Quit intent observed by the main-thread owner for an installed original app.
+    /// This is not permission or a terminal outcome; Core still admits the intent.
+    #[cfg(target_os = "macos")]
+    MacNativeQuitRequested,
+    /// Actual Tao reopen with no visible windows in the selected original app.
+    #[cfg(target_os = "macos")]
+    NativeOriginalReopenRequested,
+    /// One local file URL of an open request received from Tao's `AppKit` `openURLs` callback.
+    #[cfg(target_os = "macos")]
+    NativeOriginalOpenFileRequested {
+        /// Bounded local POSIX path from the native URL.
+        path: String,
+    },
     /// The native build completed; this snapshot is read from the built window.
     WindowBuilt {
         /// The host correlation from `CreateWindow`.
@@ -499,6 +525,15 @@ pub enum AppWindowEvent {
         context: NativeNavigationContext,
         /// Actual native observation for that operation.
         fact: MacOriginalNavigationFact,
+    },
+    /// The owned native begin call returned. An already-admitted Cancel can
+    /// now receive its reply; this fact does not imply physical sheet drain.
+    #[cfg(target_os = "macos")]
+    MacDialogPresentationReturned {
+        /// Original authenticated Host generation attempt.
+        attempt: u32,
+        /// Original nonzero nonce, not a new authority handle.
+        nonce: u64,
     },
     /// The native adapter reported a physically drained dialog (or a refused
     /// presentation that never created one). The Core custody owner decides
@@ -707,6 +742,101 @@ pub struct AppDesktopFacts {
     pub displays: Vec<AppDesktopDisplay>,
     /// Resolved light/dark effective application appearance.
     pub should_use_dark_colors: bool,
+}
+
+/// Service the existing main-thread owner until it supplies a drain receipt.
+/// Missing deadlines and failed native servicing are errors, never quiescence.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn drain_main_tail(
+    mut service: impl FnMut() -> Result<(bool, Option<std::time::Instant>), WvError>,
+    mut service_before: impl FnMut(std::time::Instant) -> Result<(), WvError>,
+) -> Result<(), WvError> {
+    loop {
+        let (drained, deadline) = service()?;
+        if drained {
+            return Ok(());
+        }
+        let deadline = deadline.ok_or_else(|| {
+            WvError::EventLoop(String::from("native main tail custody remains unproved"))
+        })?;
+        service_before(deadline)?;
+    }
+}
+
+#[cfg(test)]
+mod main_tail_tests {
+    use std::time::Instant;
+
+    use super::{WvError, drain_main_tail};
+
+    #[test]
+    fn pending_without_deadline_never_authorizes_release() {
+        let mut serviced = false;
+        let result = drain_main_tail(
+            || Ok((false, None)),
+            |_| {
+                serviced = true;
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(WvError::EventLoop(_))));
+        assert!(!serviced);
+    }
+
+    #[test]
+    fn native_tail_failure_never_authorizes_release() {
+        let deadline = Instant::now();
+        let mut calls = 0;
+        let result = drain_main_tail(
+            || {
+                calls += 1;
+                Ok((false, Some(deadline)))
+            },
+            |actual| {
+                assert_eq!(actual, deadline);
+                Err(WvError::EventLoop(String::from("tail service failed")))
+            },
+        );
+        assert!(
+            matches!(result, Err(WvError::EventLoop(message)) if message == "tail service failed")
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn service_error_is_not_a_drain_receipt() {
+        let result = drain_main_tail(
+            || Err(WvError::EventLoop(String::from("owner failed"))),
+            |_| unreachable!("failed owner must not be serviced again"),
+        );
+        assert!(matches!(result, Err(WvError::EventLoop(message)) if message == "owner failed"));
+    }
+
+    #[test]
+    fn only_actual_drained_receipt_finishes_after_pending_turn() {
+        let deadline = Instant::now();
+        let mut calls = 0;
+        let mut serviced = 0;
+        let result = drain_main_tail(
+            || {
+                calls += 1;
+                Ok((calls == 2, Some(deadline)))
+            },
+            |actual| {
+                assert_eq!(actual, deadline);
+                serviced += 1;
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+        assert_eq!(serviced, 1);
+        let immediate = drain_main_tail(
+            || Ok((true, None)),
+            |_| unreachable!("already drained owner must not be serviced again"),
+        );
+        assert!(immediate.is_ok());
+    }
 }
 
 /// Only the initial renderer owns the original startup navigation deadline.

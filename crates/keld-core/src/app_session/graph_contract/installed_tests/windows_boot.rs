@@ -340,13 +340,13 @@ fn original_development_descriptor_uses_the_same_retained_graph_policy_and_sourc
             .expect("same prepared owner");
         let expected_policy = serde_json::json!({
             "contract":"gh473-original-editor-offline/v1",
-            "graphSha256":format!("sha256:{:x}", Sha256::digest(
+            "graphSha256":format!("sha256:{}", crate::app_session::tests::worker_link_e2e::hex_of(&Sha256::digest(
                 fs::read(f.root.join(GRAPH_FILE)).expect("actual graph bytes")
-            )),
-            "policySha256":format!("sha256:{:x}", Sha256::digest(
+            ))),
+            "policySha256":format!("sha256:{}", crate::app_session::tests::worker_link_e2e::hex_of(&Sha256::digest(
                 fs::read(f.owned.path().join("verified-policy.json"))
                     .expect("actual verified policy bytes")
-            )),
+            ))),
             "windowKey":"editor", "selector":selector
         });
         let mut expected = before;

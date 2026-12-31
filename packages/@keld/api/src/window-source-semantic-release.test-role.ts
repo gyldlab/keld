@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { isProxy } from "node:util/types";
-import { readFileSync, realpathSync, writeFileSync, unlinkSync } from "node:fs";
+import { readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 const mapPrototype = Map.prototype,
   errorPrototype = Error.prototype,
   objectPrototype = Object.prototype,
@@ -47,7 +47,7 @@ assert(
 const documentMode = mode === "document-baseline" || mode === "document-caller";
 const callerMode = mode === "caller" || mode === "document-caller";
 const snapshotComponents = documentMode ? 5 : 4;
-assert.equal(runtime.version, "1.4.4", "unqualified Bun runtime");
+assert.equal(runtime.version, "1.5.0", "unqualified Bun runtime");
 const source = realpathSync(resolve(import.meta.dir, "./window-source.ts"));
 const compiler = process.argv[4]!;
 const sourceDir = dirname(source);
@@ -66,20 +66,20 @@ assert.equal(
 // slots and the current runtime Init closure. These fixed manifests bind the
 // observed bodies; they do not prove release. Descriptor/identity checks and
 // independent WeakRef/caller controls below prove the admitted graph's lifetime.
-// The emitted manifest is from the pinned Bun 1.4.4 build exercised by
+// The emitted manifest is from the pinned Bun 1.5.0 build exercised by
 // package-artifact.test.ts, including its two-CWD reproducibility/provider controls.
 const expected = js
   ? [
-      "a6f27795d6085d10661c41415af1e4848a21bcd8d3e398ae862cd07c2e248737",
-      "68ffa84604bd39b71592f90463131e8cfe9567fdbe308331ec374d971b928b7a",
+      "e617dc127ce66893fc3c3fd474e496ec60d7516b15c9335202f2020df402a84a",
+      "88a48d0688b82983eb2c1f21f52715062fa1ab4b79fd515f96503c990dd43324",
       "8429237e7d0f75eef35b0bc5f9739a6b5543ae11f6b02b7f8821d28574d5e454",
-      "28be86659d876eb8006fa7339897437e89028e319323244b0c793edd54a424af",
+      "4afdf9cfeb3fb9d39ec67fa0eb9051efbefddcf7f179a8c69de457c7128b31e0",
     ]
   : [
-      "ff02da88f730dddaa2fa2d48cd0f3168b3e2742ad12f5f0e00e657f87c1fb64b",
-      "693a3e6b807bc169a9fcab1ebc920c62a42ccb97c1902ce0c4d5bbc857f10638",
-      "992363db1bbb935201f469915469385aaf6d38875754dac3c8307cf621e37526",
-      "9e3ffcd3c12a2e61e8432cb3a8e4e91ebae566a149bd0629d45c582e17418c6a",
+      "d0198cc625ac5cd5db803116bec3b9e3d5be3df5cdef78752c7d470aa9b92708",
+      "ebc34f0333932b2e868fd1f97f7d629a0331d9a04a2339a84f67a3cf02b5c24b",
+      "daa4c971f0f4a3bbef4902bf5fb041727ffb83ca1bf1ee293fa83b49b8a7d51c",
+      "4e4db040b7d79ec09b837d162bc3c711c1955eac41e70730dfaf5d38a8542182",
     ];
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const values = [source, codecPath, mirror, transportPath].map((path) =>
@@ -110,7 +110,7 @@ assert.equal(
 const { API } = await import(join(compiler, "dist/api/async/api.js"));
 const { SyntaxKind } = await import(join(compiler, "dist/ast/index.js"));
 const api = new API({ cwd: sourceDir });
-let generated = "";
+let generated: string;
 try {
   const snap = await api.updateSnapshot({ openFiles: [source] });
   try {
@@ -163,17 +163,19 @@ try {
     ]);
     assert.deepEqual(statics, []);
     assert.deepEqual(bindings, [
-      "WINDOW_CHANNEL",
-      "stateFreeze",
+      "linkError",
+      "stateArraySort",
       "stateDefineProperty",
+      "stateFreeze",
       "stateMap",
+      "stateMapClear",
       "stateMapGet",
       "stateMapHas",
       "stateMapSet",
       "stateMapSize",
       "stateMapValues",
-      "stateMapClear",
-      "linkError",
+      "stateOwnData",
+      "WINDOW_CHANNEL",
       "decodeWindowEvent",
       "validateDesktopEpoch",
       "validateDesktopFacts",
@@ -209,8 +211,8 @@ try {
     assert.equal(
       sha(tagged),
       js
-        ? "5e5c90e4d24a902aca746f9f79c42dc9ac87df7b0eb559269b43041f29f85c45"
-        : "720f4a3cb2c693752cecfbfb4986c76d8497dd8e3d379dde1305c67d8e1fe761",
+        ? "ff6e410063465ae770c5086c5994a63d34841ef9f3a9a0eaa588c57b7c91aab0"
+        : "81edc0eef19240153fb65b465a95dd942ecd906b0dc5568b430dd12168c66c3b",
     );
   } finally {
     await snap.dispose();
@@ -254,8 +256,10 @@ try {
   const actual = readModule();
   for (const name of [
     "WINDOW_CHANNEL",
+    "stateArraySort",
     "stateFreeze",
     "stateDefineProperty",
+    "stateOwnData",
     "stateMap",
     "stateMapGet",
     "stateMapHas",
@@ -564,7 +568,6 @@ function stage() {
   const { sourcePrototype, protoSnapshots } = baselineEnvironment;
   const errors: string[] = [];
   native.setProto(errors, null);
-  let oldGraph: object[] = [];
   let currentOK = false;
   const captured = makeCaller();
   const callback = captured.callback;
@@ -748,7 +751,7 @@ function stage() {
   const external = source.get({ id: 3, incarnation: 900n });
   assert(external);
   checkedSnapshot(external, "external-before", false);
-  oldGraph = oldSnapshots.flat();
+  const oldGraph: object[] = oldSnapshots.flat();
   assert.equal(oldGraph.length, documentMode ? 160 : 128);
   assert.equal(
     new Set(oldGraph).size,
@@ -1163,8 +1166,11 @@ const next = () =>
   });
 const live = (refs: WeakRef<object>[]) =>
   refs.filter((x) => x.deref() !== undefined).length;
+// Another thread, such as the JIT compiler, may root an object for a moment. Wait
+// for the condition; a real leak still fails, before the parent's own deadline.
+const collectBy = performance.now() + 3_000;
 const replacement = [];
-for (let i = 0; i < 8; i++) {
+do {
   await next();
   const row = {
     old: live(result.oldWeak),
@@ -1185,7 +1191,7 @@ for (let i = 0; i < 8; i++) {
     row.witness
   )
     break;
-}
+} while (performance.now() < collectBy);
 const repl = replacement.at(-1)!;
 assert.equal(repl.old, callerMode ? snapshotComponents : 0);
 assert.equal(repl.current, snapshotComponents);
@@ -1197,7 +1203,7 @@ assert.equal(
 assert(repl.callback && repl.witness && repl.sourceAlive && repl.externalAlive);
 const terminal = await nextJob(() => endStage(result));
 const ended = [];
-for (let i = 0; i < 8; i++) {
+do {
   await next();
   const row = {
     old: live(result.oldWeak),
@@ -1217,7 +1223,7 @@ for (let i = 0; i < 8; i++) {
     !row.witness
   )
     break;
-}
+} while (performance.now() < collectBy);
 const last = ended.at(-1)!;
 assert.equal(last.old, callerMode ? snapshotComponents : 0);
 assert.equal(live(result.retiredWeak), 0);
@@ -1232,7 +1238,7 @@ assert(
 const afterCallerDrop = [];
 if (callerMode) {
   result.callerRoot.length = 0;
-  for (let i = 0; i < 8; i++) {
+  do {
     await next();
     const row = {
       old: live(result.oldWeak),
@@ -1247,7 +1253,7 @@ if (callerMode) {
     afterCallerDrop.push(row);
     if (row.old === 0 && row.current === 0 && !row.callback && !row.witness)
       break;
-  }
+  } while (performance.now() < collectBy);
   assert.equal(afterCallerDrop.at(-1)?.old, 0);
 }
 console.log(
