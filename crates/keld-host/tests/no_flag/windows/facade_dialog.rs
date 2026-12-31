@@ -2035,8 +2035,8 @@ fn windows_open_dialogs_leave_the_ui_thread_idle() {
     thread::park_timeout(Duration::from_millis(500));
     let message_ms = cpu_while_open(&run, message, WINDOW);
     click(message, "Cancel");
-    let (_, parent_live) = wait_gone(&run, message, parent, Instant::now());
-    assert!(parent_live);
+    wait_gone(&run, message, Instant::now());
+    assert!(live(parent));
     let (kind, value) = message_settled(&mut run, "idle-message");
     assert_eq!(kind, "MESSAGE_RESULT", "{value}");
 
@@ -2044,8 +2044,8 @@ fn windows_open_dialogs_leave_the_ui_thread_idle() {
     thread::park_timeout(Duration::from_millis(500));
     let open_ms = cpu_while_open(&run, open, WINDOW);
     press(open, IDCANCEL);
-    let (_, parent_live) = wait_gone(&run, open, parent, Instant::now());
-    assert!(parent_live);
+    wait_gone(&run, open, Instant::now());
+    assert!(live(parent));
     let (kind, value) = settled(&mut run, "idle-open");
     assert_eq!(kind, "OPEN_RESULT", "{value}");
 
