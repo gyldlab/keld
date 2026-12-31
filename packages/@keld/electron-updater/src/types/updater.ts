@@ -1,6 +1,5 @@
 /**
- * Public types of the inert `electron-updater` adapter (GH-491,
- * `docs/specs/gh491-inert-electron-updater-adapter.md` §4.3).
+ * Public types of the inert `electron-updater` adapter (GH-491).
  *
  * Shapes mirror electron-updater 6.8.9 (`out/types.d.ts`, `out/AppUpdater.d.ts`,
  * `out/AppAdapter.d.ts`) and builder-util-runtime 9.7.0 (`out/updateInfo.d.ts`,

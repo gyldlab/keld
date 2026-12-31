@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Portable actual-census oracle controls, not native installed acceptance."""
 import errno
+import signal
 from pathlib import Path
 import subprocess
 import tempfile
@@ -270,6 +271,30 @@ class GraphRefusalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'outlived its Host'):
             self.observe('graph digest', 'graph digest', 1,
                          census=[[{'identity': 'unknown'}]] * 100)
+
+
+class EmergencyCleanupTests(unittest.TestCase):
+    def cleanup(self, row):
+        with tempfile.TemporaryDirectory() as temp:
+            executable = str(Path(temp) / "Example.app/Contents/Helpers/bun")
+            witness = security.smoke.ProcessFact(420, 419, "123.000004", executable, False, 501)
+            evidence = Mock(owned_roles=[witness])
+            with patch.object(security.smoke, "native_process_identity",
+                              return_value=row(executable)), \
+                 patch.object(security.smoke, "current_birth_alive", return_value=False), \
+                 patch.object(security.smoke.os, "kill") as kill:
+                security.smoke.cleanup_verified_roles(evidence, Path(temp))
+            return kill
+
+    def test_child_reparented_after_its_parent_died_is_stopped(self):
+        kill = self.cleanup(lambda executable: (420, 1, 501, 123, 4, executable))
+        kill.assert_called_once_with(420, signal.SIGTERM)
+
+    def test_changed_birth_owner_or_executable_is_never_signalled(self):
+        for row in (lambda executable: (420, 1, 501, 123, 5, executable),
+                    lambda executable: (420, 1, 502, 123, 4, executable),
+                    lambda executable: (420, 1, 501, 123, 4, executable + "-replaced")):
+            self.cleanup(row).assert_not_called()
 
 
 if __name__ == '__main__':

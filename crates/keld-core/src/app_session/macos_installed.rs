@@ -820,6 +820,7 @@ pub(super) fn validate_current_exe_local_bundle() -> Result<ValidatedMacLocalBoo
         app: AppBootSelection {
             root: origin.app_path.clone(),
             name: parsed.name,
+            version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
             initial_window,

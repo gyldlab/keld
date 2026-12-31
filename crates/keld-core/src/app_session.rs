@@ -217,6 +217,10 @@ const DIGEST_PREFIX: &str = "sha256:";
 const GUARDIAN_OWNER_REPLY_DEADLINE: Duration = Duration::from_secs(6);
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const DEV_LEASE_ENV: &str = "KELD_DEV_LEASE";
+/// Private CLI-to-Host device/inode binding for a retained Unix dev-stage directory.
+/// The Guardian inherits it until cleanup; application children must not.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub const DEV_STAGE_ID_ENV: &str = "KELD_DEV_STAGE_ID";
 #[cfg(any(target_os = "macos", windows))]
 const NATIVE_WINDOW_FACADE_ENV: &str = "KELD_NATIVE_WINDOW_FACADE";
 /// Approved D16 host-only descendant: it is deliberately outside every Bun family.
@@ -476,6 +480,7 @@ impl Drop for ValidatedBootSelection {
 struct AppBootSelection {
     root: PathBuf,
     name: String,
+    version: Option<String>,
     entry_path: PathBuf,
     entry_file: File,
     initial_window: ValidatedInitialWindow,
@@ -498,6 +503,9 @@ enum MacBootOrigin {
     DevStage,
     LocalDevelopment(Box<macos_installed::ValidatedMacLocalBundle>),
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use keld_native::dev_stage::DevStageDir;
 
 /// Whether `root` has the name `keld dev` gives a stage:
 /// `<project>/.keld/dev/<32 lowercase hex>`. A name grants no authority.
@@ -1583,6 +1591,7 @@ fn validate_from_root(root: &Path) -> Result<ValidatedBootSelection, HostAppErro
         app: AppBootSelection {
             root,
             name: parsed.name,
+            version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
             initial_window,
@@ -1657,6 +1666,7 @@ fn validate_windows_boot_files(
         app: AppBootSelection {
             root,
             name: parsed.name,
+            version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
             initial_window,
@@ -2706,6 +2716,7 @@ fn run_app(
     let AppBootSelection {
         root,
         name,
+        version,
         entry_path,
         entry_file,
         initial_window,
@@ -2743,7 +2754,12 @@ fn run_app(
     profile_preflight::disclose_profile(admitted_profile, false)?;
     // Restore the bounded GH452 T2a record from retained validated inputs only.
     let development_launch_facts = if matches!(&mac_origin, MacBootOrigin::DevStage) {
-        DevelopmentLaunchFacts::from_validated_development(&name, &root, dev_lease.is_some())?
+        DevelopmentLaunchFacts::from_validated_development(
+            &name,
+            version,
+            &root,
+            dev_lease.is_some(),
+        )?
     } else {
         None
     };
@@ -3991,6 +4007,7 @@ fn windows_primary_config(
             if native_facade { "1" } else { "0" },
         )
         .env_remove(DEV_LEASE_ENV)
+        .env_remove(DEV_STAGE_ID_ENV)
         .env_remove(keld_runtime::windows_job::WINDOWS_LAUNCH_GATE_ENV);
     #[cfg(debug_assertions)]
     let config = config
@@ -4064,6 +4081,7 @@ fn run_app_direct(
     let AppBootSelection {
         root,
         name,
+        version: _version,
         entry_path,
         entry_file,
         initial_window,
@@ -4673,11 +4691,13 @@ fn linux_strict_primary_config_x86(
     profile = bind_linux_kipc_transport(profile, root)?;
 
     let config = PrimaryRoleConfig::new(bun)
+        .arg("--no-install")
         .arg("run")
         .arg(LINUX_BUN_ENTRY)
         .env("HOME", "/app")
         .env("TMPDIR", "/tmp")
-        .env_remove(DEV_LEASE_ENV);
+        .env_remove(DEV_LEASE_ENV)
+        .env_remove(DEV_STAGE_ID_ENV);
     #[cfg(debug_assertions)]
     let config = {
         let mut config = config;

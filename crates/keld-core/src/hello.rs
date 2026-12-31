@@ -671,11 +671,14 @@ mod tests {
 }
 
 mod auth_config;
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
+pub(crate) use self::auth_config::deserialize_app_version;
 pub use self::auth_config::{
-    ApplicationNameForUserAgentConfigError, AuthConfigError, InitialWindowConfigError,
-    LiteralConfigValue, SingleInstanceConfigError, SingleInstanceDeclaration, StaticConfigError,
-    application_name_for_user_agent_from_config_ts, auth_configuration_from_config_ts,
-    initial_window_from_config_ts, literal_config_from_ts, single_instance_from_config_ts,
+    AppVersionConfigError, ApplicationNameForUserAgentConfigError, AuthConfigError,
+    InitialWindowConfigError, LiteralConfigValue, SingleInstanceConfigError,
+    SingleInstanceDeclaration, StaticConfigError, application_name_for_user_agent_from_config_ts,
+    auth_configuration_from_config_ts, initial_window_from_config_ts, literal_config_from_ts,
+    single_instance_from_config_ts, version_from_config_ts,
 };
 
 #[cfg(test)]

@@ -167,6 +167,56 @@ pub fn application_name_for_user_agent_from_config_ts(
         .map_err(|error| invalid(error.to_string()))
 }
 
+/// The root `version` is not one bounded literal string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppVersionConfigError;
+
+impl std::fmt::Display for AppVersionConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "KELD-CORE-035: invalid application version. Declare one root version in keld.config.ts as a literal string of 1 to 4096 bytes; remove expressions, accessors, computed keys and spreads.",
+        )
+    }
+}
+
+impl std::error::Error for AppVersionConfigError {}
+
+/// Reads the optional application version. An absent version stays absent: no
+/// package file or environment value replaces it.
+///
+/// # Errors
+/// Rejects an ambiguous, computed, empty or oversized declaration.
+pub fn version_from_config_ts(source: &str) -> Result<Option<String>, AppVersionConfigError> {
+    let Some(value) =
+        root_facade_property_slice(source, "version").map_err(|_| AppVersionConfigError)?
+    else {
+        return Ok(None);
+    };
+    let tokens = config_tokens(value).map_err(|_| AppVersionConfigError)?;
+    let [ConfigToken::Text(version)] = tokens.as_slice() else {
+        return Err(AppVersionConfigError);
+    };
+    validate_app_version(version)?;
+    Ok(Some(version.clone()))
+}
+
+fn validate_app_version(value: &str) -> Result<(), AppVersionConfigError> {
+    if value.is_empty() || value.len() > 4096 || value.contains('\0') {
+        return Err(AppVersionConfigError);
+    }
+    Ok(())
+}
+
+/// The boot descriptor uses the same bounds; a present `null` is not absence.
+pub(crate) fn deserialize_app_version<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+    validate_app_version(&value).map_err(serde::de::Error::custom)?;
+    Ok(Some(value))
+}
+
 /// Whether the exported root selects an app-owned first window.
 ///
 /// Missing config retains the renderer-declared schema-1 boot. A present root
