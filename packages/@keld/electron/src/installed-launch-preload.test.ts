@@ -1,6 +1,15 @@
 /** Real Bun ordering probes; native installed admission is a separate Host gate. */
 import { expect, test } from "bun:test";
-import { join } from "node:path";
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { installMainProcessFacts } from "./process-facts.ts";
 
 const entry = join(
@@ -166,4 +175,93 @@ test("a non-extensible owner with every fact installed permits an idempotent rea
   expect(() =>
     installMainProcessFacts(target, { resourcesPath: record.resourcesRoot }),
   ).not.toThrow();
+});
+
+test("application code cannot load a package from a folder above the application", () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "keld-outside-")));
+  const resourcesRoot = join(folder, "Demo.app/Contents/Resources");
+  const root = join(resourcesRoot, "app");
+  const write = (path: string, text: string) => {
+    const file = join(folder, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+  };
+  const app = "Demo.app/Contents/Resources/app";
+  const requireOnly = '{"exports":{"require":"./index.js"}}';
+  const extension = join(folder, "user-data/extension.cjs");
+  try {
+    write("node_modules/outside/index.js", "module.exports = 'outside';");
+    write("node_modules/outside-cjs/package.json", requireOnly);
+    write("node_modules/outside-cjs/index.js", "module.exports = 'outside';");
+    write("user-data/node_modules/own/index.js", "module.exports = 'own';");
+    write("user-data/extension.cjs", "module.exports = require('own');");
+    write(`${app}/node_modules/inside/index.js`, "module.exports = 'inside';");
+    write(`${app}/node_modules/inside-cjs/package.json`, requireOnly);
+    write(
+      `${app}/node_modules/inside-cjs/index.js`,
+      "module.exports = 'inside';",
+    );
+    write(`${app}/static.mjs`, "import 'outside'; console.log('LOADED');");
+    write(
+      `${app}/main.cjs`,
+      `const seen = {};
+const load = async (name, run) => {
+  try { seen[name] = await run(); } catch (error) { seen[name] = error.code; }
+};
+(async () => {
+  await load("require", () => require("outside"));
+  await load("requireOnly", () => require("outside-cjs"));
+  await load("createRequire", () => require("node:module").createRequire(__filename)("outside"));
+  await load("resolve", () => require.resolve("outside"));
+  await load("import", async () => (await import("outside")).default);
+  await load("missing", () => require("no-such-package"));
+  await load("inside", () => require("inside"));
+  await load("insideRequireOnly", () => require("inside-cjs"));
+  await load("builtin", () => typeof require("fs").readFileSync);
+  await load("chosenPath", () => require(${JSON.stringify(extension)}));
+  await load("chosenUrl", async () => (await import(${JSON.stringify(pathToFileURL(extension).href)})).default);
+  console.log(JSON.stringify(seen));
+})();
+`,
+    );
+    const facts = { ...record, name: "Demo", root, resourcesRoot };
+    const run = (entry: string) =>
+      Bun.spawnSync({
+        cmd: [
+          process.execPath,
+          "--no-install",
+          `--define=__KELD_HOST_LAUNCH_FACTS__:${JSON.stringify(facts)}`,
+          `--preload=${preload}`,
+          entry,
+        ],
+        cwd: root,
+        env: { ...process.env, BUN_OPTIONS: "" },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 4_000,
+      });
+    const main = run("main.cjs");
+    expect(main.stderr.toString()).toBe("");
+    expect(JSON.parse(main.stdout.toString())).toEqual({
+      require: "MODULE_NOT_FOUND",
+      requireOnly: "MODULE_NOT_FOUND",
+      createRequire: "MODULE_NOT_FOUND",
+      resolve: "MODULE_NOT_FOUND",
+      import: "MODULE_NOT_FOUND",
+      missing: "MODULE_NOT_FOUND",
+      inside: "inside",
+      insideRequireOnly: "inside",
+      builtin: "function",
+      chosenPath: "own",
+      chosenUrl: "own",
+    });
+    const statically = run("static.mjs");
+    expect(statically.exitCode).not.toBe(0);
+    expect(statically.stdout.toString()).toBe("");
+    expect(statically.stderr.toString()).toContain(
+      'Cannot find package "outside" in this application',
+    );
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
