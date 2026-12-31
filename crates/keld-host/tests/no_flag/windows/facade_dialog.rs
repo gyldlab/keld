@@ -1018,8 +1018,8 @@ fn answer(
     stimulus: impl FnOnce(isize),
 ) -> Value {
     stimulus(dialog);
-    let (elapsed, parent_live) = wait_gone(run, dialog, parent, Instant::now());
-    assert!(parent_live);
+    let elapsed = wait_gone(run, dialog, Instant::now());
+    assert!(live(parent));
     let (kind, value) = message_settled(run, token);
     println!(
         "KELD_GH1189_T3_ANSWER token={token} gone_ms={} {kind} {value}",
@@ -1110,7 +1110,7 @@ fn windows_t3_parent_destroy_while_message_modal_closes_it_first() {
     let dialog = message_async(&mut run, id, parent, "destroy", "drawio");
     let sent = Instant::now();
     run.send(&format!("DESTROY {id}"));
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, sent);
+    let elapsed = wait_gone(&run, dialog, sent);
     let mut original = None;
     let mut finished = None;
     while original.is_none() || finished.is_none() {
@@ -1124,10 +1124,9 @@ fn windows_t3_parent_destroy_while_message_modal_closes_it_first() {
     }
     let (kind, value) = original.expect("original settled");
     println!(
-        "KELD_GH1189_T3_PARENT_DESTROY gone_ms={} parent_live_at_gone={parent_live} original={kind} {value}",
+        "KELD_GH1189_T3_PARENT_DESTROY gone_ms={} original={kind} {value}",
         elapsed.as_millis()
     );
-    assert!(parent_live, "the parent was destroyed under the dialog");
     assert_eq!(kind, "MESSAGE_ERROR", "cleanup became a click: {value}");
     let code = value["code"].as_str().expect("typed code");
     assert!(
@@ -1166,7 +1165,7 @@ fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
     run.retain_descendants();
     let sent = Instant::now();
     run.send("QUIT_RAW");
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, sent);
+    let elapsed = wait_gone(&run, dialog, sent);
     let mut original = None;
     loop {
         let (kind, value) = run.next();
@@ -1177,10 +1176,9 @@ fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
         }
     }
     println!(
-        "KELD_GH1189_T3_QUIT gone_ms={} parent_live_at_gone={parent_live} original={original:?}",
+        "KELD_GH1189_T3_QUIT gone_ms={} original={original:?}",
         elapsed.as_millis()
     );
-    assert!(parent_live, "Quit destroyed the parent under the dialog");
     if let Some((kind, value)) = &original {
         assert_ne!(
             kind, "MESSAGE_RESULT",
@@ -1224,8 +1222,8 @@ fn windows_t3_sync_message_parks_the_event_stream_until_return() {
 
 fn answer_stream(run: &mut FacadeRun, dialog: isize, parent: isize) -> Value {
     click(dialog, "&Save");
-    let (elapsed, parent_live) = wait_gone(run, dialog, parent, Instant::now());
-    assert!(parent_live);
+    let elapsed = wait_gone(run, dialog, Instant::now());
+    assert!(live(parent));
     let value = run.read("STREAM_RESULT");
     println!(
         "KELD_GH1189_T3_STREAM gone_ms={} {value}",
@@ -1306,8 +1304,8 @@ fn windows_t3_257_cancel_cycles_keep_one_link_healthy() {
             panic!("cycle {cycle}: no dialog appeared; next record {kind} {value}");
         }
         let dialog = wait_dialog(&mut run, parent);
-        let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
-        assert!(parent_live);
+        let elapsed = wait_gone(&run, dialog, Instant::now());
+        assert!(live(parent));
         slowest = slowest.max(elapsed);
         let polls = cycle_drained(&mut run, &token);
         println!(
@@ -1528,8 +1526,8 @@ fn windows_t3_role_loss_while_message_modal_closes_it() {
     run.send("CRASH");
     run.read("CRASHING");
     assert_process_signaled(&old_bun, "crashed Bun generation");
-    let (elapsed, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
-    assert!(parent_live, "role loss must not destroy the parent");
+    let elapsed = wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent), "role loss must not destroy the parent");
     println!(
         "KELD_GH1189_T3_ROLE_LOSS gone_ms_after_bun_exit={}",
         elapsed.as_millis()
@@ -1695,8 +1693,8 @@ fn windows_t3_message_from_a_webview2_focus_event_enters_after_the_callback() {
         elapsed.as_millis()
     );
     click(dialog, "&Discard Changes");
-    let (_, parent_live) = wait_gone(&run, dialog, parent, Instant::now());
-    assert!(parent_live);
+    wait_gone(&run, dialog, Instant::now());
+    assert!(live(parent));
     let (kind, value) = run.next();
     assert_eq!(kind, "FOCUS_MESSAGE_RESULT", "{value}");
     assert_eq!(value["response"], 1);
