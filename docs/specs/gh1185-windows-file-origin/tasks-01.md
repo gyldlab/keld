@@ -15,17 +15,16 @@ AC-7–AC-9 cell dispatches an eval, and their page oracles read CDP in the harn
 The dependency fields index the original task's gates; they do not move a merge-only or cell-only gate to implementation admission. P3, P4 and P5 retain their original prose and correspond to Q-10, Q-5 and Q-13. The original execution order and external owner conditions govern.
 ### T-0: this spec + architecture deviations
 
-- **Blocked by:** B-1, B-7, B-9, B-10, B-11, Q-1, Q-2, Q-3
+- **Blocked by:** B-1, B-7, B-9, Q-1, Q-2
 
 - [ ] **T0 — this spec + architecture deviations** (owner: @amishabenramani). Blocks only on
   items completable before implementation (r16, review 4428004695), each with its owner: B1
-  (@amishabenramani), B7 (W1 owner), B9 (Windows operator; keld-research PR #38
-  merged), B10 (instruction owner), B11 (#540 owner), Q1 and Q2 (the #1185 owner, recorded with
-  B1) and Q3 (#539/#459 with #464/#567/#537). **B8 is not a T0 gate:** only T2's own AC-20
+  (@amishabenramani), B7 (@amishabenramani as W1 owner), B9 (0monish/keld-research#38
+  merged), Q1 and Q2 (the #1185 owner, recorded with B1). **B8 is not a T0 gate:** only T2's own AC-20
   device cells clear it, so a T0 edge on it would point backwards (T0 → T1 → T2 is the order).
   B8 stays a mandatory pre-T2-merge gate: no T2 feature is marked complete, merged or
   release-qualified while B8 is failed or unmeasured, and no pre-T0 proof or waiver route is
-  named. B2, B3, B4, B5 and B6 closed on 2026-12-31 (§10). T0 writes B6's accepted extension
+  named. B2–B6, B10–B12 and Q3 closed on 2026-12-31 (§10). T0 writes B6's accepted extension
   into KEL-254 §3.
 ### T-1: conformance entries first
 
@@ -91,18 +90,18 @@ The dependency fields index the original task's gates; they do not move a merge-
   rule 2's allowlisted `https:` replacements of AC-11 and AC-12)**, B14 (`Runtime.enable` from create: a written waiver or a design change before
   T3), B17, B21 (owner decisions recorded r16; still blocking: `try_admit_eval_settle`
   implemented and reviewed, the wire/error-owner integration, real-Windows AC-11 (v)–(viii)
-  receipts, the owner's confirmation of the (iv)/(v) order — T3 is DO NOT MERGE until all four), the control kinds and the eval record kind
+  receipts, the (iv)/(v) order confirmed 2026-12-31 — T3 is DO NOT MERGE until the other three), the control kinds and the eval record kind
   (wire gate), a #540/#539 transport integration review, an exact-head security review and
   native AC-11 (i), (ii) and (v)–(viii) negative-control receipts (r14, Q25, r16).
 ### T-4: navigation signals and `will-navigate`
 
-- **Blocked by:** T-2, B-12, B-18, Q-10, B-11
+- **Blocked by:** T-2, B-18, Q-10
 
 - [ ] **T4 — navigation signals and `will-navigate`** (same, with #539): §4.6 mapping,
   error-code table, rule 2's allow forms beyond B19's cancel, rule 4's pre-check and entry
   exemption for the application's Host attempts with the Host side of `HostLoad`, the per-view
   policy rule 2 reads (AC-8 (o)), and the notification (AC-7–AC-9, and AC-8 (l)/(m)/(n) re-run through `HostLoad`; rule 1, its deadline and B19's cancel
-  landed in T2). Blocks on T2, B12, B18, P3 and the navigation-signal and `HostLoad` control
+  landed in T2). Blocks on T2, B18, P3 and the navigation-signal and `HostLoad` control
   kinds with the §4.11 signal FIFO (wire gate, B11);
   AC-8 (g)/(h) and the Bun facade half of AC-7–AC-9 read blocked until B13, and AC-7–AC-9's Electron
   differential reads blocked until #537's recorded cells exist (#494/#495); T7 re-runs both. T4 lands
@@ -114,20 +113,19 @@ The dependency fields index the original task's gates; they do not move a merge-
   entry.
 ### T-5: app headers, baseline CSP, registration ordering
 
-- **Blocked by:** T-4, Q-5, Q-13, B-11, B-13
+- **Blocked by:** T-4, Q-5, Q-13, B-13
 
 - [ ] **T5 — app headers, baseline CSP, registration ordering** (same, with #539):
   round trip, facade matcher, FIFO ordering (AC-15, AC-16, and AC-24's listener cells). Blocks on T4
-  (`HostLoad`, the ordered `loadURL` record), P4, P5, B11 and B13 (a listener exists only in a compat boot; schema-1 refuses the registration
+  (`HostLoad`, the ordered `loadURL` record), P4, P5 and B13 (a listener exists only in a compat boot; schema-1 refuses the registration
   typed, §4.5).
 ### T-6: `keld migrate` allowlist derivation
 
-- **Blocked by:** B-12, B-22
+- **Blocked by:** B-22
 
 - [ ] **T6 — `keld migrate` allowlist derivation** (`keld-cli`/KEL-17 owner): §4.6 rule 5,
   fixtures (veto-all, literal-conditional, unprovable), corpus run. Blocks on KEL-17 admitting
-  the slice (W1 Q9), B12 (the `file:` allow forms
-  it writes) and B22 (c) (a GH-497 output row for `windows.<w>.web.navigation.allow`, r18).
+  the slice (W1 Q9) and B22 (c) (a GH-497 output row for `windows.<w>.web.navigation.allow`, r18).
 ### T-7: Windows qualification receipt
 
 - **Blocked by:** T-2, T-3, T-4, T-5, T-6, B-9, B-13, B-22, B-7

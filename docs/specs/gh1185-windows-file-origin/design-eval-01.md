@@ -305,7 +305,7 @@ Flow (Windows): Bun `webContents.executeJavaScript(code, userGesture)` → facad
    **role** axis stays with KEL-75/KEL-143's existing retirement of role-bound correlations,
    whose effective retirement updates the admission fence (decision 1). Capacity: pending
    evals per window are bounded (`MAX_PENDING_EVALS`, a typed refusal when exceeded; the
-   number is set with the #540 owner, §10 B11; an entry counts from its ticket until its terminal
+   16 per window, provisional, §10 B11; an entry counts from its ticket until its terminal
    and its one `Runtime.releaseObjectGroup` completion, so it also bounds outstanding CDP calls
    and drain waiters) because a never-settling script
    (`new Promise(r => window.done = r)`) holds its entry until retirement; Electron has no

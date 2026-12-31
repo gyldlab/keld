@@ -296,7 +296,7 @@ Rules, applied on the original `NavigationStarting` in this order:
    `app.on('web-contents-created')`, computed handlers) → `none` + notification + report
    line, **not** "unsupported"; no listener → `in-root:**` (Electron's default of free
    in-root navigation) **provided W1's eligibility makes every Host-served in-root regular
-   top-level document eligible (decided by B2 decision 4, B7 v)** — if W1 instead keeps a declared-entry
+   top-level document eligible (W3's input in B2 input 4; the #1307 owner decides, B7 v)** — if W1 instead keeps a declared-entry
    eligibility, rule 5 emits exactly the declared entries — each as a literal form with
    an **any-query** constraint (a third constraint value beside "exact" and "none", so a
    declared page keeps Electron's free in-root query behaviour) — and never `in-root:**`, because W3

@@ -23,6 +23,10 @@ Owns: Original lines 2687–2857; Original questions and unknowns
    platform the facade's oracle pins — #464/#567/#537 pin v44.4.5 (#537 records on macOS
    arm64), while §0's oracle source facts are v45.1.0. #1154 (the GH-467 contextBridge spec)
    does not own this surface.
+   **Answered 2026-12-31** — agent decision under 0monish's delegated authority (author of #539,
+   #459, #464, #567 and #537): the facade oracle pins v44.4.5, the conformance owners' pin, on
+   Windows x64 for this lane. T-1 records both error texts from v44.4.5 cells and re-checks §0's
+   v45.1.0 facts.
 ### Q-4: (#542/KEL-142)
 
 4. **Q4 (#542/KEL-142):** `eval` destination signature on macOS now with a typed "not owned"

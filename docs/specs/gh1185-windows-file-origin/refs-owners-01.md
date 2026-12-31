@@ -64,7 +64,7 @@ Deviations this spec records (all land in **T0**, the PR that approves this spec
 §4.11's resource bounds.
 - `crates/keld-wv/AGENTS.md` (`crates/keld-wv/AGENTS.md:6@9ad098959dd9c3c22a873b9de3b0af2e51772305`: "Pool callback only posts
   EventLoopProxy"; `crates/keld-wv/AGENTS.md:14@9ad098959dd9c3c22a873b9de3b0af2e51772305`: "no AppKit/WebKit handles on I/O/pool
-  threads". FACT: the line no longer names WebView2 or COM handles; B10 owns the wording): §4.5
+  threads". FACT: the line no longer names WebView2 or COM handles; B10 closed on that text): §4.5
   fits the design to that rule (a worker touches only a Host-served response's file handle;
   subresource verification runs synchronously on the STA; every COM object —
   args, deferral, stream — stays on the STA). Arm (c) of §9 (stream created on a worker)

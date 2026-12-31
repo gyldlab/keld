@@ -48,9 +48,6 @@ historical shorthand and foreign-owner references retain their meaning; the sour
 - B-7
 - B-8
 - B-9
-- B-10
-- B-11
-- B-12
 - B-13
 - B-14
 - B-16

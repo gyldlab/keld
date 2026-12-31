@@ -49,9 +49,10 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
     merge lands it platform-neutral in `keld-wv`. The other task reuses it.
   - Decision 3: #1192's §5 needs no amendment before W3 T-0. The #1192 owner edits §5 to name
     W3 when #1192 next changes.
-  - Decision 4: W1 #1307 B-3 asks this owner for the Windows oracle and non-entry eligibility.
-    The oracle is W3's served-document identity, qualified by W1 T-2. Every Host-served in-root
-    regular top-level document is eligible, as W1 proposes
+  - Input 4 (W3's input only, not a #1307 decision): W1 #1307 B-3 asks for the Windows oracle
+    and non-entry eligibility. W3 proposes its served-document identity, qualified by W1 T-2,
+    as the oracle. W3 supports W1's proposal that every Host-served in-root regular top-level
+    document is eligible. The #1307 owner must accept both in #1307 B-3
     (#1307 `docs/specs/gh1184-windows-preload-facade/10-blockers-01.md:135@baa618d3a93662b0fb3127dadd2546f10389b2db`).
     Rule 2 still cancels page-initiated `file:` targets until B-19 resolves.
 ### B-3: Eval-result domain, bound and transport
@@ -133,7 +134,7 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
 - **Status:** open
 - **Owner:** @amishabenramani (W1 #1307 owner)
 - **Impact:** T-0 and T-7 wait for W1 to restate items (v), (ix) and (xii) at a new head.
-- **Check:** At a new #1307 head, W1 records B-2 decision 4, updates its Q2 quote, and decides (ix).
+- **Check:** At a new #1307 head, the W1 owner accepts or rejects B-2 input 4, updates the Q2 quote, and decides (ix).
 
 - **B7 W1 alignment** — W1 owner (published head `9bc56726`, re-read for r15; at `043170ca`
   items (ii)–(iv) were open; re-read 2026-12-31 at #1307 `baa618d3`): (i) the Source rule matches (`gh1184` L467–468); (ii) **met**:
@@ -143,9 +144,9 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
   (§4.6, L687–716; its B6 binds to it, L1260–1263), adopts the exported component equality
   for eligibility and runs the app preload in every Host-served `file:` top-level non-error
   document (L281, L392); (v) eligibility
-  for **non-entry in-root documents** (allowed by `in-root:**` or a literal) is **decided by
-  B-2 decision 4** (every Host-served in-root regular top-level document is eligible); W1 must
-  record it in its B-3 — entry-only eligibility would send every in-root page navigation to
+  for **non-entry in-root documents** (allowed by `in-root:**` or a literal) is **proposed by
+  B-2 input 4** (every Host-served in-root regular top-level document is eligible); the #1307
+  owner must accept it in #1307 B-3, and until then rule 5 keeps its declared-entry fallback — entry-only eligibility would send every in-root page navigation to
   FailedClosed and `onLoss` (W1 caps reload-entry at 3 then closes the window), which makes
   multi-page `file://` applications unusable; (vi) W1's Source rule inherits R10 (`.lnk` → the
   new public `FileUrlRefusal::ShellLink`), so a `.lnk` source is refused there too; (vii) r13's
@@ -189,70 +190,70 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
 ### B-9: Probe evidence published
 
 - **Status:** open
-- **Owner:** Windows operator
-- **Impact:** T0 waits for the cited probe evidence to be published.
-- **Check:** Research PR #38 merged and note path stable.
+- **Owner:** @amishabenramani (author) and @0monish (repository owner) of 0monish/keld-research#38
+- **Impact:** T-0 waits until every cited run resolves to a public default-branch path.
+- **Check:** 0monish/keld-research#38 (head `816794e1`, open on 2026-12-31) is merged. Each cited run path then resolves.
 
-- **B9 Probe evidence published** — Windows operator: keld-research note 268 (PR
+- **B9 Probe evidence published** — keld-research note 268 (PR
   0monish/keld-research#38, open and unmerged, head `816794e1`; runs `gh1185-w3-file-origin-probe-2026-10-28`,
   `gh1185-capstd-junction-2026-10-30`, `gh1185-p1-serving-cost-2026-10-30`,
   `gh1185-p2-diff-hybrid-2026-10-30`, `gh1185-p2-hs-2026-10-30`, `gh1185-p2-cells-2026-10-30`,
   `gh1185-p2-hold-2026-10-30`, `gh1185-p2-vite-q21-2026-10-30`, `gh1185-p2-hsoz-2026-10-30`, and E15's
   `gh1185-q24-wrr-order-2026-10-30` published at `c1d15a2`, and E16's
-  `gh1185-r17-case-flag-probe-2026-10-31` published at `816794e1`) merged, so every citation here resolves to a public path
-  on the default branch. Check: PR merged; note path stable.
+  `gh1185-r17-case-flag-probe-2026-10-31` published at `816794e1`). A merge is a publication, so
+  an agent does not do it. FACT: `gh pr view 38 --repo 0monish/keld-research` reads OPEN on 2026-12-31.
 ### B-10: `keld-wv` threading instruction
 
-- **Status:** open
+- **Status:** closed
 - **Owner:** Instruction owner via .agents/instructions.md
-- **Impact:** T0 waits for the scoped threading and allocation wording.
-- **Check:** Record the stated file-handle/STA and bounded-allocation exceptions.
+- **Impact:** None for T-0. T-2 still lands its issue-scoped `unsafe` sanction (§6 T2).
+- **Check:** Closed 2026-12-31 from the current instruction text below.
 
-- **B10 `keld-wv` threading instruction** — instruction owner through `.agents/instructions.md`:
-  `crates/keld-wv/AGENTS.md` (L6 and L14 at `9ad098959dd9c3c22a873b9de3b0af2e51772305`) must state that a worker may read a **file** handle while
-  every COM/platform handle stays on the STA (arm (b) for Host-served responses and arm (f) depend on that reading; this
-  spec interprets the current text and cannot rely on its own interpretation), and that the
-  per-request directory chain, per-Host-served-response buffer (bounded by §4.11), navigation-signal, eval-settle and header round-trip payloads are the
-  recorded allocation exception; arm (c) is not adopted (§4.5), so no further sentence is needed.
+- **B10 evidence** — B10 existed because the pin's text said "platform handles MUST NOT be
+  touched on I/O/pool threads" (`crates/keld-wv/AGENTS.md:6@457a9c3b37f71179f167bd1f8c706c461cc4c479`).
+  - FACT: main removed that sentence. It now says "no AppKit/WebKit handles on I/O/pool threads"
+    (`crates/keld-wv/AGENTS.md:14@9ad098959dd9c3c22a873b9de3b0af2e51772305`). Its pool rule covers the exit-wake callback
+    (`crates/keld-wv/AGENTS.md:6@9ad098959dd9c3c22a873b9de3b0af2e51772305`).
+  - INFERRED: a worker that reads a Win32 file handle and posts the bytes to the STA breaks
+    neither rule. Every COM handle stays on the STA (§4.5).
+  - FACT: root `AGENTS.md` "no steady-state allocation" on hot paths is a default rule, not a
+    MUST. A default rule needs a stated reason. §4.5 and §4.11 state the reason and the bounds.
 ### B-11: Headers round trip and eval capacity
 
-- **Status:** open
-- **Owner:** #540 owner
-- **Impact:** T0/T4/T5 require bounded round-trip and signal handling; T3 needs pending-eval capacity.
-- **Check:** Record aggregate capacity and overflow policy, pending-eval/CONTROL decision and signal FIFO decision.
+- **Status:** closed
+- **Owner:** @0monish (#540 owner, author of #540)
+- **Impact:** None for T-0. T-3, T-4 and T-5 test the bounds below.
+- **Check:** Closed 2026-12-31 by the decision below.
 
-- **B11 Headers round trip and eval capacity** — #540 owner: a bounded record type or FIFO
-  outside the four CONTROL records (#1192 L145) with its bound and an overflow rule that
-  holds on the STA FIFO rather than answering `403`; the `MAX_PENDING_EVALS` bound and its
-  typed refusal (§4.7 step 4). #540's retention table already bounds the bridge's native
-  evaluations at "at most 1 active evaluation per document" (`gh540` L493 at `d9211a96`);
-  whether application `executeJavaScript` evaluations share that bound is part of this decision.
-  r17: the headers record's bound is capped by `MAX_HOST_SERVED_IN_FLIGHT`, and W3 proposes the
-  §4.11 navigation-signal FIFO, which this decision accepts or replaces (T0 blocks on B11). One
-  G-change retires every `Pending` entry of its window at once, each a CONTROL terminal, and #540
-  keeps 4 CONTROL records per role with "exhaust → close admission/retire" (`gh540` L492), so
-  `MAX_PENDING_EVALS` must fit that lane or those terminals must coalesce as idempotent state;
-  otherwise a page navigation under five pending evals retires the link. Both choices and the
-  64-entry FIFO were asked at [#1311 6536240037](https://github.com/gyldlab/keld/pull/1311#issuecomment-6536240037); no owner had answered at r18.
+- **B11 decision** — agent decision under 0monish's delegated authority, as the #540 owner.
+  - FACT: #540 gives each role "4 records" of CONTROL, with "coalesce idempotent state" and
+    "exhaust → close admission/retire"
+    (#540 `docs/specs/gh540-compat-ipc.md:492@ffd6d16811d684305abd3c17fdbf5c868965ede1`).
+  - Decision 1: one G-change sends one coalesced CONTROL terminal per window. It names the
+    retired `G`. The facade rejects each `Pending` correlation of that `G` with `DocumentReplaced`.
+  - Decision 2: `MAX_PENDING_EVALS` is 16 per window, provisional, with a typed refusal above it.
+    T-3 measures it. Application evals do not share the bridge's "1 active evaluation" bound (L493).
+  - Decision 3: the §4.11 navigation-signal FIFO of 64 per window, with its coalescing, is accepted.
+  - Decision 4: the headers round trip uses its own bounded record outside the four CONTROL
+    records. `MAX_HOST_SERVED_IN_FLIGHT` caps it. Overflow holds on the STA FIFO and never answers `403`.
 ### B-12: `file:` allow forms
 
-- **Status:** open
-- **Owner:** #541 owner
-- **Impact:** The file allow grammar and writer remain gated.
-- **Check:** #541 revision names the three forms and entrypoint.
+- **Status:** closed
+- **Owner:** @0monish (#541 assignee)
+- **Impact:** None. The `keld-guard` public API gate of §8 still applies to the entrypoint.
+- **Check:** Closed 2026-12-31 by the decision below. #541 copies it when #541 next changes.
 
-- **B12 `file:` allow forms** — #541 owner (manifest grammar): the three forms of the A″ rule
-  (`none`, a literal in-root component path with its query constraint — exact, none, or any
-  for rule 5's declared-entry fallback — and `in-root:**`), matched on parser components by
-  the new `keld-guard` navigation entrypoint (§8), never by `path_in_scope`; the writer is
-  `keld migrate` (union merge, developer entries preserved); non-entry in-root eligibility
-  decided with B7 (v). Check: #541 revision names the forms and the entrypoint.
+- **B12 decision** — agent decision under 0monish's delegated authority, as the #541 assignee.
+  The three forms are accepted: `none`, an in-root component literal with an exact, none or any
+  query constraint, and `in-root:**`. The new `keld-guard` navigation entrypoint matches them on
+  parser components, never through `path_in_scope`. `keld migrate` writes them by union merge and
+  keeps developer entries. Non-entry eligibility is W1's decision (B-2 input 4).
 ### B-13: W2 schema-2 Windows boot and window build (TARGET dependency)
 
 - **Status:** open
-- **Owner:** W2 owner (GH-1188) with W3 owner
+- **Owner:** @amishabenramani (W2 owner, GH-1188 author)
 - **Impact:** Compat-window cells and selected facade paths remain blocked; T5 cannot merge.
-- **Check:** W2 T1–T3 merged; compat boot reaches ready with zero windows and then builds a BrowserWindow; record in-loop CDP wait choice.
+- **Check:** W2 T1–T3 merge. The W2 owner picks one §4.7 "In-loop builds" option on #1185.
 
 - **B13 W2 schema-2 Windows boot and window build (TARGET dependency)** — W2 owner (gh1188
   at `231a212a`, merged from #1280 head `421b0125`, r19: its T1 Ready without a window behind a debug test admission, its T2 the D7
@@ -398,9 +399,9 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
 ### B-21: Eval delivery handoff (§4.7 step 4; Q25 resolved) — owner decisions RECORDED, still
 
 - **Status:** open
-- **Owner:** #540/#539 owners and #1192 owner with W3 implementer
-- **Impact:** T3 stays DO NOT MERGE pending implementation, review, native receipts and enqueue-order confirmation.
-- **Check:** Exact T3 review and AC-11(v)–(viii) receipts; owner confirms or corrects the enqueue/commit order.
+- **Owner:** W3 implementer (T-3), with the #539/#540 wire review
+- **Impact:** T3 stays DO NOT MERGE until the implementation, its review and the native receipts exist.
+- **Check:** The T-3 PR names `try_admit_eval_settle`, passes the wire review and attaches AC-11 (v)–(viii) receipts.
 
 - **B21 Eval delivery handoff (§4.7 step 4; Q25 resolved) — owner decisions RECORDED, still
   blocking for implementation** — #540/#539 owners and the #1192 owner with the W3 implementer,
@@ -423,22 +424,25 @@ Owns: Original lines 2435–2686; Original approval and qualification blockers
   leaves a failure *at* (v) with a committed terminal and no frame. W3 swaps the two inside the
   same fence: `try_send`, then commit iff it succeeded. Meaning kept: same owner, same
   transaction, same linearization point, one terminal, and a failed enqueue is still not
-  admitted; `Full` and `Disconnected` follow §4.7 step 4. The #1192/#540 owner confirms or
-  corrects this on #1311. **Still blocking:** the admission
+  admitted; `Full` and `Disconnected` follow §4.7 step 4. **Confirmed 2026-12-31** — agent decision under 0monish's delegated authority, as the
+  #1192/#540 owner: `try_send` first, then commit the terminal only if it succeeded. **Still blocking:** the admission
   implemented and reviewed (if the synchronized cross-thread gate cannot be implemented, B21
   stays blocking), the #539/#540 wire and error-owner integration, and real-Windows AC-11
   (v)–(viii) receipts with mutants (5)–(18), (20) and (21) RED, and that confirmation (asked again at
-  [#1311 6536240037](https://github.com/gyldlab/keld/pull/1311#issuecomment-6536240037); no answer at r18). Impact: until then AC-11 (v)–(viii) cannot run,
+  [#1311 6536240037](https://github.com/gyldlab/keld/pull/1311#issuecomment-6536240037); confirmed 2026-12-31 above). Impact: until then AC-11 (v)–(viii) cannot run,
   T3 is DO NOT MERGE and `executeJavaScript` does not ship on Windows. Check: the T3 PR names
   the entry point, passes the integration review, and attaches the AC-11 (v)–(viii) receipts.
 ### B-22: Window entry, window key and the allowlist's output row (r18; OPEN)
 
 - **Status:** open
-- **Owner:** Named #1192/boot, GH541/GH1191/GH531/W3 and GH-497 owners
-- **Check:** Owner records on #1192, #1307/#1191 and #497; W3 revision cites them.
+- **Owner:** @0monish (#1192, #541, #1191, #531 and #497 owner), with @amishabenramani for W3 in (b)
+- **Check:** #497 adds the output row. #1192 states the compat entry rule. #541 or #1191 records the window-key contract.
 
 - **B22 Window entry, window key and the allowlist's output row (r18; OPEN)** — three owner items
-  that W3 cannot settle alone:
+  that W3 cannot settle alone. They stay open on 2026-12-31: 0monish's #1307 decision 6 requires
+  an approved grammar, owner, reader and consumer test first, and an agent decision cannot supply
+  them. FACT for (a): the schema-1 descriptor carries `renderer`
+  (`crates/keld-cli/src/boot.rs:214@9ad098959dd9c3c22a873b9de3b0af2e51772305`).
   (a) **Entry source** — proposed owner #1192 (W1 `6ab2dc9d` L1746 names it "for derivation"; #1192
   at `cd30f997` states no entry rule, and its L137 admits a document against "the verified
   stage/package app-resource identity and approved source closure from #499/KEL-102", r18r), with the

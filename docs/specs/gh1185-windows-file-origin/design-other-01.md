@@ -286,11 +286,11 @@ with no Keld code involved, E13 S1/S3).
 | Directory chain per request | `DirChain` | ≤ 49 handles | R9 refuses longer paths |
 | `PendingTopLevel` records | STA | `MAX_PENDING_TOP_LEVEL` = 8 page-initiated records per webview (provisional; the fixtures hold ≤ 2, INFERRED, T2 census), plus the one Host attempt below | a page-initiated navigation is cancelled at +0, coalesced diagnostic |
 | Host attempts awaiting attribution | STA | `MAX_PENDING_HOST_ATTEMPTS` = 1 per webview, `HOST_ATTEMPT_START_BOUND` | typed refusal at +0; typed failure at the deadline |
-| Pending evals, ledger, drain waiters, outstanding CDP eval and release calls | STA + `PrimaryRouterHandle` | `MAX_PENDING_EVALS` per window (value: B11); `Retired` and `Settled` entries count | typed refusal; one G-change's terminals must fit CONTROL (B11) |
+| Pending evals, ledger, drain waiters, outstanding CDP eval and release calls | STA + `PrimaryRouterHandle` | `MAX_PENDING_EVALS` per window (16, provisional: B11); `Retired` and `Settled` entries count | typed refusal; one G-change sends one coalesced CONTROL terminal (B11) |
 | Credits, writer FIFO | #540 | #540's retention table | §4.7 step 4 `Full`/`Disconnected` |
 | CDP slot candidates | STA | latest loader; first default context plus "more than one" | `TerminalAmbiguous` |
 | `context-bound`, `context-refused` | STA | latest `(G, s)` per window, coalesced (the facade keeps only the highest) | older event dropped |
-| Navigation signals to Bun | keld-wv, #540 lane | proposed per-window FIFO of 64 (B11) | `did-navigate-in-page` coalesces to the latest URL and the signals of a navigation the Host cancelled at +0 coalesce to a counted drop, so a page's loop never reaches #540's exhaust rule (close admission, retire); signals of a commit stay lossless, paced by commits (INFERRED) |
+| Navigation signals to Bun | keld-wv, #540 lane | per-window FIFO of 64 (B11, accepted) | `did-navigate-in-page` coalesces to the latest URL and the signals of a navigation the Host cancelled at +0 coalesce to a counted drop, so a page's loop never reaches #540's exhaust rule (close admission, retire); signals of a commit stay lossless, paced by commits (INFERRED) |
 | Listener registry | Host | one presence bit per `(view, kind)` | idempotent; the facade's listener list is the app's own heap |
 | Facade eval waiters | Bun facade | one per application call; bounded wait after `NoDocumentContext`; the `did-stop-loading` wait has no timer, as in Electron | application-authored, no page path |
 | Capacity diagnostics | keld-wv | one record per cause with a counter | coalesced |
