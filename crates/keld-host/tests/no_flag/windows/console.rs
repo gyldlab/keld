@@ -4,15 +4,18 @@ use crate::support::control::{
     accept_control_until, accept_ready_generation_with_descendant, try_read_control_line,
 };
 use crate::support::process::{
-    assert_process_signaled, open_process_for_wait, wait_child, wait_for_child_process,
-    wait_for_cleanup_sentinel, wait_for_process_signal,
+    assert_process_signaled, assert_process_signaled_within, open_process_for_wait, wait_child,
+    wait_for_child_process, wait_for_cleanup_sentinel, wait_for_process_signal,
 };
 use crate::support::product::ProductFixture;
 use crate::support::product_cycle::run_product_cycle;
-use crate::support::renderer::{expect_renderer_beacon, spawn_renderer_beacon};
+use crate::support::renderer::{
+    catch_beacon_failure, expect_renderer_beacon, finish_beacon_failure, spawn_renderer_beacon,
+};
 use crate::support::window::wait_for_host_window;
 use crate::{
-    DARK_BG, PRODUCT_DEADLINE, PRODUCT_TITLE, prepare_keld_dev_helper, wait_for_dev_stage_count,
+    DARK_BG, PRODUCT_DEADLINE, PRODUCT_TITLE, prepare_keld_dev_helper, ui_end_kill_switch,
+    wait_for_dev_stage_count,
 };
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -213,6 +216,11 @@ exit $p.ExitCode
     Ok(stdout)
 }
 
+fn cleanup_console_cli(cli: &mut std::process::Child) {
+    let _ = cli.kill();
+    let _ = cli.wait();
+}
+
 pub(crate) fn run_console_ctrl_c_case() {
     // SAFETY: this disposable console observer may inherit nextest's Ctrl+C
     // ignore attribute. Establish the ordinary terminal disposition before the
@@ -222,7 +230,7 @@ pub(crate) fn run_console_ctrl_c_case() {
     let control = TcpListener::bind(("127.0.0.1", 0)).expect("console control");
     let beacon_listener = TcpListener::bind(("127.0.0.1", 0)).expect("console beacon");
     let beacon_port = beacon_listener.local_addr().expect("beacon address").port();
-    let beacon = spawn_renderer_beacon(beacon_listener);
+    let mut beacon = Some(spawn_renderer_beacon(beacon_listener));
     fs::write(fixture.project.join("index.html"), format!(
         "<!doctype html>{DARK_BG}<title>{PRODUCT_TITLE}</title><img src=\"http://127.0.0.1:{beacon_port}/ready.png\">\n"
     )).expect("console renderer");
@@ -243,13 +251,16 @@ pub(crate) fn run_console_ctrl_c_case() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("console CLI");
-    let observation = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let (observation, beacon_failure) = catch_beacon_failure(&mut beacon, |beacon| {
         let host_pid =
-            wait_for_child_process(cli.id(), "keld-host.exe", Instant::now() + PRODUCT_DEADLINE);
-        let sentinel_pid = wait_for_cleanup_sentinel(cli.id(), Instant::now() + PRODUCT_DEADLINE);
+            wait_for_child_process(&mut cli, "keld-host.exe", Instant::now() + PRODUCT_DEADLINE);
+        let sentinel_pid = wait_for_cleanup_sentinel(&mut cli, Instant::now() + PRODUCT_DEADLINE);
         let (reader, _writer, bun_pid, _, descendant_pid) =
             accept_ready_generation_with_descendant(&control, &mut cli);
-        expect_renderer_beacon(beacon, "console rendered state");
+        expect_renderer_beacon(
+            beacon.take().expect("console beacon"),
+            "console rendered state",
+        );
         let _window = wait_for_host_window(host_pid, Instant::now() + PRODUCT_DEADLINE);
         let host = open_process_for_wait(host_pid, false);
         let bun = open_process_for_wait(bun_pid, false);
@@ -265,16 +276,18 @@ pub(crate) fn run_console_ctrl_c_case() {
         // The parent test runner is attached to a different console.
         assert_ne!(unsafe { GenerateConsoleCtrlEvent(0, 0) }, 0);
         let cli_status = wait_child(&mut cli, Instant::now() + PRODUCT_DEADLINE);
-        assert_process_signaled(&host, "Ctrl+C host");
+        // The closed CLI lease starts the host's ordered shutdown, which includes
+        // its WebView2 UI end; the CLI itself ends at once on Ctrl+C.
+        assert_process_signaled_within(&host, "Ctrl+C host", ui_end_kill_switch());
         assert_process_signaled(&bun, "Ctrl+C Bun");
         assert_process_signaled(&descendant, "Ctrl+C descendant");
         assert_process_signaled(&sentinel, "Ctrl+C sentinel");
         wait_for_dev_stage_count(&fixture.project, 0, Instant::now() + PRODUCT_DEADLINE);
         drop(reader);
         let mut host_status = 0;
-        // SAFETY: the retained, signaled process handle has query access and the
-        // output points to a live u32 for the duration of the call.
         assert_ne!(
+            // SAFETY: the retained, signaled process handle has query access and the
+            // output points to a live u32 for the duration of the call.
             unsafe { GetExitCodeProcess(host.as_raw_handle().cast(), &raw mut host_status) },
             0
         );
@@ -312,13 +325,16 @@ pub(crate) fn run_console_ctrl_c_case() {
             "KELD_WINDOWS_CTRL_C_RELAUNCH host={} bun={}",
             relaunched.host_pid, relaunched.bun_pid
         );
-    }));
+    });
     if let Err(failure) = observation {
         // Keep precondition failures from orphaning the terminal-facing helper.
         // Killing this exact fixture child closes the existing host lease.
-        let _ = cli.kill();
-        let _ = cli.wait();
-        std::panic::resume_unwind(failure);
+        finish_beacon_failure(
+            failure,
+            beacon_failure,
+            || cleanup_console_cli(&mut cli),
+            std::io::stderr,
+        );
     }
 }
 

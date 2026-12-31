@@ -17,6 +17,8 @@ fn failed_initial_ready_write_denies_recovery_before_successor() {
             attempt: 1,
             writer: server,
             reader_stop: Arc::new(AtomicBool::new(false)),
+            #[cfg(any(target_os = "macos", windows))]
+            dialog_nonce_high_water: 0,
             pending_quit: None,
         }))),
         readers: Arc::new(Mutex::new(HashMap::new())),
@@ -30,8 +32,10 @@ fn failed_initial_ready_write_denies_recovery_before_successor() {
         next_host_corr: Arc::new(AtomicU32::new(1)),
         window_ready: Arc::new(AtomicBool::new(false)),
         last_window_closed: Arc::new(AtomicBool::new(false)),
+        windows: None,
         recovery_armed: Arc::new(AtomicBool::new(false)),
         last_revoked_attempt: Arc::new(AtomicU32::new(0)),
+        pre_ready_link_failed: Arc::new(AtomicBool::new(false)),
         shutdown: SessionShutdownState::new(),
         fs: None,
         fs_worker_commands: None,
@@ -39,11 +43,17 @@ fn failed_initial_ready_write_denies_recovery_before_successor() {
         auth: None,
         #[cfg(target_os = "macos")]
         auth_commands: None,
+        #[cfg(any(target_os = "macos", windows))]
+        dialog: None,
+        #[cfg(target_os = "macos")]
+        menu: None,
+        #[cfg(target_os = "macos")]
+        compat: None,
         guardian: PlatformPrimaryOwnerHandle {
             command_tx: guardian_tx,
         },
         window_commands: window_tx,
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         quit_drain_hooks: Arc::default(),
     };
     let error = handle
@@ -92,12 +102,12 @@ fn failed_link_recovery_signal_wakes_ui_fatal() {
     .expect("link failure router");
     router.handle().signal_ready().expect("link failure Ready");
     drop(client);
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("link failure UI wake"),
         AppWindowCommand::Fatal
-    );
+    ));
     assert!(
         router.shutdown().is_err(),
         "link failure vanished at shutdown"
@@ -251,12 +261,12 @@ fn cli_lease_loss_closes_link_before_reap_and_sends_no_quit_reply() {
         "lease loss must not write a fabricated lifecycle reply"
     );
     eof_tx.send(()).expect("record lease-loss EOF");
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("lease-loss UI Quit wake"),
         AppWindowCommand::Quit
-    );
+    ));
     let terminal = pending
         .reply
         .recv_timeout(Duration::from_secs(2))
@@ -328,7 +338,7 @@ fn cli_lease_loss_during_generation_gap_runs_the_shutdown_tail() {
                     GuardianOwnerCommand::PrepareAcceptedShutdown(_) => {
                         "PrepareAcceptedShutdown".to_owned()
                     }
-                    GuardianOwnerCommand::Shutdown(_) => "Shutdown".to_owned(),
+                    _ => "Shutdown or GuardianChanged".to_owned(),
                 };
                 panic!("gap expected Shutdown, observed {detail}");
             }
@@ -368,12 +378,12 @@ fn cli_lease_loss_during_generation_gap_runs_the_shutdown_tail() {
         "acknowledged tail must publish the reserved cause"
     );
     assert!(shutdown.tail_started.load(Ordering::Acquire));
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("gap UI Quit"),
         AppWindowCommand::Quit
-    );
+    ));
     router.shutdown().expect("gap router shutdown");
     guardian_thread.join().expect("gap guardian thread joins");
 }

@@ -26,6 +26,49 @@
 
 use crate::WebviewId;
 use crate::error::WvError;
+#[cfg(any(target_os = "macos", windows))]
+use std::time::Instant;
+#[cfg(any(target_os = "macos", windows))]
+use tao::event::{Event, StartCause};
+
+/// Immutable application metadata appended to the native macOS engine user agent.
+///
+/// This cold value grants no authority and cannot replace the engine user agent.
+/// Validation is shared by literal configuration and strict boot descriptors.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ApplicationNameForUserAgent(Box<str>);
+
+impl ApplicationNameForUserAgent {
+    /// Validates 1..=256 visible ASCII bytes, permitting only internal spaces.
+    ///
+    /// # Errors
+    /// Returns [`WvError::Webview`] for empty, oversized, non-ASCII or control
+    /// text, or a leading/trailing space. Supply a bounded literal app label.
+    pub fn new(value: String) -> Result<Self, WvError> {
+        if value.is_empty()
+            || value.len() > 256
+            || value.starts_with(' ')
+            || value.ends_with(' ')
+            || value
+                .bytes()
+                .any(|byte| !byte.is_ascii_graphic() && byte != b' ')
+        {
+            return Err(WvError::Webview(String::from(
+                "applicationNameForUserAgent must contain 1..=256 visible ASCII bytes with internal spaces only; remove leading/trailing spaces, controls and non-ASCII text",
+            )));
+        }
+        Ok(Self(value.into_boxed_str()))
+    }
+
+    /// Borrows the validated metadata without allocating or granting authority.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[cfg(test)]
+mod application_name_for_user_agent_tests;
 
 /// Logical (DPI-independent) size in points.
 ///
@@ -86,8 +129,80 @@ pub struct WebviewSpec {
     pub initial: NavTarget,
 }
 
+/// An application query admitted by Core for the one GH459 original index.
+/// The actual URI/path and source are selected by the authenticated Host, not
+/// carried into the native command or used as any document/IPC principal.
+/// Only cold original-load commands own this bounded heap payload; ordinary
+/// GUI events retain no query allocation. The UI borrow ends after native capture.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginalEntryQuery {
+    text: Box<str>,
+}
+
+#[cfg(target_os = "macos")]
+impl OriginalEntryQuery {
+    /// Accept the bounded original query without interpreting or decoding it.
+    ///
+    /// # Errors
+    /// [`NativeNavigationRefusal::InvalidQuery`] for overlong,
+    /// fragment-bearing or control-character input.
+    pub fn new(query: &str) -> Result<Self, NativeNavigationRefusal> {
+        if query.len() > 2048 || query.chars().any(|c| c == '#' || c.is_control()) {
+            return Err(NativeNavigationRefusal::InvalidQuery);
+        }
+        Ok(Self { text: query.into() })
+    }
+
+    /// Borrow the exact admitted query; [`Self::new`] is its only constructor.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod original_entry_query_tests {
+    use super::OriginalEntryQuery;
+
+    #[test]
+    fn only_cold_query_payload_owns_indirection_and_hot_commands_stay_small() {
+        assert!(std::mem::size_of::<super::AppWindowCommand>() <= 256);
+        assert!(std::mem::size_of::<OriginalEntryQuery>() <= 2 * std::mem::size_of::<usize>());
+        let query = OriginalEntryQuery::new("appLang=é").expect("valid UTF8");
+        let owned = query.clone();
+        drop(query);
+        assert_eq!(owned.as_str(), "appLang=é");
+    }
+
+    #[test]
+    fn bounded_query_keeps_exact_utf8_without_grant_or_truncation() {
+        let max = "x".repeat(2048);
+        assert_eq!(
+            OriginalEntryQuery::new(&max).unwrap().as_str(),
+            max.as_str()
+        );
+        assert!(OriginalEntryQuery::new(&(max + "x")).is_err());
+        for denied in ["#", "key=bad\u{0000}value", "line\nfeed"] {
+            let refusal = OriginalEntryQuery::new(denied).expect_err(denied);
+            assert!(
+                refusal
+                    .to_string()
+                    .starts_with("KELD-WV-005: query is malformed")
+            );
+        }
+        assert_eq!(
+            OriginalEntryQuery::new("appLang=fr&queryObj=%257b")
+                .unwrap()
+                .as_str(),
+            "appLang=fr&queryObj=%257b"
+        );
+    }
+}
+
 /// Command delivered from the primary app-link owner to the platform UI loop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+#[cfg_attr(not(target_os = "macos"), derive(Copy, PartialEq, Eq))]
 pub enum AppWindowCommand {
     /// The session is ending: close windows and exit the loop. Sent after the
     /// correlated Quit reply has been written, or by the host itself at a profile
@@ -97,18 +212,615 @@ pub enum AppWindowCommand {
     Quit,
     /// The primary app session failed; close windows and exit with an error.
     Fatal,
+    /// Build a registry-owned window and webview on the UI thread. `build` is
+    /// opaque host correlation, never a native handle or an identity minted here.
+    CreateWindow {
+        /// Host-owned correlation for the eventual build result.
+        build: u64,
+        /// Requested outer-frame width in logical points.
+        width: u32,
+        /// Requested outer-frame height in logical points.
+        height: u32,
+        /// Requested outer left edge; absence preserves the OS placement.
+        x: Option<i32>,
+        /// Requested outer top edge; absence preserves the OS placement.
+        y: Option<i32>,
+        /// Exact already-admitted per-window source; no ambient/global view guess.
+        #[cfg(target_os = "macos")]
+        original_source: Option<std::sync::Arc<crate::wkwebview::AdmittedWebAppSource>>,
+        /// Exact immutable image/configuration retained by the resulting native view.
+        #[cfg(target_os = "macos")]
+        preload_image: Option<std::sync::Arc<crate::wkwebview::AppPreloadImage>>,
+    },
+    /// Request a maximized state. A later native fact confirms its outcome.
+    SetMaximized {
+        /// Backend-owned view to mutate.
+        view: WebviewId,
+        /// Requested state, not an observed native fact.
+        maximized: bool,
+    },
+    /// Request full-screen state. A later native fact confirms its outcome.
+    SetFullScreen {
+        /// Backend-owned view to mutate.
+        view: WebviewId,
+        /// Requested state, not an observed native fact.
+        full_screen: bool,
+    },
+    /// Release the bridge, webview and native window, in that order. Only the
+    /// subsequent `WindowReleased` event proves the native ownership was released.
+    DestroyWindow {
+        /// Backend-owned view to release.
+        view: WebviewId,
+    },
+    /// Conditionally retire only the exact original native document, then use
+    /// the existing physical release owner. Acceptance is not a release receipt.
+    #[cfg(target_os = "macos")]
+    DestroyOriginalDocument {
+        /// Actual Core-mapped backend view, never a caller-cast `WindowRef`.
+        view: WebviewId,
+        /// Exact opaque native lease resolved under the authenticated Core owner.
+        expected: crate::wkwebview::MacNativeDocumentLease,
+        /// Same bounded object retained by the Core Entry until reconciliation.
+        admission: std::sync::Arc<crate::wkwebview::OriginalDocumentDestroyAdmission>,
+    },
+    /// The authenticated GH459 Host already matched the one captured original
+    /// file URL and current `HostWindowRef` -> native `WebviewId`. Only the native
+    /// GH542 owner can begin a new attempt and mint a committed document.
+    #[cfg(target_os = "macos")]
+    LoadAdmittedOriginal {
+        /// Immutable accepted Host operation and actual mapped view.
+        context: NativeNavigationContext,
+        /// Data-only bounded query; no native pointer/source authority.
+        query: OriginalEntryQuery,
+    },
     /// Wake the existing macOS main-owned authentication presentation service.
     #[cfg(target_os = "macos")]
     MacAuthWake,
+    /// Wake the existing macOS Tao main service for a guarded native dialog.
+    /// The actual bounded request/cancel custody stays in Core/Native; the
+    /// command contains no caller-minted window pointer or payload. Windows
+    /// (GH-1189 T-1) reuses it for its test-gated STA modal owner.
+    #[cfg(any(target_os = "macos", windows))]
+    MacDialogWake,
 }
 
-/// Observable UI-owned milestone delivered to the host session coordinator.
+/// Physical native dialog outcome observed on the UI owner: `AppKit` on macOS,
+/// the test-gated Common Item Dialog on Windows (GH-1189). The original
+/// request's authenticated correlation and nonce remain Core-owned. The `Mac`
+/// prefix predates Windows use.
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MacDialogUiOutcome {
+    /// A real native button click and observed checkbox state.
+    Selected {
+        /// Actual zero-based clicked native button.
+        response: u32,
+        /// Checkbox state after the real native callback.
+        checkbox_checked: bool,
+    },
+    /// A native Open/Save result was captured in the existing Core custody
+    /// before this lightweight event marker was queued. The actual selected
+    /// paths are never stored in this copyable OS/event type.
+    FileResult,
+    /// A native dismissal, never a fabricated selected button.
+    Dismissed,
+    /// The native presentation or callback did not meet its owner contract.
+    Failed,
+}
+
+/// Files that macOS asks for before the app can hear about them. With the path limit
+/// of 4 KiB they take at most half of the app's 1 MiB ring when they are delivered.
+#[cfg(target_os = "macos")]
+pub const MAX_STARTUP_OPEN_FILES: usize = 128;
+
+/// Observable UI-owned milestone delivered to the host session coordinator.
+#[derive(Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), derive(Clone, Copy, Eq))]
 pub enum AppWindowEvent {
     /// Initial renderer navigation completed on the live backend.
     NavigationReady,
+    /// The application loop delivered its actual first Init turn.
+    /// The timestamp is sampled on the UI thread, not by the possibly delayed
+    /// coordinator. It is not inferred from HELLO, navigation or a queued reply.
+    #[cfg(any(target_os = "macos", windows))]
+    HostInitialized {
+        /// Monotonic observation time of the real first native Init turn.
+        observed_at: Instant,
+    },
+    /// Complete actual `AppKit` sample, or explicit unavailable result.
+    /// Sent from genuine Init before `HostInitialized`; never a user-supplied fact.
+    #[cfg(target_os = "macos")]
+    DesktopObserved {
+        /// An owned native observation, with no platform handles retained.
+        facts: Option<AppDesktopFacts>,
+    },
     /// The primary-window count transitioned from one to zero.
     LastWindowClosed,
+    /// OS Quit intent observed by the main-thread owner for an installed original app.
+    /// This is not permission or a terminal outcome; Core still admits the intent.
+    #[cfg(target_os = "macos")]
+    MacNativeQuitRequested,
+    /// Actual Tao reopen with no visible windows in the selected original app.
+    #[cfg(target_os = "macos")]
+    NativeOriginalReopenRequested,
+    /// One local file URL of an open request received from Tao's `AppKit` `openURLs` callback.
+    #[cfg(target_os = "macos")]
+    NativeOriginalOpenFileRequested {
+        /// Bounded local POSIX path from the native URL.
+        path: String,
+    },
+    /// The native build completed; this snapshot is read from the built window.
+    WindowBuilt {
+        /// The host correlation from `CreateWindow`.
+        build: u64,
+        /// Backend-owned view, distinct from the host window identity.
+        view: WebviewId,
+        /// Initial native state, including OS-chosen placement.
+        snapshot: WindowSnapshot,
+    },
+    /// A native build failed. Its full typed error is logged on the UI thread.
+    WindowBuildFailed {
+        /// The host correlation from `CreateWindow`.
+        build: u64,
+        /// The native stage that failed.
+        stage: BuildStage,
+    },
+    /// The native close button requested closing a registry-owned view.
+    WindowCloseRequested {
+        /// Backend-owned view whose native close was requested.
+        view: WebviewId,
+    },
+    /// Observed outer bounds in logical points, including frame and title bar.
+    WindowBounds {
+        /// Backend-owned view that produced the fact.
+        view: WebviewId,
+        /// Observed left edge.
+        x: i32,
+        /// Observed top edge.
+        y: i32,
+        /// Observed outer width.
+        width: u32,
+        /// Observed outer height.
+        height: u32,
+    },
+    /// Observed native focus, not a setter acknowledgement.
+    WindowFocus {
+        /// Backend-owned view that produced the fact.
+        view: WebviewId,
+        /// Observed focus state.
+        focused: bool,
+    },
+    /// Observed native maximized state, not a setter acknowledgement.
+    WindowMaximized {
+        /// Backend-owned view that produced the fact.
+        view: WebviewId,
+        /// Observed maximized state.
+        maximized: bool,
+    },
+    /// Observed native full-screen state, not a setter acknowledgement.
+    WindowFullScreen {
+        /// Backend-owned view that produced the fact.
+        view: WebviewId,
+        /// Observed full-screen state.
+        full_screen: bool,
+    },
+    /// The bridge, webview and window have actually been released.
+    WindowReleased {
+        /// Backend-owned view whose ownership was released.
+        view: WebviewId,
+    },
+    /// Conditional native admission decision on the exact shared object.
+    /// Accepted is irreversible retirement; only `WindowReleased` proves release.
+    #[cfg(target_os = "macos")]
+    OriginalDocumentDestroyDecision {
+        /// Actual view inspected on the UI owner.
+        view: WebviewId,
+        /// Same Arc association as the pending Core Entry, not a new numeric ID.
+        admission: std::sync::Arc<crate::wkwebview::OriginalDocumentDestroyAdmission>,
+    },
+    /// A fact from the same native GH542 owner as the actual `WKNavigation`.
+    /// This observation is never a grant; the Core must also verify current
+    /// Bun role, authentic `HostWindowRef` and native stamp on each use.
+    #[cfg(target_os = "macos")]
+    MacOriginalNavigation {
+        /// Original accepted Host operation, captured before native dispatch.
+        context: NativeNavigationContext,
+        /// Actual native observation for that operation.
+        fact: MacOriginalNavigationFact,
+    },
+    /// The owned native begin call returned. An already-admitted Cancel can
+    /// now receive its reply; this fact does not imply physical sheet drain.
+    #[cfg(any(target_os = "macos", windows))]
+    MacDialogPresentationReturned {
+        /// Original authenticated Host generation attempt.
+        attempt: u32,
+        /// Original nonzero nonce, not a new authority handle.
+        nonce: u64,
+    },
+    /// The native owner reported a physically drained dialog (or a refused
+    /// presentation that never created one): `AppKit` on macOS, the Common
+    /// Item Dialog on Windows. The Core custody owner decides
+    /// whether the original correlation is still live and which reply to send.
+    #[cfg(any(target_os = "macos", windows))]
+    MacDialogFinished {
+        /// Original authenticated Host generation attempt.
+        attempt: u32,
+        /// Original nonzero nonce, not a new authority handle.
+        nonce: u64,
+        /// Native primitive outcome after its callback/physical drain.
+        outcome: MacDialogUiOutcome,
+    },
+}
+
+/// Immutable Host-only association with one accepted original load call.
+/// Core retains authenticated caller/window metadata before dispatch; this
+/// completion correlation is never a principal, grant or wire field.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeNavigationContext {
+    operation: std::num::NonZeroU64,
+    view: WebviewId,
+}
+
+#[cfg(target_os = "macos")]
+impl NativeNavigationContext {
+    /// Capture the registry's admitted nonzero operation and mapped view.
+    #[must_use]
+    pub const fn new(operation: std::num::NonZeroU64, view: WebviewId) -> Self {
+        Self { operation, view }
+    }
+    /// Original Host completion correlation; conveys no authority.
+    #[must_use]
+    pub const fn operation(self) -> std::num::NonZeroU64 {
+        self.operation
+    }
+    /// Actual native view mapped by the authenticated Core window owner.
+    #[must_use]
+    pub const fn view(self) -> WebviewId {
+        self.view
+    }
+}
+
+/// Bounded original-load refusal before any native attempt is minted.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeNavigationRefusal {
+    /// The mapped view is absent or does not match this native owner.
+    UnknownView,
+    /// No verified original source is admitted to this native view.
+    MissingSource,
+    /// The bounded original query is malformed or unavailable.
+    InvalidQuery,
+    /// Foundation rejected the URL or its normalized shared resource limit.
+    NativeUrlRejected,
+    /// The native document owner is destroyed or its counter exhausted.
+    Unavailable,
+    /// The shared source retained-byte account has no capacity for this alias.
+    RetainedByteLimit,
+}
+
+#[cfg(target_os = "macos")]
+impl core::fmt::Display for NativeNavigationRefusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let detail = match self {
+            Self::UnknownView => "mapped native view is unavailable; drop stale window references",
+            Self::MissingSource => {
+                "verified source is unavailable; admit the selected graph and policy before loading"
+            }
+            Self::InvalidQuery => {
+                "query is malformed; use the selected entry without fragments or controls"
+            }
+            Self::NativeUrlRejected => {
+                "normalized native URL is invalid or over budget; shorten its query"
+            }
+            Self::Unavailable => {
+                "native document owner is unavailable; create a fresh admitted window"
+            }
+            Self::RetainedByteLimit => {
+                "retained navigation budget is full; release completed observations before loading again"
+            }
+        };
+        let code = if matches!(self, Self::UnknownView) {
+            "KELD-WV-007"
+        } else {
+            "KELD-WV-005"
+        };
+        write!(f, "{code}: {detail}")
+    }
+}
+#[cfg(target_os = "macos")]
+impl std::error::Error for NativeNavigationRefusal {}
+
+/// Actual native observations for one captured Host operation.
+#[cfg(target_os = "macos")]
+#[derive(Debug, PartialEq, Eq)]
+pub enum MacOriginalNavigationFact {
+    /// Refusal before minting any `NativeAttempt`; not a fatal app failure.
+    Refused {
+        /// Closed original-load refusal category.
+        error: NativeNavigationRefusal,
+    },
+    /// The actual host-owned loadRequest returned a retained navigation.
+    Started {
+        /// Opaque actual native attempt; never synthesized by Core or a page.
+        attempt: crate::wkwebview::MacNativeAttempt,
+    },
+    /// The matched native callback committed the qualified original document.
+    Committed {
+        /// Actual native committed observation; not future-operation authority.
+        stamp: crate::wkwebview::MacNativeDocumentStamp,
+        /// Qualified actual URL sharing its source-wide retained-byte charge.
+        native_url: crate::wkwebview::MacNavigationUrl,
+        /// Irreversible revocation witness minted by that same actual commit.
+        document: crate::wkwebview::MacNativeDocumentLease,
+    },
+    /// The matching actual navigation finished; commit alone is insufficient.
+    Finished {
+        /// Actual matched committed observation.
+        stamp: crate::wkwebview::MacNativeDocumentStamp,
+    },
+    /// A real admitted attempt failed or its native load return was absent.
+    Failed {
+        /// Actual native attempt whose operation failed.
+        attempt: crate::wkwebview::MacNativeAttempt,
+        /// Old committed observation invalidated by this exact failure.
+        revoked: Option<crate::wkwebview::MacNativeDocumentStamp>,
+    },
+    /// The native owner retired a previously observed document.
+    Revoked {
+        /// Old observation; never authority for a later native operation.
+        previous: Option<crate::wkwebview::MacNativeDocumentStamp>,
+    },
+}
+
+/// Stage of a failed native registry-window build (GH-531).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildStage {
+    /// Native window creation or its initial geometry failed.
+    Window,
+    /// Guarded webview construction or profile verification failed.
+    Webview,
+}
+
+/// Native state read on the UI thread immediately after a successful build.
+/// Bounds describe the outer frame in logical points; requested values are not
+/// substituted for OS-chosen placement or native state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowSnapshot {
+    /// Outer left edge, relative to the primary display's top-left origin.
+    pub x: i32,
+    /// Outer top edge, relative to the primary display's top-left origin.
+    pub y: i32,
+    /// Outer width including native frame and title bar.
+    pub width: u32,
+    /// Outer height including native frame and title bar.
+    pub height: u32,
+    /// Whether the native window is focused.
+    pub focused: bool,
+    /// Whether the native window is maximized.
+    pub maximized: bool,
+    /// Whether the native window is in full screen.
+    pub full_screen: bool,
+}
+
+/// An owned `AppKit` point-space rectangle after checked primary-origin conversion.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppDesktopRect {
+    /// Horizontal offset from primary top-left, signed for secondary screens.
+    pub x: i32,
+    /// Vertical offset from primary top-left, signed for secondary screens.
+    pub y: i32,
+    /// Outer frame width in logical points.
+    pub width: u32,
+    /// Outer frame height in logical points.
+    pub height: u32,
+}
+
+/// One display captured by the macOS UI loop before the Host Init milestone.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppDesktopDisplay {
+    /// Native nonzero u32 display identity, not an authorization identifier.
+    pub id: u32,
+    /// Full display frame in logical points.
+    pub bounds: AppDesktopRect,
+    /// Actual usable display frame in logical points.
+    pub work_area: AppDesktopRect,
+    /// Positive finite backing scale.
+    pub scale_factor: f64,
+}
+
+/// Owned copy of the native UI loop's current complete desktop capture.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppDesktopFacts {
+    /// Native primary display identity.
+    pub primary_id: u32,
+    /// One to 32 unique native displays.
+    pub displays: Vec<AppDesktopDisplay>,
+    /// Resolved light/dark effective application appearance.
+    pub should_use_dark_colors: bool,
+}
+
+/// Service the existing main-thread owner until it supplies a drain receipt.
+/// Missing deadlines and failed native servicing are errors, never quiescence.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn drain_main_tail(
+    mut service: impl FnMut() -> Result<(bool, Option<std::time::Instant>), WvError>,
+    mut service_before: impl FnMut(std::time::Instant) -> Result<(), WvError>,
+) -> Result<(), WvError> {
+    loop {
+        let (drained, deadline) = service()?;
+        if drained {
+            return Ok(());
+        }
+        let deadline = deadline.ok_or_else(|| {
+            WvError::EventLoop(String::from("native main tail custody remains unproved"))
+        })?;
+        service_before(deadline)?;
+    }
+}
+
+#[cfg(test)]
+mod main_tail_tests {
+    use std::time::Instant;
+
+    use super::{WvError, drain_main_tail};
+
+    #[test]
+    fn pending_without_deadline_never_authorizes_release() {
+        let mut serviced = false;
+        let result = drain_main_tail(
+            || Ok((false, None)),
+            |_| {
+                serviced = true;
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(WvError::EventLoop(_))));
+        assert!(!serviced);
+    }
+
+    #[test]
+    fn native_tail_failure_never_authorizes_release() {
+        let deadline = Instant::now();
+        let mut calls = 0;
+        let result = drain_main_tail(
+            || {
+                calls += 1;
+                Ok((false, Some(deadline)))
+            },
+            |actual| {
+                assert_eq!(actual, deadline);
+                Err(WvError::EventLoop(String::from("tail service failed")))
+            },
+        );
+        assert!(
+            matches!(result, Err(WvError::EventLoop(message)) if message == "tail service failed")
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn service_error_is_not_a_drain_receipt() {
+        let result = drain_main_tail(
+            || Err(WvError::EventLoop(String::from("owner failed"))),
+            |_| unreachable!("failed owner must not be serviced again"),
+        );
+        assert!(matches!(result, Err(WvError::EventLoop(message)) if message == "owner failed"));
+    }
+
+    #[test]
+    fn only_actual_drained_receipt_finishes_after_pending_turn() {
+        let deadline = Instant::now();
+        let mut calls = 0;
+        let mut serviced = 0;
+        let result = drain_main_tail(
+            || {
+                calls += 1;
+                Ok((calls == 2, Some(deadline)))
+            },
+            |actual| {
+                assert_eq!(actual, deadline);
+                serviced += 1;
+                Ok(())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 2);
+        assert_eq!(serviced, 1);
+        let immediate = drain_main_tail(
+            || Ok((true, None)),
+            |_| unreachable!("already drained owner must not be serviced again"),
+        );
+        assert!(immediate.is_ok());
+    }
+}
+
+/// Only the initial renderer owns the original startup navigation deadline.
+/// Registry-created pages can appear arbitrarily later and never rearm it.
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) const fn initial_renderer_pending(registry_managed: bool, closing: bool) -> bool {
+    !registry_managed && !closing
+}
+
+/// Tao may deliver Opened before the first `NewEvents(Init)`. Only the genuine
+/// Init turn is a readiness milestone, once.
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn first_host_init_turn<T>(event: &Event<'_, T>, emitted: &mut bool) -> bool {
+    if *emitted || !matches!(event, Event::NewEvents(StartCause::Init)) {
+        return false;
+    }
+    *emitted = true;
+    true
+}
+
+#[cfg(all(test, windows))]
+mod first_host_init_turn_tests {
+    use tao::event::{Event, StartCause};
+
+    use super::first_host_init_turn;
+
+    #[test]
+    fn windows_ready_is_only_the_first_real_tao_init_turn() {
+        let mut emitted = false;
+        let opened: Event<'_, ()> = Event::Opened { urls: Vec::new() };
+        assert!(!first_host_init_turn(&opened, &mut emitted));
+        assert!(!emitted, "an earlier event is not the Init turn");
+        let later: Event<'_, ()> = Event::MainEventsCleared;
+        assert!(!first_host_init_turn(&later, &mut emitted));
+        let init: Event<'_, ()> = Event::NewEvents(StartCause::Init);
+        assert!(first_host_init_turn(&init, &mut emitted));
+        assert!(!first_host_init_turn(&init, &mut emitted));
+        assert!(!first_host_init_turn(&later, &mut emitted));
+    }
+}
+
+#[cfg(test)]
+mod initial_renderer_tests {
+    use std::time::{Duration, Instant};
+
+    use super::initial_renderer_pending;
+
+    #[test]
+    fn late_registry_windows_never_inherit_the_initial_renderers_expired_clock() {
+        let deadline = Instant::now();
+        let much_later = deadline + Duration::from_secs(60);
+        for (registry_managed, closing, expected_live_initial_renderer) in [
+            (false, false, true),
+            (false, true, false),
+            (true, false, false),
+            (true, true, false),
+        ] {
+            assert_eq!(
+                crate::navigation_deadline_expired(
+                    false,
+                    initial_renderer_pending(registry_managed, closing),
+                    false,
+                    much_later,
+                    deadline,
+                ),
+                expected_live_initial_renderer,
+                "only an unclosed legacy renderer can own the expired startup clock",
+            );
+        }
+        assert!(
+            !crate::navigation_deadline_expired(false, false, false, much_later, deadline,),
+            "a windowless facade has no initial renderer deadline"
+        );
+    }
+}
+
+/// The only permitted source of the initial Host-to-app Ready event.
+/// Renderer-declared apps keep their historical navigation milestone.
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppReadyTrigger {
+    /// Renderer-declared boot becomes Ready only after first navigation.
+    NavigationReady,
+    /// Facade boot becomes Ready on the actual UI-loop Init turn.
+    HostInitialized,
 }
 
 impl Default for WebviewSpec {

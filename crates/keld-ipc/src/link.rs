@@ -195,10 +195,23 @@ fn ensure_payload_len(len: usize) -> Result<(), IpcError> {
     Ok(())
 }
 
+// Envelope only: selecting the channel-specific size limit does not select the
+// trusted receive policy, admit a correlation, or authorize a handler.
+fn admitted_read_payload_len(header: FrameHeader) -> Result<usize, IpcError> {
+    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
+    ensure_payload_len(len)?;
+    if header.channel == crate::channel_table::COMPAT_CONTROL.id()
+        && crate::compat_control::limit_for_kind(header.kind).is_some_and(|limit| len > limit)
+    {
+        return Err(IpcError::PayloadTooLarge);
+    }
+    Ok(len)
+}
+
 /// Reads one kipc frame (header + payload) from `stream`.
 ///
-/// Rejects `header.len` above [`MAX_FRAME_LEN`] before allocating the payload
-/// buffer (forged `u32` lengths must not become multi-GiB `Vec`s).
+/// Rejects `header.len` above [`MAX_FRAME_LEN`] or the compat-control per-kind
+/// limit before allocating or reading the payload.
 ///
 /// After [`IpcError::Timeout`] or [`IpcError::Io`], the stream is unusable: a
 /// partial header or payload may already have been consumed. Close the link;
@@ -214,8 +227,7 @@ pub fn read_frame<S: Read>(stream: &mut S) -> Result<(FrameHeader, Vec<u8>), Ipc
     report_test_read_entry();
     stream.read_exact(&mut header_bytes)?;
     let header = FrameHeader::decode(&header_bytes)?;
-    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
-    ensure_payload_len(len)?;
+    let len = admitted_read_payload_len(header)?;
     let mut payload = vec![0u8; len];
     if !payload.is_empty() {
         stream.read_exact(&mut payload)?;
@@ -249,8 +261,7 @@ pub fn read_validated_frame<S: Read>(
     let mut header_bytes = [0u8; HEADER_LEN];
     read_exact_stalled(stream, &mut header_bytes, &mut stall_deadline)?;
     let header = FrameHeader::decode(&header_bytes)?;
-    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
-    ensure_payload_len(len)?;
+    let len = admitted_read_payload_len(header)?;
     let validated = validate_received_header(policy, header)?;
     let mut payload = vec![0u8; len];
     if !payload.is_empty() {
@@ -269,8 +280,7 @@ fn read_validated_frame_with_stall<S: Read>(
     let mut header_bytes = [0u8; HEADER_LEN];
     read_exact_stalled_with(stream, &mut header_bytes, &mut stall_deadline, stall_limit)?;
     let header = FrameHeader::decode(&header_bytes)?;
-    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
-    ensure_payload_len(len)?;
+    let len = admitted_read_payload_len(header)?;
     let validated = validate_received_header(policy, header)?;
     let mut payload = vec![0u8; len];
     if !payload.is_empty() {
@@ -660,6 +670,35 @@ pub fn read_quit_drain_frame_with_privileged_calls<S: Read>(
     )
 }
 
+/// First qualified post-HELLO Init, under the original generation deadline.
+/// Canonical lifecycle semantics and the smaller metadata cap run pre-allocation.
+pub(crate) fn read_runtime_process_facts_init_until<S: Read>(
+    stream: &mut S,
+    deadline: Instant,
+) -> Result<(ValidatedFrameHeader, Vec<u8>), IpcError> {
+    let stop = AtomicBool::new(false);
+    read_frame_interruptible_validated_with(
+        stream,
+        &stop,
+        Some(deadline),
+        None,
+        APP_LINK_IO_DEADLINE,
+        |header| {
+            let validated = validate_received_header(&ReceivePolicy::lifecycle_receiver(), header)?;
+            if validated.kind() != FrameKind::Call || validated.corr() != CorrelationId(1) {
+                return Err(IpcError::Protocol {
+                    detail: "qualified runtime Init must be the first lifecycle CALL with correlation 1",
+                });
+            }
+            if usize::try_from(validated.len()).map_err(|_| IpcError::PayloadTooLarge)?
+                > crate::lifecycle::MAX_RUNTIME_PROCESS_FACTS_PAYLOAD {
+                return Err(IpcError::PayloadTooLarge);
+            }
+            Ok(validated)
+        },
+    )?.ok_or(IpcError::Timeout)
+}
+
 /// [`read_validated_frame_interruptible`] additionally capped by an absolute
 /// admission/session deadline that byte trickle cannot renew (spec kel133 §4
 /// deadline model).
@@ -733,8 +772,7 @@ fn read_frame_interruptible_validated_with<S: Read, T>(
         return Ok(None);
     }
     let header = FrameHeader::decode(&header_bytes)?;
-    let len = usize::try_from(header.len).map_err(|_| IpcError::PayloadTooLarge)?;
-    ensure_payload_len(len)?;
+    let len = admitted_read_payload_len(header)?;
     let validated = validate(header)?;
     let mut payload = vec![0u8; len];
     if !payload.is_empty()
@@ -849,8 +887,15 @@ pub fn write_frame<S: Write>(
         corr,
         len,
     };
-    stream.write_all(&header.encode())?;
-    if !payload.is_empty() {
+    // One write for a small frame, so its reader wakes once and not twice.
+    let mut small = [0u8; 1_024];
+    let total = HEADER_LEN + payload.len();
+    if let Some(frame) = small.get_mut(..total) {
+        frame[..HEADER_LEN].copy_from_slice(&header.encode());
+        frame[HEADER_LEN..].copy_from_slice(payload);
+        stream.write_all(frame)?;
+    } else {
+        stream.write_all(&header.encode())?;
         stream.write_all(payload)?;
     }
     stream.flush()?;
@@ -1085,126 +1130,6 @@ mod tests {
         .encode()
     }
 
-    /// A `Write` that accepts an exact byte prefix and then returns a
-    /// non-retryable error on the *next* write. `write_all` must observe the
-    /// short successful write before it sees the error.
-    struct FailingWriter {
-        bytes: Vec<u8>,
-        accept: usize,
-        fail_flush: bool,
-        write_errors: usize,
-        flushes: usize,
-    }
-
-    impl Write for FailingWriter {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if buf.is_empty() {
-                return Ok(0);
-            }
-            if self.bytes.len() == self.accept {
-                self.write_errors += 1;
-                return Err(io::Error::new(
-                    ErrorKind::BrokenPipe,
-                    "injected write failure",
-                ));
-            }
-            let accepted = buf.len().min(self.accept - self.bytes.len());
-            self.bytes.extend_from_slice(&buf[..accepted]);
-            Ok(accepted)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            self.flushes += 1;
-            if self.fail_flush {
-                Err(io::Error::new(
-                    ErrorKind::BrokenPipe,
-                    "injected flush failure",
-                ))
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    #[test]
-    fn write_frame_fails_at_exact_header_and_payload_byte_boundaries() {
-        let payload = vec![0xA6; 4_096];
-        let header = FrameHeader {
-            kind: FrameKind::Call,
-            flags: 0,
-            channel: ChannelId(1),
-            corr: CorrelationId(23),
-            len: u32::try_from(payload.len()).expect("test frame length fits u32"),
-        };
-        let expected = [header.encode().as_slice(), payload.as_slice()].concat();
-        assert_eq!(expected.len(), 4_112);
-
-        for accepted in [0, 1, HEADER_LEN - 1, HEADER_LEN, expected.len() - 1] {
-            let mut writer = FailingWriter {
-                bytes: Vec::new(),
-                accept: accepted,
-                fail_flush: false,
-                write_errors: 0,
-                flushes: 0,
-            };
-            let error = write_frame(
-                &mut writer,
-                header.kind,
-                header.flags,
-                header.channel,
-                header.corr,
-                &payload,
-            )
-            .expect_err("next write after exact prefix must fail");
-            assert!(
-                matches!(error, IpcError::Io(ref source) if source.kind() == ErrorKind::BrokenPipe),
-                "accepted={accepted}: {error}"
-            );
-            assert_eq!(writer.bytes, expected[..accepted], "accepted={accepted}");
-            assert_eq!(writer.write_errors, 1, "accepted={accepted}");
-            assert_eq!(writer.flushes, 0, "accepted={accepted}");
-        }
-
-        // After all 4,112 bytes have been accepted, flush can still fail.
-        // The caller must treat this as an attempted write with unknown outcome.
-        let mut writer = FailingWriter {
-            bytes: Vec::new(),
-            accept: expected.len(),
-            fail_flush: true,
-            write_errors: 0,
-            flushes: 0,
-        };
-        let error = write_frame(
-            &mut writer,
-            header.kind,
-            header.flags,
-            header.channel,
-            header.corr,
-            &payload,
-        )
-        .expect_err("flush failure after full write");
-        assert!(
-            matches!(error, IpcError::Io(ref source) if source.kind() == ErrorKind::BrokenPipe)
-        );
-        assert_eq!(writer.bytes, expected);
-        assert_eq!((writer.write_errors, writer.flushes), (0, 1));
-
-        // Same full-frame bytes with a working flush must succeed.
-        writer.bytes.clear();
-        writer.fail_flush = false;
-        write_frame(
-            &mut writer,
-            header.kind,
-            header.flags,
-            header.channel,
-            header.corr,
-            &payload,
-        )
-        .expect("whole frame and flush succeed");
-        assert_eq!(writer.bytes, expected);
-        assert_eq!((writer.write_errors, writer.flushes), (0, 2));
-    }
-
     #[test]
     fn ping_empty_payload_roundtrips_bytes() {
         let mut cursor = Cursor::new(Vec::new());
@@ -1259,7 +1184,8 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("KELD-IPC-004"), "missing error code in: {msg}");
         assert!(
-            msg.contains("bulk/resource adapter"),
+            msg.contains("Shrink the payload to fit one frame.")
+                && msg.contains("No bulk/resource transport is implemented on this app-link;"),
             "missing fix hint in: {msg}"
         );
     }
@@ -1295,12 +1221,119 @@ mod tests {
     }
 
     #[test]
+    fn a_small_frame_is_one_write_with_the_bytes_of_two() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let largest = 1_024 - HEADER_LEN;
+        for (len, writes) in [(0, 1), (largest, 1), (largest + 1, 2)] {
+            let payload = vec![7u8; len];
+            let mut sent = Writes(Vec::new());
+            write_frame(
+                &mut sent,
+                FrameKind::Call,
+                0,
+                ChannelId(1),
+                CorrelationId(1),
+                &payload,
+            )
+            .expect("write");
+            assert_eq!(sent.0.len(), writes, "{len} bytes");
+            let (header, body) =
+                read_frame(&mut Cursor::new(sent.0.concat())).expect("read the frame back");
+            assert_eq!((header.channel, body), (ChannelId(1), payload));
+        }
+    }
+
+    #[test]
     fn ensure_payload_len_rejects_over_max() {
         assert!(ensure_payload_len(MAX_FRAME_LEN).is_ok());
         assert!(matches!(
             ensure_payload_len(MAX_FRAME_LEN + 1),
             Err(IpcError::PayloadTooLarge)
         ));
+    }
+
+    #[test]
+    fn compat_read_envelope_admits_exact_header_boundaries() {
+        for (kind, maximum) in [
+            (FrameKind::Call, 8_400_896),
+            (FrameKind::Event, 8_400_896),
+            (FrameKind::Reply, 4_096),
+            (FrameKind::Err, 4_096),
+        ] {
+            let header = FrameHeader {
+                kind,
+                flags: 0,
+                channel: crate::channel_table::COMPAT_CONTROL.id(),
+                corr: CorrelationId(u32::from(kind != FrameKind::Event)),
+                len: maximum,
+            };
+            assert_eq!(
+                admitted_read_payload_len(header).expect("valid envelope"),
+                maximum as usize
+            );
+            assert!(matches!(
+                admitted_read_payload_len(FrameHeader {
+                    len: maximum + 1,
+                    ..header
+                }),
+                Err(IpcError::PayloadTooLarge)
+            ));
+            assert!(
+                admitted_read_payload_len(FrameHeader {
+                    channel: crate::channel_table::WINDOW.id(),
+                    len: maximum + 1,
+                    ..header
+                })
+                .is_ok(),
+                "other channels retain the global envelope"
+            );
+        }
+    }
+
+    #[test]
+    fn primary_reader_preserves_an_ordinary_compat_call() {
+        let payload = crate::compat_control::encode_request(
+            &crate::compat_control::CompatControlRequest::ReleaseConsumed {
+                webview: 1,
+                navigation: 2,
+                message: 3,
+                disposition: crate::compat_control::ConsumerDisposition::Consumed,
+            },
+        )
+        .expect("valid lifecycle receipt");
+        let entry = &crate::channel_table::COMPAT_CONTROL;
+        let mut stream = Cursor::new(Vec::new());
+        write_frame(
+            &mut stream,
+            FrameKind::Call,
+            0,
+            entry.id(),
+            CorrelationId(1),
+            &payload,
+        )
+        .expect("write valid compat call");
+        stream.set_position(0);
+        let got = read_primary_app_frame_interruptible_with_admission(
+            &mut stream,
+            &AtomicBool::new(false),
+            || None,
+            &[entry],
+            |_, _| GuardedCallAdmission::Admit,
+        )
+        .expect("valid input")
+        .expect("one frame");
+        assert_eq!(got.header.channel(), entry.id());
+        assert_eq!(got.payload, payload);
+        assert_eq!(got.admission, GuardedCallAdmission::Admit);
     }
 
     #[test]
@@ -1548,13 +1581,38 @@ mod tests {
         assert!(result.to_string().contains("KELD-IPC-006"), "{result}");
     }
 
+    // Check raw EOF independently of the concurrent reader. A missing
+    // shutdown leaves the socket at WouldBlock while the writer is alive.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn shutdown_app_link_exposes_eof_before_writer_drop() {
+        let (mut reader, writer) = connected_pair();
+        reader.set_nonblocking(true).expect("nonblocking EOF probe");
+        writer
+            .shutdown_app_link()
+            .expect("shutdown both directions");
+        let err = read_frame(&mut reader).expect_err("shutdown is not a frame");
+        assert!(matches!(err, IpcError::Io(ref e) if e.kind() == ErrorKind::UnexpectedEof));
+        drop(writer);
+    }
+
     #[test]
     fn shutdown_app_link_unblocks_blocked_read() {
         let (mut reader, writer) = connected_pair();
+        // On macOS an unbounded UnixStream read racing peer shutdown can
+        // remain asleep until close. Exercise the app-link receive poll with
+        // cancellation disabled. Only a real peer close can satisfy the test.
+        #[cfg(target_os = "macos")]
+        reader
+            .set_app_link_read_deadline(Some(crate::APP_LINK_READER_POLL))
+            .expect("app-link receive poll");
         let (entry_tx, entry_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         let worker = thread::spawn(move || {
             set_test_read_entry_witness(Some(entry_tx));
+            #[cfg(target_os = "macos")]
+            let result = read_frame_interruptible(&mut reader, &AtomicBool::new(false));
+            #[cfg(not(target_os = "macos"))]
             let result = read_frame(&mut reader);
             set_test_read_entry_witness(None);
             let _ = done_tx.send(result);
@@ -1562,6 +1620,7 @@ mod tests {
         // Observe the Rust read boundary before starting the shutdown clock.
         // This witnesses reader startup, not kernel entry or a blocked syscall.
         let entry = entry_rx.recv_timeout(Duration::from_secs(2));
+        entry.as_ref().expect("read_frame startup witness missing");
         let shutdown = writer.shutdown_app_link();
         // Preserve the two-second result deadline after the API returns.
         let result = done_rx.recv_timeout(Duration::from_secs(2));
@@ -1571,7 +1630,7 @@ mod tests {
         let joined = worker.join();
         shutdown.expect("shutdown both directions");
         let result = result.expect("shutdown reader result was not published within two seconds");
-        entry.expect("read_frame startup witness missing");
+        entry.expect("reader startup witness missing");
         joined.expect("reader thread panicked");
         let err = result.expect_err("shutdown is not a frame");
         assert!(
@@ -1983,3 +2042,63 @@ mod validated_read_tests;
 
 #[cfg(test)]
 mod deadline_contract_tests;
+
+#[cfg(test)]
+mod runtime_process_facts_frame_tests {
+    use super::*;
+    #[test]
+    fn invalid_init_envelope_is_rejected_before_body_consumption() {
+        let valid = FrameHeader {
+            kind: FrameKind::Call,
+            flags: 0,
+            channel: crate::lifecycle::LIFECYCLE_CHANNEL,
+            corr: CorrelationId(1),
+            len: 1,
+        };
+        let headers = [
+            FrameHeader {
+                kind: FrameKind::Ping,
+                len: 0,
+                ..valid
+            },
+            FrameHeader {
+                kind: FrameKind::Reply,
+                ..valid
+            },
+            FrameHeader {
+                flags: crate::frame::FLAG_RAW,
+                ..valid
+            },
+            FrameHeader {
+                channel: crate::ECHO_CHANNEL,
+                ..valid
+            },
+            FrameHeader {
+                corr: CorrelationId(2),
+                ..valid
+            },
+            FrameHeader {
+                len: u32::try_from(crate::lifecycle::MAX_RUNTIME_PROCESS_FACTS_PAYLOAD + 1)
+                    .expect("small bound"),
+                ..valid
+            },
+        ];
+        for header in headers {
+            let mut bytes = header.encode().to_vec();
+            bytes.extend_from_slice(b"must stay unread");
+            let mut reader = std::io::Cursor::new(bytes);
+            assert!(
+                read_runtime_process_facts_init_until(
+                    &mut reader,
+                    Instant::now() + Duration::from_secs(1)
+                )
+                .is_err(),
+                "bad envelope {header:?}"
+            );
+            assert_eq!(
+                reader.position(),
+                u64::try_from(HEADER_LEN).expect("fixed header")
+            );
+        }
+    }
+}

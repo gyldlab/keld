@@ -70,7 +70,17 @@ while the expected browser process handle, opened before `Close`, is unsignaled,
 there only by a measured shutdown hang guard (240 s) that fails closed while the browser
 stays alive; a measured 85 s post-exit grace bounds the event once the process is gone,
 because WebView2 raises it after the collection has released the user-data folder. A launch
-deadline bounds environment and controller creation only. A predecessor dev-ephemeral
+deadline bounds environment and controller creation only. Three `keld-wv` constants own the
+sums of these bounds: `keld_wv::webview2::WEBVIEW2_UI_END_BOUND` (the hang guard plus the
+grace) bounds a healthy UI end; `keld_wv::webview2::WEBVIEW2_TEARDOWN_BOUND` bounds a
+healthy teardown after a terminal command, which is that UI end and then, on a dev-ephemeral
+profile, one exclusive-UDF probe (launch deadline and release barrier) for each predecessor
+leaf that the post-release scavenge may try; and `keld_wv::webview2::WEBVIEW2_STARTUP_BOUND`
+bounds a healthy startup to `Ready` as its sequential phases (a quarantined profile's
+recovery probe launch and release barrier, environment and controller creation, and the
+initial-navigation deadline of `KELD-WV-005`). A caller that must outlast one of these
+phases, such as a test harness kill switch, reads the constant rather than restating its
+parts. A predecessor dev-ephemeral
 leaf whose exclusive-UDF probe is busy or cannot prove release is retained for a later
 pass and never fails the current host's own release.
 
@@ -80,6 +90,26 @@ current user, SYSTEM, and Administrators. Subsequent validation follows the Wind
 [file-security access-right contract](https://learn.microsoft.com/en-us/windows/win32/fileio/file-security-and-access-rights):
 it rejects foreign ordinary-user read, write, execute, delete, or ACL/owner authority
 while retaining the AppContainer and capability ACEs WebView2 requires.
+
+Windows application sessions require two release facts before durable `idle`,
+ephemeral deletion, or in-host handover (GH-1188 D7). The current browser must
+provide its normal exit receipt when a controller exists. Core then observes the
+actual retained host-death Job, excluding only the Host and retained Bun families,
+within the remaining post-exit grace. A zero-controller session still requires
+that census. The constructor writes `Running` after the verified environment and
+exit observer exist, before Ready. Failure preserves `Stopping` and returns
+`KELD-WV-009`; a normal browser receipt alone cannot release the profile.
+
+Each Bun generation reserves enrollment before spawn and joins its own nested Job
+through its retained Child before authenticated admission. Retired generation Jobs
+remain until native accounting proves them empty. The session seals admission
+before release and refuses pending or contended enrollment. At most 64 nonempty
+families are retained; capacity exhaustion refuses a new spawn. Post-spawn
+assignment does not claim to capture an earlier descendant: such a process stays
+non-family and blocks release. Job cleanup does not prove Bun-family filesystem
+containment or release by service-started processes outside the Host Job. The
+standalone hello loop has no application-session Host Job and keeps its separate
+receipt-only contract. Managed Windows windows remain disabled until T3.
 
 During a `PerUserDirect` update the old host hands this persistent profile to the
 candidate: it closes its window, tells the application that its last window closed,
@@ -272,7 +302,7 @@ through that spec's ordered tasks.
 | `window` | create/close/show/focus/bounds/state, titlebar styles (hiddenInset/overlay), vibrancy/mica/acrylic, always-on-top, parenting/modal, fullscreen | `BrowserWindow` |
 | `menu` | app menu, context menus, accelerators, role items (macOS roles complete) | `Menu`, `MenuItem` |
 | `tray` | icon, tooltip, menu, click events, template images | `Tray` |
-| `dialog` | open/save/message/error, scoped-path grants flow into fs scopes | `dialog` |
+| `dialog` | open/save/message/error; returns the chosen paths and adds no fs scope | `dialog` |
 | `notify` | notifications with actions, macOS UNUserNotification / WinRT toast / libnotify | `Notification` |
 | `clipboard` | text/html/image/files, change polling where OS allows | `clipboard` |
 | `shortcut` | global shortcuts with conflict detection | `globalShortcut` |

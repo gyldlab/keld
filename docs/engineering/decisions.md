@@ -98,6 +98,13 @@ multiple restart cycles, `crates/keld-runtime/src/lib.rs`
 (`sh -c` / `cmd /C`) compile under both `cfg`s but only the Windows path was executed
 here — Linux/macOS re-verification is still open.
 
+**Superseded for shipping `keld dev` (2026-12-15, KEL-96/T2 and platform
+follow-ups).** The CLI now stages and launches the no-flag host; the host
+owns the window and Bun supervision. The caller-owned hello window remains
+a diagnostic/test path. Compare `run_dev_host` and `run_dev_with_window` in
+[`dev.rs`](../../crates/keld-cli/src/dev.rs) and see
+[architecture 06 §1](../architecture/06-runtime-and-tooling.md).
+
 **Update (2026-08-17, KEL-69).** ACL fixtures (KEL-45) proved the matcher but not that a
 privileged `Call` is denied on the wire without its handler running — Unique #4 was
 advisory. Added `keld_ipc::guard_dispatch::dispatch_privileged(manifest, principal,
@@ -364,14 +371,35 @@ composition test exceeded its fixed five-second deadline under the policy batch'
 load and passed in 0.687 seconds alone, so it has its own serial phase. Direct
 recipe invocations retain their prerequisites. `ci-full` additionally forces Mermaid.
 
-`tools/ci_inputs.py` owns the reviewed consumer scopes in `tools/ci-inputs.json`.
-Each consumer binds its reader/helper source inventory and contents by digest. A new,
-removed or changed reader invalidates its exclusions until the input scope is reviewed
-and rebound; unknown, deleted, untracked or unavailable comparison inputs select all.
-This fallback intentionally costs more work. `ci_inputs.py --check`, run by the router contract tests, fails on a stale digest so the fallback cannot persist unnoticed; `just ci-inputs-rebind` renews digests after the readers are reviewed. It avoids guessing dependencies from
-filename extensions or source-text mentions. Rust's cross-tree readers and Bun's reads
-of IPC constants and CLI templates are included. Live workspace, audit-history,
-product-status and advisory checks still run with an empty Git diff; their expensive
+`tools/ci_inputs.py` owns the reviewed consumer scopes in `tools/ci-inputs.json`
+(schema `keld.ci-inputs/v2`, GH-1275). Each consumer names its input edges and the
+reader-source patterns that implement it. Routing is stateless. A change that touches a
+reader source runs every consumer behind it. Rust reader changes and new or removed
+`crates/*` paths default to all lanes. Verified PRs confined to existing regular Rust
+files in owned crates, including a registered reader, can preserve the independent
+workspace, Mermaid and JavaScript/Actions CodeQL dispositions. The same applies to
+verified PRs adding regular Rust files in owned crates when the only other edits are
+to existing regular Rust files or existing regular documentation inputs of the
+registry consumer, with no reader drift. A direct full-workspace input such as
+Core's handover deadline test must opt in separately and be the only file edited.
+All Rust and Bun readers, native platforms, GUI and other checks remain selected.
+Mixed reader/addition changes, deletions, symlinks, other inputs and pushes do not
+qualify. Unknown ownership, untracked or unavailable comparison inputs retain full
+fallback. A reader that gains a new cross-tree read registers its input edge in the
+same change. The router prints that review prompt whenever a reader changes.
+Nothing is recorded between changes. The rejected schema v1 recorded a SHA-256 of
+every reader set and of `crates/*` membership and failed `--check` until a `just
+ci-inputs-rebind` commit renewed it. On a protected base the digest was therefore
+always fresh at merge time and never widened a later change, while October 2026 saw 346
+commits touch the file, 318 of them digest-only, plus repeated merge conflicts on the
+digest lines and every such diff forced all lanes. The v1 cross-change widening test is
+replaced by the explicit stateless contract test. It avoids guessing dependencies from
+filename extensions or source-text mentions. Bun reads IPC constants and CLI templates.
+The `@keld/electron-updater` test also reads `docs/engineering/keld-error-codes.md`
+to check its refusal code and crate owner, so editing that registry selects both
+the Rust CLI reader and the Bun suites. Guard also embeds the security guide in its
+manifest test, so an edit to that guide selects both CLI and Guard. Live audit-history,
+product-status and advisory checks still run with an empty Git diff. Their expensive
 self-tests have separate input scopes. For example, an unrelated README edit omits
 workspace self-tests, Bun and Rust gates, while an IPC constant edit selects Bun and
 Rust gates. The agent verification floor still requires actual format, warning-denied
@@ -460,8 +488,7 @@ Counsel reviews the first external distribution.
 ## 6. Nested crate `AGENTS.md` only for invariants
 
 **Chose.** Four crate files exist: `keld-wv`, `keld-ipc`, `keld-guard`,
-`keld-compat`. Root `AGENTS.md` § Repo map: crate `AGENTS.md` only where invariants
-exist. Skeletons (`keld-core`, `keld-native`, `keld-runtime`, `keld-update`,
+`keld-compat`. A crate gets an `AGENTS.md` only where invariants exist. Skeletons (`keld-core`, `keld-native`, `keld-runtime`, `keld-update`,
 `keld-pack`, `keld-host`) and `keld-cli` get a spec pointer in the repo-map table,
 not a hollow file. `keld-cli` `expect` is already sanctioned in root § Rust, TypeScript,
 and naming.
@@ -549,10 +576,10 @@ does not operate.
 
 **Specified vs shipped.** Architecture 07 §4 lists a larger destination toolset
 (`keld_scaffold_app`, migrate analyze, dev inspect/trace, logs, build errors).
-Architecture 07 §8 puts “MCP server v1 (docs/doctor/permissions **+** dev
-inspect/trace)” in an AX Phase 2 that is **not** the same numbering as Linear
-Phase 2 (see [`linear-roadmap-mapping.md`](./linear-roadmap-mapping.md)). What runs
-today is the three-tool stdio slice.
+The three-tool stdio MCP v1 (docs/doctor/permissions) is the AX Phase 2
+slice. Dev inspect/trace remain follow-ups once the dev-mode channel exists.
+AX Phase 2 is **not** Linear Phase 2 (see
+[`linear-roadmap-mapping.md`](./linear-roadmap-mapping.md)).
 
 ### `$VARS`
 
@@ -585,7 +612,7 @@ hygiene check fails if `/.github/` is ignored (`tools/ci_hygiene.rs`).
 | Action pins | Full 40-char SHAs; tag in the trailing comment (`tools/ci_hygiene.rs` rejects unpinned `uses:`) |
 | Gitleaks | OSS CLI 8.30.1 tarball + `sha256sum -c` (`551f6fc8…`). **Not** `gitleaks/gitleaks-action` (that Action needs `GITLEAKS_LICENSE` on org repos, per the gitleaks-action README) |
 | `.github/CODEOWNERS` | `Cargo.toml` / `Cargo.lock` / `rust-toolchain.toml` / `.github/` / `keld-guard` / `keld-ipc`. Owners are named users until `@gyldlab/keld-maintainers` exists (file header: unknown teams make CODEOWNERS a no-op) |
-| `.github/PULL_REQUEST_TEMPLATE.md` | Summary, spec refs, the five review gates, gate commands, platforms, perf |
+| `.github/PULL_REQUEST_TEMPLATE.md` | Summary, spec refs, the five review gates, tests, platforms, perf |
 | `.github/ISSUE_TEMPLATE/` | bug.yml, feature.yml, config.yml (Linear link for implementation work) |
 | `.github/dependabot.yml` | `github-actions` weekly. Cargo is **not** auto-bumped: each crate dep is a review gate; deny already alerts on advisories |
 
@@ -604,7 +631,8 @@ the same change as an unrelated in-flight review.
 
 ## 10. First-principles and YAGNI tests
 
-Quoted from `AGENTS.md` § Working invariants (these **do** bind agents):
+The tests that we chose at the time. The rules that bind today are in `AGENTS.md`
+§ Engineering principles and § Working invariants:
 
 1. Decompose every design to OS / process / memory / trust-boundary facts across
    host / Bun child / webview. If it does not change who owns a handle, who can

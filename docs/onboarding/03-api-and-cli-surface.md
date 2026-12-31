@@ -53,7 +53,8 @@ non-Unicode argument is **`KELD-CLI-051`**, exit **2**, before any verb is selec
 | `keld hello` | `keld_core::run_hello_window` | opens the WKWebView hello window (macOS) |
 | `keld ipc-echo` | `main.rs::run_ipc_echo_demo` | in-process kipc round-trip demo |
 | `keld ipc-client echo --link <path>` | [`echo_link.rs`](../../crates/keld-core/src/echo_link.rs) | one-shot echo against an existing app-link; the hello template speaks kipc via `AppLinkSession` instead |
-| `keld build` / `migrate` / `gen` / `ext` | [`verb.rs`](../../crates/keld-cli/src/verb.rs) | **`KELD-CLI-045`**, usage, exit **2** — reserved, not live |
+| `keld build --target macos-arm64 [--aot]` | [`build.rs`](../../crates/keld-cli/src/build.rs) | local ad-hoc signed macOS app and disk image; [architecture 06 §3](../architecture/06-runtime-and-tooling.md#3-keld-pack-packaging--cross-compilation) describes `--aot` |
+| `keld migrate` / `gen` / `ext` | [`verb.rs`](../../crates/keld-cli/src/verb.rs) | **`KELD-CLI-045`**, usage, exit **2** — reserved, not live |
 | anything else | [`verb.rs`](../../crates/keld-cli/src/verb.rs) | **`KELD-CLI-046`**, usage, exit **2** |
 
 ### 1.3 `keld --version`
@@ -75,17 +76,18 @@ keld 0.0.1 (pre-alpha)
 commands:
   create <name>   Scaffold the hello-world template
   dev             Run the app (Bun main + IPC echo + window)
+  build --target macos-arm64 [--aot]  Produce a locally signed macOS app and DMG
   doctor [--json] Check local toolchain and project layout
   mcp serve       Speak MCP over stdio (doctor/docs/permissions)
   hello           Open the macOS WKWebView hello window
   ipc-echo        Run the typed kipc echo round-trip demo
   ipc-client      Internal: kipc client helpers for templates
   --version       Print version
-reserved (not live): build, migrate, gen, ext
+reserved (not live): migrate, gen, ext
 ```
 
 Two things worth knowing: the usage block goes to **stderr**, not stdout, and running
-with no arguments exits **0**. A reserved verb (`migrate`, `build`, `gen`, `ext`)
+with no arguments exits **0**. A reserved verb (`migrate`, `gen`, `ext`)
 prints **`KELD-CLI-045`** first, then the same block, and exits **2**. A garbage verb
 prints **`KELD-CLI-046`** first, then the same block, and exits **2**.
 
@@ -296,7 +298,9 @@ rendering `HELLO_HTML`, and blocks until you close it. Equivalent to
 `just hello` / `cargo run -p keld-host --bin keld-host -- --hello`, which goes through the host binary
 instead of the CLI. Extra arguments are `KELD-CLI-044` (exit 2) so a typo cannot
 open the tao event loop. `keld-host --hello` accepts optional `--title <name>` /
-`--title=<name>` and rejects anything else the same way.
+`--title=<name>`, in any order after the program path, and rejects anything else the
+same way. `keld_core::host_hello_requested` owns that one position rule on every OS;
+`--title --hello` is refused because a `--title` value may not start with `-`.
 
 This document did not run it (it blocks on a window). Off macOS/Windows/Linux the call
 returns `WvError::UnsupportedPlatform`, whose `Display` impl in
@@ -376,12 +380,11 @@ Codes are `KELD-<AREA>-<NNN>`, and by convention every message states the fix
 | `KELD-CLI-030/031/032` | `dev.rs` | dev I/O error / dev session failed / environment checks failed |
 | `KELD-CLI-040` | `main.rs` | `ipc-client echo` called without `--link` |
 | `KELD-CLI-044` | `flags.rs` | unknown `create` / `dev` / `doctor` / `hello` flag (exit 2); `--template` / `--watch` / `--permissions` are not live |
-| `KELD-CLI-045` | `verb.rs` | reserved verb `build` / `migrate` / `gen` / `ext` is not implemented (exit 2) |
+| `KELD-CLI-045` | `verb.rs` | reserved verb `migrate` / `gen` / `ext` is not implemented (exit 2) |
 | `KELD-CLI-046` | `verb.rs` | unknown command (exit 2) |
 | `KELD-CLI-051` | `keld_core::unicode_args` ([`argv.rs`](../../crates/keld-core/src/argv.rs)) | a process argument, including the program path, is not valid Unicode; refused by position without echoing its bytes (exit 2) |
 | `KELD-IPC-001..007` | [`keld-ipc/src/lib.rs`](../../crates/keld-ipc/src/lib.rs) | I/O · bad frame header · codec · payload too large · protocol error · I/O deadline · HELLO session token |
 | `KELD-WV-001..008,010` | [`keld-wv/src/error.rs`](../../crates/keld-wv/src/error.rs) | unsupported platform · window · webview · event loop · navigate · script · unknown webview id · WebView2 runtime · Linux GPU preparation |
-| `KELD-WV-011/012/013`, `KELD-API-001/002` | macOS `window.keld.invoke` rejections ([§5.5](#55-page-calls-to-bun-on-macos-outcomes-and-the-resend-rule)) | refused before any write · definitely not dispatched · outcome unknown · app call failed (may have run) · no handler registered (no app code ran) |
 | `KELD-MCP010..014` | `keld mcp` `keld_permissions_explain` | manifest missing · parse · unknown principal · unreadable · `channel` not evaluated in v0 |
 
 The `KELD-WV-*` messages are covered by a test that asserts both the code and the fix
@@ -779,55 +782,6 @@ relaunch. The stock entry makes the single call shown above; `crates/keld-cli/te
 remains the faster windowless diagnostic contract.
 
 ---
-
-### 5.5 Page calls to Bun on macOS: outcomes and the resend rule
-
-On macOS, a page reaches its Bun handler with `window.keld.invoke(1, bytes)`, and the
-handler is registered with `channels.handle(echoChannel, handler)` from `@keld/api`.
-Windows and Linux have no renderer bridge yet. A rejection is an `Error` whose
-`message` starts with `"<code>: "` and whose own `code` property is that same code, so
-the page reads `err.code` and never parses the message or branches on its detail.
-The codes, their proof and the resend rule are owned by
-[`gh1095-request-error-codes.md`](../specs/gh1095-request-error-codes.md) §4.2 and §4.4:
-
-| `err.code` | What Keld can prove | What the page may do |
-|---|---|---|
-| `KELD-WV-011` | refused before any write: invalid call, busy, stale document, undeclared channel, or the app is quitting | never resend automatically; a new call from a later user action is a new request |
-| `KELD-WV-012` | definitely not dispatched: no application generation was admitted | resend once, as a new invoke, after a later user action or a reliable app signal; never from a timer or retry loop |
-| `KELD-WV-013` | outcome unknown: the write was attempted, the link ended after it, or the page navigated while the call was pending | never resend automatically, unless the call is made safe (below) |
-| `KELD-API-002` | no handler was registered, so no app code ran | fix the registration order, then resend once |
-| `KELD-API-001` | the call reached the app and failed; the handler may have run | as `KELD-WV-013` |
-| anything else | treat it as outcome unknown | as `KELD-WV-013` |
-
-Keld never resends a call. A second `KELD-WV-012` or a `KELD-API-002` on the resend is
-shown to the user and not resent again.
-
-Register every handler synchronously at module top level, before the first
-`app.whenReady()` and before any `fs` or `auth` call. The app link opens only on those
-calls, so no host call can arrive before the handler exists. A handler registered inside
-`whenReady().then(...)` leaves a window, after every start and restart, in which calls
-get `KELD-API-002`.
-
-```ts
-import { app, channels, echoChannel } from "@keld/api";
-
-channels.handle(echoChannel, handleEcho); // first: no link exists yet
-await app.whenReady();                    // then: opens the link
-```
-
-A `KELD-WV-013` or `KELD-API-001` call is safe to resend only in one of two ways, both
-owned by the app:
-
-- **Idempotency key.** The page puts its own key (for example
-  `crypto.randomUUID()` per user action) in the payload and keeps it across the
-  resend. The handler records `(key, result)` in the same durable transaction as the
-  effect, returns the stored result for a repeated key, and passes the key on to any
-  external API.
-- **Status check.** The app's own handler reads that durable record and confirms the
-  effect did not happen before the page resends.
-
-An in-memory map does not make either safe: it dies with the Bun process that crashed.
-Keld ships no key store, dedup helper or status API, and never reads the key.
 
 ## 6. Where to go next
 

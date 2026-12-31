@@ -80,20 +80,14 @@ impl RecoveryObserver {
 
     pub(super) fn accept_wait(&mut self, path: &str, stream: TcpStream) -> Option<Value> {
         if let Some(identity) = path.strip_prefix("/recovery-pending/") {
-            return Some(self.hold(
-                identity,
-                stream,
-                "recovery-handler-pending",
-                "application-handler-only",
-            ));
-        }
-        if let Some(identity) = path.strip_prefix("/recovery-register/") {
-            return Some(self.hold(
-                identity,
-                stream,
-                "recovery-registration-pending",
-                "before-handler-registration",
-            ));
+            let (pid, nonce) = identity.split_once('/').expect("pending handler identity");
+            let pid = pid.parse::<u32>().expect("owned pending handler PID");
+            assert!(self.admitted.contains(&pid));
+            assert_eq!(nonce.len(), 32);
+            assert!(nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            assert!(self.pending.replace((pid, stream)).is_none());
+            return Some(serde_json::json!({"phase":"recovery-handler-pending",
+                "pid":pid,"nonce":nonce,"barrier":"application-handler-only"}));
         }
         if path == "/recovery-page" {
             assert!(self.page.replace(stream).is_none(), "one real page wait");
@@ -106,26 +100,10 @@ impl RecoveryObserver {
             assert!(self.quits.insert(pid, stream).is_none());
             assert!(self.quits.len() <= 2);
         } else {
-            panic!("unexpected recovery fixture route {path}");
+            panic!("unexpected recovery fixture route");
         }
         self.respond_ready();
         None
-    }
-
-    /// Hold one admitted app's fixture wait until `RetirePending(pid)` drops
-    /// it: the handler's own body (`/recovery-pending`) or, for GH-1095
-    /// AT-API2b, the gap inside `whenReady` before the handler is registered
-    /// (`/recovery-register`). One held wait at a time; the report names which.
-    fn hold(&mut self, identity: &str, stream: TcpStream, phase: &str, barrier: &str) -> Value {
-        let (pid, nonce) = identity
-            .split_once('/')
-            .expect("held fixture wait identity");
-        let pid = pid.parse::<u32>().expect("owned held wait PID");
-        assert!(self.admitted.contains(&pid));
-        assert_eq!(nonce.len(), 32);
-        assert!(nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert!(self.pending.replace((pid, stream)).is_none());
-        serde_json::json!({"phase":phase,"pid":pid,"nonce":nonce,"barrier":barrier})
     }
 
     fn respond_ready(&mut self) {
@@ -146,4 +124,32 @@ impl RecoveryObserver {
             respond(&mut stream, "quit");
         }
     }
+}
+
+#[test]
+fn unexpected_route_failure_does_not_report_private_route() {
+    use std::net::TcpListener;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).expect("owned listener");
+    let client =
+        TcpStream::connect(listener.local_addr().expect("local address")).expect("owned client");
+    let (stream, _) = listener.accept().expect("owned accepted peer");
+    let (_send, receive) = mpsc::channel();
+    let mut observer = RecoveryObserver::new(receive);
+    let failure = catch_unwind(AssertUnwindSafe(|| {
+        observer.accept_wait("/unexpected/PRIVATE_FIXTURE_DO_NOT_LOG", stream);
+    }));
+    let Err(payload) = failure else {
+        panic!("unexpected route must be refused")
+    };
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+    assert!(
+        message == Some("unexpected recovery fixture route"),
+        "fixed diagnostic expected"
+    );
+    drop(client);
 }

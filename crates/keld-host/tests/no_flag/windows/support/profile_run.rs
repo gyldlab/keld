@@ -5,7 +5,7 @@
 
 use super::control::{
     accept_control_or_host_failure, parse_descendant_pid, read_control_line,
-    read_control_line_or_host_failure,
+    read_control_line_or_host_failure, read_ready_or_host_failure,
 };
 use super::installed::InstalledApp;
 use super::process::process_exists;
@@ -15,7 +15,7 @@ use super::profile_response::state_redirect_html;
 use super::profile_server::ProfileStateServer;
 use super::signed_process::SignedStateProcessGuard;
 use super::window::wait_for_host_window;
-use crate::PRODUCT_DEADLINE;
+use crate::{PRODUCT_DEADLINE, startup_kill_switch, ui_end_kill_switch};
 use serde_json::Value;
 use std::fs;
 use std::io::{BufReader, Write};
@@ -41,7 +41,9 @@ pub(crate) fn run_signed_profile_state_case(
     run_nonce: &str,
     case: &SignedProfileStateCase<'_>,
 ) {
-    let deadline = Instant::now() + PRODUCT_DEADLINE;
+    // One kill switch from launch to the renderer's state report, which the initial
+    // navigation makes only after the host's WebView2 startup.
+    let deadline = Instant::now() + startup_kill_switch();
     state_server.expect_case(case.name, deadline);
     let run = SignedProfileStateRun::start(
         fixture,
@@ -91,7 +93,6 @@ pub(crate) struct SignedProfileStateRun {
     pub(crate) process: SignedStateProcessGuard,
     reader: BufReader<TcpStream>,
     pub(crate) bun_pid: u32,
-    deadline: Instant,
     case_name: String,
     installed: InstalledApp,
 }
@@ -177,7 +178,7 @@ impl SignedProfileStateRun {
         process.observe_bun(bun_pid);
         assert_eq!(parse_descendant_pid(&read_control_line(&mut reader)), 0);
         assert_eq!(
-            read_control_line_or_host_failure(&mut reader, process.child_mut(), "state READY"),
+            read_ready_or_host_failure(&mut reader, process.child_mut(), "state READY"),
             "READY"
         );
         assert_eq!(
@@ -193,34 +194,20 @@ impl SignedProfileStateRun {
             process,
             reader,
             bun_pid,
-            deadline,
             case_name: case.name.to_owned(),
             installed,
         }
     }
 
-    pub(crate) fn finish(self) {
-        let deadline = self.deadline;
-        self.finish_with_deadlines(deadline, None);
-    }
-
-    /// Finish a retained concurrent run without censoring the browser release barrier.
-    pub(crate) fn finish_after_retention(self) {
-        // The window and each control read retain the existing product deadline.
-        // The separate outer host-reap watchdog starts after LINK_EOF and covers
-        // the live-browser shutdown hang guard (BROWSER_SHUTDOWN_HANG_GUARD) plus the
-        // post-exit grace (BROWSER_EXIT_GRACE), plus margin: re-derive this budget
-        // whenever either constant changes. It must stay below the nextest per-test
-        // terminate timeout (slow-timeout period x terminate-after, .config/nextest.toml).
-        self.finish_with_deadlines(
-            Instant::now() + PRODUCT_DEADLINE,
-            Some(Duration::from_mins(6)),
-        );
-    }
-
-    fn finish_with_deadlines(mut self, deadline: Instant, reap_budget: Option<Duration>) {
+    /// Quits the run and reaps its host without censoring the browser release barrier.
+    pub(crate) fn finish(mut self) {
+        // The window and each control read keep the per-step product deadline. The
+        // host reap starts after LINK_EOF and includes the UI end, so it reads that
+        // rule's one owner (`ui_end_kill_switch`), which stays below the nextest
+        // per-test terminate timeout (slow-timeout period x terminate-after,
+        // .config/nextest.toml).
         let host_pid = self.process.host_pid();
-        let _window = wait_for_host_window(host_pid, deadline);
+        let _window = wait_for_host_window(host_pid, Instant::now() + PRODUCT_DEADLINE);
         self.reader
             .get_mut()
             .write_all(b"QUIT\n")
@@ -231,8 +218,7 @@ impl SignedProfileStateRun {
             .expect("flush state host Quit");
         assert_eq!(read_control_line(&mut self.reader), "QUIT_REPLY");
         assert_eq!(read_control_line(&mut self.reader), "LINK_EOF");
-        let reap_deadline = reap_budget.map_or(deadline, |budget| Instant::now() + budget);
-        let status = self.process.wait(reap_deadline);
+        let status = self.process.wait(Instant::now() + ui_end_kill_switch());
         assert!(
             status.success(),
             "{} host exited with {status}",
@@ -316,9 +302,33 @@ pub(crate) fn actual_webview_process(
     expected_udf: &Path,
     deadline: Instant,
 ) -> Value {
-    const PROCESS_QUERY: &str = r#"
+    actual_webview_process_selected(host_pid, expected_host, expected_udf, None, deadline)
+}
+
+/// Validates one independently selected, already-retained browser object when
+/// an older browser from the same environment may still be alive.
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+pub(crate) fn actual_webview_process_for_pid(
+    host_pid: u32,
+    expected_host: &Path,
+    expected_udf: &Path,
+    browser_pid: u32,
+    deadline: Instant,
+) -> Value {
+    assert_ne!(browser_pid, 0, "selected browser identity");
+    actual_webview_process_selected(
+        host_pid,
+        expected_host,
+        expected_udf,
+        Some(browser_pid),
+        deadline,
+    )
+}
+
+const ACTUAL_WEBVIEW_PROCESS_QUERY: &str = r#"
 $ErrorActionPreference = 'Stop'
 $hostPid = [int]$env:KELD_PROFILE_HOST_PID
+$selectedBrowser = if ([string]::IsNullOrEmpty($env:KELD_PROFILE_BROWSER_PID)) { 0 } else { [int]$env:KELD_PROFILE_BROWSER_PID }
 $expected = [IO.Path]::GetFullPath($env:KELD_EXPECTED_UDF).TrimEnd('\')
 $all = @(Get-CimInstance Win32_Process)
 $observedHost = $all | Where-Object { [int]$_.ProcessId -eq $hostPid } | Select-Object -First 1
@@ -327,30 +337,54 @@ $candidates = @()
 foreach ($process in $all) {
   if ($process.Name -ne 'msedgewebview2.exe' -or [string]::IsNullOrEmpty($process.CommandLine)) { continue }
   if ([int]$process.ParentProcessId -ne $hostPid) { continue }
+  if ($selectedBrowser -ne 0 -and [int]$process.ProcessId -ne $selectedBrowser) { continue }
   $match = [regex]::Match($process.CommandLine, '--user-data-dir(?:=|\s+)(?:"([^"]+)"|(\S+))')
   $actual = if ($match.Groups[1].Success) { $match.Groups[1].Value } elseif ($match.Groups[2].Success) { $match.Groups[2].Value } else { '' }
   $candidates += @{ browser_pid = [int]$process.ProcessId; parent_pid = [int]$process.ParentProcessId; user_data_folder = $actual }
   $folder = if ([string]::IsNullOrEmpty($actual)) { '' } else { [IO.Path]::GetFullPath($actual).TrimEnd('\') }
   $nested = [IO.Path]::GetFullPath((Join-Path $expected 'EBWebView')).TrimEnd('\')
   if ([string]::IsNullOrEmpty($folder) -or ($folder -ine $expected -and $folder -ine $nested)) { continue }
-  [Console]::WriteLine((@{ host_image = $observedHost.ExecutablePath; browser_pid = [int]$process.ProcessId; parent_pid = [int]$process.ParentProcessId; user_data_folder = $actual; candidates = $candidates } | ConvertTo-Json -Compress))
+  $image = $process.ExecutablePath
+  if ([string]::IsNullOrEmpty($image)) { throw 'actual browser image path is unavailable' }
+  $imageFile = Get-Item -LiteralPath $image
+  $imageHash = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash.ToLowerInvariant()
+  [Console]::WriteLine((@{ host_image = $observedHost.ExecutablePath; browser_pid = [int]$process.ProcessId; parent_pid = [int]$process.ParentProcessId; browser_created_utc = $process.CreationDate.ToUniversalTime().ToString('o'); browser_image = $image; browser_image_version = $imageFile.VersionInfo.FileVersion; browser_image_sha256 = $imageHash; browser_image_bytes = $imageFile.Length; user_data_folder = $actual; candidates = $candidates } | ConvertTo-Json -Compress))
   exit 0
 }
 [Console]::WriteLine((@{ host_image = $observedHost.ExecutablePath; candidates = $candidates } | ConvertTo-Json -Compress))
 "#;
+
+fn actual_webview_process_selected(
+    host_pid: u32,
+    expected_host: &Path,
+    expected_udf: &Path,
+    selected_browser: Option<u32>,
+    deadline: Instant,
+) -> Value {
     loop {
-        let output = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", PROCESS_QUERY])
+        let mut command = Command::new("powershell.exe");
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                ACTUAL_WEBVIEW_PROCESS_QUERY,
+            ])
             .env("KELD_PROFILE_HOST_PID", host_pid.to_string())
-            .env("KELD_EXPECTED_UDF", expected_udf)
-            .output()
-            .expect("query actual WebView2 process and command line");
+            .env("KELD_EXPECTED_UDF", expected_udf);
+        if let Some(pid) = selected_browser {
+            command.env("KELD_PROFILE_BROWSER_PID", pid.to_string());
+        } else {
+            command.env_remove("KELD_PROFILE_BROWSER_PID");
+        }
+        let output = super::process::bounded_output(&mut command, deadline)
+            .expect("bounded actual WebView2 process and command-line query");
         assert!(
             output.status.success(),
             "WebView2 process query failed: {}",
-            String::from_utf8_lossy(&output.stderr)
+            output.stderr
         );
-        let stdout = String::from_utf8(output.stdout).expect("process query output UTF-8");
+        let stdout = output.stdout;
         let evidence: Value = serde_json::from_str(stdout.trim()).expect("process query JSON");
         if let (Some(host_image), Some(browser_pid), Some(parent_pid), Some(folder)) = (
             evidence["host_image"].as_str(),
@@ -373,6 +407,33 @@ foreach ($process in $all) {
                     || same_windows_path(Path::new(folder), &expected_udf.join("EBWebView")),
                 "observed WebView2 UDF differs from expected path: {evidence}"
             );
+            for field in [
+                "browser_image",
+                "browser_image_version",
+                "browser_created_utc",
+            ] {
+                assert!(
+                    evidence[field]
+                        .as_str()
+                        .is_some_and(|value| !value.is_empty()),
+                    "actual browser artifact field {field} is unavailable: {evidence}"
+                );
+            }
+            assert!(
+                evidence["browser_image_sha256"]
+                    .as_str()
+                    .is_some_and(|value| {
+                        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    }),
+                "actual browser image hash is invalid: {evidence}"
+            );
+            assert!(
+                evidence["browser_image_bytes"]
+                    .as_u64()
+                    .is_some_and(|bytes| bytes > 0),
+                "actual browser image is empty: {evidence}"
+            );
+            println!("KELD_GH1188_NATIVE_ARTIFACTS {evidence}");
             return evidence;
         }
         assert!(

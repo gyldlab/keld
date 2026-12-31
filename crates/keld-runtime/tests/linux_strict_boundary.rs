@@ -1,9 +1,19 @@
 //! Real-Linux KEL-78/T4 strict-profile acceptance.
 
 #![cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#![allow(unsafe_code)] // hostile test invokes denied Linux syscalls directly
-#![allow(clippy::expect_used, clippy::panic)] // OS/process observations are assertion oracles
-#![allow(clippy::zombie_processes)] // host-death fixture deliberately leaves its enrolled descendant live for the external reaper
+#![allow(
+    unsafe_code,
+    reason = "hostile test invokes denied Linux syscalls directly"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "OS/process observations are assertion oracles"
+)]
+#![allow(
+    clippy::zombie_processes,
+    reason = "host-death fixture deliberately leaves its enrolled descendant live for the external reaper"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,6 +69,7 @@ fn linux_strict_probe_helper() {
         }
     }
     if mode == "nested-marker" {
+        assert_runtime_fds_are_closed();
         fs::write("/app/nested-target-ran", b"unexpected\n").expect("write nested target marker");
         return;
     }
@@ -188,9 +199,7 @@ fn linux_strict_host_helper() {
 
 #[test]
 fn strict_profile_constructs_only_from_an_unprivileged_launcher_and_private_root() {
-    let role = tempfile::tempdir().expect("role-private root");
-    fs::set_permissions(role.path(), fs::Permissions::from_mode(0o700))
-        .expect("owner-private role mode");
+    let role = owner_private_tempdir();
     let profile = strict_profile(role.path());
     let _command = profile
         .command(
@@ -202,11 +211,67 @@ fn strict_profile_constructs_only_from_an_unprivileged_launcher_and_private_root
 }
 
 #[test]
+fn strict_spawn_distinguishes_target_exit_from_exec_failure() {
+    let role = owner_private_tempdir();
+    let target = Path::new("/usr/bin/false");
+    let profile = strict_profile_for_program(role.path(), target);
+    let mut child = profile
+        .command(target, &[], &[])
+        .expect("normal target command")
+        .spawn()
+        .expect("ordinary nonzero target must start")
+        .into_child();
+    assert_eq!(
+        child.wait().expect("ordinary target status").code(),
+        Some(1)
+    );
+
+    let missing_interpreter = role.path().join("missing-interpreter");
+    fs::write(&missing_interpreter, b"#!/not-installed/interpreter\n")
+        .expect("write script with unavailable interpreter");
+    fs::set_permissions(&missing_interpreter, fs::Permissions::from_mode(0o500))
+        .expect("mark script executable");
+    let error = profile
+        .command(&missing_interpreter, &[], &[])
+        .expect("missing-interpreter command")
+        .spawn()
+        .expect_err("a failed exec must not return a child");
+    assert!(
+        error
+            .to_string()
+            .contains("launcher could not exec the target"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_profile_rejects_writable_descendant_of_private_ancestor() {
+    let parent = tempfile::tempdir_in("/tmp").expect("private stage ancestor");
+    fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).expect("private mode");
+    let mutable = parent.path().join("mutable");
+    fs::create_dir(&mutable).expect("mutable ancestor");
+    fs::set_permissions(&mutable, fs::Permissions::from_mode(0o770)).expect("mutable mode");
+    let role = mutable.join("role");
+    fs::create_dir(&role).expect("role");
+    fs::set_permissions(&role, fs::Permissions::from_mode(0o700)).expect("role mode");
+    let error = LinuxStrictProfile::new(Path::new("/usr/bin/bwrap"), strict_launcher(), &role)
+        .expect_err("private ancestor must not conceal later replacement authority");
+    assert!(error.to_string().contains("ancestor permits replacement"));
+}
+
+#[test]
+fn strict_profile_rejects_role_without_private_ancestor() {
+    let role = tempfile::tempdir_in("/tmp").expect("shared temporary directory");
+    fs::set_permissions(role.path(), fs::Permissions::from_mode(0o700)).expect("role mode");
+    let error =
+        LinuxStrictProfile::new(Path::new("/usr/bin/bwrap"), strict_launcher(), role.path())
+            .expect_err("sticky-only ancestry must not admit a writable role");
+    assert!(error.to_string().contains("owner-private parent"));
+}
+
+#[test]
 fn strict_profile_rejects_untrusted_inputs_and_setup_failure_runs_no_target() {
-    let root = tempfile::tempdir().expect("negative root");
-    let role = root.path().join("role");
-    fs::create_dir(&role).expect("negative role");
-    fs::set_permissions(&role, fs::Permissions::from_mode(0o700)).expect("negative role mode");
+    let (root, role) = negative_role_fixture();
     let link = root.path().join("bwrap-link");
     symlink("/usr/bin/bwrap", &link).expect("bwrap symlink");
     let error = LinuxStrictProfile::new(&link, strict_launcher(), &role)
@@ -355,7 +420,7 @@ fn pinned_bun_starts_and_writes_only_inside_the_strict_role_root() {
         .output()
         .expect("Bun version");
     assert!(version.status.success());
-    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.4.2");
+    assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.5.0");
     fs::write(
         role.path().join("main.ts"),
         "await Bun.write('/app/bun-strict-ok', 'bun-strict-ok\\n');\nconsole.log('KEL78_BUN_STRICT_PASS');\n",
@@ -387,7 +452,7 @@ fn pinned_bun_starts_and_writes_only_inside_the_strict_role_root() {
         b"bun-strict-ok\n"
     );
     eprintln!(
-        "KELD_LINUX_T4_BUN version=1.4.2 artifact_sha256={} status=passed",
+        "KELD_LINUX_T4_BUN version=1.5.0 artifact_sha256={} status=passed",
         file_sha256(&bun)
     );
 }
@@ -631,8 +696,8 @@ process.exit(0);
 /// `/code/main.ts` and the canonical transport as `/code/kipc-transport.ts`:
 /// exactly the files production binds (arch 06).
 fn start_worker_link_role(
-    role: &tempfile::TempDir,
-    staged: &tempfile::TempDir,
+    role: &OwnerPrivateTempDir,
+    staged: &OwnerPrivateTempDir,
     entry: &str,
     test_hooks: bool,
 ) -> keld_runtime::primary::PrimaryRoleSupervisor {
@@ -835,11 +900,38 @@ fn worker_link_role_missing_its_transport_file_at_open_is_refused_before_the_wor
     );
 }
 
-fn owner_private_tempdir() -> tempfile::TempDir {
-    let role = tempfile::tempdir().expect("role-private root");
+fn negative_role_fixture() -> (tempfile::TempDir, PathBuf) {
+    let root = tempfile::tempdir().expect("negative root");
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
+        .expect("private negative fixture parent");
+    let role = root.path().join("role");
+    fs::create_dir(&role).expect("negative role");
+    fs::set_permissions(&role, fs::Permissions::from_mode(0o700)).expect("negative role mode");
+    (root, role)
+}
+
+struct OwnerPrivateTempDir {
+    role: tempfile::TempDir,
+    _parent: tempfile::TempDir,
+}
+
+impl OwnerPrivateTempDir {
+    fn path(&self) -> &Path {
+        self.role.path()
+    }
+}
+
+fn owner_private_tempdir() -> OwnerPrivateTempDir {
+    let parent = tempfile::tempdir().expect("private stage ancestor");
+    fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700))
+        .expect("private ancestor mode");
+    let role = tempfile::tempdir_in(parent.path()).expect("role-private root");
     fs::set_permissions(role.path(), fs::Permissions::from_mode(0o700))
         .expect("owner-private role mode");
-    role
+    OwnerPrivateTempDir {
+        role,
+        _parent: parent,
+    }
 }
 
 fn strict_profile(role_root: &Path) -> LinuxStrictProfile {
@@ -869,7 +961,7 @@ fn find_bun() -> std::path::PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
         .map(|directory| directory.join("bun"))
         .find(|candidate| candidate.is_file())
-        .expect("pinned Bun 1.4.2 on PATH")
+        .expect("pinned Bun 1.5.0 on PATH")
 }
 
 fn runtime_dependencies(program: &Path) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
@@ -898,7 +990,7 @@ fn runtime_dependencies(program: &Path) -> Vec<(std::path::PathBuf, std::path::P
 }
 
 fn strict_launcher() -> &'static Path {
-    static FIXTURE: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    static FIXTURE: OnceLock<(OwnerPrivateTempDir, PathBuf)> = OnceLock::new();
     let (_, launcher) = FIXTURE.get_or_init(|| {
         let root = owner_private_tempdir();
         let launcher = root.path().join("keld-linux-strict-launcher");
@@ -916,8 +1008,8 @@ fn strict_launcher() -> &'static Path {
 
 fn assert_mutable_launcher_ancestor_rejected(role: &Path) {
     // This negative control needs a publicly reachable ancestor. Inherited TMPDIR
-    // may be behind the managed runner's owner-private barrier, which correctly
-    // makes a mutable descendant safe. TempDir still owns this native fixture.
+    // may be behind the managed runner's owner-private barrier. A barrier does not
+    // make later writable descendants safe. TempDir owns this native fixture.
     let shared = Path::new("/tmp");
     let metadata = fs::symlink_metadata(shared).expect("native shared temp metadata");
     assert!(
@@ -990,9 +1082,9 @@ fn assert_namespace_escape_denied() {
     // only acceptable result is the seccomp-owned EPERM checked immediately.
     assert_eq!(unsafe { unshare(CLONE_NEWUSER) }, -1);
     assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(1));
-    // SAFETY: null clone_args with size zero and invalid setns fd are inert
-    // negative controls; seccomp must reject both before argument validation.
     assert_eq!(
+        // SAFETY: null clone_args with size zero and invalid setns fd are inert
+        // negative controls; seccomp must reject both before argument validation.
         unsafe { syscall(SYS_CLONE3, std::ptr::null::<u8>(), 0_usize) },
         -1
     );
@@ -1003,9 +1095,9 @@ fn assert_namespace_escape_denied() {
 }
 
 fn assert_scm_rights_denied() {
-    // SAFETY: invalid fd and null msghdr are inert; an EPERM result proves the
-    // seccomp layer rejected ancillary-message receive before argument use.
     assert_eq!(
+        // SAFETY: invalid fd and null msghdr are inert; an EPERM result proves the
+        // seccomp layer rejected ancillary-message receive before argument use.
         unsafe { syscall(SYS_RECVMSG, -1_i32, std::ptr::null::<u8>(), 0_i32) },
         -1
     );
@@ -1117,7 +1209,9 @@ fn print_strict_evidence() {
     let profile_material = format!(
         "keld-linux-strict/v1|bwrap={bwrap_sha}|launcher={launcher_sha}|seccompiler=0.5.0|landlock=0.4.7|max-abi=9|net-abi=4|namespaces=user,mount,pid,net|seccomp=two-filter|mount=empty-root|fd=stdio+3+4-preexec"
     );
-    let profile_sha = format!("{:x}", Sha256::digest(profile_material.as_bytes()));
+    let profile_sha = Sha256::digest(profile_material.as_bytes())
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     eprintln!(
         "KELD_LINUX_T4_STRICT kernel={kernel} bwrap={bwrap_version} bwrap_sha256={bwrap_sha} launcher_sha256={launcher_sha} artifact_sha256={artifact_sha} profile_sha256={profile_sha} landlock_net_abi=4 layers=mount,landlock,seccomp cleanup=pid-namespace"
     );
@@ -1125,7 +1219,9 @@ fn print_strict_evidence() {
 
 fn file_sha256(path: &Path) -> String {
     let bytes = fs::read(path).expect("evidence artifact read");
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
 }
 
 fn host_namespace(name: &str) -> OsString {
@@ -1157,7 +1253,7 @@ fn forwarded_strict_environment(mode: &str) -> Vec<(OsString, OsString)> {
 }
 
 fn run_strict_probe(
-    role: &tempfile::TempDir,
+    role: &OwnerPrivateTempDir,
     host_only: &tempfile::TempDir,
 ) -> std::process::Output {
     let abstract_name = format!("keld-relaunch-{}", std::process::id());
@@ -1285,4 +1381,41 @@ fn wait_process_identity_gone(process: &ProcessIdentity, deadline: Instant) {
         );
         std::thread::park_timeout(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn strict_role_mount_keeps_identity_after_profile_and_command_path_replacement() {
+    let root = tempfile::tempdir().expect("private parent");
+    fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))
+        .expect("private identity fixture parent");
+    let role = root.path().join("role");
+    fs::create_dir(&role).expect("role");
+    fs::set_permissions(&role, fs::Permissions::from_mode(0o700)).expect("role mode");
+    let profile = strict_profile(&role);
+    let moved = root.path().join("moved");
+    fs::rename(&role, &moved).expect("move admitted directory");
+    fs::create_dir(&role).expect("replacement");
+    let command = profile
+        .command(
+            &std::env::current_exe().expect("probe program"),
+            &[
+                OsString::from("--exact"),
+                OsString::from("linux_strict_probe_helper"),
+                OsString::from("--nocapture"),
+            ],
+            &[(
+                OsString::from("KELD_LINUX_STRICT_PROBE"),
+                OsString::from("nested-marker"),
+            )],
+        )
+        .expect("prepare command");
+    drop(profile);
+    fs::rename(&moved, root.path().join("retained")).expect("move after command creation");
+    let mut child = command
+        .spawn()
+        .expect("descriptor-backed mount")
+        .into_child();
+    assert!(child.wait().expect("probe exit").success());
+    assert!(root.path().join("retained/nested-target-ran").exists());
+    assert!(!role.join("nested-target-ran").exists());
 }
