@@ -2,6 +2,39 @@
 //! every registered target, and the owner census (gh532 AC10).
 
 use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Scratch directory reserved by this test process before writing any files.
+pub(super) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(super) fn new(prefix: &str) -> io::Result<Self> {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir();
+        let pid = std::process::id();
+        loop {
+            let nonce = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = root.join(format!("{prefix}-{pid}-{nonce}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 use crate::corpus_admission::{admit_bun, admit_libtest};
 use crate::corpus_census::{
@@ -113,14 +146,12 @@ fn doc_snapshots_live_in_one_store() {
 
     // The filesystem probe itself, on a throwaway tree: a corpus directory with its own
     // `doc-snapshots/` is found, one without it is not.
-    let root = std::env::temp_dir().join(format!("keld-compat-store-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(root.join("fixtures/with-copy/doc-snapshots/c/docs/api"))
+    let root = TempDir::new("keld-compat-store").expect("own probe tree");
+    fs::create_dir_all(root.path().join("fixtures/with-copy/doc-snapshots/c/docs/api"))
         .expect("create probe tree");
-    fs::create_dir_all(root.join("fixtures/without-copy")).expect("create probe tree");
-    let with_copy = has_local_snapshots(&root, "fixtures/with-copy");
-    let without_copy = has_local_snapshots(&root, "fixtures/without-copy");
-    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.path().join("fixtures/without-copy")).expect("create probe tree");
+    let with_copy = has_local_snapshots(root.path(), "fixtures/with-copy");
+    let without_copy = has_local_snapshots(root.path(), "fixtures/without-copy");
     assert!(
         matches!(with_copy, Ok(true)),
         "a corpus-local doc-snapshots/ must be found: {with_copy:?}"
