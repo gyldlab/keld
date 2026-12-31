@@ -2686,6 +2686,10 @@ mod tests {
             script(PAGE_FACADE_SCRIPT),
             script(ISOLATED_BRIDGE_SCRIPT),
         );
+        let program = format!(
+            "const ORIGINAL = {}; {program}",
+            serde_json::to_string(&render_isolated_source(true, ADMITTED)).expect("script"),
+        );
         let output = std::process::Command::new("bun")
             .args(["-e", &program])
             .output()
@@ -2731,24 +2735,30 @@ mod tests {
     fn only_the_sending_document_and_request_settle_a_native_result() {
         let output = run_bridge_scripts(
             r#"
-            const on = {}; const world = {};
-            const window = {
-              webkit: { messageHandlers: { __keld_wv_link_v1: { postMessage() {} } } },
-              postMessage: (m) => console.log(`${m.request}|${m.ok}`),
-              addEventListener(kind, run) { on[kind] = run; },
-            };
-            new Function("window", "globalThis", ISOLATED)(window, world);
-            world.__keldBridgeNativeBind("successor");
-            on.message({ source: window, data: { __keldRelay: "invoke-v1", request: 1, channel: 1, payload: [] } });
-            const result = (document, request, ok) =>
-              world.__keldBridgeNativeResult({ document, request, ok });
-            result("predecessor", 1, false);
-            result("successor", 2, false);
-            result("successor", 1, true);
-            result("successor", 1, false);
+            for (const [source, deliver] of [
+              [ISOLATED, (world, document, request, ok) =>
+                world.__keldBridgeNativeResult({ document, request, ok })],
+              [ORIGINAL, (world, document, request, ok) =>
+                world.__keldBridgeV2Result({ v: 2, kind: "invoke-result", document, request,
+                  result: { status: ok ? "reply" : "error" } })],
+            ]) {
+              const on = {}; const world = {};
+              const window = {
+                webkit: { messageHandlers: { __keld_wv_link_v1: { postMessage() {} } } },
+                postMessage: (m) => console.log(`${m.request}|${m.ok}`),
+                addEventListener(kind, run) { on[kind] = run; },
+              };
+              new Function("window", "globalThis", source)(window, world);
+              world.__keldBridgeNativeBind("successor");
+              on.message({ source: window, data: { __keldRelay: "invoke-v1", request: 1, channel: 1, payload: [] } });
+              deliver(world, "predecessor", 1, false);
+              deliver(world, "successor", 2, false);
+              deliver(world, "successor", 1, true);
+              deliver(world, "successor", 1, false);
+            }
             "#,
         );
-        assert_eq!(output, "1|true\n");
+        assert_eq!(output, "1|true\n1|true\n");
     }
 
     /// GH-508 criterion 12: the admitted id is the one the host passes at
