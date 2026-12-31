@@ -46,6 +46,21 @@ fn tail_owner(
     observations
 }
 
+/// Block until Core's current and transition guards are free. A `try_lock`
+/// races the owner thread that is just leaving its guarded section. Called
+/// while the physical write is held, so a guard spanning that write hangs and
+/// the test runner reports it.
+fn guards_released(router: &crate::app_session::PrimaryRouterHandle) {
+    drop(router.current.lock().expect("current guard released"));
+    drop(
+        router
+            .shutdown
+            .transition
+            .lock()
+            .expect("transition guard released"),
+    );
+}
+
 #[test]
 #[cfg_attr(
     windows,
@@ -108,8 +123,8 @@ fn written_ready_commits_before_quit_and_stopped_reader_still_owes_its_drain_rep
         .expect("Quit waits at exact Ready commit");
     assert!(router.shutdown.is_running());
     assert!(!router.window_ready.load(Ordering::Acquire));
-    assert!(router.current.try_lock().is_ok());
-    assert!(router.shutdown.transition.try_lock().is_ok());
+    // The hook fires just before the Condvar wait releases its guard.
+    guards_released(&router);
     let writer = router.primary_writer_owner().expect("one primary writer");
     let (quit_dequeued, quit_write) = writer.hold_next_dequeue_for_test();
     ready_resume.send(()).expect("allow canonical Ready commit");
@@ -120,9 +135,9 @@ fn written_ready_commits_before_quit_and_stopped_reader_still_owes_its_drain_rep
     quit_dequeued
         .recv_timeout(Duration::from_secs(3))
         .expect("Quit uses the sole physical writer");
+    // The writer can dequeue before Quit leaves its guarded enqueue.
+    guards_released(&router);
     let reader_stopped = caller.reader_stop.load(Ordering::Acquire);
-    let current_unlocked = router.current.try_lock().is_ok();
-    let transition_unlocked = router.shutdown.transition.try_lock().is_ok();
     let no_ui_exit = windows.try_recv().is_err();
     // A red assertion must not strand the physical worker at this barrier.
     quit_write.send(()).expect("release actual Quit write");
@@ -131,7 +146,6 @@ fn written_ready_commits_before_quit_and_stopped_reader_still_owes_its_drain_rep
         reader_stopped,
         "actual accepted Quit stops its registered reader"
     );
-    assert!(current_unlocked && transition_unlocked);
     assert!(
         no_ui_exit,
         "UI exit cannot overtake the owed physical reply"
@@ -154,8 +168,7 @@ fn written_ready_commits_before_quit_and_stopped_reader_still_owes_its_drain_rep
     drain_dequeued
         .recv_timeout(Duration::from_secs(3))
         .expect("ERR024 uses the same writer after reader stop");
-    assert!(router.current.try_lock().is_ok());
-    assert!(router.shutdown.transition.try_lock().is_ok());
+    guards_released(&router);
     drain_write.send(()).expect("release actual drain reply");
     let (header, body) =
         keld_ipc::link::read_frame(&mut peer).expect("physical drained Call error");
