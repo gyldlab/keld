@@ -4637,6 +4637,7 @@ fn linux_strict_primary_config_x86(
     profile = bind_linux_kipc_transport(profile, root)?;
 
     let config = PrimaryRoleConfig::new(bun)
+        .arg("--no-install")
         .arg("run")
         .arg(LINUX_BUN_ENTRY)
         .env("HOME", "/app")
