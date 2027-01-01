@@ -1170,15 +1170,15 @@ fn cleanup_early_attachment(
             };
             match observed.detach() {
                 Ok(_) => DmgCopyFailure::Clean(failure),
-                Err(error) => {
-                    let retry = observed.retry_owned_detach(dmg);
-                    DmgCopyFailure::after_detach_failure(
+                Err(error) => match observed.retry_owned_detach(dmg) {
+                    Ok(()) => DmgCopyFailure::Clean(failure),
+                    retry => DmgCopyFailure::after_detach_failure(
                         &MacosPackError::new("DMG cleanup", format!("{failure}; {error}")),
                         &observed.device,
                         mountpoint,
                         retry,
-                    )
-                }
+                    ),
+                },
             }
         }
         Ok(None) => DmgCopyFailure::Clean(failure),
@@ -1209,7 +1209,10 @@ impl MountedImage {
         match recover_observed_attachment(dmg)? {
             None => Ok(()),
             Some(device) if device == self.device => run_with_timeout(
-                command("/usr/bin/hdiutil").arg("detach").arg(&device),
+                // Another process can hold a file of this private volume.
+                command("/usr/bin/hdiutil")
+                    .args(["detach", "-force"])
+                    .arg(&device),
                 "DMG bounded error cleanup",
                 Duration::from_secs(15),
             )

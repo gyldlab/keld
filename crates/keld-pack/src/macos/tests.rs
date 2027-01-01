@@ -746,8 +746,11 @@ fn a_failed_image_creation_detaches_the_volume_it_leaves() {
     create().expect("first image");
     // A killed `hdiutil create` leaves its image attached at this same path.
     // Attaching the finished image gives that state without a timed kill.
+    let mount = root.join("mounted");
+    fs::create_dir(&mount).expect("mount folder");
     let attached = Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-nomount", "-readonly"])
+        .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+        .arg(&mount)
         .arg(&image)
         .output()
         .expect("attach fixture image");
@@ -761,9 +764,16 @@ fn a_failed_image_creation_detaches_the_volume_it_leaves() {
     };
     assert!(listed(), "the fixture image must be attached first");
 
+    // Spotlight or a malware scan can hold a file of that volume.
+    let held = File::open(mount.join("member")).expect("hold the volume");
     let failure = create().expect_err("the image already exists");
+    drop(held);
 
     assert!(!listed(), "{failure:?}");
+    assert!(
+        matches!(&failure, DmgCopyFailure::Clean(error) if error.phase == "DMG creation"),
+        "the caller needs the cause, to try a busy creation again: {failure:?}"
+    );
 }
 
 /// Hold the first working volume until the native command finishes. Release
