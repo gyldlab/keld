@@ -343,8 +343,7 @@ fn analyze(inputs: &FrozenInputs, evidence: &ClassificationSource)
     -> Result<Analysis, AnalysisError>;
 ```
 
-These names describe future CLI-private types.
-They add no package API or wire contract.
+These names describe future CLI-private types and add no package API or wire contract.
 Both CLI and MCP consume one analysis result.
 Reuse `DoctorFinding` and `KeldErrorObject` under #497.
 Allocate any new stable diagnostic codes through the existing registry owner.
@@ -414,7 +413,6 @@ Use isolated temporary resources.
 Use observable barriers for input replacement.
 Run each single-fault control independently.
 Do not reuse the mutated scanner to generate expected output.
-FACT: no runtime, parser, or native test ran for this document.
 
 ### E-1: current source and tracker inspection
 
