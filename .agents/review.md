@@ -4,28 +4,30 @@
 
 Open a PR only to ask for a merge. Unfinished work stays on its pushed branch.
 
-1. Search for the same work: `gh pr list --state all --search "<issue or topic>"`, then
-   `git log origin/main -- <path>` for the paths that you change.
+1. Search for the same work with `gh pr list --state all --limit 300 --search "<issue or topic>"`.
+   Then run `git log origin/main -- <path>` for the paths that you change.
 
    | You find | Do this |
    |---|---|
    | `main` already does it | Open no PR. Update the issue. |
-   | An open PR for it | Add your commits to that PR, or comment there if you do not own it. |
+   | An open PR for it | Add your commits to that PR. If another agent's claim covers it, comment there and stop. If it cannot merge into `main`, replace it as § Finish or close a PR says. |
    | A closed PR for it | Read why it closed. Continue only if that reason is gone. |
 
-2. One issue has one open PR. Its tests, review fixes, CI repairs and docs are commits on that
-   PR. Open a second one only for a separate result that can merge into `main` alone.
-3. Put an audit record, a plan, a progress note or a saved copy on the issue, not in a PR.
-4. Open a spec PR only when its work starts next.
+2. One issue has one open PR. Its tests, docs, review fixes and the repair of a CI failure that
+   it caused are commits on that PR. Open a second one only for a separate result that can
+   merge into `main` alone.
+3. Put an audit record, a plan or a progress note on the issue, not in a PR. If there is no
+   issue, tell the user.
+4. Open a spec PR only when no blocker stops its first task.
 5. An experiment that needs hosted CI gets one draft PR with `DO NOT MERGE` in the title. Use
    the same PR for each variant. Write the result on the issue and close the PR that day.
 
 ## Finish or close a PR
 
-- Before you start new work on an issue, finish its open PR.
 - If your PR replaces another one, list what the old PR has that `main` lacks. Add each part or
   write it on the issue. Then close the old PR with a link, or ask its owner to close it.
-- After 14 days without progress, finish your PR or close it with the reason. Keep the branch.
+- After 14 days without a step toward the merge, finish your PR or close it with the reason.
+  Keep the branch. This does not apply while it waits for a named person or OS.
 
 ## Branch and commit contract
 

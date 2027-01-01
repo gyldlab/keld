@@ -136,7 +136,7 @@ decide.
 - A change is architecture only if it changes who owns a handle, who owns a crash, or who
   creates a principal. Such a change needs a spec.
 - MUST NOT land `todo!()`, `unimplemented!()` or a stub. Keep one concern in each PR.
-- One issue has one open PR. Before you write code or open a PR, search for the same work as
-  [`.agents/review.md`](.agents/review.md) says.
+- One issue has one open PR, except as [`.agents/review.md`](.agents/review.md) allows. Do its
+  search for the same work before you write code or open a PR.
 - Electron compatibility lands its conformance entry before the code.
 - Record a reusable fact in `docs/agents/learnings.md` if it saves more than 10 minutes.

@@ -119,9 +119,9 @@ Agents run on more than one machine, so the tracker shows who owns the work.
 
 - One writer at a time for `Cargo.toml`, `rust-toolchain.toml`, the wire protocol, the
   manifest schema, CI workflows and root `AGENTS.md`. Claim them in "Shared files needed".
-- For other files, the first green PR wins and the later PR rebases.
-- When more than one agent works on an issue, one agent owns the PR. The others give that
-  agent their branch and open no PR.
+- For other files, when two issues overlap, the first green PR wins and the later PR rebases.
+- When more than one agent works on an issue, one agent opens the PR. The others give
+  that agent their branch.
 - Run one Cargo build in each worktree at a time.
 - Give OS acceptance work only to an agent that has that OS.
 
