@@ -90,7 +90,7 @@ No open contract decision remains in this approved scope; the historical approva
 - **Status:** open
 - **Owner:** the schema and permission owners for #452, #453, #491, #502, #541, and #588
 - **Impact:** T-3 cannot implement the owned writes before these admission gates are satisfied.
-- **Check:** Verify role-env grammar and session admission (#452), single-instance schema (#453), the updater adapter (#491), the single package entry (#502), grant admission (#541), and effective Legacy admission (#588).
+- **Check:** Role environment (#452) has no grammar on `main`. The single-instance record, updater adapter check, `exports` map, `el:` literals and Legacy admission have readers on `main`. Before a write, confirm that its owner accepts that exact key.
 
 ### B-2: Installed and native qualification
 

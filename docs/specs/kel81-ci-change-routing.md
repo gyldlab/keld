@@ -1,7 +1,7 @@
 # Spec: CI change-based dependency routing
 
 Status: approved
-Linear: KEL-81 · Owner: GYLDLAB · Updated: 2026-08-19
+Linear: KEL-81 · Owner: GYLDLAB · Updated: 2026-12-29
 
 ## 1. Goal & non-goals
 
@@ -72,9 +72,14 @@ authority, process ownership, permissions, wire bytes, or performance claims.
   package selection. Workflow/router edits select the full workspace, including GTK
   consumers on Ubuntu (#630, landed in #642). Unknown and lockfile inputs retain
   fail-safe GTK coverage. Preserve the native macOS MSRV check without apt.
-  [KEL-313](kel313-tia-validation-units.md) E-2 adds MSRV to the existing Ubuntu Rust
-  job and reuses its dependency setup. The integrated route requires review and hosted
-  CI. Linux GUI smoke retains its apt step when the host graphical contract is affected.
+  The Ubuntu Rust job reuses its dependencies for MSRV. Linux GUI smoke retains its apt step.
+- For a PR, compare the checked-out merge with its own first parent after verifying its
+  identity and ordered parents. An unverified preview selects all lanes.
+  [KEL-313 D-1](kel313-tia-validation-units.md#d-1-reuse-existing-owners) governs a main
+  that advanced after the event. A push compares the before and after commits.
+  Rust changes retain Cargo reverse dependencies.
+- A test that scans other crates selects its own package. That scan alone does not
+  change its library. Expand actual Cargo changes independently, including dev dependencies.
 - Build graph, workflow, router and unknown inputs fail safe to all affected lanes.
   `gitleaks` is unconditional because secret ownership includes every changed file.
 - A missing comparison commit enables all conditional lanes. If Cargo metadata or `jq`
@@ -85,7 +90,7 @@ authority, process ownership, permissions, wire bytes, or performance claims.
 
 ## 5. Boundaries
 
-- Implement in: `.github/workflows/ci.yml`, `tools/ci_changes.sh`,
+- Implement in: `.github/workflows/ci.yml`, `tools/ci_changes.sh`, `tools/ci_inputs.py`,
   `tools/ci_changes_test.sh`, `AGENTS.md`, `.agents/testing.md`.
 - Must not touch: Keld product crates, Cargo dependency declarations, wire protocol,
   permission model, or webview runtime behavior.
@@ -100,7 +105,7 @@ authority, process ownership, permissions, wire bytes, or performance claims.
 ## 7. Test plan
 
 `tools/ci_changes_test.sh` exercises empty, runtime-only, docs-only, hygiene-only,
-host-dependency, manifest, workflow, unknown, pull-request base/head, push before/head,
+host-dependency, manifest, workflow, unknown, pull-request merge, branch sync, push before/head,
 and unavailable-comparison-base cases. It checks the runtime-only Ubuntu package set is
 non-empty, and an empty metadata fixture fails before the router can emit an empty
 Ubuntu package set. It also checks the live Cargo metadata closure contains the actual

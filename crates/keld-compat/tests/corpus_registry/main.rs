@@ -5,10 +5,15 @@
 //! negative controls for each rule on in-memory mutations of the committed bytes.
 //! A consumer that registers a corpus gets these checks with no further code.
 
-#![allow(clippy::expect_used, clippy::panic)]
-// test-only assertion context
-// The owner's typed `CorpusError` is large on purpose (see the owner's module note).
-#![allow(clippy::result_large_err)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test-only assertion context"
+)]
+#![allow(
+    clippy::result_large_err,
+    reason = "the owner's typed `CorpusError` is large on purpose"
+)]
 
 #[path = "../support/corpus_admission.rs"]
 mod corpus_admission;

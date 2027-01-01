@@ -26,7 +26,7 @@ success.
 - `keld.config.ts` single-instance **declaration**
   - **Sole owner and reader:** #453/F01-T5, Host lock owner
   - **Consumer test/gate:** M04 + GH-499 A09, native lock verdict
-  - **First-proof status:** **BLOCKED until #453 approves/implements key**
+  - **First-proof status:** The current reader accepts a literal `singleInstance` record; its `id` must equal the application `id`
 - `keld.config.ts` role environment, exactly `DRAWIO_DISABLE_UPDATE=true`
   - **Sole owner and reader:** #452/F01-T4 under KEL-75 amendment
   - **Consumer test/gate:** M06 + GH-499 A08, rejected loader/env test
@@ -48,11 +48,11 @@ success.
 - `keld.permissions.jsonc` `windows.<w>.channels` literal `el:<channel>`
   - **Sole owner and reader:** #541/F04-T7 spec; #552 guard evaluator; #542 navigation principal
   - **Consumer test/gate:** M07 + GH-499 A04/A06, deny-before-Bun
-  - **First-proof status:** **BLOCKED** until actual parser, Host window binding and evidence
+  - **First-proof status:** `keld-guard` parses and evaluates exact `el:` literals; installed evidence is a separate gate
 - `keld.permissions.jsonc` exact `app.system` dialog/menu
   - **Sole owner and reader:** #478/F06-D3 + guard manifest owner
   - **Consumer test/gate:** M08 + GH-499 A07, denied unauthorized system operation
-  - **First-proof status:** **BLOCKED** where absent in active parser; no guessed token
+  - **First-proof status:** `keld-guard` accepts the exact `dialog` and `menu` literals; no guessed token
 - `package.json` dependency key `electron` → `@keld/electron`
   - **Sole owner and reader:** #499/X02-T3 app declaration consumes #497's output contract; #502 owns target package exports
   - **Consumer test/gate:** M09 + GH-499 A10, then M15/M16/M18 before evaluation
@@ -60,11 +60,11 @@ success.
 - `package.json` `electron-updater` → reviewed adapter
   - **Sole owner and reader:** #491/F09-T1
   - **Consumer test/gate:** M09 + GH-499 A10, import-time inert adapter
-  - **First-proof status:** **BLOCKED** until adapter exists
+  - **First-proof status:** The application graph check accepts only the `@keld/electron-updater` adapter
 - `package.json` dev/build scripts
   - **Sole owner and reader:** #497 migrate output; live CLI verb owner for allowed replacements
   - **Consumer test/gate:** M09 + GH-499 A11, no `electron .`/builder binary
-  - **First-proof status:** Never substitute `keld build` as if currently implemented
+  - **First-proof status:** `keld build` makes a local macOS arm64 app and disk image only; report other targets as not replaced
 - Report summary, reversibility, dropped inputs
   - **Sole owner and reader:** #497/X02-T1 contract; future X02-T8 writer
   - **Consumer test/gate:** M01/M02/M10–M14
@@ -86,7 +86,7 @@ The following are **qualification prerequisites, not additional migrate-written 
   - **Owner and consuming boundary:** Existing `keld-cli::boot` dev-stage/package owners; #499 supplies the complete application artifact
   - **Consumer test/gate:** M17 + GH-499 A01/A09/A13 and the canonical SDK transport/Source qualification
 
-**Forbidden or removed outputs, each printed verbatim with a reason:** `keld.build.ts` — `not generated: keld build is reserved (KELD-CLI-045)` ; `keld.compat.ts` — `not generated: no schema or live reader` ; Bun `bunfig.toml` electron alias — `not generated: package dependency is the sole #502 resolver` ;
+**Forbidden or removed outputs, each printed verbatim with a reason:** `keld.build.ts` — `not generated: the application author writes it` ; `keld.compat.ts` — `not generated: no schema or live reader` ; Bun `bunfig.toml` electron alias — `not generated: package dependency is the sole #502 resolver` ;
 tsconfig/jsconfig Electron mappings — `not generated: second resolver forbidden` . The existing root `tsconfig.json` `compilerOptions.paths.electron` removal retains `removed if present: second resolver forbidden` , with its previous value and explicitly approved reversible diff. This does not expand the
 writable set to inherited, shared, third-party or other unowned mappings: diagnose their effective conflict with its source/owner and refuse qualification until that owner resolves it. No generated overriding config may hide the conflict. No `fs` grant from a dialog selection; no update-feed network grant
 from `autoUpdater` . `disableBlinkFeatures` , Chromium switches and `setFeedURL` values appear under dropped inputs with their owner-specific reason.
@@ -131,7 +131,7 @@ dropped inputs and planned diff/rollback receipt. On read-only analysis, `planne
 stable CLI error code without its error-registry owner or turn a hypothetical output into a live result. Only an independently committed KEL-74 corpus can add its separate qualified product-claim line.
 
 **Existing abstractions and alternatives.** Reuse the current exported-root config scanner and guard manifest parser; do not execute arbitrary `keld.config.ts` . A second `electron` resolver through a Bun alias, TS paths, plugin or duplicated CommonJS entry conflicts with #502; use package-manager dependency
-resolution. Rejected: app-env authority, wildcard/`el:*` grants, automatic FS scope from a dialog, unsupported percentage claims and `keld build` output while the verb is reserved. No new Rust wire, FFI, principal, dependency or privileged channel in this spec.
+resolution. Rejected: app-env authority, wildcard/`el:*` grants, automatic FS scope from a dialog, unsupported percentage claims and a generated `keld.build.ts`. No new Rust wire, FFI, principal, dependency or privileged channel in this spec.
 
 **Platform/lifecycle.** The report grammar is platform-neutral; the initial draw.io artifact is macOS-only under explicit Legacy, and it forfeits Keld's strict zero-ambient-authority claim. #446's facade selection requires `initialWindow: "none"` and no `renderer` key. At inspected main
 `460815b32557f06450fba4a05517389ac8cdead3` , the CLI emits schema 2 and Core maps `ValidatedInitialWindow::None` to `HostInitialized` on the macOS facade path. The current Electron package also exports a `BrowserWindow` subset. Those are source facts, not a native acceptance rerun or proof that the original
