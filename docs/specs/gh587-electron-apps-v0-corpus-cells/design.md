@@ -8,15 +8,48 @@ Owns: original sections 4.
 
 ### 4.1 First-principles decomposition and ownership
 
-| Atom / one owner | Input → output | Independent failure oracle | Dependence |
-|---|---|---|---|
-| Corpus input, GH-532/566 | Committed manifest bytes → digest, v1 kind, cells, one Electron pin | Flip a byte, duplicate cell, invalid kind | Records consume the digest, never define it |
-| App source, product harness | Independently approved, code-registered app-id and complete pinned repositories/commits, lockfiles and optional immutable patch → actual prepared app files | A different but internally consistent source pair, missing webapp component or hash/patch mismatch before execution | Does not mint a Keld permission or runtime identity |
-| Host state, KEL-78/#588 | Retained verified permissions + genuine successful link → effective profile at a Host-minted generation | Reject before bind, stale G1, mislabelled G2 | Consumer cannot infer state from a broker response |
-| Runtime identity, existing supervisor | Actual Host/Bun image + pinned Keld/Bun/engine/platform → observed execution identity | Independent executable/OS read differs from record | The executable digest is **not** the corpus manifest digest |
-| Physical observer, X02-T4 | Role- **and WebView/document-generation-bound** initiating action plus correlated file/UI effect completion → app-visible and OS-visible independent effect | Console spoof, mock, no file change, no dialog, delayed G1 effect blamed on G2, stale renderer after navigation | Requires live app + Host admission and the existing GH #541/#552/#542 navigation/channel owner, not merely HELLO |
-| Receipt consumer, X02-T5 | Trusted Host origin + causal generation-bound cells + retained attempt census → product receipt and paired records | Forged app output, stale generation, uncovered cell, cherry-picked run | Existing `Corpus::validate_product_run` checks labels and coverage, but does not select/audit attempts |
-| Scorer, KEL-74 | Valid receipt+records+committed denominator → board | Mixed profile, missing cells, unknown id | No alternate percentages or a cross-kind score |
+- Record 1
+  - **Atom / one owner:** Corpus input, GH-532/566
+  - **Input → output:** Committed manifest bytes → digest, v1 kind, cells, one Electron pin
+  - **Independent failure oracle:** Flip a byte, duplicate cell, invalid kind
+  - **Dependence:** Records consume the digest, never define it
+
+- Record 2
+  - **Atom / one owner:** App source, product harness
+  - **Input → output:** Independently approved, code-registered app-id and complete pinned repositories/commits, lockfiles and optional immutable patch → actual prepared app files
+  - **Independent failure oracle:** A different but internally consistent source pair, missing webapp component or hash/patch mismatch before execution
+  - **Dependence:** Does not mint a Keld permission or runtime identity
+
+- Record 3
+  - **Atom / one owner:** Host state, KEL-78/#588
+  - **Input → output:** Retained verified permissions + genuine successful link → effective profile at a Host-minted generation
+  - **Independent failure oracle:** Reject before bind, stale G1, mislabelled G2
+  - **Dependence:** Consumer cannot infer state from a broker response
+
+- Record 4
+  - **Atom / one owner:** Runtime identity, existing supervisor
+  - **Input → output:** Actual Host/Bun image + pinned Keld/Bun/engine/platform → observed execution identity
+  - **Independent failure oracle:** Independent executable/OS read differs from record
+  - **Dependence:** The executable digest is **not** the corpus manifest digest
+
+- Record 5
+  - **Atom / one owner:** Physical observer, X02-T4
+  - **Input → output:** Role- **and WebView/document-generation-bound** initiating action plus correlated file/UI effect completion → app-visible and OS-visible independent effect
+  - **Independent failure oracle:** Console spoof, mock, no file change, no dialog, delayed G1 effect blamed on G2, stale renderer after navigation
+  - **Dependence:** Requires live app + Host admission and the existing GH #541/#552/#542 navigation/channel owner, not merely HELLO
+
+- Record 6
+  - **Atom / one owner:** Receipt consumer, X02-T5
+  - **Input → output:** Trusted Host origin + causal generation-bound cells + retained attempt census → product receipt and paired records
+  - **Independent failure oracle:** Forged app output, stale generation, uncovered cell, cherry-picked run
+  - **Dependence:** Existing `Corpus::validate_product_run` checks labels and coverage, but does not select/audit attempts
+
+- Record 7
+  - **Atom / one owner:** Scorer, KEL-74
+  - **Input → output:** Valid receipt+records+committed denominator → board
+  - **Independent failure oracle:** Mixed profile, missing cells, unknown id
+  - **Dependence:** No alternate percentages or a cross-kind score
+
 
 The exact trust boundary matters. A Legacy Bun role is *uncontained* and may have same-user ambient filesystem and process access. A JSON file with chmod 0400/0600 owned by that user is therefore **not** itself an authenticity proof. The trusted observer obtains typed, in-process Host-origin admission facts from the actual Host installation path through a collector-controlled callback or
 one-way authenticated observation seam, **not** from Bun stdout/stderr, renderer messages or app-authored files. Separate actual OS file/UI observations substantiate the claimed app behavior.
@@ -70,18 +103,50 @@ This is the only **product-corpus receipt**, not a new Keld IPC message or an au
 
 Logical fields (the eventual serializer must reject missing/unknown/duplicate fields, oversize and malformed byte encodings):
 
-| Field | Owner / accepted meaning |
-|---|---|
-| `schema` and `corpus_id` | Closed receipt v1 schema, exact physical manifest id; no logical-group alias or mismatched denominator |
-| `manifest_sha256` | Exact committed manifest bytes, matching denominator `corpus_sha256` and every record `artifact.sha256` |
-| `app_source` | Complete immutable upstream **source-component set** (draw.io desktop and webapp separately), each repository/full commit and pinned lockfiles/dependency closure; `patch` = null or one committed content-addressed edit plus exact pre/post-apply verification; these **never** replace `manifest_sha256` |
-| `run_platform` / `run_arch` | Actual observed OS/architecture, matching each record and manifest admission, not a fixture's free-text claim |
-| `runtime` | Independently observed Keld source commit and Host executable-image SHA-256, actual Bun version **and running Bun executable-image SHA-256**, and manifest-declared engine token with measured pinned revision; bind each measured image to its actual live process, image selection and observation time, rejecting unresolved races. These digests remain distinct from `manifest_sha256` and the verified policy digest |
-| `host_session` | **Collector-assigned, observation-only Host-instance correlation** bound at the externally observed Host spawn to its OS process/start identity, owning collector run and lifetime, plus the initially retained verified policy snapshot digest. The current implementation has **no demonstrated externally serialized Host-session ID**; this proposal therefore must not invent a Host-minted principal/token or treat the correlation as authorization. Independent issuer/custody, unique per-incarnation nonce and exact run/Host lifetime checks reject stale or replayed observations; no Bun-selected string is accepted |
-| `run_attempt` | Harness-owned stable opaque run ID and monotonic attempt index, bound **before** action to this exact physical corpus id, source closure, observed OS/arch, Keld/Bun images and authority-profile plan; the attempt's terminal result is retained even after a rerun. It is report correlation data, not a Host principal or second authorization identity |
-| `generations` | Ordered, unique Host-origin admission facts for the same Host session: **collector-assigned, nonauthoritative correlation key** bound internally by the Host to the opaque `RolePrincipal` and generation/attempt owner; existing Host-owned window/WebView identity and navigation/document generation for GUI operations; requested profile and **effective** `unverified/legacy/strict`; original verified permissions SHA-256, observed bound/current/running/reader-install milestone and optional subsequent retirement/revocation event. Never serialize a `RolePrincipal`, possession token or invent rival generation authority |
-| `cells` | **Nonempty, unique** `(operation_id,oracle_id)` coverage keys with Host-confirmed initiating **role and GUI document generation**/request correlation **and** independently attributed matching effect completion. Initiation must occur while that role and relevant document are live/current; late G1 effects during G2, stale renderer or foreign navigation cannot be attributed to G2/current document. A boundary-spanning ambiguous operation is `unknown` or retried with current-generation-unique inputs. Later honest retirement does not erase completed G1 evidence. No independent verdict/label map—existing `EvidenceRecord` supplies verdict, GH-532 mapping supplies the label |
-| `collector_provenance` | An independently validated collector origin/custody fact, not a naked JSON string asserting `host`; acquisition and immutable final artifact must be demonstrably outside the untrusted child-output path |
+- Record 1
+  - **Field:** `schema` and `corpus_id`
+  - **Owner / accepted meaning:** Closed receipt v1 schema, exact physical manifest id; no logical-group alias or mismatched denominator
+
+- Record 2
+  - **Field:** `manifest_sha256`
+  - **Owner / accepted meaning:** Exact committed manifest bytes, matching denominator `corpus_sha256` and every record `artifact.sha256`
+
+- Record 3
+  - **Field:** `app_source`
+  - **Owner / accepted meaning:** Complete immutable upstream **source-component set** (draw.io desktop and webapp separately), each repository/full commit and pinned lockfiles/dependency closure; `patch` = null or one committed content-addressed edit plus exact pre/post-apply verification; these **never** replace `manifest_sha256`
+
+- Record 4
+  - **Field:** `run_platform` / `run_arch`
+  - **Owner / accepted meaning:** Actual observed OS/architecture, matching each record and manifest admission, not a fixture's free-text claim
+
+- Record 5
+  - **Field:** `runtime`
+  - **Owner / accepted meaning:** Independently observed Keld source commit and Host executable-image SHA-256, actual Bun version **and running Bun executable-image SHA-256**, and manifest-declared engine token with measured pinned revision; bind each measured image to its actual live process, image selection and observation time, rejecting unresolved races. These digests remain
+    distinct from `manifest_sha256` and the verified policy digest
+
+- Record 6
+  - **Field:** `host_session`
+  - **Owner / accepted meaning:** **Collector-assigned, observation-only Host-instance correlation** bound at the externally observed Host spawn to its OS process/start identity, owning collector run and lifetime, plus the initially retained verified policy snapshot digest. The current implementation has **no demonstrated externally serialized Host-session ID**; this proposal
+    therefore must not invent a Host-minted principal/token or treat the correlation as authorization. Independent issuer/custody, unique per-incarnation nonce and exact run/Host lifetime checks reject stale or replayed observations; no Bun-selected string is accepted
+
+- Record 7
+  - **Field:** `run_attempt`
+  - **Owner / accepted meaning:** Harness-owned stable opaque run ID and monotonic attempt index, bound **before** action to this exact physical corpus id, source closure, observed OS/arch, Keld/Bun images and authority-profile plan; the attempt's terminal result is retained even after a rerun. It is report correlation data, not a Host principal or second authorization identity
+
+- Record 8
+  - **Field:** `generations`
+  - **Owner / accepted meaning:** Ordered, unique Host-origin admission facts for the same Host session: **collector-assigned, nonauthoritative correlation key** bound internally by the Host to the opaque `RolePrincipal` and generation/attempt owner; existing Host-owned window/WebView identity and navigation/document generation for GUI operations; requested profile and **effective**
+    `unverified/legacy/strict`; original verified permissions SHA-256, observed bound/current/running/reader-install milestone and optional subsequent retirement/revocation event. Never serialize a `RolePrincipal`, possession token or invent rival generation authority
+
+- Record 9
+  - **Field:** `cells`
+  - **Owner / accepted meaning:** **Nonempty, unique** `(operation_id,oracle_id)` coverage keys with Host-confirmed initiating **role and GUI document generation**/request correlation **and** independently attributed matching effect completion. Initiation must occur while that role and relevant document are live/current; late G1 effects during G2, stale renderer or foreign
+    navigation cannot be attributed to G2/current document. A boundary-spanning ambiguous operation is `unknown` or retried with current-generation-unique inputs. Later honest retirement does not erase completed G1 evidence. No independent verdict/label map—existing `EvidenceRecord` supplies verdict, GH-532 mapping supplies the label
+
+- Record 10
+  - **Field:** `collector_provenance`
+  - **Owner / accepted meaning:** An independently validated collector origin/custody fact, not a naked JSON string asserting `host`; acquisition and immutable final artifact must be demonstrably outside the untrusted child-output path
+
 
 Generation data is logically an ordered set of **Host-owned** admission facts. The actual `RolePrincipal` and generation owner are intentionally opaque and remain compared inside the Host; the collector receives only a harmless correlation key *after* matching those identities, associated with its independently observed Host instance. G1 and G2 share the frozen verified source policy
 digest, but each must have an independent actual binding **and candidate-specific effective-profile observation**. The producer must witness the matching Host incarnation (not merely a recycled PID or self-reported JSON ID), principal, generation attempt, live/current state and correctly installed reader under the owning transition lock—not a stale early `Ok`, a poisoned-lock fallback or

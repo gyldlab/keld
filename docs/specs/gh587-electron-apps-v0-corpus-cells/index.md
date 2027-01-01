@@ -4,11 +4,17 @@
 - Tracker: GH-587
 - Owner: @0monish
 - Updated: 2027-01-02
+- Pin: 86de4776a05f14c3de675e325fe4943ea99c2377
 
 Historical design approval and original header are retained in the [immutable pre-organization source](https://github.com/gyldlab/keld/blob/86de4776a05f14c3de675e325fe4943ea99c2377/docs/specs/gh587-electron-apps-v0-corpus-cells.md) and
 [owner approval receipt](https://github.com/gyldlab/keld/issues/587#issuecomment-6376877459).
 
-This index records a draft documentation-only reorganization, not new approval or runtime qualification. The authoritative Pin and stable-ID crosswalk remain open.
+This index records a draft documentation-only reorganization, not new approval or runtime qualification. The Pin is the exact pre-organization branch snapshot, not fresh qualification.
+
+Existing criterion labels C01–C24 map one-to-one to AC-1–AC-24.
+Existing task labels T1–T5 map one-to-one to T-1–T-5.
+The legacy wording and labels remain in the respective parts. This crosswalk is
+organizational only; independent review of the required fields remains pending.
 
 ## 1. Goal & non-goals
 
