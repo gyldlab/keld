@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1186
 - Owner: 0monish (draft owner; GH-481 and GH-446 retain shared approval)
-- Updated: 2027-01-01
-- Pin: 4d6f37f11a555e7c312228128578441698415287
+- Updated: 2027-01-02
+- Pin: 4ffd956c6cc85acb4b31f1759aa430dd7b96f5b3
 
 GH-1186 uses the #517 tracker exception.
 
@@ -90,12 +90,14 @@ FACT: each external decision cited in this spec, with a verbatim quote. All were
 
 Inspected source bases are main `df99602ef10abd2cd6f3b5c633ba6d1cffee97bc`, immutable S1 `e09b520eaee1e4bd69bd0bde2137ec52f0fed18a`, and tested W2 PR1403 `fe9a4ab8d69823c8ead58281ab1715a811a75835`. Earlier PR1397/PR1400 applicability checks are historical. Current-head equivalence is recorded below and never implies complete integration or compilation.
 
-S1 exists in the Mac composition and is absent from current main and PR1397. The exact
-eleven shared fixture inputs are pinned by Git blob in
-`tools/windows_desktop_facts/shared-pin.json:1@d2aaba52caf8e4c17b8dfab7a05b691f9fd1cad6`. They are exported
-without edits for testing, not committed as a second implementation. The shared owner
-must publish a portable dependency. Do not cherry-pick the 50-file S1 composition
-wholesale.
+The shared S1 parts are on main: the types, the codec, the mirror and the router
+(`packages/@keld/api/src/window-source.ts:230-245`,
+`crates/keld-core/src/app_session/window_router.rs:2353`). Only macOS selects them
+(`crates/keld-core/src/app_session.rs:9539-9542`). The Windows native capture and its
+selection are missing. Do not import the S1 composition again.
+
+The historical fixture used eleven older shared files. Their Git blobs are in
+`tools/windows_desktop_facts/shared-pin.json:1@d2aaba52caf8e4c17b8dfab7a05b691f9fd1cad6`.
 
 ## 3. Acceptance criteria
 
@@ -183,7 +185,7 @@ failures, and hashes stay in the evidence report and PR.
 - **When:** Let the original 5,000-ms Subscribe caller deadline expire.
 - **Then:** The actual client rejects Subscribe and retains that rejected state through retirement.
   The test checks the 5,000-ms setting separately from elapsed time
-  (`tools/windows_desktop_facts/subscribe_contract.test.ts:159-169@d2aaba52caf8e4c17b8dfab7a05b691f9fd1cad6`).
+  (`tools/windows_desktop_facts/subscribe_contract.test.ts:177-190@d2aaba52caf8e4c17b8dfab7a05b691f9fd1cad6`).
   The elapsed window is 4,900 ms inclusive to 7,000 ms exclusive.
   The test does not establish the 15-second Core watchdog.
   The approved 30-second caller deadline in §1 supersedes this fixture value.
@@ -217,7 +219,7 @@ failures, and hashes stay in the evidence report and PR.
 - **Given:** Init is accepted under the approved envelope.
 - **When:** Deliver a genuine reviewed scale or theme event to the existing router for the current reader.
 - **Then:** Advance or invalidate the snapshot without republishing Ready or resetting its epoch or deadlines.
-  The current S1 coordinator rejects this path until #1531 composes it.
+  Main accepts this path on macOS. #1531 adds the Windows events.
 - **Negative control:**
   - **Single fault:** Republish Ready when a later refresh arrives.
   - **At-risk precondition:** A real subsequent refresh arrives after the first Ready.
@@ -364,7 +366,7 @@ FACT: #1531 implements this under the same 30-second caller deadline.
 
 ### Runtime seam and post-Init gap
 
-FACT (patch in history at `09d49aa76`): the earlier W4 patch proposed only a Host-supplied `Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>` at
+FACT (`tools/windows_desktop_facts/integration.patch:30-44@09d49aa761a0764805c53dc270306103293137a7`): the earlier W4 patch proposed only a Host-supplied `Option<Box<dyn FnOnce() -> Option<crate::AppDesktopFacts>>>` at
 the existing W2 native entry. Outer None means unselected. A selected capture returning
 None means native unavailable. The capture runs once on genuine first Init. After
 capture completes, it records the timestamp before sending DesktopObserved and then
@@ -372,15 +374,14 @@ HostInitialized with that recorded time. Time before capture would backdate slow
 time after the first enqueue could make timely work late. No app-supplied environment
 toggle selects it.
 
-FACT: that patch and its helper proof no longer apply to main and were removed; they stay in history at commit `09d49aa76`.
+FACT: that patch no longer applies to main and was removed. Its order proof is `tools/windows_desktop_facts/init_seam_harness.rs:110-126@09d49aa761a0764805c53dc270306103293137a7`.
 #1531 owns the production seam and keeps this order: capture completes, the timestamp is recorded, the desktop event is enqueued before the Init event. Prerequisite definitions and callers are listed in [integration-notes.md](https://github.com/gyldlab/keld/blob/d2aaba52caf8e4c17b8dfab7a05b691f9fd1cad6/tools/windows_desktop_facts/integration-notes.md).
 
-FACT (S1 at the pin, GH481 approval): the exact S1 router accepts updates, but its coordinator rejects DesktopObserved after
-Init or a previous desktop observation. Its native producer emits only at Init.
-The approved envelope settles this: later updates for the current reader come only from
-the two reviewed scale and theme events, with current-reader fencing. Replacement
-acquisition is the separate rule above. #1531 must separate them from the unique
-pre-Init sample. Later updates must not rearm the watchdog, reset epochs or republish
+FACT (`crates/keld-core/src/app_session.rs:5782-5788`, GH481 approval): main accepts a
+DesktopObserved after Init on macOS and sends it to the router. On Windows, later updates
+for the current reader come only from the two reviewed scale and theme events, with
+current-reader fencing. Replacement acquisition is the separate rule above. #1531 must
+keep these updates apart from the unique pre-Init sample. Later updates must not rearm the watchdog, reset epochs or republish
 Ready. This fixture does not install a notification observer or claim delivery of
 global changes.
 
@@ -405,7 +406,17 @@ Implement the authorized executable proposal only in:
 - `tools/windows_desktop_facts/`: not landed. The native probe, adapter, test Host/roles, shared-input helper, `EVIDENCE.md` and integration notes stay in PR #1401 history at `d2aaba52c`. Raw receipts stay at `99642ad3f`. The #1531 integration brings the tests that it needs.
 - Owned session evidence under the common Git closeout directory.
 
-Do not edit the lead's worktree or product `crates/keld-wv/src/webview2/mod.rs`, `crates/keld-core/src/app_session.rs`, Host lifecycle/main/release paths, root Cargo manifests/lockfile, shared mirror/transport, generated public contracts or BrowserWindow implementation. No product file imports the fixture. Read-only exact-source inspection and patch applicability checks are allowed.
+Do not edit these paths in this work:
+
+- the worktree of the lead;
+- `crates/keld-wv/src/webview2/mod.rs` and `crates/keld-core/src/app_session.rs`;
+- Host lifecycle, main and release paths;
+- root Cargo manifests and the lockfile;
+- the shared mirror and transport;
+- generated public contracts;
+- the BrowserWindow implementation.
+
+No product file imports the fixture. You may read exact sources and check if a patch applies.
 
 ## 6. Tasks
 
@@ -414,10 +425,10 @@ Do not edit the lead's worktree or product `crates/keld-wv/src/webview2/mod.rs`,
 - Done in PR #1401 history at `d2aaba52c`: native probe, shared-client tests and failure-first controls for AC-1 through AC-8.
 - Land this spec alone. The fixture is not landed, so its unsafe and dependency review is not required on main.
 
-### T-2: Publish the portable shared dependency
+### T-2: Select the shared dependency on Windows
 - **Blocked by:** T-1
 - The envelope and deadline decisions in §1 settle Q-1 through Q-4 for the approved scope.
-- Publish the minimal portable S1 dependency. Record the GH-481 and GH-446 approvals and the immutable source (Q-5).
+- Select the shared S1 parts on main for Windows. Record the GH-481 and GH-446 approvals (Q-5).
 
 ### T-3: Compose and qualify the first-Init seam
 - **Blocked by:** T-2
@@ -444,7 +455,7 @@ T-2 through T-4 are dependencies. The W4 agent cannot use this draft to implemen
 
 All synthetic records are labelled. Native receipts retain current observations; historical machine dimensions are never expected constants. Native runs are serialized through the GH1188 queue, with bounded owned processes, a private oracle profile, before/after census and cleanup release. Code and non-GUI tests may run in parallel. The fixture never kills another agent's process.
 
-The original shared files are hash-verified before testing. Semantic mutants use isolated owned copies and must fail assertions/protocol expectations, not fail to compile or select a missing test. Original shared hashes are checked afterward. A source/readback failure is not counted as a contract falsifier.
+The original shared files are hash-verified before testing. Run each semantic mutant in an isolated copy. It must fail an assertion, not the compiler. It must not select a missing test. Check the original hashes again afterward. A source/readback failure is not counted as a contract falsifier.
 
 Record exact source HEAD, tool versions, command, exit status, test count, logs, fixture/oracle hashes and cleanup. Production-wide format/Clippy/test gates are reported separately from the isolated probe. Unrun or failed gates remain visible.
 
@@ -453,7 +464,7 @@ Record exact source HEAD, tool versions, command, exit status, test count, logs,
 - **n:** 1 implementation blob.
 - **Environment:** W2 source comparison on 2026-11-05 11:36:57Z. W2 head `f7b5848556154aa1c356a214270e342369267c0e` matched the tested input
   `fe9a4ab8d69823c8ead58281ab1715a811a75835` at blob `ec493b0bc16250a19dd4cc0d8615d7870a364748`.
-- **Limits:** The draft v3 helper results (removed proof, in history at `09d49aa76`) carry only for that unchanged source. No complete integration or compilation is established.
+- **Limits:** The draft v3 helper results (`tools/windows_desktop_facts/init_seam_harness.rs:110-126@09d49aa761a0764805c53dc270306103293137a7`) carry only for that unchanged source. No complete integration or compilation is established.
   The scope and the 30-second deadline are now approved; portable composition and production gates belong to #1531.
 
 ## 8. Review gates triggered
@@ -462,7 +473,7 @@ Record exact source HEAD, tool versions, command, exit status, test count, logs,
 - **Public API:** GH481 approved the Windows envelope in §1. Cases outside it need a new GH481 review. This PR exports no production API.
 - **Permission model:** no change. Existing authenticated role/default-deny behavior is retained; the fixture cannot approve Windows activation.
 - **Dependency addition:** none. The unlanded fixture manifest and lockfile stay in PR #1401 history.
-- **Wire protocol:** no new schema invented; use exact S1 tag 7/049. Porting that unlanded dependency into Windows requires the shared owner gate and exact codec/conformance tests.
+- **Wire protocol:** no new schema invented; use exact S1 tag 7/049. Selecting it on Windows requires the shared owner gate and exact codec/conformance tests.
 
 Independent fixture review cannot substitute for the named shared owners' approval of P1–P5.
 
@@ -486,11 +497,11 @@ Its canonical carrier must not use app-controlled environment selection.
 
 ### Q-4: Post-Init refresh (resolved for the envelope)
 Refresh uses the two reviewed scale and theme events with current-reader fencing.
-Ready, the watchdog, epochs, the 30-second caller deadline and role retirement stay unchanged.
+A changed snapshot advances the epoch. A refresh never resets it.
+Ready, the watchdog, the 30-second caller deadline and role retirement stay unchanged.
 
-### Q-5: Publish the portable S1 source
-The shared owner publishes the portable S1 subset and both window-only consumer fixes at one immutable public review head.
-The Mac-local object is a test dependency, not a consumable merged baseline.
+### Q-5: Shared S1 source (resolved)
+The shared S1 parts are on main (§2). Windows needs only its selection and native capture.
 
 ### Q-6: Qualify the integration
 The #1531 owner composes the first-Init seam on the current release baseline.
