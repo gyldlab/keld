@@ -279,7 +279,8 @@ impl GuardedPrimary {
     }
 
     /// Polls guardian/control health and invokes the current-group fail-safe
-    /// before returning a terminal error.
+    /// before returning a terminal error. After a closed control stream it
+    /// waits up to 5 seconds for the guardian exit.
     ///
     /// # Errors
     ///
@@ -311,8 +312,14 @@ impl GuardedPrimary {
             let cleanup = generation.and_then(|generation| terminate_generation(generation).err());
             // A dying guardian closes its control stream before the OS
             // reports its exit. Wait for that exit, because it is the cause.
-            if runtime_io_kind(&error) == Some(io::ErrorKind::UnexpectedEof)
-                && let Some(status) = self.wait_for_exit()
+            if matches!(
+                runtime_io_kind(&error),
+                Some(
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                )
+            ) && let Some(status) = self.wait_for_exit()
             {
                 return Err(self.guardian_exited(status, generation, cleanup));
             }

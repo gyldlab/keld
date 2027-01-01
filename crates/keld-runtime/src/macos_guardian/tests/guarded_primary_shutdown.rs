@@ -342,10 +342,20 @@ fn poll_fatal_rejects_owned_guardian_zero_even_after_shutdown_attribution() {
 // The control stream of a dying guardian ends before the OS reports its exit.
 #[test]
 fn poll_fatal_names_the_guardian_exit_that_closed_the_control_stream() {
-    let worker = thread::spawn(|| {
+    for kind in [
+        io::ErrorKind::UnexpectedEof,
+        io::ErrorKind::BrokenPipe,
+        io::ErrorKind::ConnectionReset,
+    ] {
+        assert_guardian_exit_is_named(kind);
+    }
+}
+
+fn assert_guardian_exit_is_named(kind: io::ErrorKind) {
+    let worker = thread::spawn(move || {
         Err(lifecycle_error(
             "macOS guardian generation control read",
-            io::Error::from(io::ErrorKind::UnexpectedEof),
+            io::Error::from(kind),
         ))
     });
     while !worker.is_finished() {
