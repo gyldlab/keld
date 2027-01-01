@@ -36,7 +36,7 @@ FACT: the following sources define the current boundary.
 | CLI report | `crates/keld-cli/src/doctor.rs:68` | Existing `DoctorFinding` shape |
 | Native evidence | `docs/architecture/04-electron-compat.md:246` | Exact addon/runtime/artifact qualification |
 | Output contract | `docs/specs/gh497-first-proof-migration-output/design.md:12` | Owned writes and explicit omissions |
-| Source analysis | `docs/specs/gh497-first-proof-migration-output/design.md:110` | No app, config, resolver, or install execution |
+| Source analysis | `docs/specs/gh497-first-proof-migration-output/design.md:112` | No app, config, resolver, or install execution |
 | Identity | `docs/specs/gh497-first-proof-migration-output/design.md:115` | Dynamic windows/channels remain unresolved |
 | Report | `docs/specs/gh497-first-proof-migration-output/design.md:134` | Counts, shared diagnostics, no default product claim |
 | Entity inventory | `docs/engineering/electron-entity-status.tsv:2` | Entity inventory is not a member verdict |
