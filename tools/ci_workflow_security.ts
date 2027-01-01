@@ -167,13 +167,7 @@ function requiredAction(
   expected: Record<string, string>,
 ): Mapping {
   const step = namedStep(steps, name);
-  exactKeys(
-    step,
-    action === "actions/dependency-review-action"
-      ? ["name", "id", "if", "uses", "with"]
-      : ["name", "uses", "with"],
-    name,
-  );
+  exactKeys(step, ["name", "uses", "with"], name);
   if (actionName(actionRef(step.uses, name)) !== action)
     fail(`${name} must execute ${action}.`);
   inputsMatch(mapping(step.with, `${name}.with`), expected, name);
@@ -463,7 +457,7 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
 }
 
 const reviewedMacosRouterInstallerIf =
-  "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+  "needs.changes.outputs.workspace == 'true'";
 
 /** B3: the pinned setup-bun post hook must not save on PR or untrusted pushes. */
 function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
@@ -991,7 +985,7 @@ const rustToolchainInstallerJobs = new Set([
   "codeql-rust",
 ]);
 const routerGitleaksPreludeSha256 =
-  "c732a3d743d433bd5b16e14013785870d9a15308371c1125e4f035973317b199";
+  "851f0098e966a5f73453b9eed6af4488d4ed5f7e77e0570c790ac1ead55addf6";
 
 function reviewedGitleaksPrelude(steps: unknown[]): boolean {
   return (
@@ -1031,8 +1025,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_ROUTE_CODEQL_JAVASCRIPT_TYPESCRIPT:
     "${{ needs.changes.outputs.codeql_javascript_typescript }}",
   KELD_ROUTE_CODEQL_ACTIONS: "${{ needs.changes.outputs.codeql_actions }}",
-  KELD_RESULT_DEPENDENCY_REVIEW:
-    "${{ needs['router-contracts'].outputs.dependency }}",
+  KELD_RESULT_DEPENDENCY_REVIEW: "${{ needs['dependency-review'].result }}",
   KELD_RESULT_WORKSPACE: "${{ needs['workspace-contracts'].result }}",
   KELD_ROUTE_WORKSPACE: "${{ needs.changes.outputs.workspace }}",
   KELD_EVENT_NAME: "${{ github.event_name }}",
@@ -1044,8 +1037,7 @@ const reviewedRequiredResultBindings: Record<string, string> = {
   KELD_RESULT_MEDIA: "${{ needs['windows-media'].result }}",
   KELD_ROUTE_MEDIA:
     "${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}",
-  KELD_RESULT_ROUTER_CONTRACTS:
-    "${{ needs['router-contracts'].result == 'success' && needs['router-contracts'].outputs.contracts || 'failure' }}",
+  KELD_RESULT_ROUTER_CONTRACTS: "${{ needs['router-contracts'].result }}",
   KELD_ROUTE_RUSTFMT: "${{ needs.changes.outputs.rustfmt }}",
 };
 
@@ -1377,13 +1369,7 @@ function checkPythonInstallers(stepsByJob: Map<string, Mapping[]>): void {
         fail(
           `${label} must be the single reviewed immutable setup in the required position.`,
         );
-      exactKeys(
-        step,
-        jobName === "router-contracts"
-          ? ["uses", "id", "with"]
-          : ["uses", "with"],
-        label,
-      );
+      exactKeys(step, ["uses", "with"], label);
       inputsMatch(
         mapping(step.with, `${label}.with`),
         { "python-version": approvedPythonVersion },
@@ -1462,8 +1448,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
   // packages, scanners, and required lanes. Freezing consumers is insufficient
   // if a PR can replace the producer bindings with false or Windows-only.
   const routerOutputNames = [
-    "test_focus",
-    "test_proofs",
     "rust",
     "rustfmt",
     "docs",
@@ -1606,14 +1590,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
         const reviewedInputs = Object.hasOwn(inputs, "fetch-depth")
           ? ["persist-credentials", "fetch-depth"]
           : ["persist-credentials"];
-        if (jobName === "router-contracts") {
-          reviewedInputs.push("path");
-          if (inputs.path !== "source")
-            fail(
-              label +
-                " event-owned checkout must isolate the dependency summary.",
-            );
-        }
         exactKeys(
           inputs,
           reviewedInputs,
@@ -1690,9 +1666,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
   inputsMatch(
     mapping(classifier.env, "changes classifier env"),
     {
-      KELD_CI_LOOKUP_TOKEN:
-        "${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}",
-      KELD_CI_PR: "${{ github.event.number || '' }}",
       KELD_CI_EVENT_NAME: "${{ github.event_name }}",
       KELD_CI_BASE_SHA: "${{ github.event.pull_request.base.sha || '' }}",
       KELD_CI_HEAD_SHA:
@@ -1871,11 +1844,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
         "# Only this wrapper publishes receipt status, not its child commands.",
         'readonly receipt_output="$GITHUB_OUTPUT"',
         "unset GITHUB_OUTPUT",
-        'if [[ -n "${KELD_CI_FOCUS:-}" ]]; then',
-        '  "$python_command" -B tools/ci_impact.py run "$receipt_output"',
-        '  echo "receipt_ok=true" >> "$receipt_output"',
-        "  exit 0",
-        "fi",
         'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
         "export KELD_TIA_HOSTED_INVOCATION",
         "for package in $packages; do",
@@ -1917,12 +1885,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     inputsMatch(
       mapping(selected.env, `jobs.check ${name}.env`),
       {
-        ...(name === "test"
-          ? {
-              KELD_CI_FOCUS: "${{ needs.changes.outputs.test_focus }}",
-              KELD_CI_PROOFS: "${{ needs.changes.outputs.test_proofs }}",
-            }
-          : {}),
         KELD_CI_PACKAGES: "${{ needs.changes.outputs.packages }}",
         KELD_CI_UBUNTU_PACKAGES: "${{ needs.changes.outputs.ubuntu_packages }}",
       },
@@ -1955,6 +1917,8 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
   checkCodeqlJobs(jobs, stepsByJob);
   checkWebkitgtkAptCache(jobs, stepsByJob);
   checkCargoDenyJob(jobs, stepsByJob);
+  const dependencies = stepsByJob.get("dependency-review");
+  if (!dependencies) fail("CodeQL and dependency-review jobs must exist.");
   const changes = stepsByJob.get("changes");
   if (!changes) fail("the changes job must exist.");
   // A 56-second suite used to gate the outputs of every OS and CodeQL lane.
@@ -1976,23 +1940,13 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
   }
   inputsMatch(
     mapping(routerJob.outputs, "router contract regression outputs"),
-    {
-      gitleaks: "${{ steps.gitleaks_scan.outcome }}",
-      dependency: "${{ steps.dependency_review.outcome }}",
-      contracts: "${{ steps.router_tests.outcome }}",
-    },
+    { gitleaks: "${{ steps.gitleaks_scan.outcome }}" },
     "router contract regression outputs",
   );
   const routerSteps = stepsByJob.get("router-contracts")!;
-  exactKeys(
-    routerSteps[0]!,
-    ["uses", "id", "with"],
-    "router contracts checkout",
-  );
+  exactKeys(routerSteps[0]!, ["uses", "with"], "router contracts checkout");
   if (
-    routerSteps.length !== 8 ||
-    routerSteps[0]!.id !== "router_checkout" ||
-    routerSteps[4]!.id !== "router_python" ||
+    routerSteps.length !== 6 ||
     !reviewedGitleaksPrelude(routerSteps) ||
     actionName(actionRef(routerSteps[0]!.uses, "router contracts checkout")) !==
       "actions/checkout" ||
@@ -2008,27 +1962,14 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
       "router contract regression job must have full-history checkout, reviewed Rust and Python toolchains and exact test in that order.",
     );
   }
-  exactKeys(routerSteps[3]!, ["uses", "with"], "router compiler");
-  exactKeys(
-    mapping(routerSteps[3]!.with, "router compiler inputs"),
-    ["toolchain"],
-    "router compiler inputs",
-  );
-  const routerTests = namedStep(routerSteps, "Router contract tests");
-  exactKeys(
-    routerTests,
-    ["name", "id", "working-directory", "if", "run"],
-    "router contract tests",
+  directRunStep(
+    routerSteps,
+    "Router contract tests",
+    "tools/ci_changes_test.sh",
+    "independent router contract regression tests",
   );
   if (
-    routerSteps.some(
-      (step) => step.run && step["working-directory"] !== "source",
-    ) ||
-    routerSteps[7] !== routerTests ||
-    routerTests.id !== "router_tests" ||
-    routerTests.if !==
-      "${{ !cancelled() && steps.router_python.outcome == 'success' }}" ||
-    routerTests.run !== "tools/ci_changes_test.sh" ||
+    routerSteps[5]!.name !== "Router contract tests" ||
     changes.some(
       (step) =>
         step.name === "Router contract tests" ||
@@ -2117,7 +2058,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     "macos-gui":
       "34a0c4ce377c44e1001562a6ad2caa7180637df6921147295dad6c477ee49707",
     "macos-router":
-      "325deb5a9bf7c4d454fa978a53d9842d7d7582f74b0065da7254214d1cf11341",
+      "1d1101c189f1186302619844a9fe7fc2f04a1b7140cdc1db4e1f8aa7acf92390",
     "workspace-contracts":
       "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {
@@ -2174,6 +2115,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     "codeql-rust",
     "codeql-javascript-typescript",
     "codeql-actions",
+    "dependency-review",
     "workspace-contracts",
     "windows-media",
     "macos-gui",
@@ -2232,7 +2174,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     );
   }
   const review = requiredAction(
-    routerSteps,
+    dependencies,
     "Review dependency vulnerabilities",
     "actions/dependency-review-action",
     {
@@ -2249,26 +2191,10 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     },
   );
   const metadata = namedStep(
-    routerSteps,
+    dependencies,
     "Reject incomplete dependency metadata",
   );
-  exactKeys(
-    metadata,
-    ["name", "id", "working-directory", "if", "env", "run"],
-    "dependency metadata admission",
-  );
-  if (routerSteps[5] !== metadata || routerSteps[6] !== review)
-    fail("metadata admission must precede dependency review.");
-  if (
-    metadata.id !== "dependency_metadata" ||
-    metadata.if !==
-      "${{ !cancelled() && steps.router_checkout.outcome == 'success' }}" ||
-    review.id !== "dependency_review" ||
-    review.if !==
-      "${{ !cancelled() && steps.dependency_metadata.outcome == 'success' }}"
-  )
-    fail("dependency review must run after checkout and complete metadata.");
-
+  exactKeys(metadata, ["name", "env", "run"], "dependency metadata admission");
   inputsMatch(
     mapping(metadata.env, "dependency metadata env"),
     {
@@ -2286,20 +2212,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
           .split(/\r?\n/)
           .map((line) => line.trim())
       : [];
-  const metadataDigest = createHash("sha256")
-    .update(
-      readFileSync(
-        resolve(
-          root ?? resolve(import.meta.dir, ".."),
-          "tools/dependency_review_metadata.sh",
-        ),
-      ),
-    )
-    .digest("hex");
   const expectedCommands = [
-    'test ! -e "$GITHUB_WORKSPACE/summary.md"',
-    'test ! -L "$GITHUB_WORKSPACE/summary.md"',
-    `echo '${metadataDigest}  tools/dependency_review_metadata.sh' | sha256sum -c -`,
     "tools/dependency_review_metadata.sh test",
     'tools/dependency_review_metadata.sh check "$KELD_DEPENDENCY_REPOSITORY" "$KELD_DEPENDENCY_BASE" "$KELD_DEPENDENCY_HEAD"',
   ];
@@ -2307,6 +2220,8 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     fail(
       "dependency metadata admission must execute its exact checks without wrappers.",
     );
+  if (dependencies.indexOf(metadata) >= dependencies.indexOf(review))
+    fail("metadata admission must precede dependency review.");
 
   // Parsed traversal catches flow-style YAML (e.g. "- {run: 'exit 1',
   // continue-on-error: true}") that the separate line-oriented Rust hygiene
@@ -2351,7 +2266,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "7f9c9d1e5baa7883b8876a453bce1569820337e701dbca3226e19772b1b4d0d7";
+    "4c9f3f387189f77a8534f13a6ed550da991c31db53283a87d8c44c73e1adbad3";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
@@ -2367,7 +2282,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
       "7417214ac799ef2087e0376a3abe970d0c1c5f0b876a8fe1b34758a60a40a9f2",
-    check: "69f1a47069b1d03cd441d435b694a6db8125803adb431ef87b0481bb7cbe5c75",
+    check: "af8099e979b83eb4199da74181b78f5d682009a05ecef284b55caf6199773832",
     "codeql-rust":
       "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":

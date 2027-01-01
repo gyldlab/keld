@@ -13,7 +13,6 @@ This is deliberately a proof boundary, not a source-code dependency guesser.
 
 import fnmatch
 import json
-import ntpath
 import re
 from pathlib import Path
 import subprocess
@@ -113,7 +112,7 @@ def load(root: Path) -> dict:
                     or not re.fullmatch(r"crates/[\w-]+/(?:[\w-]+/)*[\w-]+\.rs", paths[0])
                     or "test_inputs" in consumer or "documentation_inputs" in consumer):
                 raise ValueError("invalid preserve_independent_scans contract")
-    for row in [*data.get("test_targets", {}).values(), *data.get("registry_tests", [])]:
+    for row in data.get("registry_tests", []):
         platforms = row.get("platforms", list(NATIVE_PLATFORMS.values()))
         pins = row.get("inventory", {})
         if (not isinstance(platforms, list) or not platforms
@@ -359,43 +358,7 @@ def parse_options(options: list[str]) -> tuple[bool, bool, str | None]:
     return comparison_unknown, paths_only, base
 
 
-def disjoint_advance(base: str, main: str, merge: str) -> bool:
-    """A newer main can be included only when no PR path can undo its edit."""
-    reserved = getattr(ntpath, "isreserved", None)
-    if reserved is None:
-        print("ci router: ntpath.isreserved unavailable; selecting all lanes", file=sys.stderr)
-        return False
-    snapshots = []
-    for revision in (base, main, merge):
-        # Include directories for case aliases. Never infer membership from
-        # checkout bytes or git diff, which can hide an ignored submodule.
-        data = subprocess.check_output(["git", "--no-replace-objects", "ls-tree", "-rtz", revision])
-        if not data.endswith(b"\0"):
-            return False
-        files = {}
-        names = set()
-        for entry in data[:-1].split(b"\0"):
-            metadata, path = entry.split(b"\t", 1)
-            mode, kind, oid = metadata.split()
-            name = path.lower()
-            if (not re.fullmatch(rb"[\w./@-]+", path) or reserved(path) or name in names
-                    or name.rsplit(b"/", 1)[-1] in (b".", b"..", b".git")):
-                return False
-            names.add(name)
-            if mode == b"040000" and kind == b"tree":
-                continue
-            if kind != b"blob" or mode not in (b"100644", b"100755"):
-                return False
-            files[path, mode] = oid
-        snapshots.append(files)
-    before, current, tested = snapshots
-    return (before.keys() == current.keys() == tested.keys()
-            and all(before[key] == current[key] or current[key] == tested[key] for key in current))
-
-
 def main() -> int:
-    if sys.argv[1:2] == ["--disjoint-advance"] and len(sys.argv) == 5:
-        return 0 if disjoint_advance(*sys.argv[2:]) else 1
     if len(sys.argv) < 2 or sys.argv[1].startswith("--"):
         raise ValueError("usage: ci_inputs.py <root> [--unknown] [--paths-only] [--base <revision>] < NUL-paths")
     root = Path(sys.argv[1]).resolve()

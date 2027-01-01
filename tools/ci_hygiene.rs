@@ -882,20 +882,14 @@ fn check_independent_router_contract_job(text: &str) -> Result<(), String> {
         || workflow_job_level_property(&block, "continue-on-error").is_some()
         || workflow_job_level_property(&block, "runs-on").as_deref() != Some("ubuntu-latest")
         || !workflow_has_checkout_fetch_depth_zero(&block)
-        || workflow_named_step_direct_keys(&block, "Router contract tests").unwrap_or_default()
-            != ["id", "working-directory", "if", "run"]
-        || workflow_named_step_direct_value(&block, "Router contract tests", "working-directory")
-            .as_deref()
-            != Some("source")
-        || workflow_named_step_direct_value(&block, "Router contract tests", "id").as_deref()
-            != Some("router_tests")
-        || workflow_named_step_direct_value(&block, "Router contract tests", "if").as_deref()
-            != Some("${{ !cancelled() && steps.router_python.outcome == 'success' }}")
-        || workflow_named_step_direct_value(&block, "Router contract tests", "run").as_deref()
-            != Some("tools/ci_changes_test.sh")
+        || !workflow_has_unconditional_named_step(
+            &block,
+            "Router contract tests",
+            "tools/ci_changes_test.sh",
+        )
     {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `router-contracts` must run the exact `tools/ci_changes_test.sh` after Python setup on its own full-history Ubuntu runner, never behind changes."
+            "CI-HYGIENE: `{WORKFLOW}` `router-contracts` must run the exact unconditional `tools/ci_changes_test.sh` on its own full-history Ubuntu runner, never behind changes."
         ));
     }
     if workflow_job_block(text, "changes").is_some_and(|changes| {
@@ -1077,8 +1071,8 @@ fn check_check_job_os_matrix(text: &str) -> Result<(), String> {
 const DOCTEST_STEP: &str = "cargo test --doc";
 const MAC_DOCTEST_STEP: &str = "macOS documentation-only doctests";
 const MAC_TOOLING_JOB: &str = "macos-router";
-const MAC_RUST_ROUTE: &str = "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
-const MAC_TOOLING_ROUTE: &str = "${{ needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' || (needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}";
+const MAC_WORKSPACE_ROUTE: &str = "needs.changes.outputs.workspace == 'true'";
+const MAC_TOOLING_ROUTE: &str = "${{ needs.changes.outputs.workspace == 'true' || (needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}";
 const MAC_DOCTEST_ROUTE: &str = "needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
 
 fn check_native_mac_tooling_route(block: &str) -> bool {
@@ -1239,7 +1233,7 @@ fn check_workspace_contracts_job(text: &str) -> Result<(), String> {
         || workflow_named_step_direct_value(&mac, router_step, "timeout-minutes").as_deref()
             != Some("20")
         || workflow_named_step_direct_value(&mac, router_step, "if").as_deref()
-            != Some(MAC_RUST_ROUTE)
+            != Some(MAC_WORKSPACE_ROUTE)
         || workflow_named_step_direct_value(&mac, router_step, "shell").as_deref() != Some("bash")
         || workflow_named_step_shell_commands(&mac, router_step).unwrap_or_default()
             != [
@@ -1612,17 +1606,13 @@ fn check_linux_media_guard_step(text: &str) -> Result<(), String> {
     })?;
     let expected_build = vec![
         String::from("cargo build -p keld-wv --example linux_media_guard"),
-        String::from("cflags=\"$(pkg-config --cflags webkit2gtk-4.1)\""),
-        String::from("libs=\"$(pkg-config --libs webkit2gtk-4.1)\""),
-        String::from("read -r -a cflags_args <<< \"$cflags\""),
-        String::from("read -r -a libs_args <<< \"$libs\""),
         String::from(
-            "cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic \"${cflags_args[@]}\" crates/keld-wv/tests/fixtures/linux_media_interpose.c -o \"$RUNNER_TEMP/linux_media_interpose.so\" -ldl \"${libs_args[@]}\"",
+            "cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic $(pkg-config --cflags webkit2gtk-4.1) crates/keld-wv/tests/fixtures/linux_media_interpose.c -o \"$RUNNER_TEMP/linux_media_interpose.so\" -ldl $(pkg-config --libs webkit2gtk-4.1)",
         ),
     ];
     if workflow_named_step_shell_commands(&build_block, build_step) != Some(expected_build) {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` `{build_step}` must contain exactly KEL-132's reviewed build commands and no wrappers."
+            "CI-HYGIENE: `{WORKFLOW}` `{build_step}` must contain exactly KEL-132's two executable build commands and no wrappers."
         ));
     }
     let gui_block = workflow_direct_named_step_block(&block, gui_step).ok_or_else(|| {
@@ -1742,6 +1732,7 @@ fn check_required_job(text: &str) -> Result<(), String> {
         "codeql-rust",
         "codeql-javascript-typescript",
         "codeql-actions",
+        "dependency-review",
         "workspace-contracts",
         "windows-media",
         "macos-gui",
@@ -1761,7 +1752,7 @@ fn check_required_job(text: &str) -> Result<(), String> {
         ("KELD_RESULT_CHANGES", "${{ needs.changes.result }}"),
         (
             "KELD_RESULT_ROUTER_CONTRACTS",
-            "${{ needs['router-contracts'].result == 'success' && needs['router-contracts'].outputs.contracts || 'failure' }}",
+            "${{ needs['router-contracts'].result }}",
         ),
         ("KELD_RESULT_FMT", "${{ needs.fmt.result }}"),
         ("KELD_ROUTE_RUSTFMT", "${{ needs.changes.outputs.rustfmt }}"),
@@ -1810,7 +1801,7 @@ fn check_required_job(text: &str) -> Result<(), String> {
         ),
         (
             "KELD_RESULT_DEPENDENCY_REVIEW",
-            "${{ needs['router-contracts'].outputs.dependency }}",
+            "${{ needs['dependency-review'].result }}",
         ),
         (
             "KELD_RESULT_WORKSPACE",
@@ -2107,21 +2098,11 @@ fn check_gitleaks_scan_step(text: &str) -> Result<(), String> {
         )
     })?;
     if workflow_named_step_direct_keys(&block, step).as_deref()
-        != Some(
-            [
-                "id".to_owned(),
-                "working-directory".to_owned(),
-                "env".to_owned(),
-                "run".to_owned(),
-            ]
-            .as_slice(),
-        )
-        || workflow_named_step_direct_value(&block, step, "working-directory").as_deref()
-            != Some("source")
+        != Some(["id".to_owned(), "env".to_owned(), "run".to_owned()].as_slice())
         || workflow_named_step_direct_value(&block, step, "id").as_deref() != Some("gitleaks_scan")
     {
         return Err(format!(
-            "CI-HYGIENE: `{WORKFLOW}` gitleaks `{step}` must retain its id, source directory, env and run keys without conditions or wrappers."
+            "CI-HYGIENE: `{WORKFLOW}` gitleaks `{step}` must retain its id, env and run keys without conditions or wrappers."
         ));
     }
     let expected_env: Vec<(String, String)> = GITLEAKS_SCAN_ENV

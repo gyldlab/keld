@@ -9,10 +9,6 @@ set -euo pipefail
 # Compare original Git objects, including in child processes.
 export GIT_NO_REPLACE_OBJECTS=1
 
-# Never export the lookup credential to Git, Cargo, or consumer scripts.
-lookup_token="${KELD_CI_LOOKUP_TOKEN:-}"
-unset KELD_CI_LOOKUP_TOKEN
-
 readonly TRUE=true
 readonly FALSE=false
 case "$(uname -s)" in
@@ -21,8 +17,6 @@ case "$(uname -s)" in
 esac
 
 rust="$FALSE"
-test_focus=""
-test_proofs=""
 docs="$FALSE"
 mermaid="$FALSE"
 markdown_changed="$FALSE"
@@ -163,9 +157,6 @@ mark_unknown() {
 }
 
 emit() {
-    if [[ -n "$test_focus" ]]; then
-        printf 'test_focus=%s\ntest_proofs=%s\n' "$test_focus" "$test_proofs"
-    fi
     printf 'rust=%s\n' "$rust"
     printf 'rustfmt=%s\n' "$rustfmt"
     printf 'docs=%s\n' "$docs"
@@ -620,11 +611,6 @@ finalize_rust_packages() {
     local expanded=""
     if [[ "$all_workspace_packages" == "$TRUE" ]]; then
         expanded="$(all_workspace_package_names)"
-    elif [[ -n "$test_focus" ]]; then
-        # These files are compiled only into reviewed tests. Include their
-        # source readers, but do not turn test code into a library change.
-        expanded="$(printf '%s\n' "${changed_package_roots[@]}" "${direct_reader_roots[@]}")"
-        gui="$FALSE"
     elif [[ ${#changed_package_roots[@]} -gt 0 || ${#direct_reader_roots[@]} -gt 0 ]]; then
         if [[ ${#changed_package_roots[@]} -gt 0 ]]; then
             if ! expanded="$(reverse_dependency_closure "${changed_package_roots[@]}")"; then
@@ -909,7 +895,7 @@ classify_path() {
         # every conditional lane, so skipped checks cannot conceal regressions.
         justfile | .github/workflows/* | tools/ci_changes.sh | tools/ci_changes_test.sh | tools/ci_required.sh | \
         tools/ci_inputs.py | tools/ci_local.py | tools/test_ci_local.py | tools/ci-inputs.json | \
-        tools/ci_impact.py | tools/test_ci_impact.py | tools/ci_validation*.py | tools/test_ci_validation*.py)
+        tools/test_ci_routes.py | tools/ci_validation*.py | tools/test_ci_validation*.py)
             mark_all
             ;;
 
@@ -1088,9 +1074,6 @@ classify_stream() {
     else
         apply_consumer_contract ${contract_options[@]+"${contract_options[@]}"} </dev/null
     fi
-    if [[ "$all_workspace_packages" == true ]]; then
-        test_focus=""
-    fi
     finalize_selection
     # A Rust reader may be the only selected package even when unrelated
     # source or formatter config changed. Exempt only entirely textual inputs.
@@ -1139,26 +1122,18 @@ classify_github_event() {
     case "$event_name" in
         pull_request)
             base_sha="${KELD_CI_BASE_SHA:-}"
-            # Route the tree actually tested. Comparing base to the source
-            # directly also counts changes that landed only on the base.
-            local source_sha="${KELD_CI_HEAD_SHA:-}" preview actual_base=""
-            preview="$(git show -s --format='%H %P' HEAD)" || preview=""
-            if [[ "$source_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$preview" == "${GITHUB_SHA:-} $base_sha $source_sha" ]] && \
-                git cat-file -e "${source_sha}^{commit}" 2>/dev/null; then
-                head_sha="$GITHUB_SHA"
-            # Main can advance between the event and the tested merge (#1728).
-            # Keep the event base so unvalidated main changes stay in scope.
-            # A shared path could hide a revert in that range. Fall back on
-            # overlap, a missing ref or any ancestry or diff error.
-            elif [[ "${GITHUB_BASE_REF:-}" == main && "${KELD_CI_PR:-}" =~ ^[1-9][0-9]*$ &&
-                    "${GITHUB_REF:-}" == "refs/pull/$KELD_CI_PR/merge" &&
-                    "$base_sha" =~ ^[0-9a-f]{40}$ && "$source_sha" =~ ^[0-9a-f]{40}$ ]] &&
-                actual_base="$(git rev-parse --verify --quiet refs/remotes/origin/main)" &&
-                [[ "$preview" == "${GITHUB_SHA:-} $actual_base $source_sha" ]] &&
-                git cat-file -e "${source_sha}^{commit}" 2>/dev/null &&
-                git rev-list --first-parent "$actual_base" | grep -Fx "$base_sha" >/dev/null &&
-                "$python_command" -B "$(dirname "${BASH_SOURCE[0]}")/ci_inputs.py" --disjoint-advance "$base_sha" "$actual_base" "$GITHUB_SHA"; then
-                head_sha="$GITHUB_SHA"
+            # Route what this PR changes in the tree actually tested: its merge
+            # commit against that merge's own first parent. GitHub can report an
+            # older base, and every main push has its own complete run.
+            local source_sha="${KELD_CI_HEAD_SHA:-}" merge="" parent="" source="" extra=""
+            read -r merge parent source extra <<<"$(git show -s --format='%H %P' HEAD)" || true
+            if [[ "$source_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$source" == "$source_sha" &&
+                    "$merge" == "${GITHUB_SHA:-}" && -z "$extra" ]] &&
+                { [[ "$parent" == "$base_sha" ]] ||
+                    { [[ "${GITHUB_BASE_REF:-}" == main ]] &&
+                        git rev-list --first-parent refs/remotes/origin/main | grep -Fx "$parent" >/dev/null; }; }; then
+                base_sha="$parent"
+                head_sha="$merge"
             fi
             # Missing or mismatched checkout/parents use the full fallback below.
             ;;
@@ -1189,12 +1164,7 @@ classify_github_event() {
         return
     fi
 
-    # Only an exact event-base match can authorize test focus or reuse.
-    local result scope
-    if [[ "$event_name" == pull_request && -n "${KELD_CI_PR:-}" && -z "${actual_base:-}" ]]; then
-        scope="$(printf '%s' "$lookup_token" | python3 -B "$(dirname "${BASH_SOURCE[0]}")/ci_impact.py" "$base_sha" "$head_sha" "$source_sha")"
-        read -r test_proofs test_focus <<<"$scope"
-    fi
+    local result
     result="$(git diff --no-renames --name-only -z "$base_sha" "$head_sha" | classify_stream range "$base_sha" "$head_sha")"
     publish "$result"
 }

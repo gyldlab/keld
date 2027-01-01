@@ -1,5 +1,4 @@
-"""PR range, evidence and exact native selection contracts."""
-from datetime import datetime, timedelta, timezone
+"""Exact lane selection on snapshots of the real repository."""
 import json
 import os
 from pathlib import Path
@@ -9,11 +8,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import ci_impact as impact
+import ci_inputs
 from test_ci_local import BUN_SUITES, tracked_snapshot
 
 
-class IncrementalTests(unittest.TestCase):
+class RouteTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -21,47 +20,6 @@ class IncrementalTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"))
         for key in subprocess.check_output(["git", "rev-parse", "--local-env-vars"], text=True).splitlines():
             os.environ.pop(key, None)
-        self.git("init", "-q")
-        self.git("config", "maintenance.auto", "false")
-        self.git("config", "user.name", "impact")
-        self.git("config", "user.email", "impact@example.invalid")
-        (self.root / "tools").mkdir()
-        self.a = "crates/a/tests/first.rs"
-        self.b = "crates/b/tests/second.rs"
-        policy = {"schema": "keld.ci-inputs/v2", "known_inputs": ["crates/*", "docs/*"],
-                  "reader_sets": {"source":{"patterns":["crates/reader.rs"]}},
-                  "consumers":[{"inputs":[], "test_inputs":["crates/*"],
-                                "reader_set":"source","outputs":["input_registry","input_rust"]}],
-                  "test_targets":{"a":{"path":self.a}, "b":{"path":self.b}}}
-        self.other = "crates/b/tests/reader.rs"
-        reviewed = self.commit({self.a:"assert_eq!(n, 1);", self.b:"assert_eq!(m, 2);",
-                                "Cargo.lock":"shared", "crates/guard/src/lib.rs":"pub fn guard() {}",
-                                "crates/guard/Cargo.toml":'[package]\nname="guard"\nversion="0.1.0"\n'})
-        policy["reuse_review"] = {"commit": reviewed, "inputs": ["crates/guard/src", "Cargo.lock"]}
-        policy["reusable_tests"] = ["a", "b"]
-        self.base = self.commit({self.other:"old read",
-                                 "tools/ci-inputs.json":json.dumps(policy)})
-        self.first = self.commit({self.a:"assert_eq!(n, 3);"})
-        self.second = self.commit({self.b:"assert_eq!(m, 4);"})
-        self.old_merge = self.git("commit-tree", self.first + "^{tree}", "-p", self.base, "-p", self.first, "-m", "preview")
-        self.repo = "example/project"
-        self.event = {"action":"synchronize", "before":self.first, "number":12,
-                      "pull_request":{"head":{"repo":{"full_name":self.repo}, "sha":self.second},
-                                      "base":{"ref":"main","sha":self.base,"repo":{"full_name":self.repo}}}}
-        self.run = {"created_at":datetime.now(timezone.utc).isoformat(), "id":37, "event":"pull_request", "head_sha":self.first, "status":"completed",
-                    "path":".github/workflows/ci.yml", "run_attempt":1, "conclusion":"success",
-                    "display_title":f"CI PR 12 {self.old_merge}", "head_repository":{"full_name":self.repo},
-                    "pull_requests":[{"number":12, "base":{"ref":"main"}}]}
-        self.preview = {"sha":self.old_merge, "parents":[{"sha":self.base},{"sha":self.first}],
-                        "tree":{"sha":self.git("rev-parse",self.first+"^{tree}")}}
-
-        self.job = {"name":"CI required", "run_id":37, "run_attempt":1, "status":"completed",
-                    "conclusion":"success","head_sha":self.first}
-
-        self.native_jobs = [dict(self.job, name=f"clippy + test ({platform})",
-                                 steps=[{"status":"completed","conclusion":"success","name":step}
-                                        for step in ("test", "Keld fresh " + "a"*64)])
-                            for platform in impact.ci_inputs.NATIVE_PLATFORMS.values()]
 
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, text=True).strip()
@@ -74,67 +32,6 @@ class IncrementalTests(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-qm", "change")
         return self.git("rev-parse", "HEAD")
-
-    def provider(self, url):
-        if "/runs?" in url:
-            return {"total_count":1, "workflow_runs":[self.run]}
-        if "/jobs?" in url:
-            return {"total_count":1+len(self.native_jobs), "jobs":[self.job,*self.native_jobs]}
-        self.assertTrue(url.endswith("/git/commits/" + self.old_merge))
-        return self.preview
-
-    def prior(self, **overrides):
-        with patch.dict(self.run, overrides):
-            return impact.previous(self.root, self.event, self.repo, self.base, self.second, self.provider)
-
-    def plan(self, get=None):
-        path = self.root / ".git" / "event.json"
-        path.write_text(json.dumps(self.event))
-        return impact.plan(self.root, self.base, self.second, self.second, {
-            "GITHUB_EVENT_PATH":str(path), "GITHUB_RUN_ATTEMPT":"1", "GITHUB_REPOSITORY":self.repo,
-            "KELD_CI_PR":"12"}, get or self.provider)
-
-    def test_first_pr_then_second_test_and_failed_runs(self):
-        with patch.dict(self.event, action="opened"):
-            self.assertEqual(self.plan(), ({},"a b"))
-        prior, scope = self.plan()
-        self.assertEqual(scope, "a b")
-        self.assertEqual(prior["tree"], self.preview["tree"]["sha"])
-        self.assertEqual(prior["created_at"], self.run["created_at"])
-        self.assertEqual(prior["jobs"]["macos-latest"], ["a"*64])
-        for outcome in ("failure","skipped","cancelled",None):
-            with self.subTest(outcome=outcome), patch.dict(self.job, conclusion=outcome):
-                self.assertEqual(self.plan(), ({},"a b"))
-        def offline(url):
-            raise TimeoutError()
-        self.assertEqual(self.plan(offline), ({},"a b"))
-        self.assertEqual(self.plan(lambda _: {}), ({},"a b"))
-
-    def test_earlier_unreviewed_reader_prevents_focused_followup(self):
-        self.git("checkout", "-q", "--detach", self.base)
-        self.first = self.commit({self.other:'assert_eq!(include_str!("second.rs"), "two");'})
-        self.second = self.commit({self.b:"different"})
-        self.old_merge = self.git("commit-tree", self.first+"^{tree}", "-p", self.base, "-p", self.first, "-m", "old")
-        self.event["before"] = self.first
-        self.event["pull_request"]["head"]["sha"] = self.second
-        self.job["head_sha"] = self.first
-        self.run.update(head_sha=self.first,display_title=f"CI PR 12 {self.old_merge}")
-        self.preview.update(sha=self.old_merge, parents=[{"sha":self.base},{"sha":self.first}],
-                            tree={"sha":self.git("rev-parse",self.first+"^{tree}")})
-        self.assertEqual(self.plan(), ({},""))
-
-    def test_new_base_invalidates_previous_test_ownership(self):
-        for path in (self.a, "crates/guard/src/lib.rs", "Cargo.lock"):
-            with self.subTest(path=path):
-                self.git("checkout", "-q", "--detach", self.base)
-                drift = self.commit({path: 'include_str!("second.rs"); assert_eq!(n, 1);'})
-                earlier = self.commit({self.b: "assert_eq!(m, 100);"})
-                self.assertFalse(impact.independent(self.root, drift, earlier))
-
-    def test_reviewed_file_can_gain_a_reader(self):
-        self.git("checkout", "-q", "--detach", self.base)
-        prior = self.commit({self.a:'assert!(!include_str!("../b/tests/second.rs").is_empty());'})
-        self.assertFalse(impact.independent(self.root, self.base, prior))
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
                          "real Cargo and Bash route requires Unix tooling")
@@ -152,8 +49,8 @@ class IncrementalTests(unittest.TestCase):
         self.git("checkout", "-q", "--detach", tested)
         env = os.environ | {
             "KELD_CI_EVENT_NAME": "pull_request", "KELD_CI_BASE_SHA": base,
-            "KELD_CI_HEAD_SHA": current, "KELD_CI_PR": "", "GITHUB_SHA": tested,
-            "GITHUB_OUTPUT": "", "KELD_CI_LOOKUP_TOKEN": "",
+            "KELD_CI_HEAD_SHA": current, "GITHUB_SHA": tested,
+            "GITHUB_OUTPUT": "",
         }
         output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
                                          cwd=snapshot, text=True, env=env)
@@ -164,7 +61,6 @@ class IncrementalTests(unittest.TestCase):
         self.assertCountEqual(json.loads(route["check_os"]), ["ubuntu-latest", "macos-latest", "windows-latest"])
         for gate in ("codeql_javascript_typescript", "codeql_actions", "mermaid", "workspace"):
             self.assertEqual(route[gate], "false", gate)
-        self.assertNotIn("test_focus", route)
 
         # A merge sync carries a base-only Markdown change without making it
         # part of the feature delta or selecting unrelated scanners.
@@ -251,7 +147,7 @@ class IncrementalTests(unittest.TestCase):
         self.git("checkout", "-q", "--detach", base)
         # Without a reviewed opt-in, even a single existing regular source
         # must keep the independent checks. The policy is unchanged in the PR.
-        policy = impact.ci_inputs.load(snapshot)
+        policy = ci_inputs.load(snapshot)
         owner = next(c for c in policy["consumers"] if core in c["inputs"])
         self.assertIs(owner.pop("preserve_independent_scans"), True)
         unverified = self.commit({"tools/ci-inputs.json": json.dumps(policy)})
@@ -343,8 +239,8 @@ class IncrementalTests(unittest.TestCase):
             env = os.environ | {
                 "KELD_CI_EVENT_NAME": event, "KELD_CI_BASE_SHA": base,
                 "KELD_CI_HEAD_SHA": current, "KELD_CI_BEFORE_SHA": base,
-                "KELD_CI_PR": "", "GITHUB_SHA": "0" * 40 if bad_preview else tested,
-                "GITHUB_OUTPUT": "", "KELD_CI_LOOKUP_TOKEN": "",
+                "GITHUB_SHA": "0" * 40 if bad_preview else tested,
+                "GITHUB_OUTPUT": "",
             }
             output = subprocess.check_output(["bash", "tools/ci_changes.sh", "github"],
                                              cwd=snapshot, text=True, env=env)
@@ -358,7 +254,6 @@ class IncrementalTests(unittest.TestCase):
             self.assertCountEqual(output["ts_packages"].split(), BUN_SUITES)
             self.assertCountEqual(json.loads(output["check_os"]),
                                   ["ubuntu-latest", "macos-latest", "windows-latest"])
-            self.assertNotIn("test_focus", output)
             for gate in independent:
                 self.assertEqual(output[gate], overrides.get(gate, independent_expected), gate)
 
@@ -540,114 +435,6 @@ class IncrementalTests(unittest.TestCase):
         assert_routes(route(current), "true")
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
-                         "real Cargo and Bash route requires Unix tooling")
-    def test_workflow_keeps_native_discovery_and_security_on_followup(self):
-        router = Path(__file__).with_name("ci_changes.sh").resolve()
-        fixture = self.root / ".git"
-        for package in ("a", "b", "keld-cli"):
-            directory = self.root / "crates" / package
-            (directory / "src").mkdir(parents=True)
-            (directory / "src/lib.rs").write_text("")
-            (directory / "Cargo.toml").write_text(
-                f'[package]\nname = "{package}"\nversion = "0.1.0"\nedition = "2021"\n')
-        (self.root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n')
-        # Stub only provider transport. The router sees real Git trees,
-        # actual event bytes, the Cargo graph and the reviewed test policy.
-        curl = fixture / "curl"
-        curl.write_text("""#!/bin/sh
-# The lookup token arrives only via stdin, never via child argv or env.
-test -z "$KELD_CI_LOOKUP_TOKEN" || exit 5
-case "$*" in *fixture-credential*) exit 6 ;; esac
-read -r header
-test "$header" = "Authorization: Bearer fixture-credential" || exit 7
-for arg in "$@"; do url="$arg"; done
-case "$url" in
-  */ci.yml/runs*) cat .git/runs ;;
-  */37/jobs*) cat .git/jobs ;;
-  */git/commits/*) cat .git/preview ;;
-  *) exit 2 ;;
-esac
-""")
-        curl.chmod(0o755)
-        (fixture / "event").write_text(json.dumps(self.event))
-        (fixture / "runs").write_text(json.dumps(self.provider("/runs?")))
-        (fixture / "preview").write_text(json.dumps(self.preview))
-        tested = self.git("commit-tree", self.second+"^{tree}", "-p", self.base,
-                          "-p", self.second, "-m", "preview")
-        self.git("checkout", "-q", "--detach", tested)
-        env = os.environ | {"KELD_CI_EVENT_NAME":"pull_request", "KELD_CI_BASE_SHA":self.base,
-                            "KELD_CI_HEAD_SHA":self.second, "KELD_CI_PR":"12", "GITHUB_SHA":tested,
-                            "GITHUB_EVENT_PATH":str(fixture/"event"), "GITHUB_RUN_ATTEMPT":"1",
-                            "GITHUB_REPOSITORY":self.repo, "GITHUB_OUTPUT":"",
-                            "KELD_CI_LOOKUP_TOKEN":"fixture-credential",
-                            "PATH":str(fixture)+os.pathsep+os.environ["PATH"]}
-        for status in ("success", "cancelled"):
-            with self.subTest(status=status):
-                self.job["conclusion"] = status
-                (fixture / "jobs").write_text(json.dumps(self.provider("/jobs?")))
-                output = subprocess.check_output(["bash", str(router), "github"], cwd=self.root,
-                                                 text=True, env=env)
-                result = dict(line.split("=",1) for line in output.splitlines())
-                self.assertEqual(result["test_focus"], "a b")
-                self.assertEqual(result["packages"], "a b keld-cli")
-                self.assertEqual(result["ubuntu_packages"], "a b keld-cli")
-                self.assertEqual(bool(json.loads(result["test_proofs"])), status == "success")
-                self.assertEqual(result["codeql_rust"], "true")
-                self.assertEqual(result["gui"], "false")
-
-    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
-                         "real Cargo and Bash route requires Unix tooling")
-    def test_guard_runtime_fixture_keeps_the_native_package_route_fresh(self):
-        repo = Path(__file__).resolve().parents[1]
-        snapshot = self.root / "guard-runtime-fixture"
-        tracked_snapshot(repo, snapshot)
-        self.root = snapshot
-        echo = "crates/keld-ipc/tests/echo_unicode.rs"
-        fixture = "crates/keld-guard/tests/fixtures/empty.jsonc"
-        # The actual ACL test opens this fixture at runtime. Its contents can
-        # invalidate a passing case without changing the binary or inventory.
-        # Add a test-owned numeric marker instead of depending on a particular
-        # production Echo test vector. The previous commit changes only its value.
-        echo_source = (snapshot / echo).read_text(encoding="utf-8")
-        marker = "\n// TIA fixture numeric marker: "
-        base = self.commit({echo: echo_source + marker + "1\n"})
-        previous = self.commit({echo: echo_source + marker + "2\n"})
-        self.assertEqual(impact.changed(snapshot, base, previous), [echo])
-        self.assertEqual(impact.plan(snapshot, base, previous, previous, {}), ({}, "echo"))
-        current = self.commit({fixture: "invalid JSON fixture\n"})
-        self.assertEqual(impact.changed(snapshot, previous, current), [fixture])
-        tested = self.git("commit-tree", current + "^{tree}", "-p", base, "-p", current, "-m", "preview")
-        self.git("checkout", "-q", "--detach", tested)
-
-        lookup = snapshot / ".git" / "curl"
-        lookup.write_text("#!/bin/sh\ntouch .git/prior-proof-requested\nexit 1\n", encoding="utf-8")
-        lookup.chmod(0o755)
-        event = snapshot / ".git" / "event.json"
-        branch = {"repo": {"full_name": self.repo}}
-        event.write_text(json.dumps({
-            "action": "synchronize", "before": previous, "number": 12,
-            "pull_request": {"head": {**branch, "sha": current},
-                             "base": {**branch, "ref": "main", "sha": base}},
-        }), encoding="utf-8")
-        env = os.environ | {
-            "KELD_CI_EVENT_NAME": "pull_request", "KELD_CI_BASE_SHA": base,
-            "KELD_CI_HEAD_SHA": current, "KELD_CI_PR": "12", "GITHUB_SHA": tested,
-            "GITHUB_EVENT_PATH": str(event), "GITHUB_RUN_ATTEMPT": "1",
-            "GITHUB_REPOSITORY": self.repo, "GITHUB_OUTPUT": "", "KELD_CI_LOOKUP_TOKEN": "",
-            "PATH": str(lookup.parent) + os.pathsep + os.environ["PATH"],
-        }
-        output = subprocess.check_output(["bash", str(snapshot / "tools/ci_changes.sh"), "github"],
-                                         cwd=snapshot, text=True, env=env)
-        route = dict(line.split("=", 1) for line in output.splitlines())
-        self.assertEqual(route["rust"], "true")
-        self.assertCountEqual(json.loads(route["check_os"]), ["ubuntu-latest", "macos-latest", "windows-latest"])
-        for key in ("packages", "ubuntu_packages"):
-            self.assertIn("keld-guard", route[key].split())
-        self.assertNotIn("test_focus", route)
-        self.assertNotIn("test_proofs", route)
-        self.assertFalse((lookup.parent / "prior-proof-requested").exists())
-
-    @unittest.skipUnless(os.name == "posix" and shutil.which("cargo") and shutil.which("jq"),
                          "real local and hosted routing requires Unix tooling")
     def test_bun_source_and_generator_inputs(self):
         snapshot = self.root / "bun-inputs"
@@ -656,18 +443,16 @@ esac
         base = self.git("rev-parse", "HEAD")
         docs = "crates/keld-compat/fixtures/doc-snapshots/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/"
         # The generator runs in hygiene and js-fmt-check. Its Rust inputs
-        # also feed Bun tests. Only the JS bundle is itself formatted.
+        # also feed Bun tests. Only the JavaScript files are formatted.
         generators = ("crates/keld-native/src/menu.rs", "crates/keld-native/src/dialog.rs",
                       "crates/keld-ipc/src/window.rs", "crates/keld-ipc/src/compat_control.rs",
                       "crates/keld-ipc/src/lifecycle.rs")
         bundle = "crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js"
-        pack_generator = "crates/keld-pack/src/macos/compile_main.mjs"
-        readers = (bundle, "crates/keld-wv/tests/fixtures/drawio-original-preload.json",
-                   docs + "app.md", pack_generator)
+        readers = (bundle, "crates/keld-pack/src/macos/compile_main.mjs", "crates/keld-wv/tests/fixtures/drawio-original-preload.json", docs + "app.md")
         unrelated = ("crates/keld-ipc/src/codec.rs", docs + "dialog.md")
         env = os.environ | {"KELD_CI_BASE_REF": base, "KELD_CI_EVENT_NAME": "pull_request",
-                            "KELD_CI_BASE_SHA": base, "KELD_CI_PR": "12", "GITHUB_OUTPUT": "",
-                            "GITHUB_EVENT_PATH": "", "KELD_CI_LOOKUP_TOKEN": "", "CARGO_NET_OFFLINE": "true"}
+                            "KELD_CI_BASE_SHA": base, "GITHUB_OUTPUT": "",
+                            "CARGO_NET_OFFLINE": "true"}
         for path in generators + readers + unrelated:
             self.git("checkout", "-q", "--detach", base)
             current = self.commit({path: (snapshot / path).read_text(encoding="utf-8") + "\n"})
@@ -680,7 +465,7 @@ esac
                                                      cwd=snapshot, text=True, env=env)
                     route = dict(line.split("=", 1) for line in result.splitlines())
                     bun = "false" if path in unrelated else "true"
-                    fmt = "true" if path in generators or path in (bundle, pack_generator) else "false"
+                    fmt = "true" if path in generators or path.endswith((".js", ".mjs")) else "false"
                     self.assertEqual((route["ts"], route["local_typescript"], route["hygiene"],
                                       route["local_js-fmt-check"]), (bun, bun, fmt, fmt))
                     self.assertCountEqual(route["ts_packages"].split(), [] if path in unrelated else BUN_SUITES)
@@ -697,146 +482,19 @@ esac
         route = dict(line.split("=", 1) for line in output.splitlines())
         self.assertCountEqual(route["ts_packages"].split(), (*BUN_SUITES, nested))
 
-    def test_global_or_membership_change_forces_current_pr(self):
-        for path in ("Cargo.lock", "crates/a/tests/new.rs", ".github/workflows/ci.yml"):
-            with self.subTest(path=path):
-                self.git("checkout", "-q", "--detach", self.second)
-                tip = self.commit({path:"invalidates reuse"})
-                self.assertFalse(impact.supported(self.root,self.base,tip))
-
     def test_ordinary_reader_requires_active_registered_cases(self):
-        policy = impact.ci_inputs.load(Path(__file__).resolve().parents[1])
+        policy = ci_inputs.load(Path(__file__).resolve().parents[1])
         readers = policy["registry_tests"]
         selected = [{"binary_id":"keld-cli::"+spec["target"]["name"], "test_name":case}
                     for spec in readers for case in spec["cases"]]
-        impact.ci_inputs.check_readers(readers, "keld-cli", "macos-latest", selected)
+        ci_inputs.check_readers(readers, "keld-cli", "macos-latest", selected)
         for spec in readers:
             name = spec["cases"][0]
             siblings = [case for case in selected if case["test_name"] != name]
             siblings.append({"binary_id":"different", "test_name":name})
             with self.assertRaisesRegex(ValueError, "required reader"):
-                impact.ci_inputs.check_readers(readers, "keld-cli", "macos-latest", siblings)
+                ci_inputs.check_readers(readers, "keld-cli", "macos-latest", siblings)
 
-    def test_prior_aggregate_without_native_execution_is_not_evidence(self):
-        for changes in ({"steps":[]}, {"conclusion":"skipped"}, {"head_sha":self.second},
-                        {"run_attempt":2}, {"status":"in_progress"}):
-            with self.subTest(changes=changes), patch.dict(self.native_jobs[0],changes):
-                self.assertIsNone(self.prior())
-        with patch.dict(self.run, created_at="2020-01-01T00:00:00Z"):
-            self.assertIsNone(self.prior())
-        self.native_jobs.clear()
-        self.assertIsNone(self.prior())
-
-    def test_original_run_freshness_requires_valid_recent_aware_time(self):
-        now = datetime(2026, 1, 2, tzinfo=timezone.utc)
-        with patch.object(impact, "datetime", wraps=datetime) as clock:
-            clock.now.return_value = now
-            self.assertTrue(impact.recent(now.isoformat()))
-            self.assertTrue(impact.recent((now - timedelta(days=1)).isoformat()))
-            for value in (None, 1, "", "bad", "2026-01-02T00:00:00",
-                          (now + timedelta(seconds=1)).isoformat(),
-                          (now - timedelta(days=1, microseconds=1)).isoformat()):
-                with self.subTest(value=value):
-                    self.assertFalse(impact.recent(value))
-
-    def test_prior_keeps_fresh_proofs_per_platform(self):
-        test = {"status": "completed", "conclusion": "success", "name": "test"}
-        skipped = {"status": "completed", "conclusion": "skipped", "name": "Keld fresh "}
-        self.native_jobs[0]["steps"] = [test, skipped]
-        self.native_jobs[2]["steps"] = [test, skipped]
-        prior, scope = self.plan()
-        self.assertEqual(scope, "a b")
-        self.assertTrue(prior)
-        self.assertEqual(prior["jobs"], {"ubuntu-latest": [], "macos-latest": ["a" * 64],
-                                         "windows-latest": []})
-        # A skipped stamp is not forwarded from an earlier reuse.
-        self.native_jobs[0]["steps"] = [test, {"status": "completed", "conclusion": "success",
-                                               "name": "Keld fresh " + "b" * 64}]
-        self.native_jobs[1]["steps"] = [test, skipped]
-        self.assertEqual(self.prior()["jobs"]["macos-latest"], [])
-        self.native_jobs[0]["steps"] = [test, skipped]
-        self.assertIsNone(self.prior())
-
-    def test_prior_rejects_ambiguous_or_missing_stamp_metadata(self):
-        test = {"status": "completed", "conclusion": "success", "name": "test"}
-        skipped = {"status": "completed", "conclusion": "skipped", "name": "Keld fresh "}
-        good = {"status": "completed", "conclusion": "success", "name": "Keld fresh " + "a" * 64}
-        cases = [[], [test], [skipped], [test, skipped, good],
-                 [test, test | {"conclusion": "skipped"}, good],
-                 [test, {"status": "completed", "conclusion": "skipped", "name": None}],
-                 [test, {"status": "completed", "conclusion": "skipped"}],
-                 [test, skipped | {"status": "in_progress"}],
-                 [test, skipped | {"conclusion": "failure"}],
-                 [test, skipped | {"conclusion": "success"}],
-                 [test, skipped | {"name": "Keld fresh"}],
-                 [test, good | {"name": "Keld fresh " + "a" * 63}],
-                 [test, good | {"status": "in_progress"}],
-                 [test, good | {"conclusion": "skipped"}],
-                 [test | {"conclusion": "skipped"}, skipped]]
-        for steps in cases:
-            with self.subTest(steps=steps), patch.dict(self.native_jobs[0], {"steps": steps}):
-                self.assertIsNone(self.prior())
-        with patch.dict(self.native_jobs[0], {"steps": None}):
-            self.assertIsNone(self.prior())
-        self.native_jobs.append(dict(self.native_jobs[0]))
-        self.assertIsNone(self.prior())
-
-    def test_two_successive_edits(self):
-        self.assertEqual(self.git("diff","--name-only",self.base,self.second).splitlines(),[self.a,self.b])
-        prior = self.prior()
-        tree = prior["tree"]
-        self.assertEqual(prior["run"], 37)
-        self.assertEqual(self.git("diff","--name-only",tree,self.second),self.b)
-
-    def test_refuse_failed_unrelated_incomplete_or_ambiguous_results(self):
-        for changes in ({"conclusion":"cancelled"}, {"conclusion":"failure"}, {"status":"queued"},
-                        {"head_sha":self.second}, {"event":"push"}, {"run_attempt":2},
-                        {"head_repository":{"full_name":"other/fork"}}, {"pull_requests":[]},
-                        {"display_title":f"CI PR 13 {self.old_merge}"}, {"path":"other.yml"}):
-            with self.subTest(changes=changes):
-                self.assertIsNone(self.prior(**changes))
-        self.preview["parents"].reverse()
-        self.assertIsNone(self.prior())
-        self.preview["parents"].reverse()
-        self.preview["tree"]["sha"] = self.git("rev-parse",self.second+"^{tree}")
-        self.assertIsNone(self.prior())
-
-    def test_same_tree_rewrite_keeps_fresh_execution(self):
-        # Same base, same resulting content, only the parent chain changes.
-        self.assertEqual(self.plan()[0]["run"], 37)
-        tree = self.git("rev-parse", self.second + "^{tree}")
-        self.second = self.git("commit-tree", tree, "-p", self.base, "-m", "squash")
-        self.event["pull_request"]["head"]["sha"] = self.second
-        self.assertEqual(self.plan(), ({}, "a b"))
-
-    def test_no_reuse_for_first_push_or_unrelated_history(self):
-        for overrides in ({"action":"opened"}, {"before":"0"*40}, {"before":self.second}):
-            with patch.dict(self.event, overrides):
-                self.assertIsNone(self.prior())
-        with patch.dict(self.event["pull_request"]["head"]["repo"], full_name="someone/else"):
-            self.assertIsNone(self.prior())
-
-    def test_prior_must_match_current_base_repo_and_branch(self):
-        for override in ({"ref":"other"}, {"repo":{"full_name":"other/project"}}):
-            with patch.dict(self.event["pull_request"]["base"], override):
-                self.assertIsNone(self.prior())
-
-    def test_only_known_test_owners_narrow(self):
-        root = Path(__file__).resolve().parents[1]
-        core = "crates/keld-core/src/app_session/tests/handover_quit_deadline.rs"
-        mac = "crates/keld-runtime/tests/macos_host_death_guardian/witness.rs"
-        echo = "crates/keld-ipc/tests/echo_unicode.rs"
-        self.assertEqual(impact.focus(root, [echo, mac]), "echo runtime")
-        self.assertEqual(impact.focus(root, [core]), "")
-        self.assertEqual(impact.focus(root, [core, mac]), "")
-        for extra in ["Cargo.lock", "crates/keld-core/src/lib.rs", "unknown.test.rs"]:
-            self.assertEqual(impact.focus(root, [mac, extra]), "")
-
-    def test_clock_bound_raw_bytes_stays_focused_but_runs_fresh(self):
-        root = Path(__file__).resolve().parents[1]
-        raw = "crates/keld-ipc/tests/raw_bytes.rs"
-        self.assertEqual(impact.focus(root, [raw]), "keld-ipc-raw_bytes")
-        self.assertNotIn("keld-ipc-raw_bytes", impact.ci_inputs.load(root)["reusable_tests"])
 
 if __name__ == "__main__":
     unittest.main()

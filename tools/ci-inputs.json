@@ -120,7 +120,7 @@
         "[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]",
         "*/[pP][aA][cC][kK][aA][gG][eE].[jJ][sS][oO][nN]"
       ],
-      "contract": "Bun tests read the Rust code-generation inputs, the pinned Electron app documentation, the generated preload bundle and its Draw.io fixture. The macOS compiled-main test reads crates/keld-pack/src/macos/compile_main.mjs. The electron-updater provenance test reads the error-code registry to verify its refusal code and crate owner. Bun reads IPC constants and CLI templates, generates and drift-checks the channel-table region from crates/keld-ipc/src/channel_table.rs, scans production TypeScript and the macOS bridge's injected scripts for channel-id literals, echo declaration ownership scans every production .ts under crates and packages, and transport tests census every public-tree filename ending receiver-semantics-v0.tsv. The bounded native FS generator/check reads crates/keld-native/src/fs.rs, and its semantic tests read crates/keld-native/tests/fixtures/fs-payload-v0.tsv. The bounded native auth generator/check and its semantic tests read crates/keld-native/src/auth/mod.rs. Source-reader drift invalidates exclusions. Ignore inputs also control destination-aware stdin normalization used by codegen and generated freshness tests.",
+      "contract": "Bun tests read the Rust code-generation inputs, the pinned Electron app documentation, the generated preload bundle and its Draw.io fixture. The macOS compiled-main test runs the generator that Keld pack uses. The electron-updater provenance test reads the error-code registry to verify its refusal code and crate owner. Bun reads IPC constants and CLI templates, generates and drift-checks the channel-table region from crates/keld-ipc/src/channel_table.rs, scans production TypeScript and the macOS bridge's injected scripts for channel-id literals, echo declaration ownership scans every production .ts under crates and packages, and transport tests census every public-tree filename ending receiver-semantics-v0.tsv. The bounded native FS generator/check reads crates/keld-native/src/fs.rs, and its semantic tests read crates/keld-native/tests/fixtures/fs-payload-v0.tsv. The bounded native auth generator/check and its semantic tests read crates/keld-native/src/auth/mod.rs. Source-reader drift invalidates exclusions. Ignore inputs also control destination-aware stdin normalization used by codegen and generated freshness tests.",
       "reader_set": "bun-readers"
     },
     {
@@ -557,81 +557,6 @@
     ]
   },
   "rust_package_documentation_contract": "Guard embeds the security guide in tests/documented_manifest.rs and Update embeds the activation spec in src/records/tests.rs. These test-only reads do not change the libraries consumed by Cargo dependents. A diff whose only matching paths are these documents selects that package without Cargo reverse dependents (#624); any other input of the same package keeps the expansion.",
-  "integration_tests": {
-    "keld-core": ["profile_identity"],
-    "keld-guard": ["acl", "manifest_parser", "verified_manifest"],
-    "keld-ipc": ["echo_link", "guard_allow_allocation", "guard_dispatch", "raw_bytes"],
-    "keld-native": ["fs_session", "retained_fs"],
-    "keld-runtime": ["window_bound_contract"],
-    "keld-wv": ["wv_link"]
-  },
-  "reuse_review": {
-    "commit": "33de7e287a33df9b918f337e0293c58fc11b1770",
-    "inputs": [
-      "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo", ".config",
-      "crates/keld-guard", "crates/keld-ipc/src", "crates/keld-ipc/Cargo.toml",
-      "crates/keld-ipc/build.rs"
-    ]
-  },
-  "reusable_tests": ["echo"],
-  "test_targets": {
-    "update": {
-      "path": "crates/keld-update/src/windows_extraction/lpac_probe.rs",
-      "package": "keld-update",
-      "target": {
-        "kind": "lib",
-        "name": "keld_update"
-      },
-      "platforms": ["windows-latest"],
-      "inventory": {
-        "windows-latest": "d16a187217834347ec7a5a6d00be3455cbc9577a52d4d556c2031b3f4a07d6ac"
-      },
-      "ignored": [
-        "windows_baseline::tests::role::real_lpac_cannot_mutate_committed_baseline",
-        "windows_extraction::tests::lpac_stage_mutation_child"
-      ],
-      "cases": [
-        "windows_baseline::tests::per_user::real_lpac_role_cannot_mutate_per_user_baseline_or_updater_state",
-        "windows_extraction::tests::real_lpac_role_cannot_mutate_released_protected_stage"
-      ]
-    },
-    "runtime": {
-      "path": "crates/keld-runtime/tests/macos_host_death_guardian/witness.rs",
-      "package": "keld-runtime",
-      "target": {
-        "kind": "test",
-        "name": "macos_host_death_guardian"
-      },
-      "platforms": ["macos-latest"],
-      "inventory": {
-        "macos-latest": "e93f94f9d25932f5df2e31d0a6e5cf77d0d58b63f90fe45094914f7316722f84"
-      },
-      "cases": [
-        "app_link_eof_witness_detects_a_leaked_server_descriptor",
-        "guardian_death_is_fatal_to_the_live_host_and_leaves_no_group",
-        "guardian_reaps_the_enrolled_group_after_host_sigkill_and_allows_relaunch",
-        "macos_host_death_guardian_role",
-        "witness::tests::already_queued_eof_peer_cannot_bypass_expired_accept_deadline",
-        "witness::tests::fragmented_eof_witness_cannot_renew_original_deadline",
-        "witness::tests::native_eof_witness_requires_exact_utf8_newline_and_bounded_length",
-        "witness::tests::nonblocking_eof_witness_waits_for_observed_eof_and_preserves_release",
-        "witness::tests::oversized_unterminated_eof_witness_is_rejected_before_peer_closes",
-        "witness::tests::timely_native_accept_cannot_cross_original_deadline_before_storage"
-      ]
-    },
-    "echo": {
-      "path": "crates/keld-ipc/tests/echo_unicode.rs",
-      "package": "keld-ipc",
-      "target": {
-        "kind": "test",
-        "name": "echo_unicode"
-      },
-      "cases": [
-        "echo_preserves_unicode_scalars_and_exact_postcard_bytes",
-        "echo_rejects_non_scalar_and_malformed_utf8"
-      ]
-    }
-  },
   "registry_tests": [
     {
       "package": "keld-cli",

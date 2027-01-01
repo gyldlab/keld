@@ -75,7 +75,6 @@ check_results() {
 
     require_success "change router" "$1" || return 1
     require_success "gitleaks" "$8" || return 1
-    require_success "dependency review" "${25}" || return 1
     # This independent job is unconditionally required even if no Rust/TS/docs
     # sources changed. Its tests must not delay the router's output emission.
     require_success "independent router contract tests" "${35}" || return 1
@@ -117,6 +116,7 @@ check_results() {
     require_routed_result "CodeQL rust analysis and upload" "${19}" "${22}" || return 1
     require_routed_result "CodeQL javascript-typescript analysis and upload" "${20}" "${23}" || return 1
     require_routed_result "CodeQL actions analysis and upload" "${21}" "${24}" || return 1
+    require_success "dependency review" "${25}" || return 1
     require_routed_result "Windows workspace path and process contracts" "${26}" "${27}" || return 1
     if [[ "${27}" == true ]]; then
         require_success "Ubuntu workspace contracts in hygiene" "$9" || return 1
@@ -226,7 +226,8 @@ check_macos_results() {
         if [[ " $3 " == *" keld-host "* ]]; then gui=true; fi
     fi
     require_routed_result "macOS native GUI shards" "$4" "$gui" || return 1
-    if [[ "$mac" == true || "$9" == true || "${10}" == true ]]; then
+    # The native check matrix owns macOS doctests when it selects macOS.
+    if [[ "$9" == true || ( "${10}" == true && "$mac" != true ) ]]; then
         tooling=true
     fi
     require_routed_result "macOS native tooling contracts" "$5" "$tooling" || return 1
@@ -249,14 +250,15 @@ check_macos_results() {
 macos_shard_self_test() {
     local digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     local other=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success success "$digest" "$digest" "$digest" false false >/dev/null || return 1
-    check_macos_results true "$ALL_CHECK_OS" "keld-host-extra keld-cli" skipped success "" "" "" false false || return 1
+    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success success "$digest" "$digest" "$digest" true true >/dev/null || return 1
+    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success skipped "$digest" "$digest" "$digest" false true >/dev/null || return 1
+    check_macos_results true "$ALL_CHECK_OS" "keld-host-extra keld-cli" skipped skipped "" "" "" false false || return 1
     check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped skipped "" "" "" false false || return 1
     check_macos_results false "$ALL_CHECK_OS" "" skipped skipped "" "" "" false false || return 1
     local result
     for result in skipped cancelled failure missing ''; do
-        if check_macos_results true "$ALL_CHECK_OS" keld-host "$result" success "$digest" "$digest" "$digest" false false >/dev/null 2>&1 ||
-            check_macos_results true "$ALL_CHECK_OS" keld-host success "$result" "$digest" "$digest" "$digest" false false >/dev/null 2>&1; then
+        if check_macos_results true "$ALL_CHECK_OS" keld-host "$result" skipped "$digest" "$digest" "$digest" false false >/dev/null 2>&1 ||
+            check_macos_results true "$ALL_CHECK_OS" keld-host success "$result" "$digest" "$digest" "$digest" true false >/dev/null 2>&1; then
             fail "selected macOS lane accepted '$result'."
             return 1
         fi
@@ -267,18 +269,19 @@ macos_shard_self_test() {
         for invalid in "$other" "" "${digest%a}" "${digest}g"; do
             digests=("$digest" "$digest" "$digest")
             digests[index]="$invalid"
-            if check_macos_results true "$ALL_CHECK_OS" keld-host success success "${digests[@]}" false false >/dev/null 2>&1; then
+            if check_macos_results true "$ALL_CHECK_OS" keld-host success skipped "${digests[@]}" false false >/dev/null 2>&1; then
                 fail "macOS GUI inventory accepted an invalid or inconsistent digest from shard $((index + 1))."
                 return 1
             fi
         done
     done
-    if check_macos_results true "$ALL_CHECK_OS" keld-host success success "${digest%a}" "${digest%a}" "${digest%a}" false false >/dev/null 2>&1 ||
-        check_macos_results true "$ALL_CHECK_OS" keld-host-extra success success "" "" "" false false >/dev/null 2>&1 ||
+    if check_macos_results true "$ALL_CHECK_OS" keld-host success skipped "${digest%a}" "${digest%a}" "${digest%a}" false false >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" keld-host-extra success skipped "" "" "" false false >/dev/null 2>&1 ||
         check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped success "" "" "" false false >/dev/null 2>&1 ||
-        check_macos_results true "$ALL_CHECK_OS" "" skipped success "" "" "" false false >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" "" skipped skipped "" "" "" false false >/dev/null 2>&1 ||
         check_macos_results true '[]' keld-host skipped skipped "" "" "" false false >/dev/null 2>&1 ||
-        check_macos_results true "$ALL_CHECK_OS" keld-host success success "$digest" "$digest" false false >/dev/null 2>&1; then
+        check_macos_results true "$ALL_CHECK_OS" keld-host success success "$digest" "$digest" "$digest" false true >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" keld-host success skipped "$digest" "$digest" false false >/dev/null 2>&1; then
         fail "invalid macOS route, missing result, or matching malformed inventories were accepted."
         return 1
     fi
@@ -631,11 +634,6 @@ router_contract_self_test() {
         fail "a failed scan must be identified even when its shared router job also fails"
     fi
     row[7]=success
-    normalized_args[7]=success
-    normalized_args[24]=failure
-    if diagnostic="$(check_results "${normalized_args[@]}" 2>&1)" || [[ "$diagnostic" != *"dependency review"* ]]; then
-        fail "a failed dependency review must be identified when its shared router job also fails"
-    fi
     if check_results "${row[@]}" >/dev/null 2>&1; then
         fail "the 34-argument hosted handoff omitting independent router contracts was accepted"
         return 1

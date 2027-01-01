@@ -42,8 +42,6 @@ jobs:
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
       rustfmt: ${{ steps.classify.outputs.rustfmt }}
-      test_focus: ${{ steps.classify.outputs.test_focus }}
-      test_proofs: ${{ steps.classify.outputs.test_proofs }}
       docs: ${{ steps.classify.outputs.docs }}
       mermaid: ${{ steps.classify.outputs.mermaid }}
       hygiene: ${{ steps.classify.outputs.hygiene }}
@@ -122,9 +120,6 @@ jobs:
       - name: Classify changed-path ownership
         id: classify
         env:
-          # Use the existing read-only job token for same-repository lookups.
-          KELD_CI_LOOKUP_TOKEN: ${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}
-          KELD_CI_PR: ${{ github.event.number || '' }}
           KELD_CI_EVENT_NAME: ${{ github.event_name }}
           KELD_CI_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
           KELD_CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -140,10 +135,8 @@ jobs:
           mkdir -p target/source-budget
           if [[ ! "$KELD_BUDGET_BASE_SHA" =~ ^[0-9a-f]{40,64}$ ]] || ! git cat-file -e "${KELD_BUDGET_BASE_SHA}^{commit}" 2>/dev/null; then
             echo 'source-budget: comparison base unavailable; proposals not assessed'
-            {
-              echo '### Source budgets (advisory)'
-              echo 'Comparison base unavailable; no hard cap is enforced.'
-            } >> "$GITHUB_STEP_SUMMARY"
+            echo '### Source budgets (advisory)' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Comparison base unavailable; no hard cap is enforced.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if [[ ! "$KELD_BUDGET_HEAD_SHA" =~ ^[0-9a-f]{40,64}$ ]] || ! git cat-file -e "${KELD_BUDGET_HEAD_SHA}^{commit}" 2>/dev/null; then
@@ -154,13 +147,11 @@ jobs:
             --base "$KELD_BUDGET_BASE_SHA" --head "$KELD_BUDGET_HEAD_SHA" \
             --policy candidate --output target/source-budget/report.json \
             | tee target/source-budget/brief.json
-          {
-            echo '### Source budget simulation (no hard limits active)'
-            echo 'No file is rejected for exceeding proposed caps.'
-            echo '~~~json'
-            cat target/source-budget/brief.json
-            echo '~~~'
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo '### Source budget simulation (no hard limits active)' >> "$GITHUB_STEP_SUMMARY"
+          echo 'No file is rejected for exceeding proposed caps.' >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~json' >> "$GITHUB_STEP_SUMMARY"
+          cat target/source-budget/brief.json >> "$GITHUB_STEP_SUMMARY"
+          echo '~~~' >> "$GITHUB_STEP_SUMMARY"
 
   # The router's full 56-second regression suite has no dependency on the
   # selected outputs. Keep it mandatory, but do not hold all routed jobs until
@@ -171,18 +162,12 @@ jobs:
     timeout-minutes: 10
     outputs:
       gitleaks: ${{ steps.gitleaks_scan.outcome }}
-      dependency: ${{ steps.dependency_review.outcome }}
-      contracts: ${{ steps.router_tests.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: router_checkout
         with:
           persist-credentials: false
           fetch-depth: 0
-          # The dependency action writes large summaries in the workspace root.
-          path: source
       - name: Install gitleaks 8.30.1
-        working-directory: source
         run: |
           set -euo pipefail
           version=8.30.1
@@ -200,7 +185,6 @@ jobs:
       # not merge input, so their content must not fail unrelated pull requests.
       - name: Scan
         id: gitleaks_scan
-        working-directory: source
         env:
           KELD_GITLEAKS_EVENT: ${{ github.event_name }}
           KELD_GITLEAKS_PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -232,48 +216,9 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        id: router_python
         with:
           python-version: "3.15.3"
-      # A failed scan must not suppress dependency review. Check the script
-      # before sharing the runner. Refuse to overwrite an existing review file.
-      - name: Reject incomplete dependency metadata
-        id: dependency_metadata
-        working-directory: source
-        if: ${{ !cancelled() && steps.router_checkout.outcome == 'success' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KELD_DEPENDENCY_REPOSITORY: ${{ github.repository }}
-          KELD_DEPENDENCY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          KELD_DEPENDENCY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          test ! -e "$GITHUB_WORKSPACE/summary.md"
-          test ! -L "$GITHUB_WORKSPACE/summary.md"
-          echo 'cfbe5c9d1d1f0e5e25072168504b6132abc9ffed7e5416981665cec24323b5b0  tools/dependency_review_metadata.sh' | sha256sum -c -
-          tools/dependency_review_metadata.sh test
-          tools/dependency_review_metadata.sh check "$KELD_DEPENDENCY_REPOSITORY" "$KELD_DEPENDENCY_BASE" "$KELD_DEPENDENCY_HEAD"
-      # GitHub's supported manifest graph is the oracle. bun.lock transitive
-      # coverage is not implied; see docs/engineering/security-ci.md.
-      - name: Review dependency vulnerabilities
-        id: dependency_review
-        if: ${{ !cancelled() && steps.dependency_metadata.outcome == 'success' }}
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
-        with:
-          base-ref: ${{ github.event.pull_request.base.sha || github.event.before }}
-          head-ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fail-on-severity: low
-          fail-on-scopes: runtime, development, unknown
-          vulnerability-check: true
-          license-check: false # Cargo license policy remains owned by deny.toml.
-          comment-summary-in-pr: never
-          retry-on-snapshot-warnings: false
-          warn-only: false
-          show-openssf-scorecard: false
-      # Dependency failures must not suppress tests after successful setup.
       - name: Router contract tests
-        id: router_tests
-        working-directory: source
-        if: ${{ !cancelled() && steps.router_python.outcome == 'success' }}
         run: tools/ci_changes_test.sh
 
   fmt:
@@ -509,8 +454,6 @@ jobs:
         id: native_tests
         shell: bash
         env:
-          KELD_CI_FOCUS: ${{ needs.changes.outputs.test_focus }}
-          KELD_CI_PROOFS: ${{ needs.changes.outputs.test_proofs }}
           KELD_CI_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_CI_UBUNTU_PACKAGES: ${{ needs.changes.outputs.ubuntu_packages }}
         run: |
@@ -526,11 +469,6 @@ jobs:
           # Only this wrapper publishes receipt status, not its child commands.
           readonly receipt_output="$GITHUB_OUTPUT"
           unset GITHUB_OUTPUT
-          if [[ -n "${KELD_CI_FOCUS:-}" ]]; then
-            "$python_command" -B tools/ci_impact.py run "$receipt_output"
-            echo "receipt_ok=true" >> "$receipt_output"
-            exit 0
-          fi
           KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"
           export KELD_TIA_HOSTED_INVOCATION
           for package in $packages; do
@@ -548,12 +486,6 @@ jobs:
           if "$python_command" -B tools/ci_validation_hosted_receipt.py finish; then
             echo "receipt_ok=true" >> "$receipt_output"
           fi
-      - name: Keld fresh ${{ steps.native_tests.outputs.fresh }}
-        if: steps.native_tests.outputs.fresh != ''
-        shell: bash
-        env:
-          RECEIPT: ${{ steps.native_tests.outputs.receipt_ok }}
-        run: test "$RECEIPT" = true
       - name: KELD TIA native adapter fixtures
         shell: bash
         run: |
@@ -962,15 +894,11 @@ jobs:
       - name: Build Linux media guard probe
         run: |
           cargo build -p keld-wv --example linux_media_guard
-          cflags="$(pkg-config --cflags webkit2gtk-4.1)"
-          libs="$(pkg-config --libs webkit2gtk-4.1)"
-          read -r -a cflags_args <<< "$cflags"
-          read -r -a libs_args <<< "$libs"
           cc -shared -fPIC -Wall -Wextra -Werror -Wpedantic \
-            "${cflags_args[@]}" \
+            $(pkg-config --cflags webkit2gtk-4.1) \
             crates/keld-wv/tests/fixtures/linux_media_interpose.c \
             -o "$RUNNER_TEMP/linux_media_interpose.so" \
-            -ldl "${libs_args[@]}"
+            -ldl $(pkg-config --libs webkit2gtk-4.1)
       # KEL-28's own DoD promised "a smoke test exists that CI can run
       # (headless/virtual display where needed)" but this job never existed
       # until now — closing a disclosed gap, not a new requirement.
@@ -1238,6 +1166,39 @@ jobs:
           skip-queries: false
           wait-for-processing: true
 
+  dependency-review:
+    name: dependency review
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reject incomplete dependency metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KELD_DEPENDENCY_REPOSITORY: ${{ github.repository }}
+          KELD_DEPENDENCY_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          KELD_DEPENDENCY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          tools/dependency_review_metadata.sh test
+          tools/dependency_review_metadata.sh check "$KELD_DEPENDENCY_REPOSITORY" "$KELD_DEPENDENCY_BASE" "$KELD_DEPENDENCY_HEAD"
+      # GitHub's supported manifest graph is the oracle. bun.lock transitive
+      # coverage is not implied; see docs/engineering/security-ci.md.
+      - name: Review dependency vulnerabilities
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          base-ref: ${{ github.event.pull_request.base.sha || github.event.before }}
+          head-ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fail-on-severity: low
+          fail-on-scopes: runtime, development, unknown
+          vulnerability-check: true
+          license-check: false # Cargo license policy remains owned by deny.toml.
+          comment-summary-in-pr: never
+          retry-on-snapshot-warnings: false
+          warn-only: false
+          show-openssf-scorecard: false
+
   macos-gui:
     needs: changes
     if: ${{ needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest') && contains(format(' {0} ', needs.changes.outputs.packages), ' keld-host ') }}
@@ -1316,7 +1277,7 @@ jobs:
             --partition "slice:$SHARD/3" --test-threads 1 --retries 0 --no-tests=fail --status-level pass
   macos-router:
     needs: changes
-    if: ${{ needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' || (needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}
+    if: ${{ needs.changes.outputs.workspace == 'true' || (needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}
     name: macOS native tooling contracts
     runs-on: macos-latest
     timeout-minutes: 35
@@ -1332,17 +1293,17 @@ jobs:
         with:
           python-version: "3.15.3"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
+        if: needs.changes.outputs.workspace == 'true'
         with:
           bun-version: "1.5.0"
           no-cache: true
       - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
-        if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
+        if: needs.changes.outputs.workspace == 'true'
         with:
           tool: just@1.58.0
           fallback: none
       - name: Router and formatter-order contracts with system Bash
-        if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
+        if: needs.changes.outputs.workspace == 'true'
         timeout-minutes: 20
         shell: bash
         run: |
@@ -1395,6 +1356,7 @@ jobs:
       - codeql-rust
       - codeql-javascript-typescript
       - codeql-actions
+      - dependency-review
       - workspace-contracts
       - windows-media
       - macos-gui
@@ -1432,7 +1394,7 @@ jobs:
           KELD_ROUTE_CODEQL_RUST: ${{ needs.changes.outputs.codeql_rust }}
           KELD_ROUTE_CODEQL_JAVASCRIPT_TYPESCRIPT: ${{ needs.changes.outputs.codeql_javascript_typescript }}
           KELD_ROUTE_CODEQL_ACTIONS: ${{ needs.changes.outputs.codeql_actions }}
-          KELD_RESULT_DEPENDENCY_REVIEW: ${{ needs['router-contracts'].outputs.dependency }}
+          KELD_RESULT_DEPENDENCY_REVIEW: ${{ needs['dependency-review'].result }}
           KELD_RESULT_WORKSPACE: ${{ needs['workspace-contracts'].result }}
           KELD_ROUTE_WORKSPACE: ${{ needs.changes.outputs.workspace }}
           KELD_EVENT_NAME: ${{ github.event_name }}
@@ -1442,7 +1404,7 @@ jobs:
           KELD_ROUTE_DOCTEST: ${{ needs.changes.outputs.doctest }}
           KELD_RESULT_MEDIA: ${{ needs['windows-media'].result }}
           KELD_ROUTE_MEDIA: ${{ needs.changes.outputs.rust == 'true' && contains(needs.changes.outputs.packages, 'keld-wv') }}
-          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result == 'success' && needs['router-contracts'].outputs.contracts || 'failure' }}
+          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result }}
           KELD_MACOS_PACKAGES: ${{ needs.changes.outputs.packages }}
           KELD_RESULT_MACOS_GUI: ${{ needs['macos-gui'].result }}
           KELD_RESULT_MACOS_ROUTER: ${{ needs['macos-router'].result }}

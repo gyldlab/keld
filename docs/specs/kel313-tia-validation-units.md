@@ -3,15 +3,14 @@
 - Status: implementing
 - Tracker: KEL-313
 - Owner: Monish Khandelwal
-- Updated: 2026-12-29
+- Updated: 2027-01-01
 - Pin: ef0e0ea288004ce0708810b99ae7e2e64d54dd7d
 
 ## 1. Goal & non-goals
 
 Run fresh checks for the changes a pull request introduces into its base.
 Use one package selection for each tested merge. Keep security checks and native test evidence.
-Reuse a verified successful comparison when independent changes permit it.
-Select exact cases only for reviewed test inputs. Keep build caches separate from pass evidence.
+Every selected test runs fresh. Skipped work comes only from routing. Build caches are never pass evidence.
 
 ## 2. Spec refs
 
@@ -30,15 +29,15 @@ The [CI playbook](../../.agents/ci.md) owns required checks.
   - **At-risk precondition:** Only the base adds a workflow. The feature changes prose.
   - **Expected RED:** The docs-only assertion detects a Rust job.
 
-### AC-12: Preserve changes to main after the event
+### AC-12: Route only the pull request when main advances
 
 - **Given:** The tested merge uses a newer main commit than the event records.
-- **When:** The router verifies the advance under D-1.
-- **Then:** Classify the event base through the tested merge. Keep intervening main edits and merge resolutions. Disable test focus and reuse.
+- **When:** The first parent of the tested merge is on the first-parent chain of `origin/main`.
+- **Then:** Classify that parent through the tested merge. Keep merge resolutions. Exclude changes that only main made.
 - **Negative control:**
-  - **Single fault:** Compare only the newer main commit with the tested merge.
-  - **At-risk precondition:** Main changes Rust. The PR changes prose.
-  - **Expected RED:** The Rust package assertion fails.
+  - **Single fault:** Require the event base to equal the merge parent.
+  - **At-risk precondition:** Main changes Rust and adds a file. The PR changes prose.
+  - **Expected RED:** The docs-only assertion detects a Rust job.
 
 ### AC-3: Preserve conservative fallback
 
@@ -80,26 +79,6 @@ The [CI playbook](../../.agents/ci.md) owns required checks.
   - **At-risk precondition:** Only the updater helper changes.
   - **Expected RED:** The package assertion detects an unrelated Host selection.
 
-### AC-7: Require compatible completed evidence for reuse
-
-- **Given:** A successful first attempt on the previous source of the same PR.
-- **When:** The verified merge base stays unchanged and the earlier edits preserve input ownership.
-- **Then:** Keep all compilation and security checks. Reuse only matching original native test results.
-- **Negative control:**
-  - **Single fault:** The required aggregate job was skipped.
-  - **At-risk precondition:** The provider reports overall success.
-  - **Expected RED:** The two-commit test detects a missing first target.
-
-### AC-10: Preserve focused execution evidence
-
-- **Given:** A change to a reviewed test file.
-- **When:** Native discovery confirms its target and case inventory.
-- **Then:** Run its selected cases and all registered reader tests. Verify the exact JUnit outcomes.
-- **Negative control:**
-  - **Single fault:** Fail the selected test.
-  - **At-risk precondition:** The reader still passes.
-  - **Expected RED:** The workflow must return the failing status and publish no success.
-
 ### AC-11: Restore shared dependency builds
 
 - **Given:** A macOS GUI shard.
@@ -121,18 +100,12 @@ This includes changes that the source lacks and misses changes made during merge
 The router must compare the base with the checked-out event commit after verifying both parents.
 A missing parent or unexpected checkout selects all lanes. Push events keep the before-to-after comparison.
 
-For AC-12, require the PR merge ref and the exact event checkout.
-Require two parents in order, the fetched `origin/main` tip and the event source.
-Require the event base on that tip's first-parent chain.
-Compare the event base, the tip and the tested merge.
-Accept only regular files with unchanged paths and modes in all three trees.
-Reject any file changed on both legs.
-
-Allow only ASCII letters, digits and `._@-` in path components.
-Reject `.`, `..` and any spelling of `.git` regardless of case.
-Reject file or directory paths that collide after ASCII case folding.
-Reject paths that Python's `ntpath.isreserved` flags.
-If that function is unavailable or any check fails, select all lanes.
+For AC-12, GitHub can report a base older than the first parent of the merge that it built.
+Compare the merge with that parent. Accept a parent other than the event base only for a pull request
+into `main`, and only when the parent is on the first-parent chain of the fetched `origin/main`.
+Any other merge selects all lanes.
+The changes that main made are not lost. `.github/workflows/ci.yml` runs every main push in its own
+concurrency group, over that push's own before-to-after range.
 
 ### D-2: Separate dependency kinds
 
@@ -147,36 +120,25 @@ Keep all native platforms for source changes. Preserve separate documentation ru
 
 Use the selected packages for fresh Nextest runs. Verify discovered cases against their actual results.
 Keep the independent macOS GUI inventory and required aggregate.
-The input registry lists the reviewed Update, Runtime and IPC tests and standalone Cargo integration binaries.
+The input registry lists the CLI tests that read the whole tree. A missing required case fails the receipt.
 Run the full workspace when a diff changes `handover_quit_deadline.rs`, including mixed diffs.
 An unregistered runtime reader can read that file from a package outside Core's Cargo reverse dependencies.
 Before narrowing this route, independently verify cross-tree reader coverage.
-Compare full and focused Core cases and both CLI readers on the same tree across all three platforms.
-A PR with other edits keeps package coverage. A test-only edit does not change a library consumed by other crates.
-Keep the CLI source scanners. Missing required cases fail. Inventory drift runs the whole affected target.
-Use native Nextest discovery to check the exact filter before execution. Emit verified outcomes in the job log.
+Compare the Core cases and both CLI readers on the same tree across all three platforms.
 
-### D-4: Reuse is an explicit admission state
+### D-4: No result reuse or test focus
 
-On synchronize, query the public GitHub API for the previous source. Require a successful first attempt within 24 hours.
-Require the same PR, repository, base ref and base commit. Require the previous source to be an ancestor of the new source. Verify the original merge parents and reconstructed tree.
-Require CI required and the three native jobs to succeed. Each must identify the same run, attempt and source.
-Missing metadata, changed history or an unavailable comparison retains fresh execution.
+Reuse of earlier test results and single-file test focus were removed on 2027-01-01 (#1627).
+Reuse was limited to two IPC tests and depended on a hand-updated review commit, so changes to shared IPC code disabled it.
+Focus matched 2 of the 306 latest merged pull requests, both in December 2026.
+Do not add either back without a measurement that shows the saving.
 
-Retain current compilation and discovery on every platform. Limit reuse to reviewed deterministic IPC byte-vector integration tests.
-Reject prior executable edits outside reviewed inputs or beyond numeric substitutions in those files.
-Compare the base against the reviewed IPC tests, production dependencies and configuration recorded in the registry.
-Changes to those inputs disable reuse until independent review updates the pinned commit.
-Require fresh original job metadata for each omitted test target. Never forward an earlier reuse as fresh.
-Check the same target source, tracked compiler inputs, base, inventory, toolchain, resolved Cargo features, runner image and architecture.
-Verify each fresh result against JUnit before recording a fresh target digest. Reconcile all required reader identities on ordinary runs too.
-Keep the full PR policy and security comparison. Missing inventory pins widen selection. Only explicit platforms can exclude a target.
-Build caches never provide a verdict. The three Mac shards read the protected check cache without writing.
+### D-5: macOS tooling contracts
 
-GitHub references for the run identity and results, retrieved 2026-12-19:
-[Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax),
-[workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) and
-[workflow jobs](https://docs.github.com/en/rest/actions/workflow-jobs).
+The macOS job runs the router contracts with system Bash only when the router selects the workspace lane.
+Edits to the router, its tests, `justfile`, workflows and unknown paths select that lane.
+The Ubuntu job runs the same contracts for every event. The native check matrix owns macOS doctests when it selects macOS.
+The three Mac shards read the protected check cache without writing.
 
 ## 5. Boundaries
 
@@ -196,7 +158,7 @@ Retire the experimental planner, comparison jobs and reuse commands.
 
 - **Blocked by:** T-5
 
-Verify AC-7, AC-10 and AC-11. Compare a successful follow-up with failed and cancelled controls.
+Verify AC-11 and AC-12 on hosted runners. Compare a prose-only pull request before and after main advances.
 
 ## 7. Test plan & evidence
 
@@ -217,9 +179,4 @@ No product runtime changes. Compare selected jobs and commands separately from e
 ### U-1: Native evidence coverage
 
 UNKNOWN: Hosted results for the revised workflow on all three operating systems.
-Require a reviewed base containing the workflow before relying on prior successes. Confirm a cache restore and the selected targets on hosted runners.
-
-### U-2: Filesystem limits
-
-UNKNOWN: Whether Windows 8.3 aliases or filesystem path limits affect an admitted checkout.
-Verify the checkout on each affected filesystem before claiming that its paths are distinct and usable.
+Confirm a cache restore and the selected targets on hosted runners.
