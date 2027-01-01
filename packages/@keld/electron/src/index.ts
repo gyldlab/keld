@@ -97,6 +97,7 @@ export type {
   BrowserWindowEventMap,
   BrowserWindowOptions,
   CloseEvent,
+  LoadFileOptions,
   WebContents,
   WebContentsEventMap,
   WebPreferences,
