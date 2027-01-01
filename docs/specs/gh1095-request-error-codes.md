@@ -4,8 +4,7 @@ Status: approved, r2 at `60280baa`
 ([owner approval](https://github.com/gyldlab/keld/pull/1096#issuecomment-6364741222)).
 r3 (2027-01-01, delegated by @0monish): the last non-goal of §1, the TypeScript
 line of §4.8 and the deferred tests of §7. No outcome or code changes.
-r4 (2027-01-02, delegated by @0monish): §4.4 (b). A status check alone no longer
-permits a resend (GH-1132). No outcome or code changes.
+r4 (2027-01-02, delegated by @0monish): §4.4 (b), resend after a status check (GH-1132).
 Linear: GH-1095 (#517; tracker of record; linked from KEL-143) · Revises: KEL-142 §7 ·
 Owner: repository owner · Updated: 2026-10-23
 
@@ -848,16 +847,13 @@ architecture 01 §5 can move.
 
 ## 10. Owner decisions (2026-10-23)
 
-The owner answered Q1–Q5 on 2026-10-23, and the coordinator relayed the
-answers on PR #1096. These are directions, not approval of the exact content.
-This spec stays `Status: draft` until that approval.
+The owner answered Q1–Q5 on 2026-10-23 (PR #1096).
 
 1. **Q1, WV-012 independent of the restart notification ([#1098](https://github.com/gyldlab/keld/issues/1098)): Option A.**
    - Ship WV-012 without waiting for the notification, and emit it only when
      non-dispatch is proven (S8).
    - No blind retries, no timer retry loops, no Keld replay.
-   - Until restart readiness exists ([#1098](https://github.com/gyldlab/keld/issues/1098)), one resend is allowed
-     only after a later user action or a reliable app signal (§4.4).
+   - Until restart readiness exists, §4.4 limits the one resend.
    - The restart notification and restart readiness are tracked in [#1098](https://github.com/gyldlab/keld/issues/1098).
    - Keld does not claim automatic recovery.
 2. **Q2, decode failure: provisional Option A, verified.** Decode failures
@@ -885,10 +881,7 @@ This spec stays `Status: draft` until that approval.
        resend that "not executed" would permit sends the same bytes and fails
        the same way. The only valid recovery is changing the encoder, which is
        a code change, not a retry.
-     - The developer-experience gain is real but small, and it does not need
-       a new code: the lost cause (`KELD-IPC-003 …`) can be carried as a
-       diagnostic. That is recorded in the §4.9 hand-off.
-     - No code is added.
+     - No code is added. The lost cause can be a diagnostic (§4.9 hand-off).
 3. **Q3, the GH-527 `KELD-IPC-022` claim: Option A.**
    - Corrected to Unknown unless AT-B3 proves otherwise (§4.5).
    - `KELD-IPC-024` keeps its host-side non-execution proof.
