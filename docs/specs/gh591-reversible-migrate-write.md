@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-591
 - Owner: 0monish (tracker), keld-cli (implementation)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: dd9c042f80de011597a22a7138eefc59c8257bb3
 
 ## 1. Goal & non-goals
 
@@ -14,10 +14,10 @@ Scope covers the command-line writer. Analysis, installation, package resolution
 
 ## 2. Spec refs
 
-- FACT: Main `bb54f367001bf5d21de6a58f360cfa0b4afc6dd1` lists migrate as reserved (`crates/keld-cli/src/main.rs:119`, `docs/architecture/06-runtime-and-tooling.md:400`). The developer flow in `docs/architecture/04-electron-compat.md:13` is a target, not a live analyzer or writer.
-- DRAFT: #1172 [GH-497 split spec](https://github.com/gyldlab/keld/tree/f8586bac56bcbefae32b6bd6f042ac7261f5739a/docs/specs/gh497-first-proof-migration-output) defines independent write and Legacy consent, key owners, reader gates, omission reasons and qualification limits. M01–M18 remain unapproved at this head; reconcile the approved revision before implementation.
-- DRAFT: #1410 `docs/specs/gh590-migration-analyzer-scan-rules.md:1@7577c3103ef56de039181901adc7cf7d09758c4f` concerns static input discovery. This head remains unapproved. #498 owns the read-only command; the writer consumes findings and their evidence from the approved revision.
-- FACT: `crates/keld-guard/src/lib.rs:652` owns permission parsing. `docs/architecture/03-security.md:1` assigns authority to the Host. Successful parsing cannot qualify a grant whose reader ignores the requested key.
+- FACT: Main lists migrate as reserved (`crates/keld-cli/src/main.rs:119`, `docs/architecture/06-runtime-and-tooling.md:374`). The developer flow in `docs/architecture/04-electron-compat.md:18` is a target, not a live analyzer or writer.
+- DRAFT: the [GH-497 spec](gh497-first-proof-migration-output/index.md) defines independent write and Legacy consent, key owners, reader gates, omission reasons and qualification limits. It is a draft on `main`; reconcile the approved revision before implementation.
+- DRAFT: the GH-590 spec ([#1410](https://github.com/gyldlab/keld/pull/1410)) defines static input discovery. It is not approved. #498 owns the read-only command; the writer consumes findings and their evidence from the approved revision.
+- FACT: `crates/keld-guard/src/lib.rs:755` owns permission parsing. `docs/architecture/03-security.md:1` assigns authority to the Host. Successful parsing cannot qualify a grant whose reader ignores the requested key.
 - FACT: [Reference artifact](https://github.com/gyldlab/keld/issues/499), [activation cell](https://github.com/gyldlab/keld/issues/500) and [writer brief](https://github.com/gyldlab/keld/issues/591#issuecomment-6026224158) assign distinct owners and oracles.
 
 ## 3. Acceptance criteria
