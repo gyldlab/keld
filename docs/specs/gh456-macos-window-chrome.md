@@ -73,7 +73,7 @@ Current code (FACT):
 ### AC-5: Titlebar option combinations
 - **Given:** The options combine `frame: false` with a titlebar option, or give an unknown `titleBarStyle`.
 - **When:** The host validates and builds.
-- **Then:** Native introspection matches the Q-1 decision for each combination. An unknown value is refused. No partially configured window stays.
+- **Then:** Native introspection matches the Q-1 decision for each combination. An unknown `titleBarStyle` builds the normal style. No partially configured window stays.
 - **Negative control:**
   - **Single fault:** Apply `frame` after the titlebar option, so the last write wins.
   - **At-risk precondition:** The two options request different native styles.
@@ -138,7 +138,7 @@ Run native introspection and the Zettlr and draw.io window fixtures. Update only
 | AC-1, AC-3 | native introspection and a real interaction, at 1x and 2x scale |
 | AC-2 | each owner's readback against a first-paint observation |
 | AC-4 | setter with a forced native failure |
-| AC-5 | each option order |
+| AC-5 | each option combination |
 | AC-6 | corpus runner |
 
 Navigation finish and show do not prove paint. The hidden arm of AC-2 needs a qualified hidden-paint witness from GH-394 and GH-535. Without it, that arm stays unqualified.
