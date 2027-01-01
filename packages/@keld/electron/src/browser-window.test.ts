@@ -449,6 +449,18 @@ describe("loadFile and reload over the one load owner (GH-538 T-5)", () => {
       expect(await target.loadFile("/tmp/export.html").catch((e) => e)).toEqual(
         expect.objectContaining({ code: "KELD-CORE-051" }),
       );
+
+    const unhandled: unknown[] = [];
+    const listener = (error: unknown) => unhandled.push(error);
+    process.on("unhandledRejection", listener);
+    try {
+      void win.loadFile("/tmp/export.html");
+      void win.loadURL("file:///tmp/export.html");
+      await Bun.sleep(0);
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
+    expect(unhandled).toEqual([]);
   });
 
   test("window.reload.current-document: the window and its contents load the current document again through the one load owner", async () => {

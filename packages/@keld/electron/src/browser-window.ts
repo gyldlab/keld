@@ -830,7 +830,14 @@ export class BrowserWindow extends EventEmitter {
     this.webContents.reload();
   }
 
-  async #load(uri: string): Promise<void> {
+  /** As in Electron, an app that ignores a failed load gets no `unhandledRejection`. */
+  #load(uri: string): Promise<void> {
+    const loading = this.#sendLoad(uri);
+    loading.catch(() => {});
+    return loading;
+  }
+
+  async #sendLoad(uri: string): Promise<void> {
     this.#originalRecoveryStartup = false;
     this.#state();
     const ref = this.#ref;

@@ -296,6 +296,8 @@ mod tests {
             format!("{entry}#route"),
             format!("{entry}?lang=en#route"),
             format!("{entry}/other.html"),
+            format!("{entry}?{}", "a".repeat(2049)),
+            format!("{entry}?a\nb"),
             format!("{ORIGINAL_SCHEME}://other/nested/editor.html"),
         ] {
             assert!(selection.qualify_uri(&uri).is_err(), "{uri}");
