@@ -256,8 +256,7 @@ fn initialize_with_authority_and_token_check(
     crate::provenance::match_identity(&trust.installation, verified.installation())?;
     // Admit and pin the verified archive before the first bootstrap-lock or
     // other installation effect. Never reopen its pathname to populate stage.
-    let mut retained_source =
-        publication::ValidatedBaselineStageSource::open_legacy(verified, archive)?;
+    let mut retained_source = publication::ValidatedBaselineStageSource::open(verified, archive)?;
     let roots =
         open_roots(trust, true).map_err(|cause| error("private scaffold admission", cause))?;
     let update_name = trust

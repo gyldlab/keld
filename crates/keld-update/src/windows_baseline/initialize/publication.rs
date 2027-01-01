@@ -14,18 +14,14 @@ use crate::records::{self, PointerKind};
 use crate::windows_extraction::{open_source, populate_stage};
 use crate::{UpdateError, ValidatedArchive, VerifiedBaseline};
 
-/// Retained legacy archive and the table validated against that exact open file.
-/// This pair carries no installer, destination, or v2 admission authority.
+/// The open archive and the table validated against that exact file.
 pub(super) struct ValidatedBaselineStageSource {
     table: ValidatedArchive,
     file: File,
 }
 
 impl ValidatedBaselineStageSource {
-    pub(super) fn open_legacy(
-        verified: &VerifiedBaseline,
-        archive: &Path,
-    ) -> Result<Self, UpdateError> {
+    pub(super) fn open(verified: &VerifiedBaseline, archive: &Path) -> Result<Self, UpdateError> {
         let mut file =
             open_source(archive).map_err(|cause| error("baseline source admission", cause))?;
         let table = verified.validate_windows_archive(&mut file)?;
