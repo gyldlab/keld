@@ -376,9 +376,9 @@ function observeFailure(error: unknown): void {
     (error as { origin?: unknown }).origin === "peer"
   )
     return;
-  // Only the missing authenticated link proves that no CALL was sent.
+  // Only a missing (CLI-010) or refused (IPC-007) link proves that no CALL was sent.
   // An ambiguous local failure must not assert pre-send or no native effect.
-  const definitelyNotSent = code === "KELD-CLI-010";
+  const definitelyNotSent = code === "KELD-CLI-010" || code === "KELD-IPC-007";
   try {
     process.stderr.write(
       JSON.stringify({

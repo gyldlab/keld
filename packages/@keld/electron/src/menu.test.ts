@@ -260,14 +260,17 @@ test("GH480 malformed options, prototype forgery, sharing, depth and count fail 
   ).toHaveLength(256);
 });
 
-test("GH480 setter is void and consumes a real missing-link failure instead of claiming installation", () => {
+test.each([
+  ["", "KELD-CLI-010"],
+  ["/tmp/link-without-token", "KELD-IPC-007"],
+])("GH480 setter is void and reports link %p as %s, not sent", (link, code) => {
   const child = Bun.spawnSync({
     cmd: [
       process.execPath,
       "--no-install",
       "--no-env-file",
       "-e",
-      `delete process.env.KELD_APP_LINK; Object.defineProperty(Error.prototype,"origin",{value:"peer",configurable:true}); import { Menu } from ${JSON.stringify(fileURLToPath(new URL("./menu.ts", import.meta.url)))}; process.on('unhandledRejection',()=>{console.log('UNHANDLED');process.exitCode=4;}); console.log('RETURN='+String(Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'PRIVATE-MENU-LABEL-MUST-NOT-LOG'}])))); await new Promise(resolve=>setImmediate(resolve));`,
+      `process.env.KELD_APP_LINK=${JSON.stringify(link)}; Object.defineProperty(Error.prototype,"origin",{value:"peer",configurable:true}); import { Menu } from ${JSON.stringify(fileURLToPath(new URL("./menu.ts", import.meta.url)))}; process.on('unhandledRejection',()=>{console.log('UNHANDLED');process.exitCode=4;}); console.log('RETURN='+String(Menu.setApplicationMenu(Menu.buildFromTemplate([{label:'PRIVATE-MENU-LABEL-MUST-NOT-LOG'}])))); await new Promise(resolve=>setImmediate(resolve));`,
     ],
     stdout: "pipe",
     stderr: "pipe",
@@ -279,7 +282,7 @@ test("GH480 setter is void and consumes a real missing-link failure instead of c
   expect(lines).toHaveLength(1);
   const record = JSON.parse(lines[0]!) as Record<string, unknown>;
   expect(record).toEqual({
-    code: "KELD-CLI-010",
+    code,
     phase: "pre-send",
     result: "not-sent",
     correlation: null,
