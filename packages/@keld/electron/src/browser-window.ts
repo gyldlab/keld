@@ -358,9 +358,7 @@ class BrowserWindowWebContents extends EventEmitter {
   reload(): void {
     const url = this.getURL().replace(/#.*/, "");
     if (url === "") return;
-    void this.#load(url).catch((error: unknown) =>
-      reportNativeCallbackError("KELD webContents.reload failed:", error),
-    );
+    void this.#load(url);
   }
 
   /** Only the module-private Host release capability can flip this bit. */
@@ -830,10 +828,13 @@ export class BrowserWindow extends EventEmitter {
     this.webContents.reload();
   }
 
-  /** As in Electron, an app that ignores a failed load gets no `unhandledRejection`. */
+  /** As in Electron, a failed load is logged, and an app that ignores it gets no
+   * `unhandledRejection`. */
   #load(uri: string): Promise<void> {
     const loading = this.#sendLoad(uri);
-    loading.catch(() => {});
+    loading.catch((error: unknown) =>
+      reportNativeCallbackError("KELD failed to load URL:", error),
+    );
     return loading;
   }
 

@@ -453,6 +453,7 @@ describe("loadFile and reload over the one load owner (GH-538 T-5)", () => {
     const unhandled: unknown[] = [];
     const listener = (error: unknown) => unhandled.push(error);
     process.on("unhandledRejection", listener);
+    const reported = f.reported.length;
     try {
       void win.loadFile("/tmp/export.html");
       void win.loadURL("file:///tmp/export.html");
@@ -461,6 +462,7 @@ describe("loadFile and reload over the one load owner (GH-538 T-5)", () => {
       process.off("unhandledRejection", listener);
     }
     expect(unhandled).toEqual([]);
+    expect(f.reported.length - reported).toBe(2);
   });
 
   test("window.reload.current-document: the window and its contents load the current document again through the one load owner", async () => {
