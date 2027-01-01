@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-479
 - Owner: 0monish (tracker)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -14,8 +14,10 @@ Enable the main-role shell facade on qualified macOS targets. A trusted Host dis
 
 - FACT: [Literal-origin decision](https://github.com/gyldlab/keld/issues/416#issuecomment-6022116349) selects exact origins and rejects scheme-wide or confirmation-based authority. [Owner brief](https://github.com/gyldlab/keld/issues/479#issuecomment-6026173215) assigns refusal and per-method behavior.
 - FACT: [Security mapping](https://github.com/gyldlab/keld/issues/505) assigns openPath/reveal to fs.read and trashItem to fs.write. [Canonical resource finding](https://github.com/gyldlab/keld/issues/479#issuecomment-6280826585) separates origin formation from exact matching.
-- FACT: `crates/keld-guard/src/lib.rs:784` owns authorization. The generic scope matcher at `crates/keld-guard/src/lib.rs:1276` also supports a terminal subtree syntax. A shell-origin grant needs an exact-origin resource policy.
+- FACT: `crates/keld-guard/src/lib.rs:926` owns authorization. The generic scope matcher at `crates/keld-guard/src/lib.rs:1452` also supports a terminal subtree syntax. A shell-origin grant needs an exact-origin resource policy.
 - FACT: `crates/keld-ipc/src/guard_dispatch.rs:48` authorizes before lending a selected scope to a handler. `crates/keld-native/src/fs.rs:363` owns prepared filesystem anchors. Its byte-read/write methods do not establish safe native shell pathname handoff.
+- FACT: `packages/@keld/electron/src/unsupported-bindings.ts:34` declares the five shell methods as unsupported.
+- FACT: `docs/architecture/03-security.md:101` shows a `/**` grant for `shell.open`. The generic matcher lets that grant cover its origin. D-1 forbids this.
 - FACT: [Electron v44.4.5 shell API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/shell.md#L24-L95), retrieved 2026-11-06, says openPath resolves with an error string on failure, “otherwise \"\".” openExternal and trashItem return promises without a success value.
 - FACT: [Electron method bindings](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/api/electron_api_shell.cc#L49-L109) implement different success and failure channels.
 - FACT: [macOS dispatch](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/platform_util_mac.mm#L90-L194) uses the configured handler and a completion callback for openExternal.
@@ -35,7 +37,7 @@ Enable the main-role shell facade on qualified macOS targets. A trusted Host dis
 ### AC-2: Deny ambiguous or unauthorized URLs before any OS effect
 
 - **Given:** Provide valid, malformed and over-broad manifest fixtures. Capture resolver, handler and launch calls separately.
-- **When:** Try a sibling host, nondefault port, userinfo, opaque origin, file:, javascript:, scheme-only, literal wildcard and executable-launching targets.
+- **When:** Try a sibling host, nondefault port, userinfo, opaque origin, file:, javascript:, scheme-only, literal wildcard and executable-launching targets. Also grant `https://example.test/**` and open `https://example.test`.
 - **Then:** A literal-origin miss raises the typed KELD-GUARD002 rejection with safe remediation. Invalid and forbidden schemes never reach native resolution or dispatch. A malformed grant cannot enable a request.
 - **Negative control:**
   - **Single fault:** Treat a bare scheme as an origin wildcard.
@@ -102,7 +104,7 @@ A safe openPath/reveal/trash backend may require a separate object-specific OS h
 | openPath | Default document handler after the path operation qualifies. Resolve an empty string or a redacted actionable error string. Keep policy failures distinguishable from native ones. |
 | showItemInFolder | Reveal the eligible item. Preserve the void facade return. Record a bounded diagnostic for a denied or failed dispatch. No path expansion or fallback open. |
 | trashItem | Request OS trash on the authorized item. Await completion. Reject if unavailable. Never substitute permanent deletion even when the volume lacks trash. |
-| beep | Emit one platform beep from the authenticated facade, no path or permission grant. Return void. Test the adapter invocation separately from subjective audio volume. |
+| beep | Emit one platform beep from the authenticated facade, no path or permission grant (pending B-1). Return void. Test the adapter invocation separately from subjective audio volume. |
 
 Bind pending calls to the active role generation and correlation. Enforce the existing approved outstanding-call budget and typed exhaustion. Count one terminal settlement per call. Reject a canceled request before native dispatch where possible. After dispatch, revocation cannot undo an external OS effect. Suppress stale return delivery and never retry a maybe-dispatched operation automatically.
 
@@ -126,7 +128,7 @@ Existing Guard, authenticated IPC and native broker owners retain their responsi
 
 ### T-3: Enable separately qualified path and beep methods
 
-- **Blocked by:** T-1, B-2
+- **Blocked by:** T-1, B-1, B-2
 - Run the scoped physical-effect race and method return cells for each path operation. Qualify beep independently. Keep blocked methods explicitly unsupported.
 
 ## 7. Test plan & evidence
@@ -159,7 +161,7 @@ No measured change. Bound request sizes and pending completions. Count native di
 - **Status:** open
 - **Owner:** The #505/Guard and authenticated operation owners.
 - **Impact:** An ordinary subtree matcher and a string-returning facade cannot enforce browser-origin semantics or authenticate a native dispatch.
-- **Check:** Prove one parser forms the origin and native target; exact-only grants and forbidden schemes fail before any OS call.
+- **Check:** Prove one parser forms the origin and native target; exact-only grants and forbidden schemes fail before any OS call. Change the architecture 03 `shell.open` example in the same PR. Approve or reject the grant-free beep under default-deny.
 
 ### B-2: Qualify the target through native consumption
 
