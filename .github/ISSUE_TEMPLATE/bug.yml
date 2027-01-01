@@ -60,9 +60,3 @@ body:
       render: shell
     validations:
       required: true
-  - type: textarea
-    id: gate
-    attributes:
-      label: Verification gate
-      description: Output of `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo nextest run --workspace --profile ci` if you ran them.
-      render: shell

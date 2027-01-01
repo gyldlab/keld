@@ -5,7 +5,10 @@
 //! of a pipe client's impersonation level. No expected value comes from the
 //! code under test; this process's own token facts come from the shared reader,
 //! which `windows_named_pipe::token_facts_tests` checks independently.
-#![allow(unsafe_code)] // test-only independent Win32 descriptor, pipe and token oracle
+#![allow(
+    unsafe_code,
+    reason = "test-only independent Win32 descriptor, pipe and token oracle"
+)]
 
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;

@@ -10,7 +10,10 @@
 // SAFETY policy: the token open, duplication and thread-token FFI is confined to this
 // module; callers receive owned token values and a scoped impersonation, never a raw
 // handle, and every path closes its handles and reverts the thread.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "reviewed Windows token boundary described in the module proof above"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::io;

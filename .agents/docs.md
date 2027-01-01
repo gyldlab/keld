@@ -1,40 +1,50 @@
 # Documentation and Mermaid playbook
 
-Load for agent-docs, generated docs, Mermaid, or public documentation changes.
-
 ## Generated docs
 
-- `tools/llms_docs.rs` owns the allowlisted `llms.txt`/`llms-full.txt` corpus. Never
-  hand-edit generated outputs; rebuild the working-tree generator, then run `just llms`.
-- Included-source changes MUST pass `just llms-test` and `just llms-check`. A stale but
-  self-consistent artifact is not proof that the generator is current.
-- Numbered documentation paths are identifiers; renumbering MUST update every reference
-  in the same change.
+- `tools/llms_docs.rs` owns `llms.txt` and `llms-full.txt`. Do not edit them. Run
+  `just llms`, then `just llms-check`.
+- When you rename or renumber a document, update every link in the same PR.
 
 ## Public technical audits
 
-- This section owns audit publication/correction procedure; `docs/audits/README.md` owns
-  registry data and reader-facing guarantees. Private systems, paths, and user data MUST
-  NOT support or leak into published claims.
-- Reports are historical: implementation changes require a new dated audit. Original
-  hashes MUST NOT change; `Errata` are append-only and bind corrected report/evidence state.
-- Audit PRs MUST preserve ancestry (no squash/rebase); completion verifies landed `origin/main`.
-- Publication/correction MUST pass `python3 docs/audits/verify.py` and
-  `python3 docs/audits/test_verify.py`.
+- `docs/audits/README.md` owns the registry. Published reports do not change. Add an
+  erratum, or publish a new dated report.
+- MUST NOT put private systems, paths or user data in a public report.
+- Run `python3 docs/audits/verify.py` and `python3 docs/audits/test_verify.py`.
+- Merge an audit PR without a squash or a rebase.
 
 ## Diagram selection and meaning
 
-- Add Mermaid only when it materially clarifies relationships over prose/a small table.
-  Use flowchart for topology/decisions, sequenceDiagram for ordered messages,
-  stateDiagram-v2 for state machines, gantt only for real dates, erDiagram for data.
-- Every block has `accTitle` and `accDescr`. Labels carry current/target and
-  framework/showcase meaning without relying on color; surrounding prose names source of
-  truth and any implementation gap.
-- Use stable repository/GitHub syntax. For unfamiliar Mermaid syntax, apply
-  [`.agents/research.md` § Current-documentation receipt](research.md#current-documentation-receipt);
-  official Mermaid docs remain the authority.
+These rules apply to documents, issues, PRs and comments.
 
-## Shared semantic palette
+- Use a diagram only when it is faster to understand than a sentence or a table. Use one
+  diagram for one question, with about 12 nodes or less.
+- Select the type by the question of the reader. Do not use `flowchart` for everything.
+
+| Question | Type |
+|---|---|
+| Which path is taken? | `flowchart` |
+| Who sends what, and in which order? | `sequenceDiagram` |
+| Which states exist, and what changes them? | `stateDiagram-v2` |
+| How are types or modules related? | `classDiagram` |
+| How are data records related? | `erDiagram` |
+| Which bytes are where in a message? | `packet` |
+| How does a measured value change? | `xychart` |
+| What part of the total does each cause have? | `pie` |
+| Which option is best on two axes? | `quadrantChart` |
+| Which branch merges where? | `gitGraph` |
+| Which task runs when? | `gantt` |
+
+- Before you write a diagram, open the page of that type in the official
+  [Mermaid documentation](https://mermaid.js.org/intro/). Do not write the syntax from memory.
+- Start the block with the type name. Do not copy a `---` header from an example.
+- Use only these types. Many others refuse `accTitle` or show no picture. For a new type, first
+  change `tools/mermaid_docs.rs` and render it.
+- Each number and arrow comes from evidence that the text links. Otherwise its label says
+  `inference`, `proposed` or `unknown`.
+- Give each diagram an `accTitle` and an `accDescr`. Put the words `current` or `target` in
+  the labels when both appear. Do not use color alone.
 
 ```text
 classDef current fill:#dcfce7,stroke:#15803d,color:#052e16,stroke-width:2px
@@ -47,11 +57,12 @@ classDef denied fill:#fee2e2,stroke:#b91c1c,color:#450a0a,stroke-width:2px
 
 ## Render evidence
 
-- Changed diagrams run `just mermaid-test`, `just mermaid-check`, and
-  `just mermaid-render-check` using the repository's digest-pinned isolated renderer.
-- Inspect the rendered relationship once; parse success cannot find reversed edges,
-  misleading grouping, or clipped semantic labels.
-- PR/handoff reports source files/block count, renderer/version/digest, exact command,
-  output format, and observed result. Generated pictures stay temporary unless the image
-  itself is a reviewed artifact.
-- Private-research diagrams additionally follow `.agents/research.md` provenance rules.
+For a changed diagram, run `just mermaid-test`, `just mermaid-check` and
+`just mermaid-render-check`. The last one needs Docker and uses a pinned renderer. To see
+the picture, run `KELD_MERMAID_KEEP_OUTPUT=1 just mermaid-render-check`, open the SVG in the
+folder that it prints, and delete that folder. A valid diagram can still show a wrong relation. Write the result in
+the PR. If the renderer cannot run, say so. Do not commit the pictures.
+
+These recipes read only Markdown files in the checkout. For a diagram in an issue, a PR or a
+comment, put the block in a temporary `.md` file that Git does not ignore. Delete it after the
+check. GitHub has its own Mermaid version: if it shows an error, use a table.
