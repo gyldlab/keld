@@ -1,6 +1,9 @@
 //! Shared real-LPAC fixture, denial probe and independent parent observations.
 
-#![allow(unsafe_code)] // Test-only Win32 attribute/DACL denial probes; local proofs below.
+#![allow(
+    unsafe_code,
+    reason = "Test-only Win32 attribute/DACL denial probes; local proofs below"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::env;
@@ -167,7 +170,15 @@ pub(crate) fn run_lpac_probe(temp: &Path, stage_path: &Path, install: Option<&Pa
         .grant_path(&private, WindowsLpacPathAccess::RolePrivate)
         .expect("role-private control ACL");
 
-    let mut output = tempfile::tempfile_in(&private).expect("captured LPAC output");
+    // The owning fixture removes this capture after the inherited handle is
+    // closed. A delete-on-close tempfile can still be pending deletion here.
+    let mut output = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(private.join("probe-output.txt"))
+        .expect("captured LPAC output");
     let input = File::open("NUL").expect("null LPAC stdin");
     let mut environment = vec![
         (OsString::from(LPAC_HELPER_ENV), OsString::from("probe")),
@@ -253,10 +264,10 @@ fn observe_role_private_control(private: &Path) {
         remaining
     };
     let name: Vec<u16> = control.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: this checked fixture path is owned by the parent; its NUL-terminated
-    // UTF-16 buffer stays live for the synchronous call. Restore only the observed
-    // disposable control's readonly bit after asserting the child's actual effect.
     assert_ne!(
+        // SAFETY: this checked fixture path is owned by the parent; its NUL-terminated
+        // UTF-16 buffer stays live for the synchronous call. Restore only the observed
+        // disposable control's readonly bit after asserting the child's actual effect.
         unsafe { SetFileAttributesW(name.as_ptr(), attributes) },
         0,
         "restore disposable control for cleanup: {}",
