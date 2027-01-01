@@ -118,15 +118,18 @@ Check the live Guard parser and the actual field consumer. Candidate permission 
 
 Before publication, retain exact bytes for every existing target and record absent targets explicitly. A digest alone cannot restore bytes. Record length, type, supported mode, root identity and operation order. Refuse unsupported metadata, multiply linked files, symlinks and special targets.
 
-Create recovery records only after consent in a transaction-specific private directory outside the app. Derive its location from the root identity, so that a later run finds it. Refuse a new write while a transaction for that root is incomplete. Never load arbitrary backup paths from the project. Limit each non-manifest image to 1 MiB and each permission manifest to the live 64 KiB ceiling. Reject oversize inputs before allocation. Four targets require at most eight bounded images.
+Create recovery records only after consent in a transaction-specific private directory outside the app. Derive its location from the root identity, so that a later run finds it. Refuse a new write while a transaction for that root is incomplete. Never load arbitrary backup paths from the project.
+Limit each non-manifest image to 1 MiB and each permission manifest to the live 64 KiB ceiling. Reject oversize inputs before allocation. Four targets require at most eight bounded images.
 
 Own at most one transaction per selected root. A second attempt returns a conflict immediately. Limit the receipt to the four enumerated root names. Bind and revalidate receipt version, root identity, image lengths and digests before use. Disclose recovery location separately from public or telemetry output.
 
 ### D-3: Publish with a recoverable sequence
 
-Persist immutable preimages and planned postimages before the first target change. For each target, preserve the original value or absence until publication. Create each same-filesystem replacement file with an exclusive, no-follow open and record its name in the receipt; recovery removes it. Persist its bytes, then publish only under the validated target condition. Persist progress after each replacement.
+Persist immutable preimages and planned postimages before the first target change. For each target, preserve the original value or absence until publication. Create each same-filesystem replacement file with an exclusive, no-follow open and record its name in the receipt; recovery removes it.
+Persist its bytes, then publish only under the validated target condition. Persist progress after each replacement.
 
-A process can die between file publication and journal update. A later run only reports the incomplete transaction. Restore and undo run only on an explicit command, after the user sees the diff. Keep the receipt until the user undoes the change or removes the receipt. To recover, classify each observed target under the same exclusion. Exact old means unapplied or restored. Exact new means applied. Any third value, type mismatch, missing material or contradictory identity requires manual resolution.
+A process can die between file publication and journal update. A later run only reports the incomplete transaction. Restore and undo run only on an explicit command, after the user sees the diff. Keep the receipt until the user undoes the change or removes the receipt. To recover, classify each
+observed target under the same exclusion. Exact old means unapplied or restored. Exact new means applied. Any third value, type mismatch, missing material or contradictory identity requires manual resolution.
 
 Read back the entire output set before declaring success. An I/O error or mixed tree is a failed or incomplete transaction. Report every affected path. Apply an inverse only to the exact owned postimage, with the same exclusion or conditional primitive as publication. Otherwise provide original bytes for manual comparison without changing that path.
 
