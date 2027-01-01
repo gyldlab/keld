@@ -15,17 +15,15 @@ use sha2::{Digest as _, Sha256};
 use super::tests::fixture;
 use super::{
     BootCompileError, PERMISSIONS_FILE, ProjectOwnershipError, ProjectPermissionsSource,
-    ensure_unix_metadata_owned_by, stage_dev_boot,
+    ProjectSourceRoot, ensure_current_principal_owns_open_file, ensure_unix_metadata_owned_by,
+    stage_dev_boot,
 };
 
 fn assert_failed_stage_is_empty(project: &Path) {
     let root = project.join(".keld/dev");
-    assert_eq!(
-        fs::read_dir(root)
-            .expect("stage parent survives failed launch")
-            .count(),
-        0,
-        "policy failure leaked the partial launch directory"
+    assert!(
+        matches!(fs::symlink_metadata(root), Err(error) if error.kind() == io::ErrorKind::NotFound),
+        "policy capture/admission now precedes staging: even a partial stage parent is forbidden"
     );
 }
 
@@ -66,7 +64,7 @@ fn project_policy_bytes_and_digest_are_staged_verbatim() {
     assert_eq!(descriptor["permissions"]["file"], PERMISSIONS_FILE);
     assert_eq!(
         descriptor["permissions"]["content_sha256"],
-        format!("sha256:{:x}", Sha256::digest(bytes))
+        format!("sha256:{}", crate::template::hex(&Sha256::digest(bytes)))
     );
     fs::write(project.join(PERMISSIONS_FILE), b"{}\n").expect("later project change");
     assert_eq!(
@@ -76,7 +74,7 @@ fn project_policy_bytes_and_digest_are_staged_verbatim() {
 }
 
 #[test]
-fn empty_invalid_and_exact_ceiling_policy_are_captured_without_a_cli_parser() {
+fn raw_capture_keeps_invalid_bytes_but_compiled_profile_preflight_refuses_them() {
     for bytes in [
         Vec::new(),
         vec![0xff, 0x00, b'{'],
@@ -84,20 +82,39 @@ fn empty_invalid_and_exact_ceiling_policy_are_captured_without_a_cli_parser() {
     ] {
         let (_temp, project, host) = fixture();
         fs::write(project.join(PERMISSIONS_FILE), &bytes).expect("unparsed project input");
-        let stage = stage_dev_boot(&project, &host).expect("capture precedes host parsing");
-        assert_eq!(
-            fs::read(stage.root().join(PERMISSIONS_FILE)).expect("capture"),
-            bytes
-        );
-        let descriptor: serde_json::Value = serde_json::from_slice(
-            &fs::read(stage.root().join("keld.boot.json")).expect("descriptor"),
-        )
-        .expect("descriptor JSON");
-        assert_eq!(
-            descriptor["permissions"]["content_sha256"],
-            format!("sha256:{:x}", Sha256::digest(&bytes))
+        let captured = ProjectPermissionsSource::open(&project)
+            .expect("retain exact source")
+            .capture()
+            .expect("raw capture does not parse or reencode");
+        assert_eq!(captured, bytes);
+        let error = stage_dev_boot(&project, &host)
+            .expect_err("schema selection now requires valid policy through the shared parser");
+        assert!(error.to_string().contains("permissions profile"), "{error}");
+        assert!(
+            !project.join(".keld/dev").exists(),
+            "invalid compiled policy must fail before stage creation"
         );
     }
+}
+
+#[test]
+fn valid_exact_ceiling_policy_keeps_raw_bytes_and_digest_after_profile_selection() {
+    let mut bytes = b"{}".to_vec();
+    bytes.resize(manifest_ceiling(), b' ');
+    let (_temp, project, host) = fixture();
+    fs::write(project.join(PERMISSIONS_FILE), &bytes).expect("valid exact-ceiling policy");
+    let stage = stage_dev_boot(&project, &host).expect("valid bounded policy stages");
+    assert_eq!(
+        fs::read(stage.root().join(PERMISSIONS_FILE)).expect("capture"),
+        bytes
+    );
+    let descriptor: serde_json::Value =
+        serde_json::from_slice(&fs::read(stage.root().join("keld.boot.json")).expect("descriptor"))
+            .expect("descriptor JSON");
+    assert_eq!(
+        descriptor["permissions"]["content_sha256"],
+        format!("sha256:{}", crate::template::hex(&Sha256::digest(&bytes)))
+    );
 }
 
 #[test]
@@ -134,6 +151,27 @@ fn selected_root_and_leaf_stay_owned_after_root_path_replacement() {
     assert_ne!((held.dev(), held.ino()), (replaced.dev(), replaced.ino()));
     assert_eq!(
         source.capture().expect("retained capture"),
+        b"selected root bytes\n"
+    );
+}
+
+#[test]
+fn staged_policy_comes_from_the_retained_project_root() {
+    let (_temp, project, _host) = fixture();
+    fs::write(project.join(PERMISSIONS_FILE), b"selected root bytes\n").expect("source");
+    let sources = ProjectSourceRoot::open_with_owner_check(
+        project.clone(),
+        &mut ensure_current_principal_owns_open_file,
+    )
+    .expect("retained project root");
+    fs::rename(&project, project.with_file_name("retired-project")).expect("retire root pathname");
+    fs::create_dir(&project).expect("replacement root");
+    fs::write(project.join(PERMISSIONS_FILE), b"different root bytes\n").expect("replacement");
+    assert_eq!(
+        sources
+            .permissions()
+            .and_then(ProjectPermissionsSource::capture)
+            .expect("retained capture"),
         b"selected root bytes\n"
     );
 }
