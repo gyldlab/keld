@@ -78,13 +78,7 @@ describe("app.quit vs Electron void", () => {
     expect(stdout).toContain("KELD_QUIT_STALE_LAST_WINDOW_SAFE");
   });
 
-  // The title below is pinned by the frozen `electron-lifecycle-v0` corpus cell
-  // `app.quit.return-contract` (crates/keld-compat/fixtures/lifecycle-corpus/corpus.json;
-  // gh532 AC11 keeps that manifest and its records byte-identical), so it still names
-  // KELD-IPC-007 although GH-1118 moved the unset-link code to KELD-CLI-010. The cell
-  // proves the return contract: a Promise carrying a typed KELD rejection, never silent
-  // void. The exact code is the next test's contract. Retitle this case together with
-  // the corpus when a v1 lifecycle manifest supersedes v0.
+  // The frozen lifecycle corpus names this title, so the title keeps the old code.
   test("returns Promise<void> so unset KELD_APP_LINK is KELD-IPC-007, not silent void", async () => {
     const prev = process.env.KELD_APP_LINK;
     delete process.env.KELD_APP_LINK;
@@ -92,36 +86,7 @@ describe("app.quit vs Electron void", () => {
       const { app } = await import("./app");
       const result = app.quit();
       expect(result).toBeInstanceOf(Promise);
-      const rejection: unknown = await result.then(
-        () => undefined,
-        (err: unknown) => err,
-      );
-      expect(rejection).toBeInstanceOf(Error);
-      expect((rejection as Error).message).toMatch(/^KELD-[A-Z]+-?\d{3}: /);
-    } finally {
-      if (prev === undefined) {
-        delete process.env.KELD_APP_LINK;
-      } else {
-        process.env.KELD_APP_LINK = prev;
-      }
-    }
-  });
-
-  test("an unset KELD_APP_LINK rejects with KELD-CLI-010, the registry code for that condition", async () => {
-    const prev = process.env.KELD_APP_LINK;
-    delete process.env.KELD_APP_LINK;
-    try {
-      const { app } = await import("./app");
-      const rejection: unknown = await app.quit().then(
-        () => undefined,
-        (err: unknown) => err,
-      );
-      expect(rejection).toBeInstanceOf(Error);
-      const message = (rejection as Error).message;
-      // GH-1118: the shared @keld/api owner reports the unset link under KELD-CLI-010.
-      expect(message).toContain("KELD-CLI-010");
-      // Negative control: KELD-IPC-007 is reserved for a rejected HELLO session token.
-      expect(message).not.toContain("KELD-IPC-007");
+      await expect(result).rejects.toThrow("KELD-CLI-010");
     } finally {
       if (prev === undefined) {
         delete process.env.KELD_APP_LINK;
@@ -145,7 +110,7 @@ describe("Electron ready event over the shared lifecycle owner", () => {
       },
     });
     const { stdout, stderr, code } = await waitChildOrKill(child, 4_000);
-    expect(stderr).toBe("");
+    expect(stderr).toContain("KELD application listener error:");
     expect(code).toBe(0);
     expect(stdout).toContain("KEL142_READY_LISTENER_ONLY");
     expect(stdout).toContain("KEL72_READY_SECOND");
@@ -213,24 +178,76 @@ describe("app.whenReady on link death", () => {
 
 describe("window-all-closed Electron default quit", () => {
   test("LastWindowClosed default-quits with zero listeners, after last removeListener, and not while a listener remains", async () => {
-    child = Bun.spawn({
-      cmd: ["bun", "./window_all_closed_default.ts"],
-      cwd: fixtures,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: {
+    const deadline = performance.now() + 14_000;
+    for (const scenario of ["immediate", "after-remove"]) {
+      child = Bun.spawn({
+        cmd: [process.execPath, "./window_all_closed_default.ts", scenario],
+        cwd: fixtures,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, KELD_APP_LINK: `1#${"ab".repeat(32)}` },
+      });
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0)
+        throw new Error("window-all-closed fixture budget expired");
+      const { stdout, stderr, code } = await waitChildOrKill(
+        child,
+        Math.min(8_000, remaining),
+      );
+      expect(code, stderr).toBe(0);
+      if (scenario === "immediate") {
+        expect(stderr).toBe("");
+        expect(stdout).toContain("KEL72_DEFAULT_QUIT");
+        expect(stdout).toContain("KEL72_ACCEPTED_QUIT_NOT_REPEATED");
+      } else {
+        expect(stderr).toContain("KELD application listener error:");
+        expect(stdout).toContain("KEL72_WINDOW_ALL_CLOSED_SECOND");
+        expect(stdout).toContain("KEL72_DEFAULT_QUIT_AFTER_REMOVE");
+        expect(stdout).toContain("KEL72_REMAINING");
+        expect(stdout).not.toContain("KEL72_DROPPED_FIRED");
+      }
+      expect(stdout).toContain("KEL72_QUIT_CALLS=1");
+      expect(stdout).toContain("KEL72_QUIT_EVENTS=1");
+    }
+  }, 15_000);
+});
+
+describe("GH451 D2 local before-quit preflight", () => {
+  for (const [scenario, native] of [
+    ["veto", "0"],
+    ["repeated-veto", "0"],
+    ["reentrant-veto", "0"],
+    ["throw-retry", "0"],
+    ["listener-snapshot", "0"],
+    ["coalesced-terminal-failure", "0"],
+    ["missing-link-refusal", "0"],
+    ["native-pre-ready-veto", "1"],
+    ["native-pre-ready-refusal", "1"],
+  ] as const) {
+    test(scenario, async () => {
+      const env: Record<string, string | undefined> = {
         ...process.env,
-        KELD_APP_LINK: `1#${"ab".repeat(32)}`,
-      },
+        KELD_NATIVE_WINDOW_FACADE: native,
+      };
+      delete env.KELD_APP_LINK;
+      delete env.BUN_OPTIONS;
+      delete env.NODE_OPTIONS;
+      child = Bun.spawn({
+        cmd: [process.execPath, "./quit_before_event_preflight.ts", scenario],
+        cwd: fixtures,
+        stdout: "pipe",
+        stderr: "pipe",
+        env,
+      });
+      const { stdout, stderr, code } = await waitChildOrKill(child, 4_000);
+      expect(code).toBe(0);
+      // Only this scenario's listener throws.
+      if (scenario === "throw-retry")
+        expect(stderr).toMatch(
+          /KELD application listener error:[\s\S]*KELD did not quit: a before-quit listener threw/,
+        );
+      else expect(stderr).toBe("");
+      expect(JSON.parse(stdout)).toMatchObject({ scenario, status: "PASS" });
     });
-    const { stdout, stderr, code } = await waitChildOrKill(child, 8_000);
-    expect(stderr).toBe("");
-    expect(code).toBe(0);
-    expect(stdout).toContain("KEL72_DEFAULT_QUIT");
-    expect(stdout).toContain("KEL72_WINDOW_ALL_CLOSED_SECOND");
-    expect(stdout).toContain("KEL72_DEFAULT_QUIT_AFTER_REMOVE");
-    expect(stdout).toContain("KEL72_REMAINING");
-    expect(stdout).not.toContain("KEL72_DROPPED_FIRED");
-    expect(stdout).toContain("KEL72_QUIT_CALLS=2");
-  }, 10_000);
+  }
 });

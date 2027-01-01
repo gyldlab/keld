@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import {
-  WindowCloseReceipts,
-  type DeliveredWindowClose,
-} from "./window-close-receipts.ts";
+import { WindowCloseReceipts } from "./window-close-receipts.ts";
+import type { DeliveredWindowClose } from "./types/window.ts";
 
 const mode = process.argv[2];
 const first = { id: 7, incarnation: 300n };

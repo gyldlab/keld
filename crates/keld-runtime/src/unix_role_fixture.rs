@@ -445,6 +445,10 @@ mod tests {
                 if stream.write_all(b"x").is_err() || stream.flush().is_err() {
                     return;
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "drips input more slowly than the deadline under test"
+                )]
                 thread::sleep(Duration::from_millis(20));
             }
         });
@@ -548,6 +552,10 @@ mod tests {
             let mut stream = UnixStream::connect(&writer_path).expect("connect control");
             // Quiet for longer than one poll interval, so a reader that treats
             // one quiet interval as terminal cannot pass.
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "must stay quiet for longer than one poll interval"
+            )]
             thread::sleep(CONTROL_POLL_INTERVAL * 3);
             stream
                 .write_all(b"READY late\n")
