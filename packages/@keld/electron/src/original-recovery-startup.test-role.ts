@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, posix, resolve } from "node:path";
 import { WindowSource } from "../../api/src/window-source.ts";
 import { CompatSource } from "../../api/src/compat-source.ts";
 import { encodeWindowEvent } from "../../api/src/window-codec.ts";
@@ -185,7 +185,7 @@ export function makeFixture() {
       flushAppliedLastWindowClosedAfterDestroy: () => {},
       cancelQuitAfterClose: () => {},
       joinOriginalQuitBeforeClose: () => false,
-      resolve,
+      resolve: posix.resolve, // The test expects the same URLs on each OS.
       format,
       stringify,
       app: { getAppPath: () => "/sealed" },
