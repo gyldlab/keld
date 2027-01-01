@@ -139,7 +139,7 @@
       ],
       "test_path": "packages/@keld/electron/src/native-surface.test.ts",
       "test_name": "menu.set-application-menu source: void call reports actual missing-link failure; native acceptance remains pending GH-480",
-      "negative_control": "A non-undefined return, unhandled rejection, failed child completion, missing or duplicate diagnostic, or diagnostic code/phase/result other than KELD-IPC-007/menu-install/not-sent fails the mapped missing-link case. This does not observe successful native installation; actual application-menu installation remains a separate GH-480 requirement."
+      "negative_control": "A non-undefined return, unhandled rejection, failed child completion, missing or duplicate diagnostic, or diagnostic code/phase/result other than KELD-CLI-010/pre-send/not-sent fails the mapped missing-link case. This does not observe successful native installation; actual application-menu installation remains a separate GH-480 requirement."
     },
     {
       "operation_id": "menu-item.role-overrides-click",

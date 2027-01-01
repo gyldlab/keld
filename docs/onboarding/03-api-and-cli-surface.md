@@ -373,20 +373,8 @@ The full target exit-code and machine-readable-output contract is not implemente
 Codes are `KELD-<AREA>-<NNN>`, and by convention every message states the fix
 ([`AGENTS.md`](../../AGENTS.md) → `docs/architecture/07-agent-experience.md` §2).
 
-| Code | Raised by | Meaning |
-|---|---|---|
-| `KELD-CLI-010` | the template's `src/main.ts` | `KELD_APP_LINK` unset — the app was run with `bun` directly instead of `keld dev` |
-| `KELD-CLI-020/021/022` | `create.rs` | invalid name / directory exists / template write failed |
-| `KELD-CLI-030/031/032` | `dev.rs` | dev I/O error / dev session failed / environment checks failed |
-| `KELD-CLI-040` | `main.rs` | `ipc-client echo` called without `--link` |
-| `KELD-CLI-044` | `flags.rs` | unknown `create` / `dev` / `doctor` / `hello` flag (exit 2); `--template` / `--watch` / `--permissions` are not live |
-| `KELD-CLI-045` | `verb.rs` | reserved verb `migrate` / `gen` / `ext` is not implemented (exit 2) |
-| `KELD-CLI-046` | `verb.rs` | unknown command (exit 2) |
-| `KELD-CLI-051` | `keld_core::unicode_args` ([`argv.rs`](../../crates/keld-core/src/argv.rs)) | a process argument, including the program path, is not valid Unicode; refused by position without echoing its bytes (exit 2) |
-| `KELD-IPC-001..007` | [`keld-ipc/src/lib.rs`](../../crates/keld-ipc/src/lib.rs) | I/O · bad frame header · codec · payload too large · protocol error · I/O deadline · HELLO session token |
-| `KELD-WV-001..008,010` | [`keld-wv/src/error.rs`](../../crates/keld-wv/src/error.rs) | unsupported platform · window · webview · event loop · navigate · script · unknown webview id · WebView2 runtime · Linux GPU preparation |
-| `KELD-WV-011/012/013`, `KELD-API-001/002` | macOS `window.keld.invoke` rejections ([§5.5](#55-page-calls-to-bun-on-macos-outcomes-and-the-resend-rule)) | refused before any write · definitely not dispatched · outcome unknown · app call failed (may have run) · no handler registered (no app code ran) |
-| `KELD-MCP010..014` | `keld mcp` `keld_permissions_explain` | manifest missing · parse · unknown principal · unreadable · `channel` not evaluated in v0 |
+The [error-code registry](../engineering/keld-error-codes.md) lists every code with its
+owner, meaning and fix. A test keeps it equal to the source, so this page has no second list.
 
 The `KELD-WV-*` messages are covered by a test that asserts both the code and the fix
 hint are present (`error::tests::display_messages_carry_error_codes_and_fix_guidance`) —

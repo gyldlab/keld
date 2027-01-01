@@ -120,9 +120,9 @@ if (scenario === "veto" || scenario === "native-pre-ready-veto") {
   const first = app.quit();
   const second = app.quit();
   assert.equal(first, second);
-  await assert.rejects(first, /^Error: KELD-IPC-007:/);
+  await assert.rejects(first, /^Error: KELD-CLI-010:/);
   assert.equal(calls, 1);
-  await assert.rejects(app.quit(), /^Error: KELD-IPC-007:/);
+  await assert.rejects(app.quit(), /^Error: KELD-CLI-010:/);
   assert.equal(calls, 2);
 } else if (
   scenario === "native-pre-ready-refusal" ||
@@ -136,7 +136,7 @@ if (scenario === "veto" || scenario === "native-pre-ready-veto") {
     errors[0]!,
     scenario === "native-pre-ready-refusal"
       ? /^KELD-COMPAT-012:/
-      : /^KELD-IPC-007:/,
+      : /^KELD-CLI-010:/,
   );
 } else {
   assert.fail(`unknown scenario ${scenario}`);

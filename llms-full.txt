@@ -6920,6 +6920,12 @@ match the crate that already emits the code. Do not invent a third spelling.
 - message: The original document close was not admitted because its current document or ownership is stale or unavailable
 - fix: Preserve the current window and document, ignore the old result, and wait for a new explicit current-document close action; do not infer that a stale event can close the latest document.
 
+## KELD-CORE-055
+
+- crate: keld-host
+- message: A private keld-host role was started with arguments that it does not accept, or this build does not have that role
+- fix: Do not start a private role by hand. Use `keld dev` or the staged host, which start it with the exact arguments; build the test host with the feature that the test role needs.
+
 ## KELD-UPDATE-001
 
 - crate: keld-update
