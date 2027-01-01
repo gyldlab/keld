@@ -58,7 +58,7 @@ T3 in the original draft. #499 consumes the approved contract to author and qual
   - **Independent oracle and planned negative control:** Real pinned draw.io entry/layout with required relative modules, preload and webapp assets; remove one sibling/asset and require failure. Observe actual SDK import/preload transport identity and early capture; a distinct copy with equal bytes must fail
     the canonical transport/Source qualification
 - B10.1 source-field mapping
-  - **Independent oracle and planned negative control:** Two explicit records in the output mapping identify `windows.<w>.preload` and `web` source, **no live reader**, owning issue, independent consumer IDs, **NOT WRITTEN**, and separately **BLOCKED** M17 delivery. Omitting either record, inventing `keld.config.ts.web`, promoting
+  - **Independent oracle and planned negative control:** Two explicit records in the output mapping identify `windows.<w>.preload` and `web` source, the live field that carries it, owning issue, independent consumer IDs, **NOT WRITTEN**, and separate M17 delivery. Omitting either record, inventing `keld.config.ts.web`, promoting
     either to WRITTEN or confusing `windows.web.csp` with a web asset is RED; this docs check is not a live M17 pass
 - B10.2 dynamic window identity
   - **Independent oracle and planned negative control:** On a real read-only analyzer, a literal window key remains a static finding; a function/computed key with a file-marker or child-launch side effect is **UNRESOLVED / NOT WRITTEN**, includes source file:line, and causes zero marker, child or file

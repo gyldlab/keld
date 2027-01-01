@@ -63,7 +63,8 @@ The current boot readers use literal root fields such as `name` and `entry`; the
 original-app integration also owns root `version`. The approved
 [local macOS packaging successor](../specs/gh1404-macos-local-app-packaging/index.md)
 adds one root `id` and a bounded literal `keld.build.ts` subset, which `keld build`
-reads today. It gives no support for another platform. A minimal root shape:
+reads today. `keld build` requires `id` and `version`; the migration report tells the
+author to add them. It gives no support for another platform. A minimal root shape:
 
 ```ts
 export default {
@@ -75,14 +76,15 @@ export default {
 
 For a macOS Electron facade, the approved #446 form instead declares
 `initialWindow: "none"` and **omits** `renderer` so the app owns window
-creation. The current CLI emits schema 2 and the macOS Core/Host path selects
+creation. The CLI emits boot schema 2 without a profile, 4 with one and 6 for an
+installed graph, and the macOS Core/Host path selects
 `HostInitialized` without an initial renderer. This source support does not
 establish delivery of the original draw.io graph or its native workflow.
 
 Before app or dependency evaluation, #499 supplies the approved installed
 package/lock/file and effective-resolution evidence; the existing staging and
 Host launch path consumes it, bound to the actual delivered graph on every
-generation. #593 owns the independent no-runtime-auto-install spawn prerequisite.
+generation. Role launches already pass Bun's `--no-install`; #593 owns its evidence.
 A root dependency key, the no-install flag or a package duplicate guard cannot
 substitute for this admission. Missing, foreign, nested-shadowed or changed
 inputs refuse with the owning typed Keld diagnostic before candidate evaluation.
@@ -180,8 +182,8 @@ surface `KELD-IPC-005`. The error keeps the real cause:
 - a plain close is `KELD-IPC-022`.
 
 An installed app resolves `electron` through a package alias to `@keld/electron`. Its
-`exports` map sends all five Electron names to one file. The repository fixtures still
-use `tsconfig.json` paths. This slice exports a `BrowserWindow` subset backed by the
+`exports` map sends all five Electron names to one file. The `@keld/electron`
+fixtures still use `tsconfig.json` paths. This slice exports a `BrowserWindow` subset backed by the
 shared Core Window Registry for creation/adoption, selected geometry and state,
 close/destroy, and recovery events. The macOS and Windows native adapters execute
 that registry's commands. Windows schema-2 boots publish Host Ready with zero

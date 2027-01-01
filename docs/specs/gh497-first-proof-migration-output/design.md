@@ -19,28 +19,32 @@ success.
   - **Sole owner and reader:** existing hello-config / CLI boot compiler
   - **Consumer test/gate:** M04 + GH-499 A09, boot-stage entry test
   - **First-proof status:** Existing relative path; no `defineConfig({app:{...}})` sketch
+- `keld.config.ts` root `id` and `version`
+  - **Sole owner and reader:** `keld build` application config reader
+  - **Consumer test/gate:** M04, build config tests
+  - **First-proof status:** `keld build` requires both. **NOT WRITTEN**; the report tells the author to add them
 - `keld.config.ts` root `initialWindow: "none"` for Electron facade boots
   - **Sole owner and reader:** #446/F01-T2, schema-2 CLI compiler and Core/Host facade admission
   - **Consumer test/gate:** M04 + GH-446 facade no-renderer boot test; GH-499 A09
-  - **First-proof status:** Current macOS path supports schema 2 and HostInitialized; this source check is not a draw.io/native acceptance rerun
+  - **First-proof status:** The boot schema is 2 without a profile, 4 with one and 6 for an installed graph; this source check is not a draw.io/native acceptance rerun
 - `keld.config.ts` single-instance **declaration**
   - **Sole owner and reader:** #453/F01-T5, Host lock owner
   - **Consumer test/gate:** M04 + GH-499 A09, native lock verdict
-  - **First-proof status:** The current reader accepts a literal `singleInstance` record; its `id` must equal the application `id`
+  - **First-proof status:** `keld build` accepts a literal `singleInstance` record only together with `rendererSource`; its `id` must equal the application `id`
 - `keld.config.ts` role environment, exactly `DRAWIO_DISABLE_UPDATE=true`
   - **Sole owner and reader:** #452/F01-T4 under KEL-75 amendment
   - **Consumer test/gate:** M06 + GH-499 A08, rejected loader/env test
   - **First-proof status:** **BLOCKED until #452 approves/implements key**; no `KELD_*`
 - Proposed `windows.<w>.preload` (Electron window's `webPreferences.preload` source path; **not** a Keld config key)
-  - **Sole owner and reader:** Pinned `jgraph/drawio-desktop@2edf9fb` `src/main/electron.js` references unchanged `src/main/electron-preload.js` (GH-499 A01/A02); **no approved `keld.config.ts` `windows.<w>.preload` grammar or live reader**. #484 owns macOS app-world preload injection/containment, #467 owns
+  - **Sole owner and reader:** Pinned `jgraph/drawio-desktop@2edf9fb` `src/main/electron.js` references unchanged `src/main/electron-preload.js` (GH-499 A01/A02); **no `keld.config.ts` `windows.<w>.preload` grammar**. `keld.build.ts` `graphSource.preload` is the live reader for an installed original app; its author writes the path and digest. #484 owns macOS app-world preload injection/containment, #467 owns
     `contextBridge` /`ipcRenderer`, and existing CLI boot/package owner handles delivery
   - **Consumer test/gate:** M04/M17 + GH-499 A01/A02/A09/A13; #484 document-start/contained-path and #467 round-trip tests
-  - **First-proof status:** **NOT WRITTEN** by #497; required preload bytes and pre-page execution **BLOCKED** at #484/#467 and M17 until real Host/WebView proof; never generate a guessed window/preload key
+  - **First-proof status:** **NOT WRITTEN** by #497; the report names the source path for the author. Qualification stays at M17; never generate a guessed window/preload key
 - Proposed `web` (the original webapp resource tree; **not** a Keld config key)
-  - **Sole owner and reader:** Pinned `jgraph/drawio-desktop@2edf9fb` `drawio` gitlink `24b76c2cbd55d88e354042e8d329a2e4708972bc` and `src/main/electron.js` webapp-path references (GH-499 A01/A02/A13); **no approved root `keld.config.ts` `web` grammar or live asset-path reader**. #499 owns the pinned tree,
+  - **Sole owner and reader:** Pinned `jgraph/drawio-desktop@2edf9fb` `drawio` gitlink `24b76c2cbd55d88e354042e8d329a2e4708972bc` and `src/main/electron.js` webapp-path references (GH-499 A01/A02/A13); **no root `keld.config.ts` `web` grammar**. `keld.config.ts` `rendererSource` (`root`, `entry`) is the live reader for an installed original app; its author writes it. #499 owns the pinned tree,
     #473/#471 own real resource-entry semantics, and the existing CLI boot/package owner stages the files
   - **Consumer test/gate:** M04/M17 + GH-499 A01/A02/A13 and #473 real resource-entry/asset tests; a missing or wrong webapp gitlink fails A01
-  - **First-proof status:** **NOT WRITTEN** by #497; actual entry-relative webapp assets and authenticated resource delivery **BLOCKED** at #499/#473 and M17 until real Host/OS proof; never invent a `web` config reader
+  - **First-proof status:** **NOT WRITTEN** by #497; the report names the source directory for the author. Qualification stays at M17; never invent a `web` config reader
 - `keld.permissions.jsonc` root `profile: "legacy"`
   - **Sole owner and reader:** #586/X03-T5 spec; #588/X03-T7 live admission; parent KEL-78
   - **Consumer test/gate:** M03/M05 + GH-499 A03, host profile receipt
@@ -70,8 +74,8 @@ success.
   - **Consumer test/gate:** M01/M02/M10–M14
   - **First-proof status:** Proposed static report only; no installed/launch or corpus claim by default
 
-**B10 source-field disposition.** These two reported fields are input/delivery facts, not new migration-owned output keys. In particular, the illustrative `keld.permissions.jsonc` `windows.<w>.web.csp` in architecture 03 is a prospective **security policy**, not an asset-root field or evidence that its parser
-is live; it cannot stand in for the source `web` directory. The output mapping records no approved/live reader for either proposed Keld config key. GH-499 must report both as **NOT WRITTEN** with source path, owner, reader absence, test and blocked delivery rather than silently omit them. The existing approved M07/M08
+**B10 source-field disposition.** These two reported fields are input/delivery facts, not new migration-owned output keys. In particular, `keld.permissions.jsonc` `windows.<w>.web.csp` is a live, closed **security policy** (architecture 03), not an asset-root field;
+it cannot stand in for the source `web` directory. Neither proposed Keld config key has a reader; `graphSource.preload` and `rendererSource` carry these facts. GH-499 must report both as **NOT WRITTEN** with source path, owner, the field that carries it, test and delivery state rather than silently omit them. The existing approved M07/M08
 and their distinct admission owners are unchanged. This amendment specifies only the GH497 static report/write decisions. M17 delivery, implementation and real Host/OS qualification remain separately owned gates, not prerequisites for review of this docs-only contract delta.
 
 The following are **qualification prerequisites, not additional migrate-written keys or a new receipt schema**:
@@ -133,8 +137,8 @@ stable CLI error code without its error-registry owner or turn a hypothetical ou
 **Existing abstractions and alternatives.** Reuse the current exported-root config scanner and guard manifest parser; do not execute arbitrary `keld.config.ts` . A second `electron` resolver through a Bun alias, TS paths, plugin or duplicated CommonJS entry conflicts with #502; use package-manager dependency
 resolution. Rejected: app-env authority, wildcard/`el:*` grants, automatic FS scope from a dialog, unsupported percentage claims and a generated `keld.build.ts`. No new Rust wire, FFI, principal, dependency or privileged channel in this spec.
 
-**Platform/lifecycle.** The report grammar is platform-neutral; the initial draw.io artifact is macOS-only under explicit Legacy, and it forfeits Keld's strict zero-ambient-authority claim. #446's facade selection requires `initialWindow: "none"` and no `renderer` key. At inspected main
-`460815b32557f06450fba4a05517389ac8cdead3` , the CLI emits schema 2 and Core maps `ValidatedInitialWindow::None` to `HostInitialized` on the macOS facade path. The current Electron package also exports a `BrowserWindow` subset. Those are source facts, not a native acceptance rerun or proof that the original
+**Platform/lifecycle.** The report grammar is platform-neutral; the initial draw.io artifact is macOS-only under explicit Legacy, and it forfeits Keld's strict zero-ambient-authority claim. #446's facade selection requires `initialWindow: "none"` and no `renderer` key. At the pinned
+`main`, the CLI emits schema 2, 4 or 6 as the mapping above says, and Core maps `ValidatedInitialWindow::None` to `HostInitialized` on the macOS facade path. The current Electron package also exports a `BrowserWindow` subset. Those are source facts, not a native acceptance rerun or proof that the original
 draw.io graph is delivered. The ordinary non-facade example in architecture 04 remains schema 1. Linux/Windows facade acceptance is unknown. The proposed CLI owns atomic file writes and rollback artifacts only; Host still owns spawned role facts, root permission verification, authenticated window/document
 generations and application lifecycle. Package identity, JavaScript globals and a static report mint no authority. No process, handle, crash or principal ownership changes; no performance rewrite is selected.
 
