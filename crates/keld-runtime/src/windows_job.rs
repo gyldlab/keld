@@ -16,7 +16,10 @@
 //! elevated `runas` launch (KEL-53 §4 "Helper launch and self-anchor") within
 //! the existing crate's KEL-270 FFI whitelist.
 
-#![allow(unsafe_code)] // isolated Win32 Job/loader/shell ABI; every call has a local handle/pointer proof
+#![allow(
+    unsafe_code,
+    reason = "isolated Win32 Job/loader/shell ABI; every call has a local handle/pointer proof"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::io;
@@ -987,7 +990,10 @@ impl WindowsLaunchedProcess {
     /// released candidate but a suspended process this record still owns, so
     /// the record drops with the refusal and terminates it, as it does on every
     /// other unwind today. That check reads the spent resume, not the type.
-    #[allow(clippy::needless_pass_by_value)] // the witness is spent by the move: through a reference one census would admit any number of detaches
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the witness is spent by the move: through a reference one census would admit any number of detaches"
+    )]
     pub fn detach(
         self,
         census: WindowsExitCensus,
@@ -2018,6 +2024,24 @@ impl WindowsProcessJob {
         query_job_active_processes(self.handle.as_raw_handle().cast())
     }
 
+    /// Returns one kernel snapshot of (active processes, lifetime total).
+    ///
+    /// The total includes exited processes, nested child Jobs and associations
+    /// rejected by Job limits; it is activity history, not process identity.
+    /// Keeping this
+    /// existing owner alive preserves history after its Host exits; querying
+    /// grants no assignment, termination, release or profile authority.
+    ///
+    /// <https://learn.microsoft.com/windows/win32/api/winnt/ns-winnt-jobobject_basic_accounting_information>
+    /// <https://learn.microsoft.com/windows/win32/procthread/nested-jobs>
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the native accounting query fails.
+    pub fn process_accounting(&self) -> Result<(u32, u32), WindowsHostJobError> {
+        query_job_process_accounting(self.handle.as_raw_handle().cast())
+    }
+
     fn terminate(&self) -> Result<(), WindowsHostJobError> {
         // SAFETY: the owning Job handle is live through the call; Keld's launcher
         // or host owner is the sole authority responsible for this process family.
@@ -2657,6 +2681,10 @@ fn create_job_completion_port(raw_job: HANDLE) -> Result<OwnedHandle, WindowsHos
 }
 
 fn query_job_active_processes(raw_job: HANDLE) -> Result<u32, WindowsHostJobError> {
+    query_job_process_accounting(raw_job).map(|(active, _total)| active)
+}
+
+fn query_job_process_accounting(raw_job: HANDLE) -> Result<(u32, u32), WindowsHostJobError> {
     let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
     let bytes = u32::try_from(std::mem::size_of_val(&accounting)).map_err(|_| {
         WindowsHostJobError::contract(
@@ -2678,14 +2706,14 @@ fn query_job_active_processes(raw_job: HANDLE) -> Result<u32, WindowsHostJobErro
     {
         return Err(WindowsHostJobError::new("attempt Job accounting query"));
     }
-    Ok(accounting.ActiveProcesses)
+    Ok((accounting.ActiveProcesses, accounting.TotalProcesses))
 }
 
 mod process_id_snapshot;
 #[cfg(test)]
 use self::process_id_snapshot::{
     JOB_PROCESS_ID_LIST_GROWTH_LIMIT, JOB_PROCESS_ID_LIST_HEADER_WORDS,
-    JOB_PROCESS_ID_LIST_INITIAL_IDS,
+    JOB_PROCESS_ID_LIST_INITIAL_IDS, JOB_PROCESS_ID_LIST_MAX_IDS,
 };
 use self::process_id_snapshot::{WindowsJobProcessIdSnapshot, list_job_process_ids};
 #[cfg(test)]
@@ -3096,7 +3124,8 @@ impl WindowsHostDeathJob {
     /// GH1188 D7: every primary generation contributes its own retained family
     /// Job, including retired generations whose descendants may still be alive.
     /// Callers must stop admitting new resources before this bounded observation.
-    /// The family owners remain borrowed for the entire call. This does not
+    /// The family owners remain borrowed for the entire call. Verified member
+    /// handles remain open through the confirming settled snapshot. This does not
     /// terminate any member, clear kill-on-close, or produce an updater detach
     /// capability. Success is one census observation, not a future liveness lease.
     ///
@@ -3166,8 +3195,10 @@ impl WindowsHostDeathJob {
     /// by `IsProcessInJob` against this Job (not in it: the ID was reused, so a
     /// new snapshot) and then against the released attempt (in it: family);
     /// terminates every member outside the family through the handle it opened,
-    /// waits for it, and takes a new snapshot, until a snapshot shows only the
-    /// host and the family or `deadline` passes. The family covers the candidate,
+    /// waits for it, and takes a new snapshot. A clean round retains verified
+    /// family handles through a confirming settled snapshot whose IDs must all
+    /// be the host or those retained members, under the same `deadline`.
+    /// The family covers the candidate,
     /// everything it starts and, by construction, its console host; outside it
     /// are the host's Bun primary and any descendant it left, a `WebView2` process
     /// past the `BrowserProcessExited` barrier, and a console host that a member
@@ -3289,8 +3320,15 @@ pub use updater_helper::{
 };
 
 #[cfg(test)]
-#[allow(unsafe_code)] // test-only Job, COM, loader and process-handle probes, each with a local ABI proof
-#[allow(clippy::expect_used, clippy::panic)] // subprocess contract failures abort the proof
+#[allow(
+    unsafe_code,
+    reason = "test-only Job, COM, loader and process-handle probes, each with a local ABI proof"
+)]
+#[allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "subprocess contract failures abort the proof"
+)]
 mod tests {
     use super::*;
     use crate::windows_lpac::{WindowsLpacProfile, WindowsLpacStdio};
@@ -3337,8 +3375,8 @@ mod tests {
     fn pipe_peer_observation_pins_exact_process_and_rejects_wrong_session() {
         let process_id = std::process::id();
         let mut session_id = 0_u32;
-        // SAFETY: `process_id` is this live test process and the output is writable.
         assert_ne!(
+            // SAFETY: `process_id` is this live test process and the output is writable.
             unsafe { ProcessIdToSessionId(process_id, &raw mut session_id) },
             0
         );
@@ -3359,8 +3397,8 @@ mod tests {
     fn pipe_peer_observation_rejects_an_exited_process() {
         let mut child = spawn_blocked_child();
         let mut session_id = 0_u32;
-        // SAFETY: child is live and its PID came from std::process::Child.
         assert_ne!(
+            // SAFETY: child is live and its PID came from std::process::Child.
             unsafe { ProcessIdToSessionId(child.id(), &raw mut session_id) },
             0
         );
@@ -3411,8 +3449,8 @@ mod tests {
 
         let mut coordinator = spawn_blocked_child();
         let mut coordinator_session = 0_u32;
-        // SAFETY: coordinator is live and the session output is writable.
         assert_ne!(
+            // SAFETY: coordinator is live and the session output is writable.
             unsafe { ProcessIdToSessionId(coordinator.id(), &raw mut coordinator_session) },
             0
         );
@@ -3445,8 +3483,8 @@ mod tests {
         let endpoint = listener.endpoint().to_owned();
         let server_pid = std::process::id();
         let mut server_session = 0_u32;
-        // SAFETY: this live keeper PID and writable session output are valid.
         assert_ne!(
+            // SAFETY: this live keeper PID and writable session output are valid.
             unsafe { ProcessIdToSessionId(server_pid, &raw mut server_session) },
             0
         );
@@ -3628,8 +3666,8 @@ mod tests {
             .expect("assign child before keeper transfer");
         let mut coordinator = spawn_blocked_child();
         let mut session_id = 0_u32;
-        // SAFETY: the spawned coordinator is live and the output is writable.
         assert_ne!(
+            // SAFETY: the spawned coordinator is live and the output is writable.
             unsafe { ProcessIdToSessionId(coordinator.id(), &raw mut session_id) },
             0
         );
@@ -3665,9 +3703,9 @@ mod tests {
         );
 
         let mut full_access = std::ptr::null_mut();
-        // SAFETY: this test duplicates the exact original Job into itself to
-        // verify that adoption attenuates an accidentally broad incoming handle.
         assert_ne!(
+            // SAFETY: this test duplicates the exact original Job into itself to
+            // verify that adoption attenuates an accidentally broad incoming handle.
             unsafe {
                 DuplicateHandle(
                     GetCurrentProcess(),
@@ -3839,7 +3877,7 @@ mod tests {
         std::process::exit(72);
     }
 
-    fn spawn_blocked_child() -> Child {
+    fn blocked_child_command() -> Command {
         let mut command = Command::new(std::env::current_exe().expect("current test executable"));
         command
             .args([
@@ -3852,7 +3890,13 @@ mod tests {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        command.spawn().expect("spawn assignment-gate child")
+        command
+    }
+
+    fn spawn_blocked_child() -> Child {
+        blocked_child_command()
+            .spawn()
+            .expect("spawn assignment-gate child")
     }
 
     /// Spawns one parked occupant of this binary with no console. A console
@@ -3917,9 +3961,9 @@ mod tests {
     /// A query-only duplicate of one Job handle, for independent flag read-backs.
     fn job_query_duplicate(job: HANDLE) -> OwnedHandle {
         let mut duplicate = std::ptr::null_mut();
-        // SAFETY: the source Job handle is retained by its owner through the
-        // call; the duplicate is non-inheritable and receives only query rights.
         assert_ne!(
+            // SAFETY: the source Job handle is retained by its owner through the
+            // call; the duplicate is non-inheritable and receives only query rights.
             unsafe {
                 DuplicateHandle(
                     GetCurrentProcess(),
@@ -3947,11 +3991,11 @@ mod tests {
     /// §7 d5, taken on each side of the one detach.
     fn own_handle_count() -> u32 {
         let mut count = 0_u32;
-        // SAFETY: the pseudo-handle from `GetCurrentProcess` is always valid and
-        // carries full access, which covers the `PROCESS_QUERY_INFORMATION`
-        // right `GetProcessHandleCount` needs; the count is writable storage
-        // for the call.
         assert_ne!(
+            // SAFETY: the pseudo-handle from `GetCurrentProcess` is always valid and
+            // carries full access, which covers the `PROCESS_QUERY_INFORMATION`
+            // right `GetProcessHandleCount` needs; the count is writable storage
+            // for the call.
             unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) },
             0,
             "count this process's handles: {}",
@@ -4241,7 +4285,10 @@ mod tests {
     /// record included, drops.
     #[test]
     #[ignore = "private subprocess entry point"]
-    #[allow(clippy::too_many_lines)] // one host fixture whose modes share launch and reporting
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one host fixture whose modes share launch and reporting"
+    )]
     fn release_host_fixture() {
         assert_eq!(
             std::env::var(HELPER_ENV).as_deref(),
@@ -4621,7 +4668,7 @@ mod tests {
         );
         let census = host.report.next("CENSUS ");
         assert!(report_count(&census, "family") >= 1, "{census}");
-        assert!(report_count(&census, "snapshots") >= 1, "{census}");
+        assert!(report_count(&census, "snapshots") >= 2, "{census}");
         let flags = host.report.next("FLAGS ");
         assert_eq!(report_flags(&flags, "attempt"), 0, "{flags}");
         assert_eq!(report_flags(&flags, "host"), 0, "{flags}");
@@ -4765,7 +4812,7 @@ mod tests {
         let census = host.report.next("CENSUS ");
         assert!(report_count(&census, "family") >= 1, "{census}");
         assert_eq!(report_count(&census, "terminated"), 0, "{census}");
-        assert!(report_count(&census, "snapshots") >= 2, "{census}");
+        assert!(report_count(&census, "snapshots") >= 3, "{census}");
         let flags = host.report.next("FLAGS ");
         assert_eq!(report_flags(&flags, "attempt"), 0, "{flags}");
         assert_eq!(report_flags(&flags, "host"), 0, "{flags}");
@@ -4832,7 +4879,7 @@ mod tests {
         let census = host.report.next("CENSUS ");
         assert_eq!(report_count(&census, "terminated"), 1, "{census}");
         assert!(report_count(&census, "family") >= 1, "{census}");
-        assert!(report_count(&census, "snapshots") >= 2, "{census}");
+        assert!(report_count(&census, "snapshots") >= 3, "{census}");
         assert!(
             descendant.exited_now(),
             "the census must have waited for the descendant it terminated"
@@ -5084,6 +5131,7 @@ mod tests {
 
     mod census_observe;
     mod primary_families;
+    mod process_accounting;
     mod process_id_list;
 
     /// Two plain Jobs, `outer` standing for the host-death Job and `inner` for the
@@ -5096,9 +5144,9 @@ mod tests {
         let occupants: Vec<Child> = (0..2).map(|_| spawn_blocking_descendant()).collect();
         for occupant in &occupants {
             for job in [&outer, &inner] {
-                // SAFETY: both handles are live; the occupant is a test-owned
-                // fixture assigned to test-owned Jobs for the duration of the test.
                 assert_ne!(
+                    // SAFETY: both handles are live; the occupant is a test-owned
+                    // fixture assigned to test-owned Jobs for the duration of the test.
                     unsafe {
                         AssignProcessToJobObject(
                             job.handle.as_raw_handle().cast(),
@@ -5188,7 +5236,7 @@ mod tests {
             open_census_member,
         )
         .expect("a member in transition must not refuse the census");
-        assert_eq!(census.snapshots(), 2, "{census:?}");
+        assert_eq!(census.snapshots(), 3, "{census:?}");
         assert_eq!(census.family(), 2, "{census:?}");
         assert_eq!(census.terminated(), 0, "{census:?}");
         for occupant in &mut occupants {
@@ -5360,8 +5408,8 @@ mod tests {
     /// connected pipe reports.
     fn claimant_by_pid(process_id: u32) -> WindowsProcessPeer {
         let mut session_id = 0_u32;
-        // SAFETY: the PID names a live test-owned process; the output is writable.
         assert_ne!(
+            // SAFETY: the PID names a live test-owned process; the output is writable.
             unsafe { ProcessIdToSessionId(process_id, &raw mut session_id) },
             0,
             "query claimant session: {}",

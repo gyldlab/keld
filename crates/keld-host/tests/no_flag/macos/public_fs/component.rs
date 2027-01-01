@@ -46,7 +46,13 @@ fn public_app_fs_component_runs_without_synthetic_input_and_relaunches() {
 #[test]
 fn public_app_explicit_empty_policy_denies_without_effect() {
     let fixture = PublicFsProject::new(Policy::Empty);
-    run_launch(&fixture, 0, Exercise::PublicAppComponent);
+    let mut receipt = super::QuitBodyReceipt::arm();
+    super::run_launch_with_quit_body_receipt(
+        &fixture,
+        0,
+        Exercise::PublicAppComponent,
+        &mut receipt,
+    );
 }
 
 #[test]

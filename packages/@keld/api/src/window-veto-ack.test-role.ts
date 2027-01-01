@@ -1,14 +1,14 @@
 /** Real api/app.ts + authenticated Host-response seam, isolated from Bun mocks. */
 import assert from "node:assert/strict";
 import { mock } from "bun:test";
-import {
-  encodeWindowEvent,
-  type WindowEvent,
-  type WindowRef,
-  type WindowRequest,
-  type WindowResponse,
-} from "./window-codec.ts";
+import { encodeWindowEvent } from "./window-codec.ts";
 import { WindowSource } from "./window-source.ts";
+import type {
+  WindowEvent,
+  WindowRef,
+  WindowRequest,
+  WindowResponse,
+} from "./types/wire.ts";
 
 let dispatch: ((fact: WindowEvent) => void) | undefined;
 let onReady: (() => void) | undefined;
@@ -18,7 +18,7 @@ let nextReply: WindowResponse = { variant: "ReplyApplied" };
 const calls: WindowRequest[] = [];
 const source = new WindowSource((fact) => dispatch?.(fact));
 
-mock.module("./link.ts", () => ({
+await mock.module("./link.ts", () => ({
   LifecycleLink: {
     connect: async (
       _address: string,
@@ -263,7 +263,9 @@ assert.equal(source.get(ref)?.pending_close, null);
 // Veto. No obsolete receipt can manufacture a second CloseReply merely
 // because the module's static event subscription did not exist earlier.
 const originalCallCount = calls.length;
-const { BrowserWindow } = await import("../../electron/src/browser-window.ts");
+const { BrowserWindow } = await import(
+  new URL("../../electron/src/browser-window.ts", import.meta.url).href
+);
 const window = BrowserWindow.getAllWindows()[0];
 assert.equal(window.id, ref.id);
 await new Promise<void>((resolve) => setImmediate(resolve));
@@ -325,7 +327,7 @@ assert.equal(
   "only Host Destroyed tombstones window",
 );
 assert.deepEqual(
-  BrowserWindow.getAllWindows().map((item) => item.id),
+  BrowserWindow.getAllWindows().map((item: { readonly id: number }) => item.id),
   [another.id],
   "Destroying A cannot tombstone the independently live window B",
 );

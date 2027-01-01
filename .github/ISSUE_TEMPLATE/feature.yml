@@ -20,7 +20,7 @@ body:
     id: goal
     attributes:
       label: Goal
-      description: Observable outcome, not a file list. Name who this is for.
+      description: The problem today and the result you want, in at most five sentences. Name who this is for.
     validations:
       required: true
   - type: textarea
@@ -34,7 +34,7 @@ body:
     id: acceptance
     attributes:
       label: Acceptance (binary)
-      description: Given / when / then items that can become tests. Include the verification gate (`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run --workspace --profile ci`).
+      description: Results that a test or a person can observe, one on each line. No process steps.
     validations:
       required: true
   - type: checkboxes

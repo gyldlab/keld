@@ -48,6 +48,8 @@ pub(super) fn profile_permission_settings(
     let _fault_sender = suppress.then(|| tx.clone());
     let handler = GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(
         move |result, settings| {
+            #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+            let _callback = super::callback_depth::Callback::enter();
             let result = result.and(settings.ok_or_else(|| windows::core::Error::from(E_POINTER)));
             #[cfg(all(feature = "media-acceptance", test))]
             {
@@ -118,6 +120,8 @@ pub(super) fn set_profile_permission_state(
     #[cfg(all(feature = "media-acceptance", test))]
     let _fault_sender = suppress.then(|| tx.clone());
     let handler = SetPermissionStateCompletedHandler::create(Box::new(move |result| {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let _callback = super::callback_depth::Callback::enter();
         #[cfg(all(feature = "media-acceptance", test))]
         {
             test_control::completed(test_control::Site::Write, result.is_ok());
@@ -128,12 +132,12 @@ pub(super) fn set_profile_permission_state(
         tx.send(result)
             .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
     }));
+    check_launch_deadline(deadline)?;
     // SAFETY: the profile, NUL-terminated origin and one-shot handler live on
     // this STA through the pumped completion. The current v0 webview policy is
     // fail-closed, so persisted camera/microphone decisions are reconciled to
     // deny before any app navigation can consult them. A deadline bounds waiting,
     // not the asynchronous native write: timeout does not promise cancellation.
-    check_launch_deadline(deadline)?;
     unsafe {
         profile.SetPermissionState(permission.kind, PCWSTR(origin.as_ptr()), state, &handler)
     }
