@@ -1768,11 +1768,13 @@ compromised keeps the host's threat model uniform).
 
 ## 5. Electron-compat mapping (why this design carries the shim)
 
-- `ipcRenderer.send/on` ⇄ EVENT frames on a compat channel namespace (`el:*`).
-- `ipcRenderer.invoke`/`ipcMain.handle` ⇄ CALL/REPLY with structured-clone-compatible
-  codec: a `postcard`-encoded SCV (structured-clone value) sum type covering Electron's
-  value domain (incl. Buffer/TypedArray → bulk lane refs, Date, Map/Set, Error).
-- `webContents.send` ⇄ host-routed EVENT to a specific webview principal.
+- `ipcRenderer.send/on`, `ipcMain.on`, `event.reply` and `webContents.send` use channel 7
+  (`compat-control`). Host to Bun is an EVENT. Bun to host is a CALL. The topic is data
+  in the message: `el:<topic>` names the permission grant, not a channel.
+- `packages/@keld/kipc/src/endpoint-value-codec.ts` encodes the values. The host forwards
+  the bytes and does not read them. The [codec spec](../specs/gh544-endpoint-value-codec/index.md)
+  lists the accepted values. `Buffer`, `Map` and `Set` are refused.
+- `ipcMain.handle` stores a handler, but nothing calls it yet. `ipcRenderer.invoke` is planned.
 - `MessagePort`s ⇄ host-owned virtual-port pairs with dedicated bounded channel routes
   and credit windows. A port capability binds to one authenticated role or webview
   generation; transfer is one-shot, receiver-bound and host-authorized. Browser and Bun
@@ -1782,7 +1784,7 @@ compromised keeps the host's threat model uniform).
   window-bound Bun role, not an arbitrary child-process escape hatch. Its PID is
   diagnostic only and never authorizes, identifies, reaps or routes a Keld role.
 - Semantics preserved: ordering per channel, `event.sender`/`senderFrame` identity
-  (host mints principal ids), sync `sendSync` supported but rate-limited + dev-warned
+  (host mints principal ids), sync `sendSync` planned, rate-limited + dev-warned
   (it's a blocking CALL with a deadline; Electron apps abuse it, so it must exist).
 
 ## 6. Hot-path implementation rules (Bun-rewrite discipline)

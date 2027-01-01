@@ -112,13 +112,6 @@ Track a typed refusal for the silent `{}` results as a code change under GH-544.
 - **Impact:** these tests do not permit a change to a conformance entry.
 - **Check:** a native run that GH-464 accepts.
 
-### B-5: Architecture 02 names a different codec
-
-- **Status:** open
-- **Owner:** GH-540, in [PR #1122](https://github.com/gyldlab/keld/pull/1122)
-- **Impact:** architecture 02 §5 describes a `postcard` value type with `Map`, `Set` and binary values for `invoke`.
-- **Check:** PR #1122 or its successor aligns §5 with this codec.
-
 ### U-1: Engine memory in `Reflect.ownKeys`
 
 UNKNOWN: how much memory the engine uses for the key list of a large object.

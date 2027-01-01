@@ -8,7 +8,7 @@ Owns: sections 2, 3 and 4
 - [GH-544](https://github.com/gyldlab/keld/issues/544) owns this codec. No other module may define one.
 - [GH-545](../gh545-document-sized-messages.md) owns the byte limit and the reason for tag `0a`.
 - [Architecture 04](../../architecture/04-electron-compat.md) owns what the application sees after a refusal.
-- [Architecture 02](../../architecture/02-ipc.md) §5 names a different codec for `invoke` (B-5).
+- [Architecture 02](../../architecture/02-ipc.md) §5 maps the Electron IPC calls to this codec.
 - [The error registry](../../engineering/keld-error-codes.md) owns the text of `KELD-COMPAT-100` to `KELD-COMPAT-102`.
 - [GH-462](../gh462-completion-backed-evaluation.md) plans to use this codec for `executeJavaScript` results.
 
