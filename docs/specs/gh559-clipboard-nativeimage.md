@@ -200,7 +200,7 @@ After an OS commit, timeout or retirement does not undo it. Payload contents are
 ### T-2: Guarded clipboard writes and text reads
 
 - **Blocked by:** T-1, B-1
-- Implement D-2. Run AC-1 to AC-5 and AC-10.
+- Implement D-2. Run AC-1 to AC-5, AC-10 and the text-byte and item-count arms of AC-9.
 
 ### T-3: Synchronous NativeImage
 

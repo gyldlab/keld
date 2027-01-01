@@ -129,7 +129,7 @@ Selection stays data, not authority.
 
 ## 5. Boundaries
 
-- Implement in: `@keld/electron`, `@keld/api` dialog codec, `keld-native` dialog, conformance cells.
+- Implement in: `@keld/electron`, `@keld/api` dialog codec, `keld-core` dialog route, `keld-native` dialog, conformance cells.
 - Must not touch: guard policy, blocking transport, application sources.
 
 ## 6. Tasks
