@@ -121,42 +121,17 @@ semantics safe enough for that later task.
 
 ### 7. Errors
 
-Implementation registers, at minimum:
+[`gh1095-request-error-codes.md`](../gh1095-request-error-codes.md) owns when
+each code is used and when an app may resend.
 
-- `KELD-WV-011` — renderer bridge request rejected before app dispatch
-  (malformed, stale document, wrong frame/view, over-budget, busy, undeclared
-  renderer channel, unsupported `opts`, or destroyed bridge). The structured
-  detail must distinguish these reasons without exposing endpoint/token or
-  authority material.
-- `KELD-API-001` — application channel registration/handler contract failure
-  (duplicate/reserved/missing handler or handler failure), with no stack or
-  secret returned to renderer.
+- `KELD-WV-011` — refused before the host attempted a write. Never resend it
+  automatically.
+- `KELD-WV-012` — definitely not dispatched: no admitted generation.
+- `KELD-WV-013` — outcome unknown: the write was attempted, or the page
+  navigated while the call was pending.
+- `KELD-API-001` — application channel contract or handler failure, with no
+  stack or secret returned to renderer. The handler may have run.
+- `KELD-API-002` — no registered handler; no application code ran.
 
 Existing `KELD-IPC-001..007` keep their KEL-133 meanings. Do not allocate a
 new KIPC error code for a webview-local validation failure.
-
-**Current-behaviour correction (GH-1095, 2026-10-22).** The `KELD-WV-011`
-bullet above is not true of the code at `516644b0`. Two emitters return
-`KELD-WV-011` when the call may already have run:
-
-- the host, after the CALL frame write was attempted: a failed write ("application
-  call is unavailable or already pending") or a link end after dispatch
-  ("application link ended before the renderer reply");
-- the page facade, on `pagehide` while a call is pending ("renderer document
-  navigated before reply").
-
-The same `KELD-API-001` bytes also cover both "no handler registered" (no app
-code ran) and "handler failed" (it may have run).
-
-Until GH-1095 is approved and implemented:
-
-- callers MUST treat every `KELD-WV-011` and every `KELD-API-001` as outcome
-  unknown, without branching on the detail string;
-- callers MUST NOT resend those calls automatically.
-
-The draft contract revision
-[GH-1095 request error codes](../gh1095-request-error-codes/index.md) narrows
-`KELD-WV-011` back to pre-write refusals and adds `KELD-WV-012` (definitely not
-dispatched), `KELD-WV-013` (outcome unknown) and `KELD-API-002` (no handler
-registered), and it keeps `KELD-WV-011` as "never resend automatically". It
-supersedes this section only once approved.
