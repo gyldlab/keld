@@ -155,7 +155,7 @@ fn successor_drain_test_router(
         auth: None,
         #[cfg(target_os = "macos")]
         auth_commands: None,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         dialog: None,
         #[cfg(target_os = "macos")]
         menu: None,

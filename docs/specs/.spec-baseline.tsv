@@ -1,6 +1,6 @@
 # path	lines	bytes	line_overflow	structure
 docs/specs/gh1091-bun-native-tooling.md	-	-	-	exempt
-docs/specs/gh1095-request-error-codes.md	908	60540	2916	exempt
+docs/specs/gh1095-request-error-codes.md	905	60400	2916	exempt
 docs/specs/gh1149-settled-source-reclamation.md	-	-	1733	exempt
 docs/specs/gh1188-windows-window-adapter.md	1663	235532	75198	exempt
 docs/specs/gh508-kipc-channel-table.md	897	64352	397	exempt
@@ -37,7 +37,7 @@ docs/specs/kel78-primary-sources.md	-	-	1684	exempt
 docs/specs/kel78-strict-profile-sandbox.md	781	47605	474	exempt
 docs/specs/kel81-ci-change-routing.md	-	-	-	exempt
 docs/specs/kel82-linux-webkitgtk-ci-image.md	713	51369	1069	exempt
-docs/specs/kel96-no-flag-host-boot.md	858	54555	-	exempt
+docs/specs/kel96-no-flag-host-boot.md	858	54526	-	exempt
 docs/specs/kel98-echo-codegen.md	-	-	-	exempt
 docs/specs/keld-auth.md	1784	143339	7454	exempt
 docs/specs/keld-mcp-server-v1.md	-	-	-	exempt

@@ -9,6 +9,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use keld_core::app_session::DevStageDir;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use sha2::{Digest, Sha256};
 #[cfg(windows)]
@@ -16,7 +18,7 @@ use windows_permissions::constants::{SeObjectType, SecurityInformation};
 #[cfg(windows)]
 use windows_permissions::utilities::current_process_sid;
 #[cfg(windows)]
-use windows_permissions::wrappers::GetNamedSecurityInfo;
+use windows_permissions::wrappers::{GetNamedSecurityInfo, GetSecurityInfo};
 #[cfg(windows)]
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 #[cfg(windows)]
@@ -43,6 +45,8 @@ const LOWER_HEX: &[u8; 16] = b"0123456789abcdef";
 pub struct DevBootStage {
     root: PathBuf,
     host: PathBuf,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    cleanup_dir: DevStageDir,
     #[cfg(windows)]
     launch_guards: Vec<File>,
 }
@@ -58,6 +62,18 @@ impl DevBootStage {
     #[must_use]
     pub fn host(&self) -> &Path {
         &self.host
+    }
+
+    /// Identity of the directory retained since stage creation, for host cleanup admission.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn stage_identity(&self) -> io::Result<String> {
+        self.cleanup_dir.identity()
+    }
+
+    /// Remove the original staged directory, even if an ancestor pathname changed.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn cleanup(self) -> io::Result<()> {
+        self.cleanup_dir.remove()
     }
 
     /// Releases the Windows namespace pins after the staged host and its
@@ -137,6 +153,36 @@ pub(crate) fn ensure_current_principal_owns(path: &Path) -> Result<(), ProjectOw
     }
 }
 
+/// Returns only after the already-open object is proven to belong to the invoking principal.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+fn ensure_current_principal_owns_open_file(
+    path: &Path,
+    file: &File,
+) -> Result<(), ProjectOwnershipError> {
+    #[cfg(unix)]
+    {
+        let metadata = file
+            .metadata()
+            .map_err(|source| ProjectOwnershipError::inspection(path.to_owned(), source))?;
+        ensure_unix_metadata_owned_by(path, &metadata, rustix::process::geteuid().as_raw())
+    }
+    #[cfg(windows)]
+    {
+        let current = current_process_sid()
+            .map_err(|source| ProjectOwnershipError::inspection(path.to_owned(), source))?;
+        let descriptor = GetSecurityInfo(
+            file,
+            SeObjectType::SE_FILE_OBJECT,
+            SecurityInformation::Owner,
+        )
+        .map_err(|source| ProjectOwnershipError::inspection(path.to_owned(), source))?;
+        if descriptor.owner() != Some(&current) {
+            return Err(ProjectOwnershipError::foreign(path.to_owned()));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn ensure_unix_metadata_owned_by(
     path: &Path,
@@ -147,6 +193,40 @@ pub(crate) fn ensure_unix_metadata_owned_by(
 
     if metadata.uid() != invoking_uid {
         return Err(ProjectOwnershipError::foreign(path.to_owned()));
+    }
+    Ok(())
+}
+
+/// Refuses a file or folder of another user, in or above the project, that can
+/// tell Bun which code an import loads.
+///
+/// Bun looks for these names in every folder above the entry: packages, a
+/// `package.json` whose own name matches the import, and the `paths` of a
+/// `tsconfig.json` or `jsconfig.json`. In a shared folder such as `/tmp`, another
+/// user can add one. Those of the administrator are accepted. One that appears
+/// after this check is not covered.
+#[cfg(unix)]
+fn refuse_foreign_import_sources(
+    project_root: &Path,
+    invoking_uid: u32,
+) -> Result<(), ProjectOwnershipError> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    for folder in project_root.ancestors() {
+        for name in [
+            "node_modules",
+            "package.json",
+            "tsconfig.json",
+            "jsconfig.json",
+        ] {
+            let path = folder.join(name);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.uid() == 0 => {}
+                Ok(metadata) => ensure_unix_metadata_owned_by(&path, &metadata, invoking_uid)?,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+                Err(source) => return Err(ProjectOwnershipError::inspection(path, source)),
+            }
+        }
     }
     Ok(())
 }
@@ -203,6 +283,8 @@ impl std::error::Error for BootCompileError {}
 /// use these bytes, while neither compilation nor this function creates a stage,
 /// authority, profile, lease, or executable.
 ///
+/// Only `keld dev` passes `version`: a built application takes it from its bundle.
+///
 /// # Errors
 /// Refuses malformed auth or initial-window configuration, invalid relative
 /// entry/renderer paths, invalid permissions, or oversized descriptor output.
@@ -210,6 +292,7 @@ impl std::error::Error for BootCompileError {}
 pub fn compile_boot_descriptor_bytes(
     config_source: &str,
     name: &str,
+    version: Option<&str>,
     entry: &str,
     renderer: Option<&str>,
     permissions_bytes: &[u8],
@@ -253,6 +336,12 @@ pub fn compile_boot_descriptor_bytes(
             BootCompileError::new("boot descriptor", "generated root is not an object")
         })?;
         object.remove("renderer");
+    }
+    if let Some(version) = version {
+        let object = descriptor.as_object_mut().ok_or_else(|| {
+            BootCompileError::new("boot descriptor", "generated root is not an object")
+        })?;
+        object.insert(String::from("version"), serde_json::Value::from(version));
     }
     // Preserve the exact historical no-auth bytes; Native owns provider checks.
     if !auth_configuration.is_empty() {
@@ -772,8 +861,11 @@ mod installed_graph_boot_tests {
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 struct StageGuard {
+    #[cfg(windows)]
     root: PathBuf,
     keep: bool,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    cleanup_dir: Option<DevStageDir>,
     #[cfg(windows)]
     launch_guards: Vec<File>,
 }
@@ -782,9 +874,266 @@ struct StageGuard {
 impl Drop for StageGuard {
     fn drop(&mut self) {
         if !self.keep {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(directory) = self.cleanup_dir.take() {
+                let _ = directory.remove();
+            }
             #[cfg(windows)]
-            self.launch_guards.clear();
-            let _ = fs::remove_dir_all(&self.root);
+            {
+                self.launch_guards.clear();
+                let _ = fs::remove_dir_all(&self.root);
+            }
+        }
+    }
+}
+
+/// Opens a directory only to look up names in it, so mode `0100` is enough.
+#[cfg(target_os = "linux")]
+const DIRECTORY_SEARCH: rustix::fs::OFlags = rustix::fs::OFlags::PATH;
+/// `O_EXEC` from macOS `sys/fcntl.h`; with `O_DIRECTORY` it is `O_SEARCH`. rustix has no name for it.
+#[cfg(target_os = "macos")]
+const DIRECTORY_SEARCH: rustix::fs::OFlags = rustix::fs::OFlags::from_bits_retain(0x4000_0000);
+
+/// Names the fix when a no-follow open meets a symbolic link.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn project_source_error(kind: &'static str, source: rustix::io::Errno) -> BootCompileError {
+    use rustix::io::Errno;
+
+    if matches!(source, Errno::LOOP | Errno::NOTDIR) {
+        return BootCompileError::new(
+            kind,
+            format!(
+                "path goes through a symbolic link or a non-directory ({source}); use real files and directories inside the project"
+            ),
+        );
+    }
+    BootCompileError::new(kind, source.to_string())
+}
+
+/// Opens project inputs beneath one retained root and returns the exact admitted objects.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[derive(Debug)]
+struct ProjectSourceRoot {
+    path: PathBuf,
+    #[cfg(unix)]
+    root: File,
+    // Keep the admitted root handle open for the lifetime of this owner.
+    #[cfg(windows)]
+    _root_pin: File,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+impl ProjectSourceRoot {
+    fn open_with_owner_check<F>(
+        path: PathBuf,
+        owner_check: &mut F,
+    ) -> Result<Self, BootCompileError>
+    where
+        F: FnMut(&Path, &File) -> Result<(), ProjectOwnershipError>,
+    {
+        #[cfg(unix)]
+        let root = {
+            use rustix::fs::{Mode, OFlags, open};
+
+            File::from(
+                open(
+                    &path,
+                    DIRECTORY_SEARCH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|source| BootCompileError::new("project root", source.to_string()))?,
+            )
+        };
+        #[cfg(windows)]
+        let root = {
+            use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+            let root = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+                .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
+            let metadata = root
+                .metadata()
+                .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(BootCompileError::new(
+                    "project root",
+                    "selected root is a reparse point",
+                ));
+            }
+            root
+        };
+        let metadata = root
+            .metadata()
+            .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
+        if !metadata.is_dir() {
+            return Err(BootCompileError::new(
+                "project root",
+                "selected root is not a directory",
+            ));
+        }
+        owner_check(&path, &root)?;
+        Ok(Self {
+            path,
+            #[cfg(unix)]
+            root,
+            #[cfg(windows)]
+            _root_pin: root,
+        })
+    }
+
+    fn open_required<F>(
+        &self,
+        relative: &str,
+        kind: &'static str,
+        owner_check: &mut F,
+    ) -> Result<File, BootCompileError>
+    where
+        F: FnMut(&Path, &File) -> Result<(), ProjectOwnershipError>,
+    {
+        self.open_optional(relative, kind, owner_check)?
+            .ok_or_else(|| BootCompileError::new(kind, "project source does not exist"))
+    }
+
+    fn open_optional<F>(
+        &self,
+        relative: &str,
+        kind: &'static str,
+        owner_check: &mut F,
+    ) -> Result<Option<File>, BootCompileError>
+    where
+        F: FnMut(&Path, &File) -> Result<(), ProjectOwnershipError>,
+    {
+        validate_relative(kind, relative)?;
+        let Some(file) = self.open_relative(relative, kind)? else {
+            return Ok(None);
+        };
+        let metadata = file
+            .metadata()
+            .map_err(|source| BootCompileError::new(kind, source.to_string()))?;
+        if !metadata.is_file() {
+            return Err(BootCompileError::new(kind, "target is not a regular file"));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+
+            if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(BootCompileError::new(kind, "target is a reparse point"));
+            }
+        }
+        owner_check(&self.path.join(relative), &file)?;
+        Ok(Some(file))
+    }
+
+    /// Selects the policy beneath the same root as the staged code, so a replaced
+    /// project path cannot pair one directory's code with another's permissions.
+    #[cfg(target_os = "macos")]
+    fn permissions(&self) -> Result<ProjectPermissionsSource, BootCompileError> {
+        let root = self.root.try_clone().map_err(|source| {
+            BootCompileError::new("permissions source root", source.to_string())
+        })?;
+        let invoking_uid = rustix::process::geteuid().as_raw();
+        ProjectPermissionsSource::open_beneath(root, &self.path, |path, metadata| {
+            ensure_unix_metadata_owned_by(path, metadata, invoking_uid)
+        })
+    }
+
+    #[cfg(unix)]
+    fn open_relative(
+        &self,
+        relative: &str,
+        kind: &'static str,
+    ) -> Result<Option<File>, BootCompileError> {
+        use rustix::fs::{Mode, OFlags, openat};
+
+        let components = relative.split('/').collect::<Vec<_>>();
+        let Some((leaf, parents)) = components.split_last() else {
+            return Ok(None);
+        };
+        let mut opened_parent = None;
+        for component in parents {
+            let opened = {
+                let parent = opened_parent.as_ref().unwrap_or(&self.root);
+                openat(
+                    parent,
+                    *component,
+                    DIRECTORY_SEARCH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+            };
+            match opened {
+                Ok(directory) => opened_parent = Some(File::from(directory)),
+                Err(source) if source == rustix::io::Errno::NOENT => return Ok(None),
+                Err(source) => return Err(project_source_error(kind, source)),
+            }
+        }
+        let parent = opened_parent.as_ref().unwrap_or(&self.root);
+        match openat(
+            parent,
+            *leaf,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        ) {
+            Ok(file) => Ok(Some(File::from(file))),
+            Err(source) if source == rustix::io::Errno::NOENT => Ok(None),
+            Err(source) => Err(project_source_error(kind, source)),
+        }
+    }
+
+    #[cfg(windows)]
+    fn open_relative(
+        &self,
+        relative: &str,
+        kind: &'static str,
+    ) -> Result<Option<File>, BootCompileError> {
+        use std::os::windows::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+        let components = relative.split('/').collect::<Vec<_>>();
+        let Some((leaf, parents)) = components.split_last() else {
+            return Ok(None);
+        };
+        let mut path = self.path.clone();
+        let mut retained_parents = Vec::with_capacity(parents.len());
+        // The root and every opened ancestor omit FILE_SHARE_DELETE, so their
+        // names cannot be replaced while the next component is selected.
+        for component in parents {
+            path.push(*component);
+            let directory = match OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&path)
+            {
+                Ok(directory) => directory,
+                Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(source) => return Err(BootCompileError::new(kind, source.to_string())),
+            };
+            let metadata = directory
+                .metadata()
+                .map_err(|source| BootCompileError::new(kind, source.to_string()))?;
+            if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            {
+                return Err(BootCompileError::new(
+                    kind,
+                    "parent is not a non-reparse directory",
+                ));
+            }
+            retained_parents.push(directory);
+        }
+        path.push(*leaf);
+        match OpenOptions::new()
+            .read(true)
+            // Keep the selected leaf bound to this handle through staging.
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+        {
+            Ok(file) => Ok(Some(file)),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(source) => Err(BootCompileError::new(kind, source.to_string())),
         }
     }
 }
@@ -814,7 +1163,7 @@ impl ProjectPermissionsSource {
     where
         F: FnMut(&Path, &fs::Metadata) -> Result<(), ProjectOwnershipError>,
     {
-        use rustix::fs::{Mode, OFlags, open, openat};
+        use rustix::fs::{Mode, OFlags, open};
 
         let root = File::from(
             open(
@@ -836,6 +1185,20 @@ impl ProjectPermissionsSource {
             ));
         }
         owner_check(project_root, &root_metadata)?;
+        Self::open_beneath(root, project_root, owner_check)
+    }
+
+    /// Selects the policy leaf beneath a root that the caller already checked.
+    fn open_beneath<F>(
+        root: File,
+        project_root: &Path,
+        mut owner_check: F,
+    ) -> Result<Self, BootCompileError>
+    where
+        F: FnMut(&Path, &fs::Metadata) -> Result<(), ProjectOwnershipError>,
+    {
+        use rustix::fs::{Mode, OFlags, openat};
+
         let display_path = project_root.join(PERMISSIONS_FILE);
         // Open the leaf itself without following links. NONBLOCK prevents a
         // FIFO from waiting for a writer before retained-metadata validation.
@@ -917,8 +1280,9 @@ mod packaging_boot_tests {
         reason = "test-only helper: a failed setup must fail the test"
     )]
     fn compile(config: &str, renderer: Option<&str>, policy: &[u8]) -> Value {
-        let bytes = compile_boot_descriptor_bytes(config, "Demo", "src/main.ts", renderer, policy)
-            .expect("shared compiler");
+        let bytes =
+            compile_boot_descriptor_bytes(config, "Demo", None, "src/main.ts", renderer, policy)
+                .expect("shared compiler");
         serde_json::from_slice(&bytes).expect("closed compiled descriptor")
     }
 
@@ -983,6 +1347,7 @@ mod packaging_boot_tests {
                 compile_boot_descriptor_bytes(
                     "export default {name:'Demo'}",
                     "Demo",
+                    None,
                     "src/main.ts",
                     Some("index.html"),
                     policy,
@@ -1003,7 +1368,7 @@ mod packaging_boot_tests {
             ("export default {name:'Demo'}", Some("/absolute.html")),
         ] {
             assert!(
-                compile_boot_descriptor_bytes(config, "Demo", "src/main.ts", renderer, b"{}")
+                compile_boot_descriptor_bytes(config, "Demo", None, "src/main.ts", renderer, b"{}")
                     .is_err()
             );
         }
@@ -1046,7 +1411,7 @@ fn stage_dev_boot_platform(
     stage_dev_boot_platform_with_owner_check(
         project_root,
         developer_host,
-        ensure_current_principal_owns,
+        ensure_current_principal_owns_open_file,
     )
 }
 
@@ -1061,7 +1426,7 @@ fn stage_dev_boot_platform_with_owner_check<F>(
     mut owner_check: F,
 ) -> Result<DevBootStage, BootCompileError>
 where
-    F: FnMut(&Path) -> Result<(), ProjectOwnershipError>,
+    F: FnMut(&Path, &File) -> Result<(), ProjectOwnershipError>,
 {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     use std::os::unix::fs::PermissionsExt as _;
@@ -1069,10 +1434,15 @@ where
     let project_root = project_root
         .canonicalize()
         .map_err(|source| BootCompileError::new("project root", source.to_string()))?;
-    owner_check(&project_root)?;
-    let config_path = project_root.join("keld.config.ts");
-    owner_check(&config_path)?;
-    let config = fs::read_to_string(config_path)
+    let project_sources =
+        ProjectSourceRoot::open_with_owner_check(project_root.clone(), &mut owner_check)?;
+    #[cfg(unix)]
+    refuse_foreign_import_sources(&project_root, rustix::process::geteuid().as_raw())?;
+    let mut config_source =
+        project_sources.open_required("keld.config.ts", "project config", &mut owner_check)?;
+    let mut config = String::new();
+    config_source
+        .read_to_string(&mut config)
         .map_err(|source| BootCompileError::new("project config", source.to_string()))?;
     let name = keld_core::title_from_config_ts(&config)
         .unwrap_or_else(|| keld_core::DEFAULT_HELLO_TITLE.to_owned());
@@ -1099,7 +1469,7 @@ where
     }
 
     #[cfg(target_os = "macos")]
-    let permissions_snapshot = ProjectPermissionsSource::open(&project_root)?.capture()?;
+    let permissions_snapshot = project_sources.permissions()?.capture()?;
     #[cfg(target_os = "macos")]
     let permissions_bytes = permissions_snapshot.as_slice();
     // The historical fixed policy remains the output on these platforms,
@@ -1122,23 +1492,26 @@ where
     };
     #[cfg(not(target_os = "macos"))]
     let permissions_bytes = PERMISSIONS_BYTES;
+    let version = keld_core::version_from_config_ts(&config)
+        .map_err(|source| BootCompileError::new("project version", source.to_string()))?;
     let compiled_boot = compile_boot_descriptor_bytes(
         &config,
         &name,
+        version.as_deref(),
         &entry,
         renderer.as_deref(),
         permissions_bytes,
     )?;
 
-    let entry_source = contained_source(&project_root, &entry, "entry")?;
-    let renderer_source = renderer
-        .as_deref()
-        .map(|relative| contained_source(&project_root, relative, "renderer"))
-        .transpose()?;
-    owner_check(&entry_source)?;
-    if let Some(source) = &renderer_source {
-        owner_check(source)?;
-    }
+    let mut entry_source = project_sources.open_required(&entry, "entry", &mut owner_check)?;
+    let mut renderer_source = match renderer.as_deref() {
+        Some(relative) => {
+            Some(project_sources.open_required(relative, "renderer", &mut owner_check)?)
+        }
+        None => None,
+    };
+    let mut transport_source =
+        project_sources.open_optional(KIPC_TRANSPORT_REL, "kipc transport", &mut owner_check)?;
     let (developer_host_path, mut host_source, host_source_metadata) =
         open_developer_executable(developer_host, "developer host")?;
     #[cfg(not(target_os = "linux"))]
@@ -1162,11 +1535,21 @@ where
     let launch_guards = prepare_windows_launch_parents(&project_root, &dev_root)?;
     let root = create_launch_root(&dev_root)?;
     let mut guard = StageGuard {
+        #[cfg(windows)]
         root: root.clone(),
         keep: false,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        cleanup_dir: None,
         #[cfg(windows)]
         launch_guards,
     };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        guard.cleanup_dir = Some(
+            DevStageDir::open_new(&root)
+                .map_err(|source| BootCompileError::new("stage handle", source.to_string()))?,
+        );
+    }
     #[cfg(windows)]
     {
         guard.launch_guards.push(open_windows_launch_guard(&root)?);
@@ -1199,36 +1582,12 @@ where
         "launcher",
     )?;
 
-    stage_project_file(&root, &entry, &entry_source, "entry")?;
-    if let (Some(renderer), Some(source)) = (&renderer, &renderer_source) {
+    stage_project_file(&root, &entry, &mut entry_source, "entry")?;
+    if let (Some(renderer), Some(source)) = (&renderer, renderer_source.as_mut()) {
         stage_project_file(&root, renderer, source, "renderer")?;
     }
-    // Probe with two Path components. `join("src/kipc-transport.ts")` then
-    // `.is_file()` can miss a real sidecar on Windows (`/` is not the OS
-    // separator); `contained_source` still uses the same relative string as
-    // `entry` (`src/main.ts`), which `canonicalize` already accepts.
-    match fs::metadata(project_root.join("src").join("kipc-transport.ts")) {
-        Ok(metadata) if metadata.is_file() => {
-            let transport_source =
-                contained_source(&project_root, KIPC_TRANSPORT_REL, "kipc transport")?;
-            owner_check(&transport_source)?;
-            stage_project_file(
-                &root,
-                KIPC_TRANSPORT_REL,
-                &transport_source,
-                "kipc transport",
-            )?;
-        }
-        Ok(_) => {
-            return Err(BootCompileError::new(
-                "kipc transport",
-                "target is not a regular file",
-            ));
-        }
-        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => {
-            return Err(BootCompileError::new("kipc transport", source.to_string()));
-        }
+    if let Some(source) = transport_source.as_mut() {
+        stage_project_file(&root, KIPC_TRANSPORT_REL, source, "kipc transport")?;
     }
     write_new_file(
         &root.join(PERMISSIONS_FILE),
@@ -1270,10 +1629,16 @@ where
     }
     #[cfg(windows)]
     let launch_guards = std::mem::take(&mut guard.launch_guards);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    let cleanup_dir = guard.cleanup_dir.take().ok_or_else(|| {
+        BootCompileError::new("stage handle", "missing retained directory handle")
+    })?;
     guard.keep = true;
     Ok(DevBootStage {
         root,
         host: staged_host,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        cleanup_dir,
         #[cfg(windows)]
         launch_guards,
     })
@@ -1447,30 +1812,6 @@ fn validate_relative(kind: &'static str, value: &str) -> Result<(), BootCompileE
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn contained_source(
-    project_root: &Path,
-    relative: &str,
-    kind: &'static str,
-) -> Result<PathBuf, BootCompileError> {
-    let path = project_root
-        .join(relative)
-        .canonicalize()
-        .map_err(|source| BootCompileError::new(kind, source.to_string()))?;
-    if !path.starts_with(project_root) {
-        return Err(BootCompileError::new(
-            kind,
-            "target escapes the project root",
-        ));
-    }
-    let metadata =
-        fs::metadata(&path).map_err(|source| BootCompileError::new(kind, source.to_string()))?;
-    if !metadata.is_file() {
-        return Err(BootCompileError::new(kind, "target is not a regular file"));
-    }
-    Ok(path)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn open_developer_executable(
     path: &Path,
     kind: &'static str,
@@ -1596,7 +1937,7 @@ fn digest_file(path: &Path, kind: &'static str) -> Result<[u8; 32], BootCompileE
 fn stage_project_file(
     root: &Path,
     relative: &str,
-    source: &Path,
+    source: &mut File,
     kind: &'static str,
 ) -> Result<(), BootCompileError> {
     let destination = root.join(relative);
@@ -1604,7 +1945,13 @@ fn stage_project_file(
         fs::create_dir_all(parent)
             .map_err(|error| BootCompileError::new(kind, error.to_string()))?;
     }
-    let bytes = fs::read(source).map_err(|error| BootCompileError::new(kind, error.to_string()))?;
+    source
+        .seek(SeekFrom::Start(0))
+        .map_err(|error| BootCompileError::new(kind, error.to_string()))?;
+    let mut bytes = Vec::new();
+    source
+        .read_to_end(&mut bytes)
+        .map_err(|error| BootCompileError::new(kind, error.to_string()))?;
     write_new_file(&destination, &bytes, 0o400, kind)
 }
 
@@ -1786,7 +2133,7 @@ mod tests {
     }
 
     use std::fs;
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
     use sha2::{Digest, Sha256};
 
@@ -1814,6 +2161,137 @@ mod tests {
                 .expect("launcher mode");
         }
         (temp, project, host)
+    }
+
+    #[test]
+    fn retained_project_sources_stage_the_admitted_objects_after_path_replacement() {
+        let (temp, project, _source_host) = fixture();
+        fs::write(
+            project.join(KIPC_TRANSPORT_REL),
+            b"export const selectedTransport = true;\n",
+        )
+        .expect("transport source");
+        let canonical_project = project.canonicalize().expect("canonical project");
+        let mut owner_check = ensure_current_principal_owns_open_file;
+        let sources = ProjectSourceRoot::open_with_owner_check(canonical_project, &mut owner_check)
+            .expect("retained project root");
+        let mut config = sources
+            .open_required("keld.config.ts", "project config", &mut owner_check)
+            .expect("retained config");
+        let mut entry = sources
+            .open_required("src/main.ts", "entry", &mut owner_check)
+            .expect("retained entry");
+        let mut renderer = sources
+            .open_required("index.html", "renderer", &mut owner_check)
+            .expect("retained renderer");
+        let mut transport = sources
+            .open_optional(KIPC_TRANSPORT_REL, "kipc transport", &mut owner_check)
+            .expect("transport selection")
+            .expect("present transport");
+
+        for (selected, retired, replacement) in [
+            (
+                project.join("keld.config.ts"),
+                project.join("retired-config.ts"),
+                b"export default { entry: \"replacement.ts\" };\n".as_slice(),
+            ),
+            (
+                project.join("src/main.ts"),
+                project.join("src/retired-main.ts"),
+                b"console.log('replacement entry');\n".as_slice(),
+            ),
+            (
+                project.join("index.html"),
+                project.join("retired-index.html"),
+                b"<p>replacement renderer</p>\n".as_slice(),
+            ),
+            (
+                project.join(KIPC_TRANSPORT_REL),
+                project.join("src/retired-kipc-transport.ts"),
+                b"export const replacementTransport = true;\n".as_slice(),
+            ),
+        ] {
+            fs::rename(&selected, retired).expect("retire admitted pathname");
+            fs::write(selected, replacement).expect("write pathname replacement");
+        }
+
+        let mut selected_config = String::new();
+        config
+            .read_to_string(&mut selected_config)
+            .expect("read retained config");
+        assert!(
+            selected_config.contains("Stage Fixture"),
+            "{selected_config}"
+        );
+        assert!(
+            !selected_config.contains("replacement.ts"),
+            "{selected_config}"
+        );
+
+        let stage = temp.path().join("retained-source-stage");
+        fs::create_dir(&stage).expect("capture stage");
+        stage_project_file(&stage, "src/main.ts", &mut entry, "entry").expect("stage entry");
+        stage_project_file(&stage, "index.html", &mut renderer, "renderer")
+            .expect("stage renderer");
+        stage_project_file(&stage, KIPC_TRANSPORT_REL, &mut transport, "kipc transport")
+            .expect("stage transport");
+        assert_eq!(
+            fs::read(stage.join("src/main.ts")).expect("staged entry"),
+            b"console.log('fixture');\n"
+        );
+        assert_eq!(
+            fs::read(stage.join("index.html")).expect("staged renderer"),
+            b"<p id=exact>fixture</p>\n"
+        );
+        assert_eq!(
+            fs::read(stage.join(KIPC_TRANSPORT_REL)).expect("staged transport"),
+            b"export const selectedTransport = true;\n"
+        );
+    }
+
+    #[test]
+    fn project_source_open_refuses_symlinked_parent_and_leaf() {
+        let (temp, project, _source_host) = fixture();
+        let outside = temp.path().join("outside-source");
+        fs::create_dir(&outside).expect("outside directory");
+        fs::write(outside.join("main.ts"), b"outside parent bytes\n").expect("outside entry");
+        symlink(&outside, project.join("linked-parent")).expect("linked parent");
+        symlink(outside.join("main.ts"), project.join("linked-entry.ts")).expect("linked leaf");
+        let canonical_project = project.canonicalize().expect("canonical project");
+        let mut owner_check = ensure_current_principal_owns_open_file;
+        let sources = ProjectSourceRoot::open_with_owner_check(canonical_project, &mut owner_check)
+            .expect("retained project root");
+
+        for relative in ["linked-parent/main.ts", "linked-entry.ts"] {
+            let error = sources
+                .open_required(relative, "entry", &mut owner_check)
+                .expect_err("no-follow selection must reject links");
+            assert!(error.to_string().contains("KELD-CLI-047"), "{error}");
+            assert!(error.to_string().contains("symbolic link"), "{error}");
+        }
+    }
+
+    #[test]
+    fn project_source_open_traverses_search_only_directories() {
+        let (_temp, project, _source_host) = fixture();
+        let source_dir = project.join("src");
+        fs::set_permissions(&source_dir, fs::Permissions::from_mode(0o100))
+            .expect("search-only source directory");
+        let mut owner_check = ensure_current_principal_owns_open_file;
+        let opened = ProjectSourceRoot::open_with_owner_check(
+            project.canonicalize().expect("canonical project"),
+            &mut owner_check,
+        )
+        .and_then(|sources| sources.open_required("src/main.ts", "entry", &mut owner_check));
+        fs::set_permissions(&source_dir, fs::Permissions::from_mode(0o700))
+            .expect("restore fixture directory");
+
+        let mut bytes = Vec::new();
+        opened
+            .expect("search permission is enough to reach a known file")
+            .read_to_end(&mut bytes)
+            .expect("read entry");
+        assert_eq!(bytes, b"console.log('fixture');\n");
     }
 
     #[test]
@@ -1895,6 +2373,30 @@ mod tests {
             );
             assert_ne!(staged_metadata.permissions().mode() & 0o100, 0);
             assert_eq!(staged_metadata.permissions().mode() & 0o222, 0);
+        }
+    }
+
+    #[test]
+    fn a_dev_stage_carries_only_the_config_version() {
+        let (_temp, project, source_host) = fixture();
+        fs::write(project.join("package.json"), r#"{"version":"9.9.9"}"#).expect("decoy");
+        for (config, expected) in [
+            (r#"version: "1.2.3", "#, serde_json::json!("1.2.3")),
+            ("", serde_json::Value::Null),
+        ] {
+            fs::write(
+                project.join("keld.config.ts"),
+                format!(
+                    r#"export default {{ {config}name: "App", entry: "src/main.ts", renderer: "index.html" }} as const;"#
+                ),
+            )
+            .expect("config");
+            let staged = stage_dev_boot(&project, &source_host).expect("stage");
+            let descriptor: serde_json::Value = serde_json::from_slice(
+                &fs::read(staged.root().join("keld.boot.json")).expect("boot descriptor"),
+            )
+            .expect("parse descriptor");
+            assert_eq!(descriptor["version"], expected);
         }
     }
 
@@ -2197,7 +2699,7 @@ mod tests {
     #[test]
     fn stage_dev_boot_refuses_a_foreign_owned_project_root() {
         let (_temp, project, source_host) = fixture();
-        let error = stage_dev_boot_platform_with_owner_check(&project, &source_host, |_| {
+        let error = stage_dev_boot_platform_with_owner_check(&project, &source_host, |_, _| {
             Err(ProjectOwnershipError::foreign(project.clone()))
         })
         .expect_err("foreign-owned project input must fail before staging");
@@ -2216,14 +2718,19 @@ mod tests {
             .join("src/main.ts")
             .canonicalize()
             .expect("canonical entry fixture");
-        let error = stage_dev_boot_platform_with_owner_check(&project, &source_host, |candidate| {
-            if candidate == entry {
-                Err(ProjectOwnershipError::foreign(candidate.to_owned()))
-            } else {
-                Ok(())
-            }
-        })
-        .expect_err("foreign-owned executable project bytes must not be staged");
+        let error =
+            stage_dev_boot_platform_with_owner_check(&project, &source_host, |candidate, file| {
+                if candidate == entry {
+                    assert!(
+                        file.metadata().expect("opened entry metadata").is_file(),
+                        "owner admission receives the exact opened leaf"
+                    );
+                    Err(ProjectOwnershipError::foreign(candidate.to_owned()))
+                } else {
+                    Ok(())
+                }
+            })
+            .expect_err("foreign-owned executable project bytes must not be staged");
 
         assert!(error.to_string().contains("KELD-CLI-049"), "{error}");
         assert!(error.to_string().contains("src/main.ts"), "{error}");
@@ -2248,6 +2755,35 @@ mod tests {
             .expect_err("Linux stage without the strict launcher must fail");
         assert!(error.to_string().contains("developer launcher"), "{error}");
         assert!(!project.join(".keld/dev").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_import_source_of_another_user_above_the_project_is_refused() {
+        let (temp, project, _source_host) = fixture();
+        let project = project.canonicalize().expect("canonical project");
+        let actual_uid = fs::metadata(&project).expect("project metadata").uid();
+        let foreign_uid = actual_uid.checked_add(1).unwrap_or_else(|| actual_uid - 1);
+        refuse_foreign_import_sources(&project, foreign_uid)
+            .expect("no import source above the project");
+
+        let shared = temp.path().canonicalize().expect("shared folder");
+        for name in [
+            "node_modules",
+            "package.json",
+            "tsconfig.json",
+            "jsconfig.json",
+        ] {
+            let path = shared.join(name);
+            fs::write(&path, "{}").expect("import source above the project");
+            refuse_foreign_import_sources(&project, actual_uid).expect("same user");
+            let error = refuse_foreign_import_sources(&project, foreign_uid)
+                .expect_err("another user")
+                .to_string();
+            assert!(error.contains("KELD-CLI-049"), "{error}");
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            fs::remove_file(&path).expect("next name");
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -2315,3 +2851,47 @@ mod tests {
     reason = "test fixture failures are assertion oracles, as in the sibling unit-test module"
 )]
 mod permissions_tests;
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod retained_cleanup_tests {
+    use super::DevBootStage;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    #[test]
+    fn cli_retained_stage_cleanup_does_not_follow_replaced_ancestor() {
+        let temp = tempfile::tempdir().expect("private stage fixture");
+        let relative = ".keld/dev/0123456789abcdef0123456789abcdef";
+        let project = temp.path().join("project");
+        let stage_root = project.join(relative);
+        fs::create_dir_all(&stage_root).expect("original stage");
+        fs::set_permissions(&stage_root, fs::Permissions::from_mode(0o700)).expect("private stage");
+        fs::write(stage_root.join("original"), b"original").expect("original data");
+        let directory = super::DevStageDir::open(&stage_root).expect("retain stage handle");
+        let stage = DevBootStage {
+            root: stage_root.clone(),
+            host: stage_root.join("keld-host"),
+            cleanup_dir: directory,
+        };
+        let original_identity = stage.stage_identity().expect("retained inode");
+
+        let victim = temp.path().join("victim");
+        let victim_root = victim.join(relative);
+        fs::create_dir_all(&victim_root).expect("replacement stage");
+        fs::write(victim_root.join("keep"), b"victim").expect("victim data");
+        let moved = temp.path().join("moved");
+        fs::rename(&project, &moved).expect("move original ancestor");
+        symlink(&victim, &project).expect("redirect old pathname");
+
+        assert_eq!(
+            stage.stage_identity().expect("retained inode after rename"),
+            original_identity
+        );
+        stage.cleanup().expect("remove only original stage");
+        assert!(!moved.join(relative).exists(), "original stage was removed");
+        assert_eq!(
+            fs::read(victim_root.join("keep")).expect("victim survives"),
+            b"victim"
+        );
+    }
+}

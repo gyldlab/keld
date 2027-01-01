@@ -2796,7 +2796,7 @@ through that spec's ordered tasks.
 | `window` | create/close/show/focus/bounds/state, titlebar styles (hiddenInset/overlay), vibrancy/mica/acrylic, always-on-top, parenting/modal, fullscreen | `BrowserWindow` |
 | `menu` | app menu, context menus, accelerators, role items (macOS roles complete) | `Menu`, `MenuItem` |
 | `tray` | icon, tooltip, menu, click events, template images | `Tray` |
-| `dialog` | open/save/message/error, scoped-path grants flow into fs scopes | `dialog` |
+| `dialog` | open/save/message/error; returns the chosen paths and adds no fs scope | `dialog` |
 | `notify` | notifications with actions, macOS UNUserNotification / WinRT toast / libnotify | `Notification` |
 | `clipboard` | text/html/image/files, change polling where OS allows | `clipboard` |
 | `shortcut` | global shortcuts with conflict detection | `globalShortcut` |
@@ -3022,13 +3022,7 @@ a matching compiler/host pair from an integrated revision.
   fresh command in an isolated process group, revokes registered resources on
   every post-start failure, signals the group once, and waits its direct child.
   `HostGuardian` teardown is terminal: closing its original liveness writer
-  forbids an API retry that could signal a recycled PGID. In the separate,
-  **unmerged** macOS hardening draft
-  [#948](https://github.com/gyldlab/keld/pull/948), successful birth-attested
-  native cleanup releases the stored group identity, but failed cleanup
-  retains the original kernel-birth witness and reports the failure;
-  retention does not reopen that closed session or guarantee a later `Drop`
-  rescue. Generic KGR1 orderly shutdown documents signal/Guardian-wait
+  forbids an API retry that could signal a recycled PGID. Generic KGR1 orderly shutdown documents signal/Guardian-wait
   outcomes, not dual kernel group-absence proof. KGC1 `CONTROL_CLEAR`
   ([#945](https://github.com/gyldlab/keld/pull/945)) requires both
   original-leader `getpgid` and full-group `kill(-PGID, 0)` to return `ESRCH`
@@ -3262,6 +3256,14 @@ command". Garbage verbs are `KELD-CLI-046` (exit 2).
 it is removed at macOS guardian spawn or Windows primary spawn and never reaches Bun or
 grants authority. On Windows it only routes boot to the owner-private `DevStage`
 validator instead of installed admission (KEL-254 AC2).
+On macOS and Linux, the CLI also binds the Host's stage cleanup admission to
+`KELD_DEV_STAGE_ID=<device>:<inode>`, read from the directory handle retained
+since stage creation. The Host compares both numbers with the opened stage
+directory, rejecting a replaced pathname even when the replacement has the
+same valid nonce layout and private mode. The macOS Guardian inherits this
+binding for its own cleanup; Bun children do not. Linux CLI fallback cleanup
+uses its retained directory handle after Host exit, including abnormal exits;
+neither process recursively deletes through a subsequently redirected path.
 §1's contract above is the destination shape; `keld-runtime`'s pinning/download of Bun,
 the destination env vars, `--inspect` passthrough, and Bun watch hot-restart are not
 built yet. Spawn/backoff/crash-loop supervision **is** built (KEL-70):
@@ -3365,7 +3367,8 @@ KEL-78/T3's host Job and post-CLI-death stage deletion through
 `keld.windows-dev-stage-cleanup/v1`. The Linux no-flag slice proves the
 corresponding real host-only death against KEL-78/T4's PID namespace and
 parent-death coupling: the Bun leader and descendant disappear, the live CLI
-removes its exact stage, and a fresh Wayland launch succeeds. LPAC and the wider
+removes its original stage through its retained directory handle, and a fresh
+Wayland launch succeeds. LPAC and the wider
 strict-profile admission matrix remain separately owned and evidenced by
 KEL-78; KEL-96 consumes only the landed per-OS mechanisms.
 The Bun side speaks kipc directly — `packages/@keld/kipc/src/transport.ts` is the
@@ -5661,8 +5664,14 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-API-001
 
 - crate: @keld/api
-- message: Application channel call failed or the declared channel configuration is invalid
-- fix: Check the declared application channel, handler registration, request/reply codecs and kipc frame-size bounds; diagnose handler failures in the application code.
+- message: Application channel call failed, so application code may have run; or the declared channel configuration is invalid
+- fix: Do not resend a failed call automatically: its handler may have run. Check the declared application channel, handler registration, request/reply codecs and kipc frame-size bounds; diagnose handler failures in the application code.
+
+## KELD-API-002
+
+- crate: @keld/api
+- message: Application channel has no registered handler; the call reached Bun and no application code ran
+- fix: Register every channels.handle handler synchronously at module top level, before the first app.whenReady() and before any fs or auth call; then the page may resend the call once.
 
 ## KELD-IPC-001
 
@@ -5902,8 +5911,20 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-WV-011
 
 - crate: keld-wv
-- message: Renderer bridge request rejected, or ended without a reply; until GH-1095 lands this code is also returned after application dispatch
-- fix: Never resend the call automatically. Until GH-1095 lands, treat it as possibly run whatever the detail says. Invoke only the declared Keld renderer API with a valid payload, one call at a time, and never supply stale document state, undeclared channels, oversized payloads, or page-selected authority. Do not reload the document to recover.
+- message: Renderer bridge request refused before the host attempted any write: invalid, busy, stale, undeclared, or the application is quitting
+- fix: Never resend the call automatically, whatever the detail says; a new invoke from a later user action is a new request. Invoke only the declared Keld renderer API with a valid payload, one call at a time, and never supply stale document state, undeclared channels, oversized payloads, or page-selected authority. Do not reload the document to recover. The `ipcRenderer.send` and preload paths also return this code; GH-1095 does not classify them.
+
+## KELD-WV-012
+
+- crate: keld-core
+- message: Renderer request definitely not dispatched: no application generation was admitted, so the host wrote nothing and no application code ran
+- fix: Resend at most once, as a new invoke, after a later user action or a reliable app signal; never from a timer or a retry loop. If the resend also fails with KELD-WV-012, surface it to the user. Keld itself never resends.
+
+## KELD-WV-013
+
+- crate: keld-core, keld-wv
+- message: Renderer request outcome unknown: the host attempted the application write, or the page navigated while the call was pending, so the handler may have run
+- fix: Never resend automatically. Treat the call as possibly run. Keld itself never resends.
 
 ## KELD-WV-014
 
@@ -6466,8 +6487,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-010
 
 - crate: keld-core
-- message: This form of native dialog presentation is not yet supported by the current macOS adapter
-- fix: Supply a live parented BrowserWindow for the admitted dialog operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
+- message: This form of native dialog presentation is not yet supported by the current platform adapter
+- fix: Supply a live, visible parented BrowserWindow and only the dialog operation and options this platform admits; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
 
 ## KELD-NATIVE-011
 
@@ -6502,8 +6523,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-016
 
 - crate: keld-core
-- message: The macOS native dialog presentation or callback failed without a confirmed native result
-- fix: Inspect Host and AppKit's reported cause and retry only as a fresh user-directed action after physical cleanup.
+- message: The native dialog presentation or callback failed without a confirmed native result
+- fix: Inspect the Host's reported native cause and retry only as a fresh user-directed action after physical cleanup.
 
 ## KELD-NATIVE-017
 

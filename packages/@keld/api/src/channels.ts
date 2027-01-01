@@ -78,6 +78,11 @@ export const channels: Channels = {
   },
 };
 
+/** A KELD-API-002 absence proof (GH-1095 §4.2, S11), sampled before dispatch. */
+export function noApplicationHandlerRegistered(channel: number): boolean {
+  return channel === ECHO_CHANNEL && echoHandler === undefined;
+}
+
 export async function dispatchApplicationCall(
   channel: number,
   payload: Uint8Array,

@@ -574,3 +574,27 @@ fn installed_user_agent_reader_uses_the_native_value_bound_without_fallback() {
         assert!(read(source).is_err(), "accepted {source}");
     }
 }
+
+#[test]
+fn version_reader_accepts_only_one_literal_root_string() {
+    use super::version_from_config_ts as read;
+
+    for source in ["", "export default {nested:{version:'decoy'}} as const;"] {
+        assert_eq!(read(source), Ok(None), "{source}");
+    }
+    assert_eq!(
+        read("export default {name:'App',version:'1.2.3-beta+4'} as const;"),
+        Ok(Some("1.2.3-beta+4".to_owned()))
+    );
+    for source in [
+        "export default {version:''};",
+        "export default {version:1};",
+        "export default {version:pkg.version};",
+        "export default {version:'1',version:'2'};",
+        "export default {['version']:'1'};",
+        "export default {get version(){return '1'}};",
+        "export default {...base};",
+    ] {
+        assert!(read(source).is_err(), "accepted {source}");
+    }
+}

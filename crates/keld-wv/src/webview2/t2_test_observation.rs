@@ -176,6 +176,7 @@ pub(super) fn bridge_posted(observing: bool, command: AppWindowCommand) {
         AppWindowCommand::SetFullScreen { .. } => "SetFullScreen",
         AppWindowCommand::Quit => "Quit",
         AppWindowCommand::Fatal => "Fatal",
+        AppWindowCommand::MacDialogWake => "MacDialogWake",
     };
     eprintln!("BRIDGE_POSTED {name}");
 }

@@ -164,3 +164,30 @@ fn delayed_native_startup_keeps_the_transition_and_a_later_stop_blocks_child_sta
         "accepted stop forbids a new primary"
     );
 }
+
+/// The test-only Windows dialog gate admits the Host route; the Bun child never
+/// inherits it, so application code cannot see or forward it.
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+#[test]
+fn the_native_dialog_test_gate_is_removed_from_the_bun_child() {
+    let config = super::super::windows_primary_config(
+        std::path::Path::new("C:\\app"),
+        std::path::Path::new("main.ts"),
+        true,
+        None,
+    )
+    .expect("primary config");
+    let debug = format!("{config:?}");
+    let removed = debug
+        .split_once("env_remove: [")
+        .and_then(|(_, rest)| rest.split_once(']'))
+        .map(|(removed, _)| removed)
+        .expect("the config lists removed variables");
+    assert!(
+        removed.contains(&format!(
+            "{:?}",
+            super::super::TEST_WINDOWS_NATIVE_DIALOG_ENV
+        )),
+        "{removed}"
+    );
+}

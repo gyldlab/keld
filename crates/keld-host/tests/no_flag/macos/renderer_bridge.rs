@@ -319,16 +319,19 @@ pub(crate) fn copy_public_package_sources(repo: &Path, destination: &Path) {
     // The real package manager supplies this local, declared edge. The late
     // source-copy fixture must do the same rather than silently depend on the
     // caller's ambient node_modules or create another transport instance.
-    let link_parent = destination.join("@keld/api/node_modules/@keld");
-    fs::create_dir_all(&link_parent).expect("API dependency parent");
-    let linked_kipc = link_parent.join("kipc");
-    std::os::unix::fs::symlink("../../../kipc", &linked_kipc)
-        .expect("one API-to-staged-KIPC package link");
-    assert_eq!(
-        fs::canonicalize(&linked_kipc).expect("resolved API KIPC package"),
-        fs::canonicalize(destination.join("@keld/kipc")).expect("staged KIPC package"),
-        "API must reuse its one staged KIPC package"
-    );
+    for (package, dependency) in [("api", "kipc"), ("electron", "api"), ("electron", "kipc")] {
+        let link_parent = destination.join(format!("@keld/{package}/node_modules/@keld"));
+        fs::create_dir_all(&link_parent).expect("dependency parent");
+        let linked = link_parent.join(dependency);
+        std::os::unix::fs::symlink(format!("../../../{dependency}"), &linked)
+            .expect("one link to the staged package");
+        assert_eq!(
+            fs::canonicalize(&linked).expect("resolved package"),
+            fs::canonicalize(destination.join(format!("@keld/{dependency}")))
+                .expect("staged package"),
+            "{package} must reuse the one staged {dependency} package"
+        );
+    }
 }
 
 /// Bundles an `@keld/api` entry with the kipc transport left external as
@@ -466,6 +469,10 @@ fn real_pointer_roundtrip_uses_isolated_bridge_and_keld_api_handler() {
     let child = Command::new(stage.host())
         .current_dir(stage.root())
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(
+            keld_core::app_session::DEV_STAGE_ID_ENV,
+            crate::dev_stage_id(stage.root()),
+        )
         .env("KELD_KEL142_ACCEPTANCE_REPORT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

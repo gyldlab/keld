@@ -59,7 +59,7 @@ impl AbnormalStopBoundary {
         self.run_passes(|| event_loop.run_return(&mut dispatch))
     }
 
-    fn run_passes(&self, mut run: impl FnMut() -> i32) -> i32 {
+    pub(super) fn run_passes(&self, mut run: impl FnMut() -> i32) -> i32 {
         self.0.set(Phase::Dispatching);
         let first = run();
         let result = if self.returning() {
