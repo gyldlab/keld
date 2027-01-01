@@ -1,40 +1,27 @@
-# Dependency verification playbook
+# Dependency playbook
 
-Load this playbook for every dependency add, bump, removal, API migration, or claim
-about the current version of a Cargo crate, Bun package, or Bun itself. Dependency
-additions trigger the root gate and its independent evidence requirement.
+Load when you add, update or remove a Cargo crate, a Bun package or Bun.
+
+## Before you add one
+
+Check `std`, Bun and the existing dependencies first. State why they are not enough. A new
+dependency is a review gate.
 
 ## Authoritative checks
 
-1. Query the authoritative registry. For Rust use
-   `cargo info <crate> --registry crates-io`; for packages managed by Bun use
-   `bun pm view <package> version dist-tags time repository`. For Bun itself, use the
-   official Bun release feed. A local `<tool> --version` proves only what is installed,
-   never what is current upstream.
-2. Read the selected version's upstream release notes or changelog and source tag.
-   For a major bump, read the official migration guide before editing manifests.
-3. Apply [`.agents/research.md` § Current-documentation receipt](research.md#current-documentation-receipt)
-   to every current API or runtime semantic claim. It owns Context7 discovery, official
-   confirmation, fallback, and the reviewable receipt; the registry and upstream sources
-   above remain required dependency evidence.
-4. Check Keld's Rust toolchain/MSRV, Bun/runtime assumptions, supported targets,
-   enabled features, license, maintenance state, and relevant advisories.
-5. Record the candidate version, release date, primary URLs, breaking changes,
-   alternatives, and why `std` or an existing dependency is insufficient.
-
-A replacement is compared by the functions actually called: defaults, value/error
-semantics, cancellation, callback lifetime, platform/native ABI and distribution
-requirements. Package-name similarity, successful import or addon load is not
-operational compatibility. Reuse the pinned conformance corpus; record intentional
-security differences instead of silently copying unsafe upstream behavior.
+1. Get the version from the registry:
+   - Rust: `cargo info <crate> --registry crates-io`
+   - Packages: `bun pm view <package> version dist-tags time repository`
+   - Bun: the official release page. `bun --version` shows only your local version.
+2. Read the release notes. For a major version, read the migration guide.
+3. Check the license, advisories, supported targets, enabled features and our Rust version.
+4. For a replacement, compare the functions that Keld calls: defaults, errors, cancellation
+   and platform behavior. A successful import proves nothing.
+5. Write the version, date, source links and breaking changes in the PR.
 
 ## Change discipline
 
-- A version bump MUST be its own scoped task, not drive-by cleanup in another feature.
-- Update manifests and lockfiles together using Cargo or Bun's package manager; do not
-  hand-select a version from memory.
-- Compile and test every affected target. Failures introduced by the bump are migration
-  work to complete or a reason to reject the bump; they MUST NOT be dismissed as noise,
-  hidden with skips, or deferred behind a knowingly broken lockfile.
-- Report platform or API paths that could not be verified. Do not infer compatibility
-  from a successful local `--version`, install, or single-platform build.
+- Make each version change its own PR.
+- Change the manifest and the lockfile together, with Cargo or Bun.
+- Test each affected target. Report each target that you did not run.
+- If the update breaks something, fix it in the PR or reject the update.

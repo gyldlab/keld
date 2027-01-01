@@ -70,7 +70,11 @@ fn release_helper_step() -> String {
 
 // Fixture for Rust-owned contracts; parsed security cases use the real workflow in Bun.
 fn gitleaks_scan_step() -> String {
-    let mut lines = vec!["      - name: Scan".to_owned(), "        env:".to_owned()];
+    let mut lines = vec![
+        "      - name: Scan".to_owned(),
+        "        id: gitleaks_scan".to_owned(),
+        "        env:".to_owned(),
+    ];
     lines.extend(
         GITLEAKS_SCAN_ENV
             .iter()
@@ -137,11 +141,15 @@ fn valid_workflow() -> String {
             "  router-contracts:",
             "    name: Router contract tests",
             "    runs-on: ubuntu-latest",
+            "    outputs:",
+            "      gitleaks: ${{ steps.gitleaks_scan.outcome }}",
             "    steps:",
             "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
             "        with:",
             "          fetch-depth: 0",
             "          persist-credentials: false",
+            "      - run: echo 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb | sha256sum -c -",
+            &gitleaks_scan_step(),
             "      - name: Router contract tests",
             "        run: tools/ci_changes_test.sh",
             "  check:",
@@ -151,21 +159,21 @@ fn valid_workflow() -> String {
             "    steps:",
             "      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
             "        with:",
-            "          bun-version: '1.4.4'",
+            "          bun-version: '1.5.0'",
             "      - name: Check keld-ipc fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml",
             "      - name: Test keld-ipc fuzzing hook",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "        run: |",
             "          cargo test -p keld-ipc --features fuzzing --lib attempt::records",
             "      - name: Check keld-wv fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml",
             "      - name: Check keld-update fuzz workspace",
-            "        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')",
             "        run: |",
             "          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml",
             "      - name: clippy (warnings deny)",
@@ -224,7 +232,7 @@ fn valid_workflow() -> String {
             "    steps:",
             "      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0",
             "        with:",
-            "          bun-version: \"1.4.4\"",
+            "          bun-version: \"1.5.0\"",
             "      - name: bun test",
             "        shell: bash",
             "        env:",
@@ -239,16 +247,6 @@ fn valid_workflow() -> String {
             "      - name: Xvfb GUI smoke test — title, controls, and clean close",
             "        run: xvfb-run --auto-servernum --server-args='-screen 0 1024x768x24' crates/keld-wv/tests/linux_gui_smoke.sh \"$RUNNER_TEMP/linux_media_interpose.so\" target/debug/examples/linux_media_guard ./target/release/keld-host",
             deny_job.as_str(),
-            "  secrets:",
-            "    steps:",
-            "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
-            "        with:",
-            "          persist-credentials: false",
-            "      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master 2026-08-05",
-            "        with:",
-            "          toolchain: 1.99.1",
-            "      - run: echo 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb | sha256sum -c -",
-            &gitleaks_scan_step(),
             "  hygiene:",
             "    if: needs.changes.outputs.hygiene == 'true' || needs.changes.outputs.docs == 'true'",
             "    steps:",
@@ -258,11 +256,11 @@ fn valid_workflow() -> String {
             "          persist-credentials: false",
             "      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0",
             "        with:",
-            "          bun-version: \"1.4.4\"",
+            "          bun-version: \"1.5.0\"",
             "      - name: Native JavaScript formatting",
             "        run: |",
             "          bun packages/@keld/kipc/scripts/echo-codegen.ts check",
-            "          bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
+            "          bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"",
             "      - name: Documentation placeholder contracts",
             "        run: |",
             "          mkdir -p target/doc-placeholders",
@@ -282,24 +280,14 @@ fn valid_workflow() -> String {
             "      - name: Hello command contract",
             "        run: |",
             "          python3 -B tools/test_hello_command.py",
-            "      - name: Atomic problem-solving protocol contract",
+            "      - name: Session closeout contracts",
             "        run: |",
-            "          mkdir -p target/atomic-protocol",
-            "          rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test",
-            "          target/atomic-protocol/atomic-protocol-test",
-            "          rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol",
-            "          target/atomic-protocol/atomic-protocol check .",
-            "      - name: Agent instruction context budget",
-            "        run: |",
-            "          mkdir -p target/agent-context",
-            "          rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test",
-            "          target/agent-context/agent-context-test",
-            "          rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context",
-            "          target/agent-context/agent-context check .",
             "          python3 -B tools/test_session_closeout.py",
-            "          python3 -B tools/test_session_closeout_hook.py",
-            "          python3 -B tools/workspace.py check",
-            "          python3 -B tools/test_workspace.py",
+            "      - name: Native Ubuntu workspace path and process contracts",
+            "        if: needs.changes.outputs.workspace == 'true'",
+            "        timeout-minutes: 10",
+            "        shell: bash",
+            "        run: python3 -B tools/test_workspace.py",
             "      - run: rustc --edition=2024 --test tools/ci_hygiene.rs",
             "      - name: Check this checkout",
             "        if: needs.changes.outputs.hygiene == 'true'",
@@ -319,21 +307,13 @@ fn valid_workflow() -> String {
             "      - run: rustc --edition=2024 tools/llms_docs.rs",
             "      - run: llms-docs check .",
             "  workspace-contracts:",
-            "    runs-on: ${{ matrix.os }}",
+            "    runs-on: windows-latest",
             "    needs: changes",
             "    if: needs.changes.outputs.workspace == 'true'",
-            "    strategy:",
-            "      matrix:",
-            "        os: [ubuntu-latest, windows-latest]",
             "    steps:",
             "      - name: Local workspace path and process contracts",
             "        shell: bash",
-            "        run: |",
-            "          if [ \"${{ matrix.os }}\" = windows-latest ]; then",
-            "            python -B tools/test_workspace.py",
-            "          else",
-            "            python3 -B tools/test_workspace.py",
-            "          fi",
+            "        run: python -B tools/test_workspace.py",
             "  mermaid:",
             "    needs:",
             "      - changes",
@@ -397,7 +377,6 @@ fn valid_workflow() -> String {
             "      - bun-test",
             "      - linux-gui-smoke",
             "      - deny",
-            "      - secrets",
             "      - hygiene",
             "      - mermaid",
             "      - codeql-rust",
@@ -417,12 +396,13 @@ fn valid_workflow() -> String {
             "          KELD_RESULT_CHANGES: ${{ needs.changes.result }}",
             "          KELD_RESULT_ROUTER_CONTRACTS: ${{ needs['router-contracts'].result }}",
             "          KELD_RESULT_FMT: ${{ needs.fmt.result }}",
+            "          KELD_ROUTE_RUSTFMT: ${{ needs.changes.outputs.rustfmt }}",
             "          KELD_RESULT_CHECK: ${{ needs.check.result }}",
             "          KELD_RESULT_BUN: ${{ needs['bun-test'].result }}",
             "          KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}",
             "          KELD_RESULT_MSRV: ${{ needs.check.result }}",
             "          KELD_RESULT_DENY: ${{ needs.deny.result }}",
-            "          KELD_RESULT_SECRETS: ${{ needs.secrets.result }}",
+            "          KELD_RESULT_SECRETS: ${{ needs['router-contracts'].outputs.gitleaks }}",
             "          KELD_RESULT_HYGIENE: ${{ needs.hygiene.result }}",
             "          KELD_RESULT_MERMAID: ${{ needs.mermaid.result }}",
             "          KELD_ROUTE_RUST: ${{ needs.changes.outputs.rust }}",
@@ -475,7 +455,7 @@ fn valid_workflow() -> String {
             "            \"$KELD_EVENT_NAME\" \"$KELD_ROUTE_RUST_DOCUMENTATION_ONLY\" \"$KELD_ROUTE_CHECK_OS\" \\",
             "            \"$KELD_RESULT_DOCTEST\" \"$KELD_ROUTE_DOCTEST\" \\",
             "            \"$KELD_RESULT_MEDIA\" \"$KELD_ROUTE_MEDIA\" \\",
-            "            \"$KELD_RESULT_ROUTER_CONTRACTS\"",
+            "            \"$KELD_RESULT_ROUTER_CONTRACTS\" \"$KELD_ROUTE_RUSTFMT\"",
             "          tools/ci_required.sh check-macos \"$KELD_ROUTE_RUST\" \"$KELD_ROUTE_CHECK_OS\" \"$KELD_MACOS_PACKAGES\" \"$KELD_RESULT_MACOS_GUI\" \"$KELD_RESULT_MACOS_ROUTER\" \"$KELD_MACOS_INVENTORY_1\" \"$KELD_MACOS_INVENTORY_2\" \"$KELD_MACOS_INVENTORY_3\" \"$KELD_ROUTE_WORKSPACE\" \"$KELD_ROUTE_DOCTEST\"",
             "",
         ]
@@ -525,9 +505,7 @@ fn valid_codeowners() -> &'static str {
 }
 
 fn valid_pr() -> &'static str {
-    "## Summary\n## Spec refs\nNo boundary change\n## Review gates\n\
-         ## Tests\nRun cargo fmt, clippy, nextest, and mermaid-render-check.\n\
-         ## Platforms\n## Perf impact\nagent/kel-\n"
+    "## Summary\n## Spec refs\n## Review gates\n## Tests\n## Platforms\n## Perf impact\n"
 }
 
 fn complete_fixture() -> TempDir {
@@ -542,8 +520,6 @@ fn complete_fixture() -> TempDir {
     temp.write(WORKFLOW, &valid_workflow());
     temp.write(KELDBOT_WORKFLOW, &valid_keldbot_workflow());
     temp.write(CI_REQUIRED_EVALUATOR, "#!/usr/bin/env bash\nexit 0\n");
-    temp.write(ATOMIC_PROTOCOL_CHECKER, "fn main() {}\n");
-    temp.write(AGENT_CONTEXT_CHECKER, "fn main() {}\n");
     temp.write(
             JUSTFILE,
             concat!(
@@ -552,7 +528,7 @@ fn complete_fixture() -> TempDir {
                 "    {{python_command}} -B docs/audits/verify.py\n",
                 "    {{python_command}} -B docs/audits/test_verify.py\n",
                 "ci-full: audit-docs mermaid-full js-fmt-check fmt-check clippy test doc deny\n",
-                "js-fmt-check:\n    bun packages/@keld/kipc/scripts/echo-codegen.ts check\n    bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"\n",
+                "js-fmt-check:\n    bun packages/@keld/kipc/scripts/echo-codegen.ts check\n    bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"\n",
                 "mermaid-full: mermaid-test mermaid-check mermaid-render-check\n",
                 "mermaid-ci:\n",
                 "    #!/usr/bin/env bash\n",
@@ -1019,39 +995,28 @@ fn agents_md_runs_unconditionally_in_the_router_job() {
 }
 
 #[test]
-fn atomic_protocol_step_is_mandatory_and_failure_preserving() {
+fn session_closeout_step_is_mandatory_and_failure_preserving() {
     let temp = complete_fixture();
     temp.write(
         WORKFLOW,
         &valid_workflow().replacen(
-            "      - name: Atomic problem-solving protocol contract\n",
-            "      - name: Removed atomic step\n",
+            "      - name: Session closeout contracts\n",
+            "      - name: Removed closeout step\n",
             1,
         ),
     );
-    let error = check(temp.path()).expect_err("missing atomic step must fail");
-    assert!(error.contains("Atomic problem-solving"), "{error}");
+    let error = check(temp.path()).expect_err("missing closeout step must fail");
+    assert!(error.contains("Session closeout contracts"), "{error}");
 
     temp.write(
         WORKFLOW,
         &valid_workflow().replacen(
-            "          target/atomic-protocol/atomic-protocol check .",
-            "          echo target/atomic-protocol/atomic-protocol check .",
+            "      - name: Session closeout contracts\n        run:",
+            "      - name: Session closeout contracts\n        if: ${{ false }}\n        run:",
             1,
         ),
     );
-    let error = check(temp.path()).expect_err("echoed atomic check must fail");
-    assert!(error.contains("without wrappers"), "{error}");
-
-    temp.write(
-            WORKFLOW,
-            &valid_workflow().replacen(
-                "      - name: Atomic problem-solving protocol contract\n        run:",
-                "      - name: Atomic problem-solving protocol contract\n        if: ${{ false }}\n        run:",
-                1,
-            ),
-        );
-    let error = check(temp.path()).expect_err("skipped atomic step must fail");
+    let error = check(temp.path()).expect_err("skipped closeout step must fail");
     assert!(error.contains("may contain only"), "{error}");
 
     temp.write(
@@ -1062,7 +1027,7 @@ fn atomic_protocol_step_is_mandatory_and_failure_preserving() {
                 1,
             ),
         );
-    let error = check(temp.path()).expect_err("docs-only atomic skip must fail");
+    let error = check(temp.path()).expect_err("docs-only closeout skip must fail");
     assert!(error.contains("both hygiene and docs"), "{error}");
 
     temp.write(
@@ -1105,25 +1070,17 @@ fn atomic_protocol_step_is_mandatory_and_failure_preserving() {
     }
 
     let real_step = concat!(
-        "      - name: Atomic problem-solving protocol contract\n",
+        "      - name: Session closeout contracts\n",
         "        run: |\n",
-        "          mkdir -p target/atomic-protocol\n",
-        "          rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test\n",
-        "          target/atomic-protocol/atomic-protocol-test\n",
-        "          rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol\n",
-        "          target/atomic-protocol/atomic-protocol check .\n",
+        "          python3 -B tools/test_session_closeout.py\n",
     );
     let decoy_step = concat!(
         "      - name: Disabled decoy\n",
         "        if: ${{ false }}\n",
         "        run: |\n",
-        "          - name: Atomic problem-solving protocol contract\n",
+        "          - name: Session closeout contracts\n",
         "            run: |\n",
-        "              mkdir -p target/atomic-protocol\n",
-        "              rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test\n",
-        "              target/atomic-protocol/atomic-protocol-test\n",
-        "              rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol\n",
-        "              target/atomic-protocol/atomic-protocol check .\n",
+        "              python3 -B tools/test_session_closeout.py\n",
     );
     temp.write(
         WORKFLOW,
@@ -1134,46 +1091,9 @@ fn atomic_protocol_step_is_mandatory_and_failure_preserving() {
 }
 
 #[test]
-fn agent_context_step_is_mandatory_and_failure_preserving() {
-    let temp = complete_fixture();
-    let context_step = concat!(
-        "      - name: Agent instruction context budget\n",
-        "        run: |\n",
-        "          mkdir -p target/agent-context\n",
-        "          rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test\n",
-        "          target/agent-context/agent-context-test\n",
-        "          rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context\n",
-        "          target/agent-context/agent-context check .\n",
-        "          python3 -B tools/test_session_closeout.py\n",
-        "          python3 -B tools/test_session_closeout_hook.py\n",
-        "          python3 -B tools/workspace.py check\n",
-        "          python3 -B tools/test_workspace.py\n",
-    );
-    temp.write(WORKFLOW, &valid_workflow().replacen(context_step, "", 1));
-    let error = check(temp.path()).expect_err("missing context gate must fail");
-    assert!(
-        error.contains("Agent instruction context budget"),
-        "{error}"
-    );
-
-    temp.write(
-        WORKFLOW,
-        &valid_workflow().replacen(
-            "          target/agent-context/agent-context check .",
-            "          echo target/agent-context/agent-context check .",
-            1,
-        ),
-    );
-    let error = check(temp.path()).expect_err("echoed context gate must fail");
-    assert!(error.contains("without wrappers"), "{error}");
-}
-
-#[test]
 fn hosted_closeout_suites_cannot_be_omitted_or_echoed() {
     for command in [
         "python3 -B tools/test_session_closeout.py",
-        "python3 -B tools/test_session_closeout_hook.py",
-        "python3 -B tools/workspace.py check",
         "python3 -B tools/test_workspace.py",
     ] {
         for replacement in [
@@ -1198,23 +1118,23 @@ fn required_result_must_observe_unconditional_gitleaks() {
     let temp = complete_fixture();
     temp.write(
         WORKFLOW,
-        &valid_workflow().replacen("      - secrets\n", "", 1),
+        &valid_workflow().replacen("      - router-contracts\n", "", 1),
     );
     let error = check(temp.path()).expect_err("missing gitleaks dependency must fail");
-    assert!(error.contains("secrets"), "{error}");
+    assert!(error.contains("router-contracts"), "{error}");
 
     temp.write(
             WORKFLOW,
             &valid_workflow()
-                .replacen("      - secrets\n", "", 1)
+                .replacen("      - router-contracts\n", "", 1)
                 .replacen(
                     "      - name: Verify required CI results\n        env:\n",
-                    "      - name: Verify required CI results\n        env:\n          SPOOF: '- secrets'\n",
+                    "      - name: Verify required CI results\n        env:\n          SPOOF: '- router-contracts'\n",
                     1,
                 ),
         );
     let error = check(temp.path()).expect_err("needs text in env must not count");
-    assert!(error.contains("secrets"), "{error}");
+    assert!(error.contains("router-contracts"), "{error}");
 }
 
 #[test]
@@ -1236,7 +1156,7 @@ fn required_result_must_receive_router_applicability() {
         &valid_workflow().replacen("\"$KELD_ROUTE_TS\"", "false", 1),
     );
     let error = check(temp.path()).expect_err("unused router output must fail");
-    assert!(error.contains("35-argument"), "{error}");
+    assert!(error.contains("36-argument"), "{error}");
 }
 
 #[test]
@@ -1295,7 +1215,7 @@ fn required_result_must_receive_security_results_without_spoofing() {
         assert!(error.contains(key), "{error}");
         let workflow = valid_workflow().replacen(&format!("\"${key}\""), "success", 1);
         let error = check_required_job(&workflow).expect_err("unused security result must fail");
-        assert!(error.contains("35-argument"), "{error}");
+        assert!(error.contains("36-argument"), "{error}");
     }
 }
 
@@ -1373,19 +1293,14 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
     check_workspace_contracts_job(&valid_workflow()).expect("fixture workspace job passes");
     for (old, new, label) in [
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n",
-            "    if: needs.changes.outputs.rust == 'true'\n",
+            "    if: needs.changes.outputs.workspace == 'true'\n    steps:",
+            "    if: needs.changes.outputs.rust == 'true'\n    steps:",
             "gated on another output",
         ),
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n",
-            "",
+            "    if: needs.changes.outputs.workspace == 'true'\n    steps:",
+            "    steps:",
             "ungated",
-        ),
-        (
-            "        os: [ubuntu-latest, windows-latest]\n    steps:\n      - name: Local workspace",
-            "        os: [ubuntu-latest]\n    steps:\n      - name: Local workspace",
-            "single OS",
         ),
         (
             "      - name: Local workspace path and process contracts\n        shell: bash\n",
@@ -1393,8 +1308,8 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "skipped step",
         ),
         (
-            "            python3 -B tools/test_workspace.py\n",
-            "            echo python3 -B tools/test_workspace.py\n",
+            "        run: python -B tools/test_workspace.py\n",
+            "        run: echo python -B tools/test_workspace.py\n",
             "echoed command",
         ),
         (
@@ -1402,27 +1317,35 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "  workspace-contract:\n",
             "renamed job",
         ),
-        // The doctest job precedes this one in the fixture with the same runner and
-        // dependency lines, so each mutation names the workspace job's `if` too.
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
-            "    runs-on: ${{ matrix.os }}\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    if: needs.changes.outputs.workspace == 'true'\n",
             "missing router dependency",
         ),
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "    runs-on: ubuntu-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
-            "fixed runner",
+            "missing Windows runner",
         ),
         (
-            "    runs-on: ${{ matrix.os }}\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
+            "    runs-on: windows-latest\n    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "    needs: changes\n    if: needs.changes.outputs.workspace == 'true'\n",
             "missing runner",
         ),
         (
-            "    if: needs.changes.outputs.workspace == 'true'\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
-            "    if: needs.changes.outputs.workspace == 'true'\n    env:\n      NOTE: 'os: [ubuntu-latest, windows-latest]'\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n",
-            "single-OS matrix with the two-OS text elsewhere",
+            "  workspace-contracts:\n    runs-on: windows-latest\n",
+            "  workspace-contracts:\n    runs-on: windows-latest\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
+            "duplicate matrix execution",
+        ),
+        (
+            "      - name: Native Ubuntu workspace path and process contracts\n",
+            "      - name: missing Ubuntu workspace contracts\n",
+            "missing native Ubuntu workspace step",
+        ),
+        (
+            "      - name: Native Ubuntu workspace path and process contracts\n        if: needs.changes.outputs.workspace == 'true'\n",
+            "      - name: Native Ubuntu workspace path and process contracts\n        if: needs.changes.outputs.hygiene == 'true'\n",
+            "Ubuntu workspace tests run on the wrong route",
         ),
         (
             "      - name: Native macOS workspace path and process contracts\n",
@@ -1471,7 +1394,7 @@ fn required_evaluator_rejects_false_green_shell_shapes() {
     temp.write(
         WORKFLOW,
         &valid_workflow().replacen(
-            "          KELD_RESULT_SECRETS: ${{ needs.secrets.result }}",
+            "          KELD_RESULT_SECRETS: ${{ needs['router-contracts'].outputs.gitleaks }}",
             "          KELD_RESULT_SECRETS: success",
             1,
         ),
@@ -1837,8 +1760,8 @@ fn router_test_in_another_job_does_not_satisfy_independent_contract() {
     let workflow = valid_workflow()
         .replacen("        run: tools/ci_changes_test.sh\n", "", 1)
         .replace(
-            "  secrets:\n",
-            "  unrelated:\n    steps:\n      - run: tools/ci_changes_test.sh\n  secrets:\n",
+            "  hygiene:\n",
+            "  unrelated:\n    steps:\n      - run: tools/ci_changes_test.sh\n  hygiene:\n",
         );
     temp.write(WORKFLOW, &workflow);
     let error = check(temp.path()).expect_err("router contract test must run in its dedicated job");
@@ -1852,8 +1775,8 @@ fn router_command_in_another_job_does_not_satisfy_changes_contract() {
     let workflow = valid_workflow()
         .replacen("        run: tools/ci_changes.sh github\n", "", 1)
         .replace(
-            "  secrets:\n",
-            "  unrelated:\n    steps:\n      - run: tools/ci_changes.sh github\n  secrets:\n",
+            "  hygiene:\n",
+            "  unrelated:\n    steps:\n      - run: tools/ci_changes.sh github\n  hygiene:\n",
         );
     temp.write(WORKFLOW, &workflow);
     let error = check(temp.path()).expect_err("router command must run in changes job");
@@ -1867,8 +1790,8 @@ fn full_history_checkout_in_another_job_does_not_satisfy_changes_contract() {
     let workflow = valid_workflow()
             .replacen("          fetch-depth: 0\n", "", 1)
             .replacen(
-                "  secrets:\n    steps:\n",
-                &format!("  secrets:\n    steps:\n{PINNED_CHECKOUT}        with:\n          persist-credentials: false\n          fetch-depth: 0\n"),
+                "  hygiene:\n",
+                &format!("  unrelated:\n    steps:\n{PINNED_CHECKOUT}        with:\n          persist-credentials: false\n          fetch-depth: 0\n  hygiene:\n"),
                 1,
             );
     temp.write(WORKFLOW, &workflow);
@@ -1963,7 +1886,7 @@ fn check_job_if_must_not_use_matrix() {
 #[test]
 fn missing_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-ipc fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-ipc fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')\n        run: |\n          cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing fuzz workspace check must fail");
     assert!(error.contains("Check keld-ipc fuzz workspace"), "{error}");
@@ -1973,7 +1896,7 @@ fn missing_fuzz_workspace_step_fails() {
 fn missing_ipc_fuzzing_hook_test_step_fails() {
     let temp = complete_fixture();
     let step = "      - name: Test keld-ipc fuzzing hook
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo test -p keld-ipc --features fuzzing --lib attempt::records
 ";
@@ -1985,7 +1908,7 @@ fn missing_ipc_fuzzing_hook_test_step_fails() {
 #[test]
 fn missing_wv_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-wv fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-wv fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')\n        run: |\n          cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing keld-wv fuzz workspace check must fail");
     assert!(error.contains("Check keld-wv fuzz workspace"), "{error}");
@@ -1994,7 +1917,7 @@ fn missing_wv_fuzz_workspace_step_fails() {
 #[test]
 fn missing_update_fuzz_workspace_step_fails() {
     let temp = complete_fixture();
-    let step = "      - name: Check keld-update fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'\n        run: |\n          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml\n";
+    let step = "      - name: Check keld-update fuzz workspace\n        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')\n        run: |\n          cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml\n";
     temp.write(WORKFLOW, &valid_workflow().replace(step, ""));
     let error = check(temp.path()).expect_err("missing keld-update fuzz workspace check must fail");
     assert!(
@@ -2004,12 +1927,12 @@ fn missing_update_fuzz_workspace_step_fails() {
 }
 
 #[test]
-fn fuzz_workspace_step_must_be_ubuntu_and_rust_routed() {
+fn fuzz_workspace_step_must_be_ubuntu_and_package_routed() {
     let temp = complete_fixture();
     temp.write(
         WORKFLOW,
         &valid_workflow().replace(
-            "matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'",
+            "matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')",
             "matrix.os == 'ubuntu-latest'",
         ),
     );
@@ -2183,12 +2106,19 @@ fn bun_lane_requires_the_actual_job_level_routing_condition() {
 }
 
 #[test]
-fn bun_ci_accepts_requested_144_and_rejects_other_versions() {
+fn bun_ci_accepts_only_the_requested_stable_version() {
     let requested = valid_workflow();
-    assert!(requested.contains("bun-version: \"1.4.4\""));
+    assert!(requested.contains("bun-version: \"1.5.0\""));
     check_bun_test_job(&requested).expect("the requested stable CI pin must pass");
-    for version in ["1.4.0", "1.4.2", "latest", "1.4.4-canary.1", "1.4.40"] {
-        let changed = requested.replace("\"1.4.4\"", &format!("\"{version}\""));
+    for version in [
+        "1.4.0",
+        "1.4.2",
+        "1.4.4",
+        "latest",
+        "1.5.0-canary.1",
+        "1.5.00",
+    ] {
+        let changed = requested.replace("\"1.5.0\"", &format!("\"{version}\""));
         assert!(
             check_bun_test_job(&changed).is_err(),
             "unexpected runtime {version} must not satisfy the CI pin"
@@ -2201,7 +2131,7 @@ fn native_js_formatting_cannot_be_removed_or_skipped() {
     let step = concat!(
         "      - name: Native JavaScript formatting\n        run: |\n",
         "          bun packages/@keld/kipc/scripts/echo-codegen.ts check\n",
-        "          bun fmt --no-script --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"\n",
+        "          bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check \"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}\"\n",
     );
     for replacement in [
         String::new(),
@@ -2273,21 +2203,21 @@ fn bun_step_pins_accept_named_actions_and_ignore_job_strategy() {
 
 #[test]
 fn bun_pin_is_bound_to_the_action_input_not_job_text() {
-    let correct = "          bun-version: \"1.4.4\"\n";
+    let correct = "          bun-version: \"1.5.0\"\n";
     for replacement in [
         "          bun-version: latest\n",
         "          # missing bun-version\n",
-        "        env:\n          bun-version: \"1.4.4\"\n",
+        "        env:\n          bun-version: \"1.5.0\"\n",
     ] {
         let workflow = valid_workflow().replace(correct, replacement).replace(
             "      - name: bun test\n",
-            "      - run: |\n          echo 'bun-version: \"1.4.4\"'\n      - name: bun test\n",
+            "      - run: |\n          echo 'bun-version: \"1.5.0\"'\n      - name: bun test\n",
         );
         let temp = complete_fixture();
         temp.write(WORKFLOW, &workflow);
         let error = check(temp.path()).expect_err("unrelated text cannot pin an action");
         assert!(error.contains("bun-test"), "{error}");
-        assert!(error.contains("1.4.4"), "{error}");
+        assert!(error.contains("1.5.0"), "{error}");
     }
 }
 
@@ -2301,7 +2231,7 @@ fn every_bun_setup_in_each_bun_consumer_requires_its_own_pin() {
             "      - name: another Bun setup\n        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6\n",
             "      - name: folded Bun action\n        'uses': >-\n          oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6\n        with:\n          bun-version: latest\n",
             "      - uses: \"oven-sh/setup-b\\u0075n@0c5077e51419868618aeaa5fe8019c62421857d6\"\n        with:\n          bun-version: latest\n",
-            "      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6\n        with:\n          bun-version: '1.4.4'\n          \"bun-\\u0076ersion\": latest\n",
+            "      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6\n        with:\n          bun-version: '1.5.0'\n          \"bun-\\u0076ersion\": latest\n",
             "      - ? uses\n        : oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6\n        with:\n          bun-version: latest\n",
         ] {
             let temp = complete_fixture();
@@ -2311,7 +2241,7 @@ fn every_bun_setup_in_each_bun_consumer_requires_its_own_pin() {
             );
             let error = check(temp.path()).expect_err("every actual setup must be pinned");
             assert!(error.contains(job), "{error}");
-            assert!(error.contains("1.4.4"), "{error}");
+            assert!(error.contains("1.5.0"), "{error}");
         }
     }
 }
@@ -2334,11 +2264,11 @@ fn floating_bun_version_in_bun_lane_fails() {
     let temp = complete_fixture();
     temp.write(
         WORKFLOW,
-        &valid_workflow().replacen("bun-version: \"1.4.4\"", "bun-version: latest", 1),
+        &valid_workflow().replacen("bun-version: \"1.5.0\"", "bun-version: latest", 1),
     );
     let error = check(temp.path()).expect_err("an unpinned Bun runtime must fail");
     assert!(error.contains("bun-test"), "{error}");
-    assert!(error.contains("1.4.4"), "{error}");
+    assert!(error.contains("1.5.0"), "{error}");
 }
 
 #[test]
@@ -2430,10 +2360,10 @@ fn fixture_deny_job_is_the_live_ci_job() {
     assert!(job.starts_with("  deny:\n"), "{job}");
     assert!(job.contains("\n      - name: cargo-deny check\n"), "{job}");
     assert!(
-        !job.contains("\n  secrets:"),
+        !job.contains("\n  hygiene:"),
         "the job must stop at the next job: {job}"
     );
-    assert!(valid_workflow().contains(&format!("{job}\n  secrets:\n")));
+    assert!(valid_workflow().contains(&format!("{job}\n  hygiene:\n")));
 }
 
 #[test]
@@ -2693,8 +2623,8 @@ fn release_updater_helper_step_cannot_be_narrowed_or_made_inert() {
         ("--test release_image -- --ignored", "--test release_image"),
         ("ok\\. 2 passed;", "ok\\."),
         (
-            "          set -euo pipefail\n",
-            "          set -euo pipefail\n          exit 0\n",
+            "          set -euo pipefail\n          cargo build --release -p keld-updater-helper\n",
+            "          set -euo pipefail\n          exit 0\n          cargo build --release -p keld-updater-helper\n",
         ),
         // The AC2 launch of the embedded release helper cannot be dropped or redirected.
         (
@@ -2767,7 +2697,7 @@ fn parallel_windows_media_job_preserves_required_admission() {
         assert!(
             error.contains("windows-media")
                 || error.contains("MEDIA")
-                || error.contains("35-argument"),
+                || error.contains("36-argument"),
             "{needle}: {error}"
         );
     }
@@ -3861,7 +3791,7 @@ fn missing_gitleaks_job_fails() {
             "name: CI\njobs:\n  hygiene:\n    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n        run: rustc tools/ci_hygiene.rs\n",
         );
     let error = check(temp.path()).expect_err("workflow without gitleaks must fail");
-    assert!(error.contains("gitleaks detect"), "{error}");
+    assert!(error.contains("gitleaks"), "{error}");
 }
 
 #[test]

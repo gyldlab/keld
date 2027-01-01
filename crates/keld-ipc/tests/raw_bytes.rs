@@ -11,7 +11,11 @@
 //! not declare, and cannot be forced into an unbounded allocation by a forged
 //! length.
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles"
+)]
 
 use std::io::Cursor;
 
@@ -26,7 +30,10 @@ use keld_ipc::{
 struct Lcg(u64);
 
 impl Lcg {
-    #[allow(clippy::cast_possible_truncation)] // deliberate low-byte extraction
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "deliberate low-byte extraction"
+    )]
     fn next_byte(&mut self) -> u8 {
         self.0 = self
             .0

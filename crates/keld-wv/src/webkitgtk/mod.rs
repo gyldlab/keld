@@ -15,7 +15,10 @@
 //! validates that preparation before init. Crate `AGENTS.md`: do this
 //! programmatically, never by instructing users to export an environment
 //! variable.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "reviewed WebKitGTK FFI boundary described in the module documentation"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::collections::BTreeMap;

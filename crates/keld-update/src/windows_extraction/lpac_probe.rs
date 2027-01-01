@@ -1,6 +1,9 @@
 //! Shared real-LPAC fixture, denial probe and independent parent observations.
 
-#![allow(unsafe_code)] // Test-only Win32 attribute/DACL denial probes; local proofs below.
+#![allow(
+    unsafe_code,
+    reason = "Test-only Win32 attribute/DACL denial probes; local proofs below"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::env;
@@ -261,10 +264,10 @@ fn observe_role_private_control(private: &Path) {
         remaining
     };
     let name: Vec<u16> = control.as_os_str().encode_wide().chain(Some(0)).collect();
-    // SAFETY: this checked fixture path is owned by the parent; its NUL-terminated
-    // UTF-16 buffer stays live for the synchronous call. Restore only the observed
-    // disposable control's readonly bit after asserting the child's actual effect.
     assert_ne!(
+        // SAFETY: this checked fixture path is owned by the parent; its NUL-terminated
+        // UTF-16 buffer stays live for the synchronous call. Restore only the observed
+        // disposable control's readonly bit after asserting the child's actual effect.
         unsafe { SetFileAttributesW(name.as_ptr(), attributes) },
         0,
         "restore disposable control for cleanup: {}",
