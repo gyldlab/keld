@@ -16,8 +16,9 @@ access is not needed to follow or contribute to the project.
 The current slice includes scaffolding and diagnostics, a native webview window with
 a supervised Bun process, authenticated app-link communication, permission evaluation,
 and a limited Electron lifecycle facade. The [quick-start](docs/onboarding/README.md)
-runs that slice. Native services, the wider compatibility surface, migration, packaging,
-and updates remain incomplete; consult the ledger for each component's exact scope.
+runs that slice. On Apple silicon Macs, `keld build` also makes a locally signed test app
+and disk image. Native services, the wider compatibility surface, migration, distributable
+packages and updates remain incomplete; consult the ledger for each component's exact scope.
 
 Maintainer-recorded public acceptance leaves current work open: the
 [initial Ubuntu/Wayland run](https://github.com/gyldlab/keld/issues/167#issuecomment-5575535917)
