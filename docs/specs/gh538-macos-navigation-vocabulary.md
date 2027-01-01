@@ -194,7 +194,7 @@ rules, add a second transport or add no-ops for other platforms.
 
 ### T-5: First slice, reload and loadFile
 
-- **Blocked by:** B-1
+- **Blocked by:** none
 - [x] Record their pending cells first. Then add `reload` and `loadFile` over the existing guarded load owner. Run their arms of AC-7. No new event.
 
 ### T-2: Native observations
@@ -233,7 +233,7 @@ Keep only bounded current and pending state per view in the existing queue accou
 
 - **Status:** open
 - **Owner:** @0monish
-- **Impact:** Blocks T-1 to T-5.
+- **Impact:** Blocks T-1 to T-4. @0monish approved T-5 on 2027-01-01.
 - **Check:** Approve this spec, the error mapping and the stop and supersession behavior.
 
 Decision (2027-01-01, delegated by @0monish): the first slice is `reload` and `loadFile` (T-5), because Zettlr calls them. It has no
