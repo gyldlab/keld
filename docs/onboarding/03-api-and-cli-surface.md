@@ -827,8 +827,10 @@ owned by the app:
   resend. The handler records `(key, result)` in the same durable transaction as the
   effect, returns the stored result for a repeated key, and passes the key on to any
   external API.
-- **Status check.** The app's own handler reads that durable record and confirms the
-  effect did not happen before the page resends.
+- **Status check that stops the first attempt.** "No effect yet" is not enough, because
+  the first attempt can still finish later. In one durable transaction, the app's own
+  handler confirms that the key has no result and marks it as cancelled. The first
+  attempt checks that mark before it commits.
 
 An in-memory map does not make either safe: it dies with the Bun process that crashed.
 Keld ships no key store, dedup helper or status API, and never reads the key.
