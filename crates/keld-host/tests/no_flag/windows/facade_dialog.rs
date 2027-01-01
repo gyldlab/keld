@@ -921,6 +921,13 @@ fn windows_t2_quit_while_the_overwrite_confirmation_is_open_closes_both() {
     );
     let (kind, value) = original.expect("Save outcome");
     assert_eq!(kind, "SAVE_ERROR", "Quit cleanup became a reply: {value}");
+    // Any typed KELD code, such as KELD-IPC-022 link close; never untyped.
+    assert!(
+        value["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("KELD-")),
+        "untyped Save failure: {value}"
+    );
     assert_eq!(fs::read(&existing).expect("existing file"), b"keep");
     run.finish_quit();
     fixture.close();
