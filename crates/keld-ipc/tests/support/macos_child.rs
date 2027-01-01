@@ -208,8 +208,10 @@ pub(super) fn case_id() -> String {
     case
 }
 
-// The plain-session consumer uses an unnamed socket pair instead of a locator.
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "the plain-session consumer uses an unnamed socket pair instead of a locator"
+)]
 pub(super) fn capture_root() -> PathBuf {
     PathBuf::from(std::env::var_os("TMPDIR").expect("parent-owned AC9 TMPDIR"))
 }

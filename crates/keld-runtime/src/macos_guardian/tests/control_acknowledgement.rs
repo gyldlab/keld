@@ -54,6 +54,7 @@ while (!(await input.read()).done) {{}}
         current_generation: Arc::new(Mutex::new(None)),
         recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
         updates_rx,
+        changes: std::sync::Arc::default(),
         worker: None,
         shutdown_attributed: false,
         shutdown_failed: false,
