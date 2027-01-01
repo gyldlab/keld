@@ -7,8 +7,6 @@ use crate::engine::AppWindowCommand;
 use crate::{WebviewId, WvError};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use tao::event::{Event, StartCause};
 use windows::Win32::Foundation::HWND;
@@ -140,6 +138,7 @@ const PARENT: WebviewId = WebviewId(7);
 #[derive(Default)]
 struct RecordingOwner {
     presented: RefCell<Vec<Option<HWND>>>,
+    present_stopping: RefCell<Vec<bool>>,
     serviced: RefCell<Vec<(bool, bool)>>,
     fail_present: Cell<bool>,
     fail_service: Cell<bool>,
@@ -155,10 +154,11 @@ impl NativeModalOwner for RecordingOwner {
     fn present(
         &self,
         parent: &mut ModalParent<'_>,
-        _stopping: bool,
+        stopping: bool,
         arm: &dyn Fn(),
     ) -> Result<(), WvError> {
         self.order.borrow_mut().push("present");
+        self.present_stopping.borrow_mut().push(stopping);
         self.presented.borrow_mut().push(parent(PARENT));
         arm();
         if self.fail_present.get() {
@@ -189,6 +189,7 @@ struct Bound {
     owner: Rc<RecordingOwner>,
     parent: Rc<Cell<Option<HWND>>>,
     wakes: Rc<Cell<u32>>,
+    stopping: Rc<Cell<bool>>,
 }
 
 fn bound() -> Bound {
@@ -196,7 +197,8 @@ fn bound() -> Bound {
     let owner = Rc::new(RecordingOwner::default());
     let parent = Rc::new(Cell::new(Some(hwnd(1))));
     let wakes = Rc::new(Cell::new(0));
-    let (resolve, woken) = (Rc::clone(&parent), Rc::clone(&wakes));
+    let stopping = Rc::new(Cell::new(false));
+    let (resolve, woken, stop) = (Rc::clone(&parent), Rc::clone(&wakes), Rc::clone(&stopping));
     let dyn_owner: Rc<dyn NativeModalOwner> = Rc::<RecordingOwner>::clone(&owner);
     entry
         .bind(ModalBinding {
@@ -206,7 +208,7 @@ fn bound() -> Bound {
                 resolve.get()
             }),
             wake: Box::new(move || woken.set(woken.get() + 1)),
-            terminal_intent: Arc::new(AtomicBool::new(false)),
+            stopping: Box::new(move || stop.get()),
         })
         .expect("one binding");
     Bound {
@@ -214,6 +216,7 @@ fn bound() -> Bound {
         owner,
         parent,
         wakes,
+        stopping,
     }
 }
 
@@ -228,6 +231,7 @@ fn modal_entry_waits_for_held_commands_and_resolves_the_parent_each_time() {
         owner,
         parent,
         wakes,
+        ..
     } = bound();
     let destroy = AppWindowCommand::DestroyWindow { view: PARENT };
     entry.gate.borrow_mut().held.push_back(destroy);
@@ -245,7 +249,7 @@ fn modal_entry_waits_for_held_commands_and_resolves_the_parent_each_time() {
     parent.set(Some(hwnd(2)));
     entry.enter();
     assert_eq!(*owner.presented.borrow(), [Some(hwnd(1)), Some(hwnd(2))]);
-    assert_eq!(wakes.get(), 2, "one arm wake per presentation");
+    assert_eq!(wakes.get(), 4, "an arm and a return wake per presentation");
     assert!(!entry.gate.borrow().presenting);
 
     // A failed presentation ends the loop as Fatal once Show is off the stack.
@@ -255,7 +259,7 @@ fn modal_entry_waits_for_held_commands_and_resolves_the_parent_each_time() {
         entry.gate.borrow().held.iter().copied().collect::<Vec<_>>(),
         [AppWindowCommand::Fatal]
     );
-    assert_eq!(wakes.get(), 4, "arm plus the replay wake");
+    assert_eq!(wakes.get(), 6);
 }
 
 #[test]
@@ -329,6 +333,30 @@ fn modal_entry_services_holds_and_defers_stops_while_presenting() {
 }
 
 #[test]
+fn a_fault_polled_again_under_show_holds_one_command_and_wakes_once() {
+    let Bound { entry, wakes, .. } = bound();
+    entry.gate.borrow_mut().presenting = true;
+    for _ in 0..5 {
+        assert!(entry.defer_stop(false));
+    }
+    assert_eq!(
+        entry.gate.borrow().held,
+        [AppWindowCommand::Quit],
+        "repeated polls add nothing"
+    );
+    assert_eq!(wakes.get(), 1, "a repeated poll posts no wake");
+    // A held Quit still admits a later Fatal, once.
+    for _ in 0..5 {
+        assert!(entry.defer_stop(true));
+    }
+    assert_eq!(
+        entry.gate.borrow().held,
+        [AppWindowCommand::Quit, AppWindowCommand::Fatal]
+    );
+    assert_eq!(wakes.get(), 2);
+}
+
+#[test]
 fn the_hook_dispatches_the_message_in_hand_before_entering_a_pending_modal() {
     let Bound { entry, owner, .. } = bound();
     let dispatch = || owner.order.borrow_mut().push("dispatch");
@@ -352,6 +380,25 @@ fn the_hook_dispatches_the_message_in_hand_before_entering_a_pending_modal() {
     // the modal, and Tao is told the message was handled.
     assert!(entry.enter_from_hook(dispatch));
     assert_eq!(*owner.order.borrow(), ["dispatch", "present"]);
+}
+
+#[test]
+fn a_stop_recorded_by_the_dispatched_message_reaches_the_modal_entry() {
+    let Bound {
+        entry,
+        owner,
+        stopping,
+        ..
+    } = bound();
+    owner.pending.set(true);
+    // A browser failure handled in this dispatch records a release fault but
+    // leaves the parent alive until the dispatch returns.
+    assert!(entry.enter_from_hook(|| stopping.set(true)));
+    assert_eq!(
+        *owner.present_stopping.borrow(),
+        [true],
+        "the owner dismisses the queued Open instead of showing it"
+    );
 }
 
 /// GH-1189 AC-10: the hook enters the modal at `WebView2` callback depth 0.

@@ -82,6 +82,8 @@ use std::ffi::OsStr;
 #[cfg(windows)]
 use std::ffi::OsString;
 use std::fmt;
+#[cfg(any(target_os = "linux", windows))]
+use std::fmt::Write as _;
 #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), windows))]
 use std::fs;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -5177,6 +5179,46 @@ struct RendererDispatch {
     handle: JoinHandle<Result<(), HostAppError>>,
 }
 
+/// Why `begin_echo_call` refused a renderer call (GH-1095 §4.2, S5–S9). The
+/// renderer code comes from the variant, never from a detail string.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+enum EchoCallRefusal {
+    Quitting,
+    StateUnavailable,
+    Busy,
+    /// No admitted generation, so no write was attempted.
+    NoGeneration,
+    /// The write was attempted, so Bun may have received the call.
+    WriteFailed(
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "the page gets the variant; tests read the error")
+        )]
+        HostAppError,
+    ),
+}
+
+#[cfg(target_os = "macos")]
+impl EchoCallRefusal {
+    /// `(code, detail)` for the page.
+    const fn renderer_error(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Quitting => ("KELD-WV-011", "application is quitting"),
+            Self::StateUnavailable => ("KELD-WV-011", "host call state is unavailable"),
+            Self::Busy => ("KELD-WV-011", "another application call is already pending"),
+            Self::NoGeneration => (
+                "KELD-WV-012",
+                "no application generation is admitted; the call was not sent",
+            ),
+            Self::WriteFailed(_) => (
+                "KELD-WV-013",
+                "application call write failed; the application may have received it",
+            ),
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn wait_renderer_echo_outcome(
     call: &PrimaryEchoCall,
@@ -5202,6 +5244,17 @@ fn wait_renderer_echo_outcome(
             request: local_request,
             payload,
         },
+        // Bun answered a CALL it received, so it cannot attest "not sent":
+        // only the host mints `KELD-WV-*` for a renderer call (GH-1095 §4.2).
+        Some(Ok(PrimaryEchoReply::Err(error))) if error.code.starts_with("KELD-WV-") => {
+            RendererBridgeOutcome::Error {
+                webview,
+                navigation,
+                request: local_request,
+                code: String::from("KELD-WV-013"),
+                detail: String::from("application answered with a host-only renderer code"),
+            }
+        }
         Some(Ok(PrimaryEchoReply::Err(error))) => RendererBridgeOutcome::Error {
             webview,
             navigation,
@@ -5213,7 +5266,7 @@ fn wait_renderer_echo_outcome(
             webview,
             navigation,
             request: local_request,
-            code: String::from("KELD-WV-011"),
+            code: String::from("KELD-WV-013"),
             detail: String::from("application link ended before the renderer reply"),
         },
     })
@@ -5277,22 +5330,24 @@ fn start_renderer_dispatch(
                     continue;
                 }
 
-                let Ok(call) = router.begin_echo_call(request.payload()) else {
-                    if outcomes
-                        .send(RendererBridgeOutcome::Error {
-                            webview,
-                            navigation,
-                            request: local_request,
-                            code: String::from("KELD-WV-011"),
-                            detail: String::from(
-                                "application call is unavailable or already pending",
-                            ),
-                        })
-                        .is_err()
-                    {
-                        return Ok(());
+                let call = match router.begin_echo_call(request.payload()) {
+                    Ok(call) => call,
+                    Err(refusal) => {
+                        let (code, detail) = refusal.renderer_error();
+                        if outcomes
+                            .send(RendererBridgeOutcome::Error {
+                                webview,
+                                navigation,
+                                request: local_request,
+                                code: String::from(code),
+                                detail: String::from(detail),
+                            })
+                            .is_err()
+                        {
+                            return Ok(());
+                        }
+                        continue;
                     }
-                    continue;
                 };
                 if std::env::var_os("KELD_KEL142_ACCEPTANCE_REPORT").is_some() {
                     eprintln!(
@@ -5503,7 +5558,7 @@ fn receive_initial_milestone(
 fn receive_initial_milestone_with_native_order(
     events: &Receiver<AppWindowEvent>,
     watch: Option<&OnceLock<Instant>>,
-    #[cfg(target_os = "macos")] first_desktop_allowed: bool,
+    #[cfg(target_os = "macos")] desktop_allowed: bool,
 ) -> InitialMilestoneReceive {
     let before_receive = watch.and_then(|clock| clock.get().copied());
     let poll = initial_milestone_poll(before_receive, Instant::now());
@@ -5525,7 +5580,7 @@ fn receive_initial_milestone_with_native_order(
     let deadline = watch.and_then(|clock| clock.get().copied());
     match received {
         #[cfg(target_os = "macos")]
-        Ok(AppWindowEvent::DesktopObserved { .. }) if !first_desktop_allowed => {
+        Ok(AppWindowEvent::DesktopObserved { .. }) if !desktop_allowed => {
             InitialMilestoneReceive::UnexpectedDesktop
         }
         Ok(AppWindowEvent::HostInitialized { observed_at })
@@ -5538,8 +5593,7 @@ fn receive_initial_milestone_with_native_order(
                 let native_init = matches!(event, AppWindowEvent::HostInitialized { .. });
                 #[cfg(target_os = "macos")]
                 let native_init = native_init
-                    || first_desktop_allowed
-                        && matches!(event, AppWindowEvent::DesktopObserved { .. });
+                    || desktop_allowed && matches!(event, AppWindowEvent::DesktopObserved { .. });
                 !native_init && Instant::now() >= at
             }) =>
         {
@@ -5581,8 +5635,7 @@ fn receive_ordered_initial_window_events(
             events,
             until_init.map(|(clock, _)| clock),
             ready_trigger == AppReadyTrigger::HostInitialized
-                && !init_seen.get()
-                && !desktop_seen.get(),
+                && (init_seen.get() || !desktop_seen.get()),
         );
         let event = match received {
             InitialMilestoneReceive::Event(event) => {
@@ -5631,8 +5684,7 @@ fn forward_native_desktop_sample(
     facts: Option<keld_wv::AppDesktopFacts>,
 ) -> Result<(), HostAppError> {
     if ready_trigger != AppReadyTrigger::HostInitialized
-        || init_seen.get()
-        || desktop_seen.replace(true)
+        || (!init_seen.get() && desktop_seen.replace(true))
     {
         Err(app_detail(
             "initial UI milestone",
@@ -6964,6 +7016,77 @@ fn drain_direct_primary_role_events(
     Ok(())
 }
 
+// Keep the original pre-Ready CORE-037 cause: the runtime already retains the
+// sole, bounded child self-termination record. It is only meaningful after the
+// supervisor's terminal observation (before that, Revoked may precede ledger
+// publication). A stale crash's output must never be attributed to this child.
+#[cfg(any(target_os = "linux", windows))]
+fn append_pre_ready_bun_exit_evidence(
+    error: &mut HostAppError,
+    ledger: &keld_runtime::CrashLedger,
+) {
+    if error.code != "KELD-CORE-037"
+        || error.phase != PRIMARY_PRE_READY_PHASE
+        || ledger.self_termination_count == 0
+    {
+        return;
+    }
+    let Some(record) = ledger.last_self_termination else {
+        return;
+    };
+    let _ = write!(
+        error.detail,
+        "; supervised Bun exit pid={} status={:?}",
+        record.pid, record.exit_code
+    );
+    if let Some(keld_runtime::RuntimeError::ChildCrashed {
+        pid,
+        exit_code,
+        stderr_tail,
+    }) = ledger.last.as_ref()
+        && *pid == record.pid
+        && *exit_code == record.exit_code
+        && !stderr_tail.is_empty()
+    {
+        // Reuse KEL-134's already-bounded stderr, with a stricter display cap.
+        // Strip terminal controls; never invent stderr for zero/unknown exits.
+        let tail: String = stderr_tail
+            .chars()
+            .rev()
+            .take(384)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        error.detail.push_str("; bounded Bun stderr tail: ");
+        error.detail.push_str(&tail);
+    }
+}
+
+// Keep a distinct supervisor/retirement failure visible without replacing the
+// original pre-Ready owner cause. This is the existing error's diagnostic only:
+// no extra task, authority, process, or restart is created. Bound and scrub the
+// runtime's text just as the captured Bun evidence is bounded.
+#[cfg(any(target_os = "linux", windows))]
+fn append_pre_ready_supervisor_failure(
+    error: &mut HostAppError,
+    outcome: &keld_runtime::SupervisorOutcome,
+) {
+    if error.code != "KELD-CORE-037" || error.phase != PRIMARY_PRE_READY_PHASE {
+        return;
+    }
+    if let keld_runtime::SupervisorOutcome::Failed(failure) = outcome {
+        let bounded: String = failure
+            .to_string()
+            .chars()
+            .take(384)
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let _ = write!(error.detail, "; supervisor cleanup failed: {bounded}");
+    }
+}
+
 #[cfg(any(target_os = "linux", windows))]
 fn terminate_direct_primary_owner(
     error: HostAppError,
@@ -6973,10 +7096,19 @@ fn terminate_direct_primary_owner(
     shutdown: &SessionShutdownState,
 ) -> HostAppError {
     // Ranked before the Fatal that ends the window loop.
-    let error = owner_failure_by_causality(error, shutdown);
+    let mut error = owner_failure_by_causality(error, shutdown);
+    let pre_ready = error.code == "KELD-CORE-037" && error.phase == PRIMARY_PRE_READY_PHASE;
     let _ = recovery.deny();
     supervisor.shutdown();
     let _ = window_commands.send(AppWindowCommand::Fatal);
+    if pre_ready {
+        // The owner was already terminal. Wait for the sole runtime supervisor
+        // to reap/publish its exit record before taking a diagnostic snapshot.
+        // This cannot enable a successor or replace the original failure.
+        let outcome = supervisor.wait_for_outcome();
+        append_pre_ready_bun_exit_evidence(&mut error, &supervisor.crash_ledger());
+        append_pre_ready_supervisor_failure(&mut error, &outcome);
+    }
     error
 }
 
@@ -7491,34 +7623,23 @@ impl PrimaryRouterHandle {
     }
 
     #[cfg(target_os = "macos")]
-    fn begin_echo_call(&self, payload: &[u8]) -> Result<PrimaryEchoCall, HostAppError> {
+    fn begin_echo_call(&self, payload: &[u8]) -> Result<PrimaryEchoCall, EchoCallRefusal> {
         let transition = self.shutdown.transition_guard();
         if !self.shutdown.is_running() {
-            return Err(app_detail(
-                "renderer Echo call",
-                "application session is quiescing",
-            ));
+            return Err(EchoCallRefusal::Quitting);
         }
         let mut current = self
             .current
             .lock()
-            .map_err(|_| app_detail("renderer Echo call", "generation lock poisoned"))?;
-        let active = current.as_mut().ok_or_else(|| {
-            app_detail(
-                "renderer Echo call",
-                "no admitted primary generation is available",
-            )
-        })?;
+            .map_err(|_| EchoCallRefusal::StateUnavailable)?;
+        let active = current.as_mut().ok_or(EchoCallRefusal::NoGeneration)?;
         let attempt = active.attempt;
         let mut pending = self
             .pending_echo
             .lock()
-            .map_err(|_| app_detail("renderer Echo call", "pending-call lock poisoned"))?;
+            .map_err(|_| EchoCallRefusal::StateUnavailable)?;
         if pending.is_some() {
-            return Err(app_detail(
-                "renderer Echo call",
-                "another application call is already pending",
-            ));
+            return Err(EchoCallRefusal::Busy);
         }
 
         let correlation = self.mint_host_correlation();
@@ -7554,7 +7675,10 @@ impl PrimaryRouterHandle {
             drop(current);
             drop(transition);
             let owner = self.link_failed(attempt);
-            return Err(append_app_cleanup(primary, [retirement, owner]));
+            return Err(EchoCallRefusal::WriteFailed(append_app_cleanup(
+                primary,
+                [retirement, owner],
+            )));
         }
 
         Ok(PrimaryEchoCall {

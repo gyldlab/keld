@@ -38,10 +38,33 @@ test("a blur drops the held gain and a failed dialog still releases", async () =
     (fact) => delivered.push(fact),
   );
   expect(hold.hold(focus(PARENT, true))).toBe(true);
-  expect(hold.hold(focus(PARENT, false))).toBe(false);
+  expect(hold.hold(focus(PARENT, false))).toBe(true);
   await expect(dialog).rejects.toThrow("KELD-NATIVE-012");
   expect(delivered).toEqual([]);
   expect(hold.hold(focus(PARENT, true))).toBe(false);
+});
+
+test("a blur that drops a held gain is swallowed: listeners see one blur", async () => {
+  let focused = true;
+  const hold = new DialogFocusHold(() => focused);
+  const listeners: WindowEvent[] = [];
+  const dispatch = (fact: WindowEvent): void => {
+    // The mirror applies each fact before its listener dispatch.
+    if (fact.variant === "Focus") focused = fact.focused;
+    if (!hold.hold(fact)) listeners.push(fact);
+  };
+  let reply!: (value: number) => void;
+  const dialog = hold.around(
+    PARENT,
+    new Promise<number>((resolve) => (reply = resolve)),
+    (fact) => listeners.push(fact),
+  );
+  dispatch(focus(PARENT, false)); // the dialog takes focus
+  dispatch(focus(PARENT, true)); // the closing dialog returns it
+  dispatch(focus(PARENT, false)); // focus leaves before the reply
+  reply(0);
+  await dialog;
+  expect(listeners).toEqual([focus(PARENT, false)]);
 });
 
 test("a parentless dialog holds nothing", async () => {

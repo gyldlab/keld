@@ -1,12 +1,12 @@
 //! Pure Windows Open/Save mapping. Showing the real COM dialog is a native-run gate.
 
 use super::{
-    FileKind, HWND, ShowStatus, WindowsFileDialog, check_reply, default_type, dismiss,
-    filter_pattern, hint_parts, installs_file_types, map_show_hresult, open_flags, path_in_group,
-    save_flags, selected_group, supports_hint, supports_open, supports_save, wide,
+    FileKind, HWND, ShowStatus, WindowsFileDialog, default_type, dismiss, filter_pattern,
+    hint_is_directory, hint_parts, installs_file_types, map_show_hresult, open_flags, save_flags,
+    shell_folder, supports_hint, supports_open, supports_save, wide,
 };
-use crate::dialog::SaveDialogOptions;
 use crate::dialog::{DialogReplyV1, FileDialogFilter, OpenDialogOptions, OpenProperty};
+use crate::dialog::{SaveDialogOptions, validate_dialog_reply};
 use std::cell::Cell;
 use std::path::Path;
 use windows::Win32::Foundation::{E_ABORT, E_FAIL, ERROR_CANCELLED, S_OK};
@@ -117,16 +117,37 @@ fn hints_split_like_electron_and_patterns_keep_each_group() {
 }
 
 #[test]
-fn filter_index_selects_one_group() {
-    let model = &[group("XML", &["xml"]), group("SVG", &["svg"])];
-    let svg_group = selected_group(2);
-    assert_eq!(svg_group, Some(1));
-    assert_eq!(selected_group(0), None, "a 1-based index of 0 is no group");
-    // Only the selected group admits a path: never a union of every filter.
-    assert!(path_in_group(model, svg_group, "C:\\d\\a.svg"));
-    assert!(!path_in_group(model, svg_group, "C:\\d\\a.xml"));
-    assert!(path_in_group(model, selected_group(1), "C:\\d\\a.xml"));
-    assert!(!path_in_group(model, selected_group(3), "C:\\d\\a.xml"));
+fn a_forward_slash_hint_reaches_the_shell_with_backslashes() {
+    let hint = Path::new("C:/fixture/x.xml");
+    assert!(supports_hint(Some(&"C:/fixture/x.xml".to_owned())));
+    let (folder, name) = hint_parts(hint, false);
+    assert_eq!(name, Some("x.xml"));
+    assert_eq!(
+        folder.and_then(shell_folder).as_deref(),
+        Some("C:\\fixture")
+    );
+    assert_eq!(
+        shell_folder(Path::new("C:\\out")).as_deref(),
+        Some("C:\\out")
+    );
+}
+
+#[test]
+fn a_trailing_separator_marks_a_missing_hint_as_a_folder() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let missing = temp.path().join("new");
+    let missing = missing.to_str().expect("UTF-8 temp path");
+    // Electron's IsDirectory: a missing path is a folder only with a trailing separator.
+    assert!(hint_is_directory(&format!("{missing}\\")));
+    assert!(hint_is_directory(&format!("{missing}/")));
+    assert!(!hint_is_directory(missing));
+    // An existing path keeps its own type.
+    assert!(hint_is_directory(
+        temp.path().to_str().expect("UTF-8 temp path")
+    ));
+    let file = temp.path().join("diagram.drawio");
+    std::fs::write(&file, b"").expect("fixture file");
+    assert!(!hint_is_directory(file.to_str().expect("UTF-8 temp path")));
 }
 
 #[test]
@@ -152,21 +173,15 @@ fn save_never_creates_the_file() {
 }
 
 #[test]
-fn save_reply_paths_pass_the_shared_validator_and_the_selected_group() {
-    let model = &[group("XML", &["xml"])];
+fn save_reply_paths_pass_the_shared_validator() {
     let save = |path: &str| DialogReplyV1::Save {
         canceled: false,
         file_path: path.to_owned(),
     };
-    assert!(check_reply(model, Some(0), false, save("C:\\out\\x.xml")).is_ok());
+    assert!(validate_dialog_reply(&save("C:\\out\\x.xml")).is_ok());
     for path in ["x.xml", "\\\\srv\\share\\x.xml", "C:x.xml", "/tmp/x.xml"] {
-        assert!(
-            check_reply(model, Some(0), false, save(path)).is_err(),
-            "{path}"
-        );
+        assert!(validate_dialog_reply(&save(path)).is_err(), "{path}");
     }
-    // A valid location outside the selected group is refused too.
-    assert!(check_reply(model, Some(0), false, save("C:\\out\\x.svg")).is_err());
 }
 
 #[test]
@@ -212,7 +227,7 @@ fn every_close_attempt_also_posts_wm_close_to_a_live_dialog_window() {
     unsafe_code,
     reason = "test-thread STA around a dialog that is never shown"
 )]
-fn directory_with_filters_prepares_and_accepts_a_folder_result() {
+fn directory_with_filters_prepares_without_file_types() {
     let filters = vec![group("Diagrams", &["drawio"])];
     assert!(
         !installs_file_types(true, true),
@@ -233,18 +248,10 @@ fn directory_with_filters_prepares_and_accepts_a_folder_result() {
     // SAFETY: balances the CoInitializeEx above; the dialog was dropped.
     unsafe { CoUninitialize() };
     prepared.expect("SetFileTypes is not called under FOS_PICKFOLDERS");
-    let model = &filters;
-    let folder = DialogReplyV1::Open {
-        canceled: false,
-        file_paths: vec!["C:\\fixture\\folder".to_owned()],
-    };
-    assert!(check_reply(model, None, true, folder.clone()).is_ok());
-    // The same path as a file result is outside the group.
-    assert!(check_reply(model, Some(0), false, folder).is_err());
 }
 
 #[test]
-fn unicode_names_pass_through_unchanged() {
+fn unicode_filter_names_and_hints_pass_through_unchanged() {
     let unicode = group("\u{dc}n\u{ef}c\u{f8}d\u{e9}", &["drawio"]);
     let name = wide(&unicode.name);
     assert_eq!(name.last(), Some(&0));
@@ -255,18 +262,10 @@ fn unicode_names_pass_through_unchanged() {
     assert_eq!(filter_pattern(&unicode), "*.drawio");
     let path = "C:\\dir\\\u{e9}.drawio";
     assert!(supports_hint(Some(&path.to_owned())));
-    let model = &[unicode];
-    let reply = DialogReplyV1::Open {
-        canceled: false,
-        file_paths: vec![path.to_owned()],
-    };
-    assert!(check_reply(model, selected_group(1), false, reply).is_ok());
 }
 
 #[test]
-fn a_zero_type_index_and_an_empty_group_fail_closed() {
-    let model = &[group("XML", &["xml"])];
-    assert!(!path_in_group(model, selected_group(0), "C:\\d\\a.xml"));
+fn an_empty_group_fails_closed() {
     assert!(
         crate::dialog::validate_open_options(&OpenDialogOptions {
             default_path: None,
@@ -298,13 +297,6 @@ fn filter_patterns_the_dialog_would_widen_are_refused() {
 }
 
 #[test]
-fn a_compound_extension_matches_its_full_windows_pattern() {
-    let archives = group("Archives", &["tar.gz"]);
-    assert_eq!(filter_pattern(&archives), "*.tar.gz");
-    let model = &[archives];
-    assert!(path_in_group(model, Some(0), "C:\\d\\a.tar.gz"));
-    assert!(path_in_group(model, Some(0), "C:\\d\\A.TAR.GZ"));
-    // `*.tar.gz` does not list `other.gz`, so a typed name must not pass.
-    assert!(!path_in_group(model, Some(0), "C:\\d\\other.gz"));
-    assert!(!path_in_group(model, Some(0), "C:\\d\\tar.gz"));
+fn a_compound_extension_keeps_its_full_windows_pattern() {
+    assert_eq!(filter_pattern(&group("Archives", &["tar.gz"])), "*.tar.gz");
 }

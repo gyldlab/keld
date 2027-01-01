@@ -313,9 +313,9 @@ try {
   });
   // AC-7 drains held back until the test ends its barrier hold, by token.
   const pendingDrains = new Map<string, () => void>();
-  // T-3 AC-8: QUIT_RAW reports each async Message's own outcome before it
+  // T-1/T-2/T-3 AC-8: QUIT_RAW reports each async Open, Save or Message outcome before it
   // ends the control connection, so the test sees how the Quit settled it.
-  const messageOutcomes = new Set<Promise<void>>();
+  const dialogOutcomes = new Set<Promise<void>>();
   for await (const command of createInterface({ input: control })) {
     const [verb, first, second, ...rest] = command.split(" ");
     // The rest of the line is one value, so a path with spaces stays whole.
@@ -525,15 +525,20 @@ try {
             : { defaultPath: mode, filters };
       const pending = dialog.showOpenDialog(value.win, options);
       report("OPEN_SENT", { id: value.ref.id, token });
-      void pending.then(
-        (result) =>
+      const outcome = pending.then(
+        (result) => {
           report("OPEN_RESULT", {
             token,
             canceled: result.canceled,
             filePaths: result.filePaths,
-          }),
-        (error) => report("OPEN_ERROR", { token, code: code(error) }),
+          });
+        },
+        (error) => {
+          report("OPEN_ERROR", { token, code: code(error) });
+        },
       );
+      dialogOutcomes.add(outcome);
+      void outcome.finally(() => dialogOutcomes.delete(outcome));
     } else if (verb === "SAVE") {
       // GH-1189 T-2: the real async Save facade. `filtered` installs two
       // groups; the dialog starts on the first (XML).
@@ -548,15 +553,20 @@ try {
           : [];
       const pending = dialog.showSaveDialog(value.win, { filters });
       report("SAVE_SENT", { id: value.ref.id, token });
-      void pending.then(
-        (result) =>
+      const outcome = pending.then(
+        (result) => {
           report("SAVE_RESULT", {
             token,
             canceled: result.canceled,
             filePath: result.filePath,
-          }),
-        (error) => report("SAVE_ERROR", { token, code: code(error) }),
+          });
+        },
+        (error) => {
+          report("SAVE_ERROR", { token, code: code(error) });
+        },
       );
+      dialogOutcomes.add(outcome);
+      void outcome.finally(() => dialogOutcomes.delete(outcome));
     } else if (verb === "MESSAGE" || verb === "MESSAGE_ASYNC") {
       // GH-1189 T-3: the pinned draw.io Windows dirty-close Message, through
       // the real sync facade (it parks this thread, so no SENT record), or
@@ -621,8 +631,8 @@ try {
             report("MESSAGE_ERROR", { token, code: code(error) });
           },
         );
-        messageOutcomes.add(outcome);
-        void outcome.finally(() => messageOutcomes.delete(outcome));
+        dialogOutcomes.add(outcome);
+        void outcome.finally(() => dialogOutcomes.delete(outcome));
       }
     } else if (verb === "STREAM") {
       // GH-1189 T-3 AC-6: the sync Message parks this thread while the test
@@ -855,7 +865,7 @@ try {
     } else if (verb === "QUIT_RAW") {
       await hostApp.quit();
       report("QUIT_ACCEPTED");
-      await Promise.all(messageOutcomes);
+      await Promise.all(dialogOutcomes);
       control.end();
       break;
     } else {

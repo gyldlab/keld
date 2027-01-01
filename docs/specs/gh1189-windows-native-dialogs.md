@@ -241,8 +241,8 @@ only after that route demonstrably fails. Such a thread would need a separate ha
 Preserve the existing shared option envelope and count limits. Do not grow those limits to accommodate a Windows adapter. Handle absent options and present-`undefined` through
 the shared normalization owner. Reject unsupported keys before allocation.
 
-Open consumes the existing file, directory, and multiselection variants. Use the selected filter group, not a union of every filter. Save returns a location without creating
-or truncating the selected application file. Do not synthesize an extension without the accepted Windows oracle.
+Open consumes the existing file, directory, and multiselection variants. List the selected filter group, not a union of every filter. Return the selection as pinned Electron does. Save returns a location
+without creating or truncating the selected application file. Do not synthesize an extension without the accepted Windows oracle.
 
 FACT: pinned Electron documentation treats combined file/directory selection differently on Windows. Its example states: "the directory selector will be shown". Source:
 [pinned Electron dialog](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#L168-L179), retrieved 2026-11-05. Apply that
@@ -292,6 +292,7 @@ Use the existing cleanup owner and clocks; do not add a timer or extend existing
 
 A healthy link gets independent Cancel and original terminal frames. A dead link gets native cleanup without fabricated delivery. Do not retry an original dialog after an
 ambiguous outcome. A cleanup failure enters the existing fatal/custody path.
+Cleanup answers Save's "replace file?" box No and closes it. A T-2 receipt covers it.
 
 ### D-6: paths, grants, and migration seam
 
@@ -434,7 +435,7 @@ A dedicated apartment thread is not approved. It needs a spec change that record
 - **Status:** closed
 - **Resolution (2026-12-31):** agent under 0monish's delegated #478 authority accepts D-3/D-6 first-lane refusals. Map only T-2/T-3 implemented options. Other AC-4 branches return `KELD-NATIVE-010`. Expansion needs a spec change and pinned Electron observations.
 - **Owner:** #1189 operator (B-5) with #478 compatibility owner.
-- **Impact:** full options/Save extension unqualified. D-3/D-6 fix first-lane parent/path scope. #1763 gap: outside selected filter group, typed failure instead of Electron-style reply.
+- **Impact:** full options/Save extension unqualified. D-3/D-6 fix first-lane parent/path scope.
 - **Check:** #478 compatibility owner records and reviews first-lane AC-4 cases/refusals before T-2. Expansion needs pinned Windows Electron observations for every AC-4 branch and Save extension.
 
 ### B-4: W2 and role/profile integration

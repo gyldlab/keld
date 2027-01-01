@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Agent playbook router, instruction sizes and unsafe coverage (root AGENTS.md:
+# Agent playbook router, instruction sizes, learnings form and unsafe coverage (root AGENTS.md:
 # `just agents-md`). The one copy of this check: the justfile recipe and the
 # hosted change-router job both run this script (#650).
 set -euo pipefail
@@ -40,6 +40,21 @@ if [[ "${1:-}" == test ]]; then
     fixture
     printf 'x\n' >"$temp/repo/.agents/orphan.md"
     expect "a playbook missing from the index fails" fail
+    learnings() {
+        fixture
+        mkdir -p "$temp/repo/docs/agents"
+        printf '# Learnings\n\nRules.\n\n## ipc\n\n%s\n' "$1" >"$temp/repo/docs/agents/learnings.md"
+    }
+    learnings '- 2026-08-13 [ipc/macos] A fact. (evidence: KEL-1)'
+    expect "a learning under its area passes" pass
+    learnings '- 2026-08-13 [wv] A fact. (evidence: KEL-1)'
+    expect "a learning under another area fails" fail
+    learnings '- 2026-08-13 [ipc] A fact.'
+    expect "a learning without evidence fails" fail
+    learnings $'- 2026-08-13 [ipc] A fact\n  on two lines. (evidence: KEL-1)'
+    expect "a learning on two lines fails" fail
+    learnings "- 2026-08-13 [ipc] $(printf '%0600d' 0) (evidence: KEL-1)"
+    expect "a learning above 600 bytes fails" fail
     # Negative control: an unreadable crate directory is a grep error, not a
     # clean scan. A user who can still read a chmod 000 directory (root) cannot
     # provoke that error, so only this control is skipped, with a note.
@@ -81,6 +96,25 @@ for path in AGENTS.md .agents/*.md docs/agents/workflow.md $(find crates -name A
         fail=1
     fi
 done
+# A search by area returns whole lines, so each learning must be one short line in its area.
+learnings=docs/agents/learnings.md
+if [[ -f "$learnings" ]] && ! LC_ALL=C awk '
+    /^## / { area = substr($0, 4); next }
+    area == "" || /^$/ { next }
+    {
+        tag = $3
+        gsub(/^\[|(\/[a-z]+)?\]$/, "", tag)
+        problem = ""
+        if ($0 !~ /^- 20[0-9][0-9]-[0-9][0-9]-[0-9][0-9] \[[a-z]+(\/[a-z]+)?\] .+ \(evidence: .+\)$/)
+            problem = "use one line: - YYYY-MM-DD [area] fact. (evidence: path, issue, or command)"
+        else if (tag != area) problem = "move [" tag "] under its own heading, not ## " area
+        else if (length($0) > 600) problem = length($0) " bytes, limit 600 (keep one fact in each line)"
+        if (problem != "") { print "error: " FILENAME ":" FNR ": " problem; bad = 1 }
+    }
+    END { exit bad }
+' "$learnings"; then
+    fail=1
+fi
 # A suppression may list other lints or a reason, and rustfmt may split it over lines.
 matcher='(allow|expect)\(.*unsafe_code|^[[:space:]a-z_:,]*unsafe_code[[:space:]]*(,|$)|unsafe[[:space:]]*(extern|fn|impl|trait|\{)'
 # String fixtures — do not plant unsafe in crates/ just to exercise the matcher.

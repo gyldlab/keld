@@ -99,21 +99,6 @@ def inventory_details(data):
     return data, _inspect_inventory(data)
 
 
-def target_digest(inventory, *, package, target, platform, version):
-    """The reviewed digest includes the full target, before case filtering."""
-    _identifier(target.get("name"), "native target name")
-    [binary] = inventory["suite_ids"]
-    cases = [{"binary_id": row["binary_id"], "test_name": row["test_name"],
-              "disposition": "ignored" if group == "ignored" else "selected"}
-             for group in ("selected", "filtered", "ignored") for row in inventory[group]]
-    record = {"schema": "keld.nextest-target-inventory/v1", "nextest_version": version,
-              "profile": "ci", "platform": platform, "package": package, "target": target,
-              "suites": [{"binary_id": binary, "binary_name": target["name"],
-                          "kind": target["kind"], "package_name": package}],
-              "cases": sorted(cases, key=lambda row: row["test_name"])}
-    return hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def _inspect_inventory(data):
     if not isinstance(data.get("rust-build-meta"), dict):
         raise ValueError("missing or invalid rust-build-meta")
