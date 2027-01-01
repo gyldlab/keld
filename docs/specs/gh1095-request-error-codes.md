@@ -2,7 +2,7 @@
 
 Status: approved, r2 at `60280baa`
 ([owner approval](https://github.com/gyldlab/keld/pull/1096#issuecomment-6364741222)).
-r3 (2027-01-01) awaits owner approval: the last non-goal of §1, the TypeScript
+r3 (2027-01-01, delegated by @0monish): the last non-goal of §1, the TypeScript
 line of §4.8 and the deferred tests of §7. No outcome or code changes.
 Linear: GH-1095 (#517; tracker of record; linked from KEL-143) · Revises: KEL-142 §7 ·
 Owner: repository owner · Updated: 2026-10-23
