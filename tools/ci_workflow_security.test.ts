@@ -3848,7 +3848,8 @@ test("consolidated native checks preserve all selected commands and routes", () 
 });
 
 test("Mac router installers run exactly when their native contract is selected", () => {
-  const expected = "needs.changes.outputs.workspace == 'true'";
+  const expected =
+    "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
   const router = "Router and formatter-order contracts with system Bash";
   const job = "macos-router";
 
@@ -3871,7 +3872,7 @@ test("Mac router installers run exactly when their native contract is selected",
     for (const wrong of [
       undefined,
       "false",
-      "needs.changes.outputs.rust == 'true'",
+      "needs.changes.outputs.workspace == 'true'",
     ]) {
       const f = fixture();
       const s = installer(f, tool);

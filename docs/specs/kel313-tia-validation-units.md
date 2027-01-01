@@ -132,12 +132,6 @@ Reuse of earlier test results and single-file test focus were removed on 2027-01
 Reuse was limited to two IPC tests and depended on a hand-updated review commit, so changes to shared IPC code disabled it.
 Focus matched 2 of the 306 latest merged pull requests, both in December 2026.
 Do not add either back without a measurement that shows the saving.
-
-### D-5: macOS tooling contracts
-
-The macOS job runs the router contracts with system Bash only when the router selects the workspace lane.
-Edits to the router, its tests, `justfile`, workflows and unknown paths select that lane.
-The Ubuntu job runs the same contracts for every event. The native check matrix owns macOS doctests when it selects macOS.
 The three Mac shards read the protected check cache without writing.
 
 ## 5. Boundaries

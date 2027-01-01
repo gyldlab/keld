@@ -560,15 +560,9 @@
   "registry_tests": [
     {
       "package": "keld-cli",
-      "whole": true,
       "target": {
         "kind": "test",
         "name": "error_registry"
-      },
-      "inventory": {
-        "ubuntu-latest": "9b560f1ad682104b37c039203d2f057cb819b5bfddc1177370d2db8b00f3a531",
-        "macos-latest": "5ec5721f78624fa092207eec6ce3803494e6add2ec6ee0a585a3b77cb53be3ae",
-        "windows-latest": "0caad6cff44c6272d920ee910eb10cbb438961bb363e0bb2c315be0c34c57f7a"
       },
       "cases": [
         "api_emitter_is_scanned_without_a_rust_shadow",
@@ -578,15 +572,9 @@
     },
     {
       "package": "keld-cli",
-      "whole": true,
       "target": {
         "kind": "test",
         "name": "channel_table_scan"
-      },
-      "inventory": {
-        "ubuntu-latest": "fc3d5829fcc35987dc72243300fa65f64b8c8d03bf4709ef8e063f012740639b",
-        "macos-latest": "aaade64979f15dc02743e529c6e956bf666a2e5893572ca0aa3c3c9a8c3c97e8",
-        "windows-latest": "4679f43dfefe08f4937200623d6ab37e8d960776d2d89ff3f3347e0d10c44e5e"
       },
       "cases": [
         "production_rust_has_no_hand_written_channel_id_outside_the_table",

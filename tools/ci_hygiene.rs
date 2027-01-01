@@ -1071,8 +1071,8 @@ fn check_check_job_os_matrix(text: &str) -> Result<(), String> {
 const DOCTEST_STEP: &str = "cargo test --doc";
 const MAC_DOCTEST_STEP: &str = "macOS documentation-only doctests";
 const MAC_TOOLING_JOB: &str = "macos-router";
-const MAC_WORKSPACE_ROUTE: &str = "needs.changes.outputs.workspace == 'true'";
-const MAC_TOOLING_ROUTE: &str = "${{ needs.changes.outputs.workspace == 'true' || (needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}";
+const MAC_RUST_ROUTE: &str = "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
+const MAC_TOOLING_ROUTE: &str = "${{ needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' || (needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}";
 const MAC_DOCTEST_ROUTE: &str = "needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
 
 fn check_native_mac_tooling_route(block: &str) -> bool {
@@ -1233,7 +1233,7 @@ fn check_workspace_contracts_job(text: &str) -> Result<(), String> {
         || workflow_named_step_direct_value(&mac, router_step, "timeout-minutes").as_deref()
             != Some("20")
         || workflow_named_step_direct_value(&mac, router_step, "if").as_deref()
-            != Some(MAC_WORKSPACE_ROUTE)
+            != Some(MAC_RUST_ROUTE)
         || workflow_named_step_direct_value(&mac, router_step, "shell").as_deref() != Some("bash")
         || workflow_named_step_shell_commands(&mac, router_step).unwrap_or_default()
             != [

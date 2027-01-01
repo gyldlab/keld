@@ -330,13 +330,13 @@ fn valid_workflow() -> String {
             "        run: tools/mermaid_render_check.sh",
             "  macos-router:",
             "    needs: changes",
-            "    if: ${{ needs.changes.outputs.workspace == 'true' || (needs.changes.outputs.doctest == 'true' && !contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}",
+            "    if: ${{ needs.changes.outputs.workspace == 'true' || needs.changes.outputs.doctest == 'true' || (needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')) }}",
             "    name: macOS native tooling contracts",
             "    runs-on: macos-latest",
             "    timeout-minutes: 35",
             "    steps:",
             "      - name: Router and formatter-order contracts with system Bash",
-            "        if: needs.changes.outputs.workspace == 'true'",
+            "        if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')",
             "        timeout-minutes: 20",
             "        shell: bash",
             "        run: |",
@@ -1362,11 +1362,7 @@ fn workspace_contracts_job_is_routed_cross_os_and_executed() {
             "${{ false }}",
             "missing shared Mac route",
         ),
-        (
-            "      - name: Router and formatter-order contracts with system Bash\n        if: needs.changes.outputs.workspace == 'true'\n",
-            "      - name: Router and formatter-order contracts with system Bash\n        if: false\n",
-            "skipped native Mac router proof",
-        ),
+        (MAC_RUST_ROUTE, "false", "skipped native Mac router proof"),
     ] {
         assert!(valid_workflow().contains(old), "{label}");
         let temp = complete_fixture();

@@ -1188,7 +1188,7 @@ class ProductionConsumerTests(unittest.TestCase):
                     output = subprocess.check_output(
                         ["bash", "tools/ci_changes.sh", "github"], cwd=root, text=True,
                         env={**environment, "KELD_CI_EVENT_NAME": "pull_request", "KELD_CI_BASE_SHA": base,
-                             "KELD_CI_HEAD_SHA": head, "GITHUB_SHA": tested, "KELD_CI_PR": "12",
+                             "KELD_CI_HEAD_SHA": head, "GITHUB_SHA": tested,
                              "GITHUB_EVENT_PATH": "", "GITHUB_OUTPUT": ""})
                     selected = dict(line.split("=", 1) for line in output.splitlines())
                     if handover in paths:

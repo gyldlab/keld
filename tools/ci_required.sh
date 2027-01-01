@@ -226,8 +226,7 @@ check_macos_results() {
         if [[ " $3 " == *" keld-host "* ]]; then gui=true; fi
     fi
     require_routed_result "macOS native GUI shards" "$4" "$gui" || return 1
-    # The native check matrix owns macOS doctests when it selects macOS.
-    if [[ "$9" == true || ( "${10}" == true && "$mac" != true ) ]]; then
+    if [[ "$mac" == true || "$9" == true || "${10}" == true ]]; then
         tooling=true
     fi
     require_routed_result "macOS native tooling contracts" "$5" "$tooling" || return 1
@@ -250,15 +249,14 @@ check_macos_results() {
 macos_shard_self_test() {
     local digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     local other=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success success "$digest" "$digest" "$digest" true true >/dev/null || return 1
-    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success skipped "$digest" "$digest" "$digest" false true >/dev/null || return 1
-    check_macos_results true "$ALL_CHECK_OS" "keld-host-extra keld-cli" skipped skipped "" "" "" false false || return 1
+    check_macos_results true "$ALL_CHECK_OS" "keld-cli keld-host" success success "$digest" "$digest" "$digest" false false >/dev/null || return 1
+    check_macos_results true "$ALL_CHECK_OS" "keld-host-extra keld-cli" skipped success "" "" "" false false || return 1
     check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped skipped "" "" "" false false || return 1
     check_macos_results false "$ALL_CHECK_OS" "" skipped skipped "" "" "" false false || return 1
     local result
     for result in skipped cancelled failure missing ''; do
-        if check_macos_results true "$ALL_CHECK_OS" keld-host "$result" skipped "$digest" "$digest" "$digest" false false >/dev/null 2>&1 ||
-            check_macos_results true "$ALL_CHECK_OS" keld-host success "$result" "$digest" "$digest" "$digest" true false >/dev/null 2>&1; then
+        if check_macos_results true "$ALL_CHECK_OS" keld-host "$result" success "$digest" "$digest" "$digest" false false >/dev/null 2>&1 ||
+            check_macos_results true "$ALL_CHECK_OS" keld-host success "$result" "$digest" "$digest" "$digest" false false >/dev/null 2>&1; then
             fail "selected macOS lane accepted '$result'."
             return 1
         fi
@@ -269,19 +267,18 @@ macos_shard_self_test() {
         for invalid in "$other" "" "${digest%a}" "${digest}g"; do
             digests=("$digest" "$digest" "$digest")
             digests[index]="$invalid"
-            if check_macos_results true "$ALL_CHECK_OS" keld-host success skipped "${digests[@]}" false false >/dev/null 2>&1; then
+            if check_macos_results true "$ALL_CHECK_OS" keld-host success success "${digests[@]}" false false >/dev/null 2>&1; then
                 fail "macOS GUI inventory accepted an invalid or inconsistent digest from shard $((index + 1))."
                 return 1
             fi
         done
     done
-    if check_macos_results true "$ALL_CHECK_OS" keld-host success skipped "${digest%a}" "${digest%a}" "${digest%a}" false false >/dev/null 2>&1 ||
-        check_macos_results true "$ALL_CHECK_OS" keld-host-extra success skipped "" "" "" false false >/dev/null 2>&1 ||
+    if check_macos_results true "$ALL_CHECK_OS" keld-host success success "${digest%a}" "${digest%a}" "${digest%a}" false false >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" keld-host-extra success success "" "" "" false false >/dev/null 2>&1 ||
         check_macos_results true "$DOCUMENTATION_CHECK_OS" keld-host skipped success "" "" "" false false >/dev/null 2>&1 ||
-        check_macos_results true "$ALL_CHECK_OS" "" skipped skipped "" "" "" false false >/dev/null 2>&1 ||
+        check_macos_results true "$ALL_CHECK_OS" "" skipped success "" "" "" false false >/dev/null 2>&1 ||
         check_macos_results true '[]' keld-host skipped skipped "" "" "" false false >/dev/null 2>&1 ||
-        check_macos_results true "$ALL_CHECK_OS" keld-host success success "$digest" "$digest" "$digest" false true >/dev/null 2>&1 ||
-        check_macos_results true "$ALL_CHECK_OS" keld-host success skipped "$digest" "$digest" false false >/dev/null 2>&1; then
+        check_macos_results true "$ALL_CHECK_OS" keld-host success success "$digest" "$digest" false false >/dev/null 2>&1; then
         fail "invalid macOS route, missing result, or matching malformed inventories were accepted."
         return 1
     fi

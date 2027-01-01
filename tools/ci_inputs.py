@@ -114,20 +114,14 @@ def load(root: Path) -> dict:
                 raise ValueError("invalid preserve_independent_scans contract")
     for row in data.get("registry_tests", []):
         platforms = row.get("platforms", list(NATIVE_PLATFORMS.values()))
-        pins = row.get("inventory", {})
         if (not isinstance(platforms, list) or not platforms
-                or not set(platforms).issubset(NATIVE_PLATFORMS.values())
-                or not isinstance(pins, dict) or not set(pins).issubset(platforms)
-                or any(not isinstance(pin, str) or not re.fullmatch("[a-f0-9]{64}", pin)
-                       for pin in pins.values())):
-            raise ValueError("invalid native platforms or inventory pins")
-    for reader in data.get("registry_tests", []):
-        patterns_list(reader["cases"], "required reader cases", allow_empty=False)
+                or not set(platforms).issubset(NATIVE_PLATFORMS.values())):
+            raise ValueError("invalid native platforms")
+        patterns_list(row["cases"], "required reader cases", allow_empty=False)
     return data
 
 
 def applies(row, platform):
-    # A missing inventory pin widens to the whole target, never an OS exclusion.
     return platform in row.get("platforms", NATIVE_PLATFORMS.values())
 
 

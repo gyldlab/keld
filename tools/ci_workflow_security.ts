@@ -457,7 +457,7 @@ function checkB3RustCacheWritePolicy(stepsByJob: Map<string, Mapping[]>): void {
 }
 
 const reviewedMacosRouterInstallerIf =
-  "needs.changes.outputs.workspace == 'true'";
+  "needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')";
 
 /** B3: the pinned setup-bun post hook must not save on PR or untrusted pushes. */
 function checkB3BunCachePolicy(stepsByJob: Map<string, Mapping[]>): void {
@@ -2058,7 +2058,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     "macos-gui":
       "34a0c4ce377c44e1001562a6ad2caa7180637df6921147295dad6c477ee49707",
     "macos-router":
-      "1d1101c189f1186302619844a9fe7fc2f04a1b7140cdc1db4e1f8aa7acf92390",
+      "325deb5a9bf7c4d454fa978a53d9842d7d7582f74b0065da7254214d1cf11341",
     "workspace-contracts":
       "fd0a149e9ec4e5eb6b438751e13ec0e161d2cf5f97659a2ed038a303c169951d",
   })) {

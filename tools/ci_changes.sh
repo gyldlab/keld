@@ -1124,7 +1124,7 @@ classify_github_event() {
             base_sha="${KELD_CI_BASE_SHA:-}"
             # Route what this PR changes in the tree actually tested: its merge
             # commit against that merge's own first parent. GitHub can report an
-            # older base, and every main push has its own complete run.
+            # older base. Each main push routes and tests its own changes.
             local source_sha="${KELD_CI_HEAD_SHA:-}" merge="" parent="" source="" extra=""
             read -r merge parent source extra <<<"$(git show -s --format='%H %P' HEAD)" || true
             if [[ "$source_sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$source" == "$source_sha" &&
