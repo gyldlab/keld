@@ -85,10 +85,6 @@ FACT: each external decision cited in this spec, with a verbatim quote. All were
 - [GH481 Windows proposal](https://github.com/gyldlab/keld/issues/481#issuecomment-6686490913): "retiring A clears eligible cached desktop facts; B must acquire fresh facts."
 - [GH481 Windows envelope](https://github.com/gyldlab/keld/issues/481#issuecomment-6800617450): "The scope requires exactly one connected monitor, one available active target and primary bounds at origin"
 - [GH446 caller deadline](https://github.com/gyldlab/keld/issues/446#issuecomment-6962777320): "Decision: approve a 30-second absolute caller deadline, with a 10 + 15 + 5 second decomposition."
-- [GH1186 catalog-key claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855): "Extend exact edit ownership only to" the `KELD-CORE-049` catalog key.
-- [GH1186 generated-corpus claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646939854): "Extend the same bounded W4 expected paths only to the generated `llms-full.txt` consequence"
-
-Inspected source bases are main `df99602ef10abd2cd6f3b5c633ba6d1cffee97bc`, immutable S1 `e09b520eaee1e4bd69bd0bde2137ec52f0fed18a`, and tested W2 PR1403 `fe9a4ab8d69823c8ead58281ab1715a811a75835`. Earlier PR1397/PR1400 applicability checks are historical. Current-head equivalence is recorded below and never implies complete integration or compilation.
 
 The shared S1 parts are on main: the types, the codec, the mirror and the router
 (`packages/@keld/api/src/window-source.ts:230-245`,
@@ -96,8 +92,7 @@ The shared S1 parts are on main: the types, the codec, the mirror and the router
 (`crates/keld-core/src/app_session.rs:9539-9542`). The Windows native capture and its
 selection are missing. Do not import the S1 composition again.
 
-The historical fixture used eleven older shared files. Their Git blobs are in
-`tools/windows_desktop_facts/shared-pin.json:1@d2aaba52caf8e4c17b8dfab7a05b691f9fd1cad6`.
+The Git blobs of the older fixture inputs are in `tools/windows_desktop_facts/shared-pin.json:1@d2aaba52caf8e4c17b8dfab7a05b691f9fd1cad6`.
 
 ## 3. Acceptance criteria
 
@@ -402,19 +397,15 @@ UNKNOWN (§5 boundaries; §7 evidence): Mac and Linux production behavior is not
 Implement the authorized executable proposal only in:
 
 - `docs/specs/gh1186-windows-desktop-facts.md`.
-- `docs/engineering/keld-error-codes.md` and `llms-full.txt`: no longer changed by this PR. Main now carries the approved `KELD-CORE-049` entry that the [catalog-key claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646655855) and [generated-corpus claim](https://github.com/gyldlab/keld/issues/1186#issuecomment-6646939854) once covered.
 - `tools/windows_desktop_facts/`: not landed. The native probe, adapter, test Host/roles, shared-input helper, `EVIDENCE.md` and integration notes stay in PR #1401 history at `d2aaba52c`. Raw receipts stay at `99642ad3f`. The #1531 integration brings the tests that it needs.
 - Owned session evidence under the common Git closeout directory.
 
 Do not edit these paths in this work:
 
-- the worktree of the lead;
 - `crates/keld-wv/src/webview2/mod.rs` and `crates/keld-core/src/app_session.rs`;
-- Host lifecycle, main and release paths;
+- Host lifecycle, main and release paths, and the BrowserWindow implementation;
 - root Cargo manifests and the lockfile;
-- the shared mirror and transport;
-- generated public contracts;
-- the BrowserWindow implementation.
+- the shared mirror, transport and generated public contracts.
 
 No product file imports the fixture. You may read exact sources and check if a patch applies.
 
@@ -500,8 +491,7 @@ Refresh uses the two reviewed scale and theme events with current-reader fencing
 A changed snapshot advances the epoch. A refresh never resets it.
 Ready, the watchdog, the 30-second caller deadline and role retirement stay unchanged.
 
-### Q-5: Shared S1 source (resolved)
-The shared S1 parts are on main (§2). Windows needs only its selection and native capture.
+### Q-5: Shared S1 source (resolved: on main, §2)
 
 ### Q-6: Qualify the integration
 The #1531 owner composes the first-Init seam on the current release baseline.
