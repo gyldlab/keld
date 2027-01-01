@@ -328,7 +328,8 @@ pub enum AppWindowEvent {
         observed_at: Instant,
     },
     /// Complete actual `AppKit` sample, or explicit unavailable result.
-    /// Sent from genuine Init before `HostInitialized`; never a user-supplied fact.
+    /// Sent from genuine Init before `HostInitialized`, then after each OS appearance or
+    /// display change; never a user-supplied fact.
     #[cfg(target_os = "macos")]
     DesktopObserved {
         /// An owned native observation, with no platform handles retained.

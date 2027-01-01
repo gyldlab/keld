@@ -187,10 +187,10 @@ The permission review of the implementing PR confirms this.
 
 ### B-1: The desktop sample never refreshes
 
-- **Status:** open
+- **Status:** closed
 - **Owner:** GH-481.
-- **Impact:** OS theme and display changes never reach the app. Blocks AC-2, AC-4 and AC-7.
-- **Check:** A second sample after Init gives an event and no fatal command.
+- **Impact:** None now. Before the fix, OS theme and display changes never reached the app.
+- **Check:** `a_desktop_change_after_init_reaches_the_app` passes.
 
 ### B-2: Zettlr theme subscription
 

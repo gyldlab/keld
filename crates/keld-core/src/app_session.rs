@@ -5558,7 +5558,7 @@ fn receive_initial_milestone(
 fn receive_initial_milestone_with_native_order(
     events: &Receiver<AppWindowEvent>,
     watch: Option<&OnceLock<Instant>>,
-    #[cfg(target_os = "macos")] first_desktop_allowed: bool,
+    #[cfg(target_os = "macos")] desktop_allowed: bool,
 ) -> InitialMilestoneReceive {
     let before_receive = watch.and_then(|clock| clock.get().copied());
     let poll = initial_milestone_poll(before_receive, Instant::now());
@@ -5580,7 +5580,7 @@ fn receive_initial_milestone_with_native_order(
     let deadline = watch.and_then(|clock| clock.get().copied());
     match received {
         #[cfg(target_os = "macos")]
-        Ok(AppWindowEvent::DesktopObserved { .. }) if !first_desktop_allowed => {
+        Ok(AppWindowEvent::DesktopObserved { .. }) if !desktop_allowed => {
             InitialMilestoneReceive::UnexpectedDesktop
         }
         Ok(AppWindowEvent::HostInitialized { observed_at })
@@ -5593,8 +5593,7 @@ fn receive_initial_milestone_with_native_order(
                 let native_init = matches!(event, AppWindowEvent::HostInitialized { .. });
                 #[cfg(target_os = "macos")]
                 let native_init = native_init
-                    || first_desktop_allowed
-                        && matches!(event, AppWindowEvent::DesktopObserved { .. });
+                    || desktop_allowed && matches!(event, AppWindowEvent::DesktopObserved { .. });
                 !native_init && Instant::now() >= at
             }) =>
         {
@@ -5636,8 +5635,7 @@ fn receive_ordered_initial_window_events(
             events,
             until_init.map(|(clock, _)| clock),
             ready_trigger == AppReadyTrigger::HostInitialized
-                && !init_seen.get()
-                && !desktop_seen.get(),
+                && (init_seen.get() || !desktop_seen.get()),
         );
         let event = match received {
             InitialMilestoneReceive::Event(event) => {
@@ -5686,8 +5684,7 @@ fn forward_native_desktop_sample(
     facts: Option<keld_wv::AppDesktopFacts>,
 ) -> Result<(), HostAppError> {
     if ready_trigger != AppReadyTrigger::HostInitialized
-        || init_seen.get()
-        || desktop_seen.replace(true)
+        || (!init_seen.get() && desktop_seen.replace(true))
     {
         Err(app_detail(
             "initial UI milestone",

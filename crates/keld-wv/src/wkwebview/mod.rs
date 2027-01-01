@@ -54,6 +54,7 @@ use crate::{ApplicationNameForUserAgent, WebviewId};
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 mod application_name_fixture;
 mod macos_bridge;
+mod macos_desktop;
 mod macos_document;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 pub use macos_document::MacNativeDocumentFixture;
@@ -322,6 +323,8 @@ enum WkUserEvent {
     Renderer(RendererBridgeOutcome),
     // An AppKit Quit intent is never an accepted terminal command.
     NativeQuitRequested,
+    // The OS appearance or display layout changed; the loop takes a fresh sample.
+    DesktopChanged,
     RendererCustody,
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     PreloadFixtureSnapshot {
@@ -742,6 +745,7 @@ impl WkWebViewEngine {
         };
         let proxy = event_loop.create_proxy();
         let native_quit = macos_termination::NativeQuitBridge::bind(main_thread, proxy.clone())?;
+        let _desktop_changes = macos_desktop::DesktopChanges::observe(main_thread, proxy.clone());
         let resource_wake = proxy.clone();
         let stop_bridge = Arc::new(AtomicBool::new(false));
         let stop_for_bridge = Arc::clone(&stop_bridge);
@@ -868,6 +872,21 @@ impl WkWebViewEngine {
                     fatal_in_loop.store(true, Ordering::Release);
                     terminal_requested = true;
                     destroy_renderer_bridges(&mut renderer_bridges);
+                }
+            }
+            // Core drops a sample that equals the last one. A failed sample keeps the
+            // last good values, because a display change can pass through zero screens.
+            if matches!(&event, Event::UserEvent(WkUserEvent::DesktopChanged))
+                && host_init_emitted
+                && !terminal_requested
+            {
+                match managed_windows::capture_desktop() {
+                    Ok(facts) => {
+                        let _ = events.send(AppWindowEvent::DesktopObserved { facts: Some(facts) });
+                    }
+                    Err(error) => {
+                        eprintln!("KELD-CORE-049: desktop change was not sampled: {error}");
+                    }
                 }
             }
             let terminal = is_terminal_app_event(&event) || terminal_requested;
