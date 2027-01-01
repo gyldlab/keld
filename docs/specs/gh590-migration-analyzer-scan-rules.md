@@ -67,9 +67,9 @@ The GH-497 spec owns the output and report contract. It is a draft on `main`.
 - **When:** discovery freezes the scan input set.
 - **Then:** the report names each excluded or unstable input and refuses complete-scan qualification.
 - **Negative control:**
-  - **Single fault:** omit the outside-root exclusion from the result.
-  - **At-risk precondition:** an enumerated source points outside the admitted root.
-  - **Expected RED:** the frozen-input oracle contains a missing disposition.
+  - **Single fault:** follow the outside-root link.
+  - **At-risk precondition:** the link points to a readable sentinel file outside the admitted root.
+  - **Expected RED:** the sentinel bytes enter the census.
 
 ### AC-3: import identity follows bindings
 
@@ -117,6 +117,7 @@ The GH-497 spec owns the output and report contract. It is a draft on `main`.
 - **Given:** a member row has a different OS, runtime, semantic case, or source digest.
 - **When:** classification queries the approved matrix.
 - **Then:** the call site stays unclassified for that unmatched dimension.
+  The target OS and runtime are caller options. When one is absent, that dimension is unmatched.
 - **Negative control:**
   - **Single fault:** accept a row using only the member name.
   - **At-risk precondition:** a same-name row exists for a different platform.
@@ -215,6 +216,7 @@ Record every excluded directory and why.
 Do not claim analysis of excluded dependencies.
 A discovered import into an excluded tree remains an unresolved dependency edge.
 The analyzer does not install or recursively execute packages.
+A native module found only in a manifest or lockfile is reported as unqualified, binary not inspected.
 
 ### D-3: parser and binding decision
 
@@ -292,7 +294,8 @@ Expected lists must not come from the scanner under test.
 | `method-channel-mismatch` | Send with handle-only registration | No method-compatible candidate | Security |
 | `wrong-side-channel` | Preload send with only renderer-side on; main-side on control | Zero main-bound candidates for wrong side; valid side yields static candidate only | Security |
 | `webprefs-defaults` | Missing and explicit five security fields | Record pinned defaults, then classify effective interactions | Security |
-| `node-sandbox-override` | Node integration true, sandbox omitted; default/false controls | Explicit unsandboxed blocker for true; controls retain default sandboxing | Security |
+| `node-sandbox-override` | `nodeIntegration` or `nodeIntegrationInWorker` true, `sandbox` omitted; default/false controls | Explicit unsandboxed blocker for each; controls retain default sandboxing | Security |
+| `sandbox-global-switch` | `app.enableSandbox()`, a `no-sandbox` switch, and a conditional use of each | `enableSandbox` overrides window values; `no-sandbox` is a blocker; conditional use is manual | Security |
 | `webview-false` | `webviewTag:false` and attachment prevention | No positive webview-use claim | Security |
 | `unsafe-webprefs` | Effectively disabled sandbox, isolation, or web security | Blocker, never an allowed generated setting | Security |
 | `engine-scheme` | Custom scheme without proven privilege registration | Engine blocker and source locations | Engine |
@@ -301,6 +304,10 @@ Expected lists must not come from the scanner under test.
 | `external-url-dynamic` | Dynamic `shell.openExternal` URL | Unresolved destination, manual decision | Security |
 | `updater-provider-literal` | Closed literal provider object | Build-time mappable observation, no feed authority | Compatibility |
 | `updater-feed-runtime` | Runtime-derived update feed | Never translate into privileged updater input | Security |
+| `dropped-inputs` | `disableBlinkFeatures`, a Chromium switch and a literal `setFeedURL` value | Each is reported with its reason (GH-497 M13) | Compatibility |
+| `window-identity` | One literal and one computed window identity | Literal is a finding; computed is unresolved with its location (GH-497 B10) | Security |
+| `package-manifest` | `electron` dependency, `electron-updater` dependency and Electron scripts | Each is located for the writer; no edit | Compatibility |
+| `local-electron-path` | Literal root `compilerOptions.paths.electron` | Located as a removal candidate | Compatibility |
 | `builder-yaml` | YAML config without an approved parser | Manual, unparsed, no inferred clean result | Compatibility |
 | `forge-eval-trap` | Config calls or hooks with side effects | Inspect syntax only, never invoke | Compatibility |
 | `jsonc-preserve` | Comments, quoted URLs, trailing commas | Shared stripping or explicit manual result | Compatibility |
@@ -311,8 +318,9 @@ The five security fields are `nodeIntegration`, `contextIsolation`, `sandbox`, `
 Do not substitute remembered defaults or another Electron version.
 Classify effective settings after applying interactions, not five independent nominal defaults.
 At the pinned [Electron WebPreferences contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/structures/web-preferences.md#L22-L28),
-`nodeIntegration:true` disables renderer sandboxing even when `sandbox` is omitted.
-The `node-sandbox-override` oracle requires an explicit unsandboxed security blocker; ignoring only that interaction must fail it.
+`nodeIntegration:true` disables renderer sandboxing when `sandbox` is omitted.
+The [source at that pin](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/web_contents_preferences.cc#L89-L97) does the same for `nodeIntegrationInWorker:true`, and an explicit `sandbox` value wins over both.
+The `node-sandbox-override` oracle requires an explicit unsandboxed security blocker; ignoring either interaction must fail it.
 Default options and explicit `nodeIntegration:false` are healthy sandbox controls at that pin, not proof of whole-app safety.
 Unresolved settings or version interactions remain manual/unclassified, never an allowed generated setting.
 
@@ -412,7 +420,7 @@ FACT: no runtime, parser, or native test ran for this document.
 
 - **Run:** GitHub GET of the cited files, #590/#498/#592, and PR #1172/#1278.
 - **n:** one pinned source inspection per cited file and one live issue snapshot.
-- **Environment:** cloud source review on 2026-11-05 at the header commit.
+- **Environment:** cloud source review on 2026-11-05 at `0eb3ce203`. The 2027-01-02 update re-read the files in section 2 at the header commit.
 - **Limits:** source inspection proves neither implemented migration nor successful fixture execution.
 
 ### E-2: dependency discovery receipt
