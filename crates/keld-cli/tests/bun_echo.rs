@@ -1,6 +1,9 @@
 //! Dev session integration: Bun main + kipc echo (no window).
 
-#![allow(clippy::expect_used)] // extra test crate: expect is the assertion oracle
+#![allow(
+    clippy::expect_used,
+    reason = "extra test crate: expect is the assertion oracle"
+)]
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -469,15 +472,19 @@ fn spawn_generated_main_with(
     executable: &OsStr,
     preserve_input_spelling: bool,
 ) -> ObservedChild {
-    let (mut command, output_root) =
-        generated_main_command(project, link, executable, preserve_input_spelling);
+    let (mut command, output_root) = generated_main_command(
+        project,
+        link,
+        Command::new(executable),
+        preserve_input_spelling,
+    );
     spawn_observed(&mut command, &output_root)
 }
 
 fn generated_main_command(
     project: &Path,
     link: &str,
-    executable: &OsStr,
+    mut command: Command,
     preserve_input_spelling: bool,
 ) -> (Command, PathBuf) {
     let project = if preserve_input_spelling {
@@ -486,7 +493,6 @@ fn generated_main_command(
         std::fs::canonicalize(project).expect("canonical generated project")
     };
     let main = project.join("src/main.ts");
-    let mut command = Command::new(executable);
     command
         .arg("run")
         .arg(&main)
@@ -804,28 +810,32 @@ fn created_template_entrypoint_matches_through_a_short_path_alias() {
 #[cfg(unix)]
 #[test]
 fn generated_main_launch_preserves_supplied_path_spelling() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().expect("tempdir");
     create_project(dir.path(), "app").expect("create");
     let project = dir.path().join("app").join("..").join("app");
     let canonical = std::fs::canonicalize(&project).expect("canonical generated project");
     assert_ne!(project, canonical, "control spelling must be distinct");
 
-    let recorder = dir.path().join("record-bun");
-    std::fs::write(
-        &recorder,
-        "#!/bin/sh\ngate=\nprintf 'KELD669_STARTED\\n'\nIFS= read -r gate || exit 64\n[ \"$gate\" = RECORD ] || exit 65\nprintf 'main=%s\\n' \"$2\"\nprintf 'launch_main=%s\\n' \"$KELD185_LAUNCH_MAIN\"\nprintf 'launch_cwd=%s\\n' \"$KELD185_LAUNCH_CWD\"\nprintf 'runtime_cwd=%s\\n' \"$(pwd -P)\"\nprintf 'KELD669_COMPLETE\\n'\n",
-    )
-    .expect("write process-boundary recorder");
-    let mut permissions = std::fs::metadata(&recorder)
-        .expect("recorder metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&recorder, permissions).expect("make recorder executable");
+    // Launch the shell directly so this spelling check needs no temporary executable.
+    // The command name fills $0, leaving the helper's run and main arguments at $1 and $2.
+    let mut recorder = Command::new("/bin/sh");
+    recorder.args([
+        "-c",
+        r#"gate=
+printf 'KELD669_STARTED\n'
+IFS= read -r gate || exit 64
+[ "$gate" = RECORD ] || exit 65
+printf 'main=%s\n' "$2"
+printf 'launch_main=%s\n' "$KELD185_LAUNCH_MAIN"
+printf 'launch_cwd=%s\n' "$KELD185_LAUNCH_CWD"
+printf 'runtime_cwd=%s\n' "$(pwd -P)"
+printf 'KELD669_COMPLETE\n'
+"#,
+        "record-bun",
+    ]);
 
     let (mut command, output_root) =
-        generated_main_command(&project, "unused-app-link", recorder.as_os_str(), true);
+        generated_main_command(&project, "unused-app-link", recorder, true);
     command.stdin(Stdio::piped());
     let mut child = spawn_observed(&mut command, &output_root);
     let deadline = Instant::now() + Duration::from_secs(2);

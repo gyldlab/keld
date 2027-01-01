@@ -1,209 +1,142 @@
-# AGENTS.md — Keld invariant floor
+# AGENTS.md — Keld rules
 
-Desktop framework: Rust host (windows/webviews/native); JS/TS main and named compat
-roles on supervised Bun children; kipc IPC; generated, host-enforced default-deny;
-Electron compatibility through `@keld/electron` + `keld migrate`.
+Keld is a desktop framework. A Rust host owns windows, webviews and native calls. JS/TS
+code runs in supervised Bun children. The two sides talk through kipc. The host enforces
+generated, default-deny permissions. `@keld/electron` and `keld migrate` give Electron
+compatibility.
 
-**MUST**, **MUST NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** use RFC 2119 meaning
-in agent-facing files. Architecture specs remain prose.
+These rules bind every task. MUST and MUST NOT mark hard rules. Other rules are the
+default: if you do not follow one, state the reason.
+
+## Engineering principles
+
+Write the least code that solves a real problem. Apply these rules in order, before you
+write code and again before you push.
+
+1. **YAGNI.** Show where the problem occurs in Keld: a failure, a caller or a spec line.
+   If you cannot show it, do not write code for it. A threat in architecture 03 is real.
+2. **Delete first.** Look for code, config or text to remove. Removal is a complete fix.
+3. **Reuse.** Use Bun, Cargo, the OS or existing Keld code before you add your own.
+4. **KISS.** Choose the option that a new contributor understands in one read.
+   Do not add an option, layer or abstraction that has one caller.
+5. **DRY.** Keep one owner for each rule, schema, check and constant. Fix the owner.
+6. **Consistency.** Copy the pattern of the nearest code. Change a pattern everywhere or
+   nowhere.
+7. **Root cause.** Fix the cause, not the symptom. If a fix makes the code larger, look
+   for a simpler cause first.
+8. **Proportion.** Keep a check smaller than the thing that it protects. Do not test the
+   wording of a document. Do not guard against tools that Keld does not use.
+
+If you cannot explain in one sentence why a new file must exist, do not add it.
+
+## Atomic problem solving
+
+Use this for a design, a diagnosis or a review that is not obvious. Think; do not write a
+report.
+
+1. Divide the problem into atomic units.
+2. For each unit, name the component, check that it is independent, and verify it with
+   evidence.
+3. Then combine the units into the answer. If a verified unit contradicts the answer,
+   correct the answer.
 
 ## Ground truth
 
-- Specs: `docs/architecture/01..07-*.md`; audits: `docs/audits/README.md`; research: nested `docs/research/` checkout.
-- [`llms.txt`](llms.txt) is the compact generated index; [`llms-full.txt`](llms-full.txt)
-  is its ordered corpus. Included-source changes MUST pass `just llms-check`.
-- Code/spec mismatch is a bug in one. Fix both in the same PR or state the blocker;
-  MUST NOT drift silently.
-- Features require an approved `docs/agents/spec-template.md` spec plus a tracker issue.
-  `docs/agents/workflow.md` owns execution; routed review/coordination playbooks own
-  their operational rules.
-- Read nearest crate `AGENTS.md` before editing there.
+- An assumption is not evidence. This includes your memory, a code comment, an old issue and
+  another agent's report. Before you build on a claim, open its primary source:
+  - Keld behavior: the current code, and a test or a run.
+  - A tool, an OS or an API: its official documentation or source code, at the version that
+    Keld uses.
+  - A method or a number: the original paper, the standard, or your own measurement.
+- Try to disprove the claim before you use it. MUST NOT present an unproved claim as fact:
+  write `unknown` and name the check that decides it.
+  [`.agents/research.md`](.agents/research.md) has the steps.
+- Specs are `docs/architecture/01..07-*.md`. If code and spec disagree, one has a bug. Fix
+  both in the same PR, or name the blocker.
+- [`product-status.tsv`](docs/engineering/product-status.tsv) owns what works today.
+  [`product-status.md`](docs/engineering/product-status.md) is its generated view.
+- `llms.txt` and `llms-full.txt` are generated. Run `just llms` after you change a source.
+- A feature needs an approved spec ([`.agents/specs.md`](.agents/specs.md)) and a tracker
+  issue. A bug fix needs a regression test, not a spec.
 
-## Instruction loading and routing (MUST)
+## Load only what the task needs
 
-- `.agents/index.md` is the only task router. Load only matching playbooks.
-- Load classes are `always` (root/nested AGENTS), `routed` (exact task trigger), and
-  `evidence` (search/slice only; never mandatory full-read).
-- Before implementation or review, query only relevant areas in
-  `docs/agents/learnings.md`; use bounded query/slices only.
-- Any new or changed agent instruction MUST follow `.agents/instructions.md`: one owner,
-  load class, exact trigger, byte/token delta, representative eval, and rollback.
-- `just agent-context` is required for agent-instruction changes. Agents MUST refuse an
-  over-budget `always` chain, unknown instruction file, missing route, duplicate owner,
-  hollow file, or unexplained budget increase.
-- External research, Prompt Tracker, MemPalace, private research, and public benchmark
-  rules are owned by `.agents/research.md` and `.agents/memory.md`, not this floor.
+- Read the nearest crate `AGENTS.md` before you edit a crate. It adds rules to this file.
+- [`.agents/index.md`](.agents/index.md) routes each task to its playbook.
+- Search `docs/agents/learnings.md` by area. Do not read the full file.
 
-## Directness and scope
+## Continue or ask
 
-- Lead with evidence; disagree when code, specs, OS contracts, or primary sources do.
-- State uncertainty and missing proof; MUST NOT present inference as fact.
-- Fix the root cause, keep scope bounded, and park adjacent cleanup.
-- Ask one focused question only when a user-owned choice materially changes the result;
-  otherwise take the smallest reversible path.
-- For a defect, blocker, failed predicate, incomplete result, or user-owned decision,
-  agents MUST explain in plain language the task, what and why happened with evidence
-  and explicit unknowns, impact and what can still proceed, and who can act. A bare
-  ticket ID or label is insufficient.
-- Give an immediate resolution path: ordered actions; exact location, command,
-  comment, decision, or link when known; and the first observable completion check. If
-  the owner is unknown, say so and give the first identification action. Separate any
-  required user action from work the agent can continue.
-- For a genuine user decision, give meaningful options, consequences, and a
-  recommendation. MUST NOT assert an access or tooling requirement without evidence or
-  re-request granted approval. Suggested steps do not expand authority. A problem-only
-  handoff is incomplete. Routine success stays concise; do not force fixed headings.
+- Continue without a question when the step is reversible and in scope.
+- Ask one question when only the user can decide and the answer changes the result. Give
+  the options and a recommendation.
+- MUST NOT delete user work, publish, release or widen scope without
+  explicit approval. `.agents/coordination.md` owns merge authority.
+- MUST NOT commit secrets or edit `.env*`.
 
-## Atomic problem-solving protocol (MUST)
+## Reports
 
-Before selecting a design, answer or fix for any non-trivial design, diagnosis, review
-or implementation, agents MUST decompose the problem into atomic reasoning units. This
-is a decision input, not a retrospective explanation. Small obvious tasks MAY record it
-concisely, but no boundary or gate failure may skip it.
+These rules apply to every PR, issue, review and chat text. The reader is a person who must
+decide.
 
-1. **Decompose before deciding (MUST).** Split the problem into decision-bearing atoms
-   small enough that one observable can falsify each atom without relying on the final
-   conclusion.
-2. **State the logical component (MUST).** Each atom MUST name its owner, boundary and
-   inputs/outputs, failure mode, and observable contract.
-3. **Validate independence (MUST).** Changing or falsifying one atom MUST NOT silently
-   alter another. Hidden coupling MUST be promoted into its own atom or an explicit edge
-   between atoms.
-4. **Verify correctness (MUST).** Each atom MUST have direct evidence or a falsifiable
-   test or negative control. Prose, comments, mocks, or another atom's pass are not proof
-   of that atom.
-5. **Synthesize only after proof (MUST).** Agents MUST NOT synthesize an answer, design
-   or fix until every decision-bearing atom is passed, explicitly unknown, or named as a
-   blocker. If the synthesis contradicts a passed atom, agents MUST stop and correct the
-   model; they MUST NOT average away the contradiction.
-
-Performance decompositions MUST separate census, work, queue/copy, clock, statistic and
-artifact. Security decompositions MUST separate identity, authentication, authorization,
-OS containment, lifecycle/revocation and evidence provenance.
-
-Enforcement: `just atomic-protocol` validates the canonical stages and the narrower
-workflow, testing and routing references. It MUST pass after changing any of those files.
-
-## Engineering principles — non-negotiable
-
-For every architecture, public-contract, process, IPC, permission, lifecycle or
-performance design change, agents MUST apply first-principles systems engineering and
-DRY before choosing a design or writing code. Familiar framework shapes, a larger
-language rewrite, and a passing happy path are not evidence that a design is correct,
-secure or fast. For smaller changes, agents MUST state `No boundary change` when that
-distinction would otherwise be ambiguous.
-
-1. **Start from facts, not analogies.** Apply the Atomic problem-solving protocol above.
-   For Keld architecture and public-contract work, the atoms MUST cover ownership,
-   process, memory, I/O, lifecycle, trust and failure facts: who owns each handle, who
-   can mint each identity, what can crash independently, where copies/queues occur, and
-   what observable contract proves the result. An unmeasured performance claim or an
-   uncited platform assumption MUST NOT decide architecture.
-2. **Reuse before rewrite.** Agents MUST search for and evaluate the existing shared
-   abstraction, platform primitive, verified upstream facility and generated contract
-   before adding a replacement. A rewrite is permitted only when the existing option
-   cannot meet a named correctness, security, ownership or measured-performance
-   requirement. An approved spec—or, for a bug fix governed by an existing spec, the
-   PR—MUST record the rejected alternative and preserve a compatibility fallback whenever
-   the published contract requires one.
-3. **One rule, one owner, one source of truth.** Agents MUST NOT duplicate policy,
-   schema, permission checks, wire parsing, lifecycle state, platform shims or helpers
-   because a shared implementation is inconvenient. Fix or extend the owning
-   abstraction with tests. Parallel copies, mirrored constants and diverging fallback
-   paths are defects, not expedient implementation choices.
-4. **Performance is an outcome, not a language property.** Rewriting an API in Rust,
-   adding shared memory, or removing a runtime does not by itself prove improvement.
-   Agents MUST establish semantic equivalence and use an attributed, reproducible
-   benchmark before claiming or retaining a performance-motivated replacement. The
-   baseline remains the simpler correct path until a measured end-to-end gain justifies
-   added complexity.
-5. **Reject violations at the boundary.** A design or PR that violates these rules MUST
-   stop for correction; agents MUST NOT hide it behind a local workaround, flag, special
-   case or broad permission. If the shared abstraction itself is wrong, propose its
-   smallest root-cause fix in an approved spec. Human review may choose a different
-   architecture, but it MUST record the new invariant rather than grant an undocumented
-   exception.
-
-## Repo map
-
-Repository Current/Target/Evidence status is owned by the tracked
-[`product-status.tsv`](docs/engineering/product-status.tsv) source ledger; the
-[`product-status.md`](docs/engineering/product-status.md) file is its generated view.
-Workspace membership is owned by `Cargo.toml`; package roles and public contracts remain
-path-local.
-
-Crate invariants in `AGENTS.md`: `wv`, `ipc`, `guard`, `compat`, `runtime`,
-`core`, `host`, `cli`, `update`, `native`. MUST NOT add hollow agent files.
+- Start with the result or the question, in plain words.
+- Use a table to compare two or more things. Use one small Mermaid diagram when order,
+  branches, states or structure are hard to follow in text. Select its type from
+  [`.agents/docs.md`](.agents/docs.md). One sentence needs no diagram.
+- Link the evidence one time. Leave out logs, hashes, old status and what the diff or the
+  checks tab shows. A verdict, a fix or a handoff names its commit.
+- Update your last status comment. Do not post a new one.
+- Aim for these limits in words: PR or issue body 200, finding 90, reply 50, other comment 100. MUST
+  NOT drop a finding, a blocker or a check that you did not run to meet a limit.
+- Separate facts from inference. MUST NOT claim a check, OS or path that you did not run.
+- For a blocker, say what failed, the evidence, who can act, and the next step.
 
 ## Verification floor
 
-- Routine `just ci` routes Mermaid when relevant; `just ci-full` forces all diagrams.
-  New behavior MUST have tests.
-- Before done, agents MUST run and report actual format, warning-denied workspace clippy,
-  and workspace test output. Conditional gates use `.agents/index.md`; MUST NOT claim
-  unrun OS/path passed.
-- Tests, failures, CI, docs/rendering, and dependency changes MUST load their routed
-  playbook before selecting a fix or proof.
+- New behavior MUST have a test. For a bug, first make a test that fails without the fix.
+- Before you finish a code change, you MUST run format, clippy with `-D warnings`, and the
+  workspace tests. `just ci` runs all of them. Report the actual result.
+- If a local check fails for a reason outside your change, name it. Hosted CI then decides.
+- MUST NOT weaken a test, skip a gate, widen a permission to make code pass, or hide a
+  failure with a retry or a sleep.
 
 ## Rust, TypeScript, and naming
 
-- Rust lints are workspace-owned. A new `allow` needs inline justification.
-- Production `unsafe`: exact paths/operations sanctioned by the nearest crate
-  `AGENTS.md` only; sole allowlist, no crate-wide grant. KEL-89:
-  [Native T3/T4](crates/keld-native/AGENTS.md).
-  Each denies `unsafe_op_in_unsafe_fn` and carries local `// SAFETY:` proofs.
-  New production paths require issue-scoped root/nested owner updates plus
-  independent `unsafe` gate evidence on the exact final diff; tests follow their
-  nearest owner.
-- Libraries MUST NOT add `unwrap`/`expect`/`panic!`. Typed errors are hand-written
-  `Display` + `KELD-*` fix guidance; test and `keld-cli` top-level invariants may expect.
-- Hot kipc/event-loop/guard paths use callbacks/state machines: no async runtime or
-  steady-state allocation. Async is cold-tooling only.
-- Dependencies are std-first, minimal, workspace-pinned and always a review gate.
-- Document public Rust. Strict TS: [Bun check](docs/specs/gh1091-bun-native-tooling.md#4-design).
-  No public `any` or generated-package hand edits. `@keld/electron`: no runtime Electron.
-- Names: crates `keld-*`, libs `keld_*`, npm `@keld/*`, protocol `KI*`. Config names are
-  only `keld.config.ts`, `keld.permissions.jsonc`, `keld.build.ts`, `keld.compat.ts`.
+- `Cargo.toml` owns the Rust lints. An `allow` needs a reason.
+- Production `unsafe` MUST stay in the paths and operations that the nearest crate
+  `AGENTS.md` lists. Each block needs a `// SAFETY:` proof. A new path needs a change to
+  that list and an independent review.
+- Library code MUST NOT use `unwrap`, `expect` or `panic!`. Return a typed `KELD-*` error
+  that tells the user the fix. Tests and the `keld-cli` top level may use `expect`.
+- Hot paths (kipc, event loop, guard) use state machines: no async, no steady-state
+  allocation. Use async only in cold tooling.
+- Use `std` before a dependency. Pin a new dependency in the workspace.
+- Document public Rust. Use strict TypeScript, no public `any`. Do not edit generated
+  files. `@keld/electron` has no runtime Electron dependency.
+- JS/TS tooling is Bun only.
+- Names: crates `keld-*`, libs `keld_*`, npm `@keld/*`, protocol `KI*`. The only config
+  names are `keld.config.ts`, `keld.permissions.jsonc`, `keld.build.ts` and
+  `keld.compat.ts`.
 
 ## Security, performance, and review gates
 
-- Default-deny is sacred: MUST NOT bypass `keld-guard`. Dev-permissive exists only under
-  `keld dev` + recorder; release refuses it.
-- Perf claims use attributed reproducible measurements; >5% regression needs a written
-  waiver and benchmarks. Budgets: architecture 01 §5.
-- Threat-model location and current/target status follow the owning crate documentation;
-  `crates/keld-guard/AGENTS.md` points to architecture 03. Do not claim an absent document exists.
-- PRs list these five review gates (or `none`): `unsafe`, public API, permission model,
-  dependency addition, wire protocol. Review gates require named independent security
-  or architecture evidence under the standing repository-owner delegation in
-  `.agents/coordination.md`; they do not require a human-only actor.
+- Default-deny: code MUST NOT bypass `keld-guard`. The dev-permissive profile exists only
+  under `keld dev`, and release refuses it.
+- A performance claim needs a reproducible measurement. A regression above 5% needs a
+  written waiver. Architecture 01 §5 owns the budgets.
+- A PR lists the review gates that it touches, or `none`: `unsafe`, public API,
+  permission model, dependency addition, wire protocol. Each gate MUST have a named
+  independent review of the final diff.
 
 ## Working invariants
 
-- Tests are contracts. Compat lands a conformance entry first; bugs land a regression
-  test before the fix. Anti-flake/test shape belongs to `.agents/testing.md`.
-- MUST NOT land `todo!()`/`unimplemented!()`/stubs. Keep one concern per PR.
-- Before implementation: grep/reuse the codebase, read the governing spec and nearest
-  crate rules, query relevant learnings, inspect the pin-to-`origin/main` delta and open
-  work, then load `docs/agents/workflow.md` through `.agents/index.md` before the first
-  edit.
-- Keld protects four uniques only: prebuilt host; supervised Bun process family with
-  zero ambient OS authority per strict-profile principal; kipc; generated host-enforced
-  default-deny. MUST NOT invent a fifth.
-- A change is architecture only if it changes handle ownership, crash ownership, or
-  principal minting. Evidence from frameworks/platform loops is fact, not a template.
-- Reuse before adding crates/helpers/files. If Phase 2 can ship without it, or it exists
-  only to look complete, YAGNI forbids it. No 100-crate graph or unimplemented trait API.
-- Fix causes, not symptoms. MUST NOT swallow faults, retry deterministic failures,
-  sleep-sync, hard-code callers, duplicate helpers/policy, widen permissions, weaken
-  tests, skip gates, add lint bypasses, or regenerate artifacts from a stale generator.
-- When the correct fix is out of scope, stop and name the cause/fix. A disclosed blocker
-  is acceptable; a workaround or unverified completion claim is not.
-- Nested agent rules add constraints and never silently weaken root. `just agents-md`
-  enforces the current nested allowlist and unsafe coverage.
-- Workflow/Linear/worktree/OS/PR/CodeRabbit/CI/docs/research details are conditional and
-  MUST be loaded through `.agents/index.md`; they MUST NOT be re-copied into this floor.
-- Non-obvious reusable facts (>10 minutes saved) go to the relevant-area learning log
-  after grep/dedupe; `docs/agents/learnings.md` is evidence, not default context.
-- MUST NOT commit secrets or edit `.env*`. Destructive operations and merge authority
-  remain explicit; following a workflow never broadens user authorization.
+- Keld protects four things: the prebuilt host; supervised Bun processes without ambient
+  OS authority in the strict profile; kipc; host-enforced default-deny. MUST NOT add a
+  fifth.
+- A change is architecture only if it changes who owns a handle, who owns a crash, or who
+  creates a principal. Such a change needs a spec.
+- MUST NOT land `todo!()`, `unimplemented!()` or a stub. Keep one concern in each PR.
+- One issue has one open PR, except as [`.agents/review.md`](.agents/review.md) allows. Do its
+  search for the same work before you write code or open a PR.
+- Electron compatibility lands its conformance entry before the code.
+- Record a reusable fact in `docs/agents/learnings.md` if it saves more than 10 minutes.
