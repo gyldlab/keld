@@ -234,7 +234,14 @@ impl OriginalLoadSelection {
             .map(Arc::new)
             .map_err(|error| app_detail("selected original preload image", error.to_string()))
     }
+    /// Accepts the original file URL of the entry, or the address that the loaded entry
+    /// reports: `reload` after a restart of the app child knows only the second one.
     pub(super) fn qualify_uri(&self, uri: &str) -> Result<OriginalEntryQuery, HostAppError> {
+        let (address, query) = uri.split_once('?').unwrap_or((uri, ""));
+        if self.source().admitted_entry_url("").as_deref() == Some(address) {
+            return OriginalEntryQuery::new(query)
+                .map_err(|error| app_detail("original query", error.to_string()));
+        }
         qualify_original_index_uri(&self.prepared.selected_entry, uri)
     }
     pub(super) fn source(&self) -> &Arc<AdmittedWebAppSource> {
@@ -272,6 +279,27 @@ mod tests {
             .as_str(),
             "",
         );
+    }
+
+    #[test]
+    fn the_loaded_entry_address_is_accepted_for_a_reload_and_no_other_is() {
+        let (_owned, selection) = super::super::tests::gh499_graph::original_quit_selection();
+        let entry = selection
+            .source()
+            .admitted_entry_url("")
+            .expect("entry address");
+        let query = selection
+            .qualify_uri(&format!("{entry}?lang=en"))
+            .expect("the loaded entry address");
+        assert_eq!(query.as_str(), "lang=en");
+        for uri in [
+            format!("{entry}#route"),
+            format!("{entry}?lang=en#route"),
+            format!("{entry}/other.html"),
+            format!("{ORIGINAL_SCHEME}://other/nested/editor.html"),
+        ] {
+            assert!(selection.qualify_uri(&uri).is_err(), "{uri}");
+        }
     }
 
     #[test]

@@ -8,6 +8,10 @@ import { CompatSource } from "../../api/src/compat-source.ts";
 import { encodeWindowEvent } from "../../api/src/window-codec.ts";
 import vm from "node:vm";
 import type { WindowEvent } from "../../api/src/types/wire.ts";
+import { stringify } from "node:querystring";
+import { format } from "node:url";
+import type { BrowserWindow } from "./browser-window.ts";
+import type { WebContents } from "./types/browser-window.ts";
 
 export const tree = resolve(import.meta.dir, "../../../..");
 export const sourceRoot = process.env.KELD_RECOVERY_SOURCE_ROOT ?? tree;
@@ -17,9 +21,12 @@ export type Ref = { id: number; incarnation: bigint };
 export interface TestWindow extends EventEmitter {
   id: number;
   loadURL(uri: string): Promise<void>;
+  loadFile: BrowserWindow["loadFile"];
+  reload(): void;
   destroy(): void;
   isDestroyed(): boolean;
-  webContents: EventEmitter & { getURL(): string };
+  webContents: EventEmitter &
+    Pick<WebContents, "getURL" | "loadFile" | "reload">;
 }
 type Request = { variant: string; window?: Ref; uri?: string };
 type HostFact = WindowEvent;
@@ -81,6 +88,7 @@ export function makeFixture() {
   );
   const calls: Request[] = [];
   const appEvents: string[] = [];
+  const reported: unknown[] = [];
   let nextId = 0;
   let adopt: Ref | undefined;
   let pendingLoad: (() => void) | undefined;
@@ -177,6 +185,12 @@ export function makeFixture() {
       flushAppliedLastWindowClosedAfterDestroy: () => {},
       cancelQuitAfterClose: () => {},
       joinOriginalQuitBeforeClose: () => false,
+      resolve,
+      format,
+      stringify,
+      app: { getAppPath: () => "/sealed" },
+      reportNativeCallbackError: (_message: string, error: unknown) =>
+        reported.push(error),
       emitNativeAppEvent: (name: string) => appEvents.push(name),
       onWindowFactApplied: (listener: (event: HostFact) => void) => {
         onFact = listener;
@@ -251,6 +265,7 @@ export function makeFixture() {
   return {
     calls,
     appEvents,
+    reported,
     source,
     session,
     compat,

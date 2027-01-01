@@ -32,7 +32,7 @@ FACT: these parts exist. Extend them.
 | A native load failure rejects `loadURL` with `KELD-CORE-052` | `crates/keld-core/src/app_session/window_router.rs:1821` |
 | The facade emits `did-finish-load`, `getURL` and `destroyed` | `packages/@keld/electron/src/browser-window.ts:285`, `packages/@keld/electron/src/browser-window.ts:1159` |
 
-FACT: the facade emits no other navigation event and has no `getTitle`, `isLoading`, `loadFile`, `reload` or `stop` on
+FACT: at the pin, the facade emits no other navigation event and has no `getTitle`, `isLoading`, `loadFile`, `reload` or `stop` on
 `webContents` (`packages/@keld/electron/src/browser-window.ts:285`).
 
 The issue assigns DOMContentLoaded and same-document reports to the app world. Those reports are information only. They give no
@@ -131,6 +131,10 @@ Run alternative negative faults independently.
 `loadFile` of a path that is not the selected original entry rejects with `KELD-CORE-051`, as today. Zettlr's PDF export loads a
 temporary HTML file, so it stays unsupported until GH-553 decides that resource rule.
 
+`reload` sends the address that `getURL` reports, without its fragment. The Host therefore admits that address of the selected
+entry as well as its file URL. WebKit treats a load with a fragment as a move inside the page and never finishes it, so a fragment
+stays refused. A `reload` or `loadFile` during a pending load gets `KELD-CORE-050`. Ending that load belongs to `stop` (T-3).
+
 ### AC-8: Require real backend delivery
 
 - **Given:** a new engine hook
@@ -191,7 +195,7 @@ rules, add a second transport or add no-ops for other platforms.
 ### T-5: First slice, reload and loadFile
 
 - **Blocked by:** B-1
-- [ ] Record their pending cells first. Then add `reload` and `loadFile` over the existing guarded load owner. Run their arms of AC-7. No new event.
+- [x] Record their pending cells first. Then add `reload` and `loadFile` over the existing guarded load owner. Run their arms of AC-7. No new event.
 
 ### T-2: Native observations
 

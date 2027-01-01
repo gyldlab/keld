@@ -4,6 +4,9 @@
  * No renderer/Node grant, alternate transport, or optimistic native state exists.
  */
 import { EventEmitter } from "node:events";
+import { resolve } from "node:path";
+import { stringify } from "node:querystring";
+import { format } from "node:url";
 import {
   captureOriginalWindowRecoveryDocument,
   flushAppliedLastWindowClosedAfterDestroy,
@@ -38,6 +41,7 @@ import {
   stateWeakMapSet,
 } from "@keld/kipc";
 import {
+  app,
   cancelQuitAfterClose,
   emitNativeAppEvent,
   joinOriginalQuitBeforeClose,
@@ -50,6 +54,7 @@ import { encodeEndpointArguments } from "@keld/kipc/endpoint-value-codec";
 import type {
   BrowserWindowEventMap,
   BrowserWindowOptions,
+  LoadFileOptions,
   WebContents,
 } from "./types/browser-window.ts";
 
@@ -285,10 +290,15 @@ const hostContentsRelease = stateWeakMap<
 class BrowserWindowWebContents extends EventEmitter {
   #destroyed = false;
   readonly #windowRef: () => WindowRef;
+  readonly #load: (uri: string) => Promise<void>;
 
-  constructor(windowRef: () => WindowRef) {
+  constructor(
+    windowRef: () => WindowRef,
+    load: (uri: string) => Promise<void>,
+  ) {
     super();
     this.#windowRef = windowRef;
+    this.#load = load;
     stateWeakMapSet(hostContentsRelease, this, () =>
       this.#releaseAfterHostDestroyed(),
     );
@@ -326,6 +336,31 @@ class BrowserWindowWebContents extends EventEmitter {
     const document = stateOwnData(snapshot, "document");
     if (!document) return "";
     return getWindowPageUrl(ref, document.generation) ?? document.native_url;
+  }
+  /** Builds the same URL as Electron. The Host admits only the selected entry. */
+  loadFile(filePath: string, options: LoadFileOptions = {}): Promise<void> {
+    if (typeof filePath !== "string")
+      throw new TypeError("Must pass filePath as a string");
+    const { query, search, hash } = options;
+    return this.#load(
+      format({
+        protocol: "file",
+        slashes: true,
+        pathname: resolve(app.getAppPath(), filePath),
+        // `format` of Bun writes a space in `query` as "+", and Node writes "%20".
+        search: search || (query && `?${stringify(query)}`),
+        hash,
+      }),
+    );
+  }
+  /** Loads the current document again, without its fragment: a load that has one
+   * only moves inside the page. Before the first document there is nothing to load. */
+  reload(): void {
+    const url = this.getURL().replace(/#.*/, "");
+    if (url === "") return;
+    void this.#load(url).catch((error: unknown) =>
+      reportNativeCallbackError("KELD webContents.reload failed:", error),
+    );
   }
 
   /** Only the module-private Host release capability can flip this bit. */
@@ -528,7 +563,10 @@ export class BrowserWindow extends EventEmitter {
   static #terminalMirrorReported = false;
   readonly id!: number;
   readonly #ref!: WindowRef;
-  readonly #contents = new BrowserWindowWebContents(() => this.#ref);
+  readonly #contents = new BrowserWindowWebContents(
+    () => this.#ref,
+    (uri) => this.#load(uri),
+  );
   #destroyed = false;
   #insideClosed = false;
   readonly #recovered!: boolean;
@@ -782,7 +820,17 @@ export class BrowserWindow extends EventEmitter {
     return this.#contents;
   }
   /** The existing window channel resolves only after the actual native Finished fact. */
-  async loadURL(uri: string): Promise<void> {
+  loadURL(uri: string): Promise<void> {
+    return this.#load(uri);
+  }
+  loadFile(filePath: string, options?: LoadFileOptions): Promise<void> {
+    return this.webContents.loadFile(filePath, options);
+  }
+  reload(): void {
+    this.webContents.reload();
+  }
+
+  async #load(uri: string): Promise<void> {
     this.#originalRecoveryStartup = false;
     this.#state();
     const ref = this.#ref;
