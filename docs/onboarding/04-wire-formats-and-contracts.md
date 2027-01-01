@@ -681,7 +681,37 @@ naming the failing value, `cause`, **`fix`** as an imperative next step, and a `
 
 ### Codes in the code today
 
-The [error-code registry](../engineering/keld-error-codes.md) is the only list of codes.
+| Code | Meaning | Defined at |
+|---|---|---|
+| `KELD-IPC-001` | I/O error | `keld-ipc/src/lib.rs:51` |
+| `KELD-IPC-002` | Bad frame header (wraps `HeaderError`) | `lib.rs:52` |
+| `KELD-IPC-003` | Codec error (postcard) | `lib.rs:53` |
+| `KELD-IPC-004` | Payload too large for a kipc frame | `lib.rs:54` |
+| `KELD-IPC-005` | Protocol error — unexpected frame or state | `lib.rs:57` |
+| `KELD-IPC-006` | App-link I/O deadline exceeded | `keld-ipc/src/lib.rs` (`IpcError::Timeout`) |
+| `KELD-IPC-007` | HELLO session token rejected | `keld-ipc/src/lib.rs` (`IpcError::HelloAuth`) |
+| `KELD-WV-001` | No webview backend for this OS | `keld-wv/src/error.rs:33` |
+| `KELD-WV-002` | Window creation failed | `error.rs:38` |
+| `KELD-WV-003` | Webview creation failed | `error.rs:43` |
+| `KELD-WV-004` | Event loop error | `error.rs:48` |
+| `KELD-WV-005` | Navigation failed | `error.rs:49` |
+| `KELD-WV-006` | Script evaluation failed | `error.rs:54` |
+| `KELD-WV-007` | Unknown webview id | `error.rs:59` |
+| `KELD-WV-008` | WebView2 runtime unavailable | `keld-wv/src/error.rs` (`WvError::WebView2RuntimeMissing`) |
+| `KELD-WV-010` | Linux GPU safe-mode preparation failed | `keld-wv/src/error.rs` (`WvError::GpuSafeModePreparation`) |
+| `KELD-CLI-010` | `KELD_APP_LINK` unset in the app process | `templates/hello/src/main-body.ts` |
+| `KELD-CLI-020` | Invalid project name | `keld-cli/src/create.rs:28` |
+| `KELD-CLI-021` | Target directory already exists | `create.rs:34` |
+| `KELD-CLI-022` | Failed to write template | `create.rs:38` |
+| `KELD-CLI-030` | Dev session I/O error | `keld-cli/src/dev.rs:30` |
+| `KELD-CLI-031` | Dev session failed | `dev.rs:31` |
+| `KELD-CLI-032` | Environment checks failed | `dev.rs:71` |
+| `KELD-CLI-040` | Missing `--link` argument | `keld-cli/src/main.rs:111` |
+| `KELD-CLI-044` | Unknown `create` / `dev` / `doctor` / `hello` flag (exit 2) | `keld-cli/src/flags.rs` |
+| `KELD-CLI-045` | Reserved verb `build` / `migrate` / `gen` / `ext` (exit 2) | `keld-cli/src/verb.rs` |
+| `KELD-CLI-046` | Unknown command (exit 2) | `keld-cli/src/verb.rs` |
+| `KELD-CLI-047` | Owner-private no-flag boot staging failed | `keld-cli/src/boot.rs` |
+| `KELD-CLI-048` | Delegated staged host exited unsuccessfully | `keld-cli/src/dev.rs` |
 
 ### The "errors state the fix" rule, demonstrated
 
