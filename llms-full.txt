@@ -2407,7 +2407,7 @@ and the existing `keld dev` CLI has no headless smoke flag. A real
 OS-specific product regression is a P1; missing, unqualified or dev-only
 evidence stays `unknown`, never a fabricated successful cell. The proposed
 collector, operation oracles and owner boundaries are specified in
-[`GH-587`](../specs/gh587-electron-apps-v0-corpus-cells.md).
+[`GH-587`](../specs/gh587-electron-apps-v0-corpus-cells/index.md).
 
 ## 7. Updater bridge (the trap every migrator hits)
 
