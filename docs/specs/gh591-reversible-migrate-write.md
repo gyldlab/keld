@@ -41,6 +41,7 @@ Scope covers the command-line writer. Analysis, installation, package resolution
   - **Single fault:** Treat write approval as Legacy consent.
   - **At-risk precondition:** The complete plan remains valid and the profile reader exists.
   - **Expected RED:** The independent fixture sees a profile declaration enter the project.
+- **Changed-input control:** Skip only the digest check, then change a reviewed input that is not a target. A published file is RED.
 
 ### AC-3: Emit only owned, literal outputs
 
@@ -96,7 +97,9 @@ Scope covers the command-line writer. Analysis, installation, package resolution
 
 ### D-1: Materialize a finite write plan
 
-The CLI owns cold project editing. Read input bytes once into a bounded plan. Bind its identity to the project root, analyzer evidence, reader versions, reviewed output dispositions and complete diff. Reject ambiguous keys, unowned paths and missing required readers. Keep omission reasons in the report.
+The CLI owns cold project editing. Read input bytes once into a bounded plan. Bind its identity to the project root, analyzer evidence, reader versions, reviewed output dispositions and complete diff. Reject ambiguous keys, unowned paths and missing required readers. Keep omission reasons in the report. Refuse the plan when the digest of a target differs from the digest in the analysis census.
+
+Write consent names the digest of a plan that the user has seen, or is given at the interactive prompt that shows the diff. A bare `--write` shows the plan and waits; without a terminal it refuses.
 
 Use at most four existing approved target names at the project root. The list below limits candidates. It does not enable a missing reader.
 
@@ -115,17 +118,17 @@ Check the live Guard parser and the actual field consumer. Candidate permission 
 
 Before publication, retain exact bytes for every existing target and record absent targets explicitly. A digest alone cannot restore bytes. Record length, type, supported mode, root identity and operation order. Refuse unsupported metadata, multiply linked files, symlinks and special targets.
 
-Create recovery records only after consent in a transaction-specific private directory outside the app. Never load arbitrary backup paths from the project. Limit each non-manifest image to 1 MiB and each permission manifest to the live 64 KiB ceiling. Reject oversize inputs before allocation. Four targets require at most eight bounded images.
+Create recovery records only after consent in a transaction-specific private directory outside the app. Derive its location from the root identity, so that a later run finds it. Refuse a new write while a transaction for that root is incomplete. Never load arbitrary backup paths from the project. Limit each non-manifest image to 1 MiB and each permission manifest to the live 64 KiB ceiling. Reject oversize inputs before allocation. Four targets require at most eight bounded images.
 
 Own at most one transaction per selected root. A second attempt returns a conflict immediately. Limit the receipt to the four enumerated root names. Bind and revalidate receipt version, root identity, image lengths and digests before use. Disclose recovery location separately from public or telemetry output.
 
 ### D-3: Publish with a recoverable sequence
 
-Persist immutable preimages and planned postimages before the first target change. For each target, preserve the original value or absence until publication. Prepare same-filesystem replacement bytes, persist them, then publish only under the validated target condition. Persist progress after each replacement.
+Persist immutable preimages and planned postimages before the first target change. For each target, preserve the original value or absence until publication. Create each same-filesystem replacement file with an exclusive, no-follow open and record its name in the receipt; recovery removes it. Persist its bytes, then publish only under the validated target condition. Persist progress after each replacement.
 
-A process can die between file publication and journal update. On restart, classify each observed target under the same exclusion. Exact old means unapplied or restored. Exact new means applied. Any third value, type mismatch, missing material or contradictory identity requires manual resolution.
+A process can die between file publication and journal update. A later run only reports the incomplete transaction. Restore and undo run only on an explicit command, after the user sees the diff. Keep the receipt until the user undoes the change or removes the receipt. To recover, classify each observed target under the same exclusion. Exact old means unapplied or restored. Exact new means applied. Any third value, type mismatch, missing material or contradictory identity requires manual resolution.
 
-Read back the entire output set before declaring success. An I/O error or mixed tree is a failed or incomplete transaction. Report every affected path. Apply an inverse only to the exact owned postimage. Otherwise provide original bytes for manual comparison without changing that path.
+Read back the entire output set before declaring success. An I/O error or mixed tree is a failed or incomplete transaction. Report every affected path. Apply an inverse only to the exact owned postimage, with the same exclusion or conditional primitive as publication. Otherwise provide original bytes for manual comparison without changing that path.
 
 A digest check followed by ordinary rename leaves a race. A cooperative lock excludes only cooperating writers. Require a proven exclusive editing boundary or a proven conditional publication primitive for the target. If unavailable, keep the preview and refuse in-place apply. B-3 governs backend enablement.
 
@@ -169,7 +172,7 @@ snapshots. A temporary write that is cleaned up before the final snapshot still 
 | AC-1, AC-2 | Compare real project and recovery directory snapshots. Test cancel, missing consent, changed content, changed plan, no change and successful explicit consent. |
 | AC-3 | Inspect eligible and ineligible generated rows separately. Include wrong handler kind, unobserved literal, unsupported method, computed window, duplicated key, existing scope and ignored parser field. |
 | AC-4 | Use deterministic barriers around validation and replacement. Include changed bytes, appeared file, parent alias, replaced root, disallowed link, changed mode and two writers. |
-| AC-5 | Kill a child at each durable boundary. Recover twice for both create and replace. Exercise changed, deleted, original and postimage cases. Reject corrupted/truncated images and mismatched roots. |
+| AC-5 | Repeat the AC-4 barriers during restore. Kill a child at each durable boundary. Recover twice for both create and replace. Exercise changed, deleted, original and postimage cases. Reject corrupted/truncated images and mismatched roots. |
 | AC-6 | Compare complete file set, bytes, edit list and reasons. Hash the reference fixture independently. A second run against already-migrated unchanged input lists zero content edits. |
 | AC-7 | Run the separate macOS cell with real generated artifacts and the one-grant mutation. Keep failing and unavailable receipts distinct. |
 
