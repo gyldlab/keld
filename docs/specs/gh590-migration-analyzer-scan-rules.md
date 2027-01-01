@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-590
 - Owner: Monish Khandelwal (@0monish; approval pending)
-- Updated: 2026-11-13
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: dd9c042f80de011597a22a7138eefc59c8257bb3
 
 ## 1. Goal & non-goals
 
@@ -13,7 +13,7 @@ The analyzer inventories source uses without executing application code.
 It separates compatibility, security, engine, and native-dependency findings.
 It preserves unresolved inputs instead of reporting false support.
 
-FACT: `migrate` remains reserved at `crates/keld-cli/src/verb.rs:38`.
+FACT: `migrate` remains reserved at `crates/keld-cli/src/verb.rs:35`.
 This document adds no working command or compatibility result.
 
 Non-goals:
@@ -31,15 +31,15 @@ FACT: the following sources define the current boundary.
 
 | Owner | Governing source | Consumed rule |
 |---|---|---|
-| CLI | `crates/keld-cli/src/verb.rs:74` | Reserved migrate status and remedy |
+| CLI | `crates/keld-cli/src/verb.rs:66` | Reserved migrate status and remedy |
 | Guard | `crates/keld-guard/src/jsonc.rs:1` | One comment stripper, not a general JSONC parser |
 | CLI report | `crates/keld-cli/src/doctor.rs:68` | Existing `DoctorFinding` shape |
-| Native evidence | `docs/architecture/04-electron-compat.md:179` | Exact addon/runtime/artifact qualification |
-| Output contract | #1172 `docs/specs/gh497-first-proof-migration-output.md:77@b7816c4c2ba2a53c4800904601b7e2b5a703a34c` | Owned writes and explicit omissions |
-| Source analysis | #1172 `docs/specs/gh497-first-proof-migration-output.md:85@b7816c4c2ba2a53c4800904601b7e2b5a703a34c` | No app, config, resolver, or install execution |
-| Identity | #1172 `docs/specs/gh497-first-proof-migration-output.md:87@b7816c4c2ba2a53c4800904601b7e2b5a703a34c` | Dynamic windows/channels remain unresolved |
-| Report | #1172 `docs/specs/gh497-first-proof-migration-output.md:97@b7816c4c2ba2a53c4800904601b7e2b5a703a34c` | Counts, shared diagnostics, no default product claim |
-| Entity inventory | #1278 `docs/engineering/electron-entity-status.tsv:2@578bbac9ccb2daa48783054752d5a09eba5c28ef` | Entity inventory is not a member verdict |
+| Native evidence | `docs/architecture/04-electron-compat.md:246` | Exact addon/runtime/artifact qualification |
+| Output contract | `docs/specs/gh497-first-proof-migration-output/design.md:12` | Owned writes and explicit omissions |
+| Source analysis | `docs/specs/gh497-first-proof-migration-output/design.md:110` | No app, config, resolver, or install execution |
+| Identity | `docs/specs/gh497-first-proof-migration-output/design.md:115` | Dynamic windows/channels remain unresolved |
+| Report | `docs/specs/gh497-first-proof-migration-output/design.md:134` | Counts, shared diagnostics, no default product claim |
+| Entity inventory | `docs/engineering/electron-entity-status.tsv:2` | Entity inventory is not a member verdict |
 
 FACT: [#590](https://github.com/gyldlab/keld/issues/590) owns these scan rules.
 [#498](https://github.com/gyldlab/keld/issues/498) owns the first analyzer slice.
@@ -47,7 +47,7 @@ FACT: [#590](https://github.com/gyldlab/keld/issues/590) owns these scan rules.
 [#591](https://github.com/gyldlab/keld/issues/591) retains reversible generation.
 KEL-127 retains sequencing.
 The proposed analyzer preserves the architecture's target direction.
-#497 retains the pending architecture errata and report contract.
+The GH-497 spec owns the output and report contract. It is a draft on `main`.
 
 ## 3. Acceptance criteria
 
@@ -255,7 +255,7 @@ Consume graph bounds before adding edges.
 
 ### D-4: one classification source
 
-FACT: #1278 labels its rows as entity inventory, not member verdicts.
+FACT: `electron-entity-status.tsv` labels its rows as entity inventory, not member verdicts.
 Its presence cannot classify every method of `BrowserWindow` as supported.
 
 Proposed canonical form: one compatibility-owned, committed UTF-8 TSV.
