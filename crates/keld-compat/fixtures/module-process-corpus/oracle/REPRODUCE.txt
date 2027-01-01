@@ -5,8 +5,9 @@ the SHA-256 checks the downloaded bytes, not a publisher signature.
 1. Download electron-v44.4.5-darwin-arm64.zip from
    https://github.com/electron/electron/releases/tag/v44.4.5 and check its SHA-256:
    a212eee63ba2f45fd83bd28f77a3e3313a336ad17a4c25adf617942eef5e0e2c
-2. In an empty directory, copy main.cjs and package.json from this folder into
-   fixture/, and early-index.js to fixture/node_modules/early/index.js.
+2. In an empty directory, copy main.cjs from this folder into fixture/, and
+   early-index.js to fixture/node_modules/early/index.js. Write fixture/package.json:
+   {"name":"keld-gh569-oracle","version":"1.0.0","main":"main.cjs"}
 3. Run Electron.app/Contents/MacOS/Electron fixture gh569-alpha gh569-beta
 4. ../electron-reference.json is that JSON output with userData removed, and with the
    executable, fixture and resources paths replaced by their <placeholders>.
