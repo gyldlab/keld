@@ -339,6 +339,57 @@ fn poll_fatal_rejects_owned_guardian_zero_even_after_shutdown_attribution() {
     );
 }
 
+// The control stream of a dying guardian ends before the OS reports its exit.
+#[test]
+fn poll_fatal_names_the_guardian_exit_that_closed_the_control_stream() {
+    let worker = thread::spawn(|| {
+        Err(lifecycle_error(
+            "macOS guardian generation control read",
+            io::Error::from(io::ErrorKind::UnexpectedEof),
+        ))
+    });
+    while !worker.is_finished() {
+        thread::yield_now();
+    }
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "sleep 0.5; exit 7"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("guardian stand-in that exits late");
+    let writer = child.stdin.take().expect("owned liveness writer");
+    let ack = child.stdout.take().expect("owned acknowledgment reader");
+    let (_tx, updates_rx) = mpsc::channel();
+    let mut primary = GuardedPrimary {
+        child,
+        liveness_writer: Some(writer),
+        quit_ack_reader: ack,
+        current_generation: Arc::new(Mutex::new(None)),
+        recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
+        updates_rx,
+        changes: std::sync::Arc::default(),
+        worker: Some(worker),
+        shutdown_attributed: false,
+        shutdown_failed: false,
+        orderly_acknowledged: false,
+        shutdown_sent: None,
+        #[cfg(test)]
+        shutdown_denial_fence: None,
+    };
+    let error = primary.poll_fatal().expect_err("a dead guardian is fatal");
+    assert!(
+        matches!(
+            error,
+            RuntimeError::GuardianExited {
+                exit_code: Some(7),
+                ..
+            }
+        ),
+        "the closed stream hid the guardian exit: {error}"
+    );
+}
+
 #[test]
 fn shutdown_worker_error_reaps_registered_group_after_zero_guardian_exit() {
     let mut group = NativeChildOwner::new(

@@ -1,18 +1,18 @@
 //! Host-owned persistent guardian and exact registered-generation lifecycle.
 use super::generation_host::{
     GenerationChanges, GenerationHostAdmission, WorkerEnd, is_initial_recovery_denied,
-    is_post_shutdown_spawn_refused,
+    is_post_shutdown_spawn_refused, runtime_io_kind,
 };
 use super::process_group::{GroupIdentity, terminate_attested_group};
 #[cfg(test)]
 use super::terminate_registered_group;
 use super::{
     Arc, BoundRoleGeneration, Child, ChildStdin, ChildStdout, Duration, ExitStatus,
-    GUARDIAN_SHUTDOWN_DEADLINE, Instant, JoinHandle, Mutex, Receiver, RecoveryState, RoleEvent,
-    RuntimeError, SUPERVISED_ORDERLY_SHUTDOWN, SUPERVISED_QUIT_ACCEPTED, Write, collapse_failures,
-    io, lifecycle_error, lock_recovery, mpsc, read_supervised_orderly_ack,
-    read_supervised_quit_ack, reject_host_registration, run_generation_host,
-    set_liveness_nonblocking, thread,
+    GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE, Instant, JoinHandle, Mutex, Receiver,
+    RecoveryState, RoleEvent, RuntimeError, SUPERVISED_ORDERLY_SHUTDOWN, SUPERVISED_QUIT_ACCEPTED,
+    Write, collapse_failures, io, lifecycle_error, lock_recovery, mpsc,
+    read_supervised_orderly_ack, read_supervised_quit_ack, reject_host_registration,
+    run_generation_host, set_liveness_nonblocking, thread,
 };
 
 /// One host-visible update from the guarded primary-generation owner.
@@ -289,17 +289,10 @@ impl GuardedPrimary {
         match self.child.try_wait() {
             Ok(None) => {}
             Ok(Some(status)) => {
-                self.liveness_writer.take();
                 let generation = take_generation(&self.current_generation);
-                let group_pid = generation.map_or(0, |generation| generation.group_pid);
-                let cleanup_error = generation
-                    .and_then(|generation| terminate_generation(generation).err())
-                    .map(|error| io::Error::other(error.to_string()));
-                Err(RuntimeError::GuardianExited {
-                    group_pid,
-                    exit_code: status.code(),
-                    cleanup_error,
-                })?;
+                let cleanup =
+                    generation.and_then(|generation| terminate_generation(generation).err());
+                return Err(self.guardian_exited(status, generation, cleanup));
             }
             Err(source) => {
                 let error = lifecycle_error("macOS guardian generation process inspection", source);
@@ -311,17 +304,55 @@ impl GuardedPrimary {
                 };
             }
         }
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
-            let result = self.join_worker_with_shutdown_proof();
-            if let Err(error) = result {
-                let cleanup = self.fail_safe_current_group().err();
-                return match cleanup {
-                    Some(cleanup_error) => Err(collapse_failures(vec![error, cleanup_error])),
-                    None => Err(error),
-                };
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Err(error) = self.join_worker_with_shutdown_proof()
+        {
+            let generation = take_generation(&self.current_generation);
+            let cleanup = generation.and_then(|generation| terminate_generation(generation).err());
+            // A dying guardian closes its control stream before the OS
+            // reports its exit. Wait for that exit, because it is the cause.
+            if runtime_io_kind(&error) == Some(io::ErrorKind::UnexpectedEof)
+                && let Some(status) = self.wait_for_exit()
+            {
+                return Err(self.guardian_exited(status, generation, cleanup));
             }
+            return Err(match cleanup {
+                Some(cleanup) => collapse_failures(vec![error, cleanup]),
+                None => error,
+            });
         }
         Ok(())
+    }
+
+    fn wait_for_exit(&mut self) -> Option<ExitStatus> {
+        let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
+        loop {
+            match self.child.try_wait() {
+                Ok(None) if Instant::now() < deadline => {
+                    #[allow(
+                        clippy::disallowed_methods,
+                        reason = "bounded poll: every pass checks an explicit deadline"
+                    )]
+                    thread::sleep(GENERATION_CONTROL_POLL);
+                }
+                Ok(status) => return status,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn guardian_exited(
+        &mut self,
+        status: ExitStatus,
+        generation: Option<RegisteredPrimaryGeneration>,
+        cleanup: Option<RuntimeError>,
+    ) -> RuntimeError {
+        self.liveness_writer.take();
+        RuntimeError::GuardianExited {
+            group_pid: generation.map_or(0, |generation| generation.group_pid),
+            exit_code: status.code(),
+            cleanup_error: cleanup.map(|error| io::Error::other(error.to_string())),
+        }
     }
 
     /// Closes the liveness writer, waits the guardian, and joins generation
