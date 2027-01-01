@@ -1,5 +1,5 @@
-//! GH-1189 test-only `WinEvent` observer for the `TaskDialog` fixture. Not product code.
-//! Do not build/run before independent exact-target/FFI approval.
+//! GH-1189 independent `WinEvent` observer for the isolated `TaskDialog` fixture.
+//! Native execution requires independent exact-target review and a fresh RAMANI slot.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![allow(
     clippy::expect_used,
@@ -180,6 +180,27 @@ mod native {
         }
         Ok(e.thread == thread)
     }
+    /// Bounds parent HWND retirement by `bound` after the modal return receipt.
+    /// A fence observed after the bound fails like an absent one.
+    fn check_parent_retirement(
+        fence_at: Option<Instant>,
+        return_at: Option<Instant>,
+        now: Instant,
+        bound: Duration,
+    ) -> Result<(), &'static str> {
+        let Some(returned) = return_at else {
+            return Ok(());
+        };
+        match fence_at {
+            Some(fence) if fence.saturating_duration_since(returned) > bound => {
+                Err("parent destruction fence observed after bound")
+            }
+            None if now.saturating_duration_since(returned) > bound => {
+                Err("parent destruction fence timeout")
+            }
+            _ => Ok(()),
+        }
+    }
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -209,6 +230,32 @@ mod native {
                 screen_notice(&notice(EVENT_OBJECT_SHOW, 0x10, 7), 0x10, 0x20, 7),
                 Ok(true)
             );
+        }
+
+        #[test]
+        fn late_parent_fence_fails_like_an_absent_one() {
+            let bound = Duration::from_secs(5);
+            let returned = Instant::now();
+            let late = returned + bound + Duration::from_millis(1);
+            assert!(check_parent_retirement(Some(late), Some(returned), late, bound).is_err());
+            assert!(check_parent_retirement(None, Some(returned), late, bound).is_err());
+        }
+
+        #[test]
+        fn timely_or_early_parent_fence_passes_after_the_bound() {
+            let bound = Duration::from_secs(5);
+            let fence = Instant::now();
+            let returned = fence + Duration::from_millis(1);
+            let after = returned + bound * 2;
+            assert_eq!(
+                check_parent_retirement(Some(fence), Some(returned), after, bound),
+                Ok(())
+            );
+            assert_eq!(
+                check_parent_retirement(Some(returned + bound), Some(returned), after, bound),
+                Ok(())
+            );
+            assert_eq!(check_parent_retirement(None, None, after, bound), Ok(()));
         }
     }
     struct Census {
@@ -374,6 +421,7 @@ mod native {
         let mut exited = false;
         let mut stream_eof = false;
         let mut parent_fence = false;
+        let mut parent_fence_at: Option<Instant> = None;
         let mut ack_sent = false;
         let mut cancel_at: Option<Instant> = None;
         let mut destroy_at: Option<Instant> = None;
@@ -429,6 +477,7 @@ mod native {
                             return Err("invalid parent destruction fence");
                         }
                         parent_fence = true;
+                        parent_fence_at = Some(e.observed);
                         continue;
                     }
                     if parent_fence && (e.hwnd == dialog || e.hwnd == parent) {
@@ -467,6 +516,9 @@ mod native {
                 && sent.elapsed() > cleanup_bound && (destroy_at.is_none() || return_at.is_none()) {
                     return Err("cleanup observation timeout");
                 }
+            // Independently bound the HWND retirement after the modal return;
+            // a successful cancel/return cannot mask a live or late owner.
+            check_parent_retirement(parent_fence_at, return_at, Instant::now(), cleanup_bound)?;
             if parent_fence && phases == EXPECTED.len() && !ack_sent {
                 if destroy_at.is_none() || return_at.is_none() { return Err("missing terminal observation"); }
                 input.write_all(b"A").map_err(|_| "fence acknowledgement write failed")?;
@@ -561,10 +613,18 @@ mod native {
     }
 
     fn run() -> Result<(), &'static str> {
-        let path = std::env::args_os()
-            .nth(1)
-            .ok_or("fixture executable path missing")?;
+        let mut args = std::env::args_os().skip(1);
+        let path = args.next().ok_or("fixture executable path missing")?;
+        let forwarded: Vec<_> = args.collect();
+        // The fixture is the sole owner of valid fault names. The observer
+        // forwards at most one explicitly selected test-only fault.
+        if !forwarded.is_empty()
+            && (forwarded.len() != 2 || forwarded[0].to_str() != Some("--gh1189-fault"))
+        {
+            return Err("invalid fault control arguments");
+        }
         let mut child = Command::new(path)
+            .args(&forwarded)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
