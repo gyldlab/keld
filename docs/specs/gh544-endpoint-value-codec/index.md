@@ -1,35 +1,40 @@
-# Spec: host-opaque Electron endpoint value codec v0 (GH544)
+# Spec: host-opaque Electron endpoint value codec v0 (GH-544)
 
 - Status: draft
 - Tracker: GH-544
-- Owner: GYLDLAB / `@keld/electron`
-- Updated: 2026-11-13
-- Pin: 69f85cf376a8087bf028e3acafe17f243da5d5aa
+- Owner: gyldlab / `@keld/kipc`
+- Updated: 2027-01-02
+- Pin: 18381b22abd913a7552c3f64ca5f3b55052a48e3
 
 ## 1. Goal & non-goals
 
-Provide **one** bounded TypeScript codec shared unchanged by the Bun
-Electron facade, isolated renderer compatibility runtime and future
-`executeJavaScript` result-value consumer. An endpoint value survives
-encode → Host-opaque forwarding → decode with the selected first-proof
-domain: JSON values, `undefined`, `Date`, ordinary `Error`
-(name/message/optional stack), and class instances flattened to their
-own enumerable data properties. Independent golden bytes and a
-renderer-build identity check must refute a JSON-only replacement.
+One bounded TypeScript codec turns an Electron IPC value into bytes and back.
+The Bun main process and the macOS preload runtime use the same source.
+The Rust host forwards the bytes and does not read them.
 
-**Non-goals:** `ipcMain`/`ipcRenderer` implementation, native routing,
-contextBridge callback proxies, envelope/result ownership, binary and
-MessagePort transfer, general structured clone, new KIPC channel,
-second transport or conformance score changes. Actual
-`rendererReq → mainResp` belongs to GH465/GH543/GH466/GH467/GH484.
-**Spec-only draft; no implementation authorized.**
+The codec is on `main`. This spec describes the codec at the `Pin`.
+The owner has not yet approved the content (B-1).
+
+The codec carries these values:
+
+- JSON values and `undefined`
+- `Date`
+- `Error`, as name, message and optional stack
+- class instances, as their own enumerable data properties
+
+Non-goals:
+
+- grants, routing, document identity and the message envelope
+- `contextBridge` callbacks
+- binary values, `Map`, `Set`, `RegExp`, `MessagePort` and general structured clone
+- a second codec, channel or transport
 
 ## Parts
 
 | Part | Owns | Load when |
 |---|---|---|
-| [contract.md](contract.md) | Sections 2, 3, 4 | Review value grammar, acceptance and goldens |
-| [delivery.md](delivery.md) | Sections 5, 6, 7, 9, 10 | Review scope, tasks, tests and gates |
+| [contract.md](contract.md) | Sections 2, 3, 4 | You change or review the bytes, limits or refusals |
+| [delivery.md](delivery.md) | Sections 5, 6, 7, 9, 10 | You need the tests, the evidence or the open points |
 
 ## Current blockers
 
@@ -37,17 +42,10 @@ second transport or conformance score changes. Actual
 - B-2
 - B-3
 - B-4
+- B-5
 
 ## 8. Review gates triggered
 
-- **Public API:** yes, Electron-visible value domain and
-  synchronous typed refusal contract.
-- **Wire protocol:** yes, endpoint-private **value** byte
-  format under GH540's unmerged opaque Host envelope;
-  no KIPC frame, channel or version change is claimed.
-- **Permission model:** no change; GH541/GH552 own Host grants.
-- **Unsafe:** none. **Dependency addition:** none.
-- Independent Amisha/nonauthor review required on exact
-  draft; CI-green documentation is **not** spec approval.
-  No self-approval, merge or conformance-cell flip.
-
+- **Public API:** the accepted values and the synchronous typed refusals.
+- **Wire protocol:** the private value bytes. No kipc frame, channel or version changes.
+- **Permission model, `unsafe`, dependency:** none.

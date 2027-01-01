@@ -5,160 +5,122 @@ Owns: sections 5, 6, 7, 9 and 10
 
 ## 5. Boundaries
 
-**Implement after independent approval only:** the single
-`@keld/electron/src/endpoint-value-codec.ts`, its independent
-byte-golden/hostile tests, and minimal cold Bun/browser
-build and generated source-identity checker.
-
-**This PR edits one specification only:**
-`docs/specs/gh544-endpoint-value-codec/`. No Rust,
-KIPC table/generator, guard, native renderer bridge,
-GH540/GH541 architecture amendment, GH464 conformance
-registry, GH467/GH484 world, GH465/GH543 routing,
-workspace Cargo/Bun locks or other owner's PR/worktree.
-No new dependency, unsafe operation, permission, channel,
-link, resource handle or application-facing API export.
+- Implement in: the codec, its tests in `packages/@keld/kipc/src`, and the generated preload bundle.
+- Must not touch: Rust decoding of values, kipc frames and channels, guard policy, a second codec.
 
 ## 6. Tasks
 
-### T-1: this draft specification.
+### T-1: Approve this contract
 
 - **Blocked by:** none
 
-Independent exact-head
-public-API and wire/value security review; resolve §10 with
-GH540/error-registry owners, and record an explicit
-`Status: approved` receipt **before any production changes**.
+The owner reviews the exact content, decides Q-1 and records the approval. This closes B-1.
 
-### T-2: one TS encoder/decoder.
+### T-2: Close the test gaps
 
-- **Blocked by:** T-1, B-1, B-2
+- **Blocked by:** none
 
-After a fresh implementation
-issue claim and dependency disposition, failure-first
-hand-authored goldens, canonical error-code registration,
-forbidden-type/prototype/alias/depth/budget tests.
+Add a committed test for each gap in section 7. Show that each negative control turns RED.
 
-### T-3: identical endpoint builds.
+### T-3: Run the vectors in the preload bundle
 
-- **Blocked by:** T-2
+- **Blocked by:** none
 
-Generate renderer from
-the same source; run full golden corpus separately in
-Bun and browser-like environment; mutation kills a
-hand-edited renderer output.
+Run the §4.3 vectors against the generated bundle in the existing bundle test. This closes B-3.
 
-### T-4: consumer handoff, not implementation here.
+### T-4: Record native acceptance
 
-- **Blocked by:** T-3
+- **Blocked by:** none
 
-
-GH465/GH543/GH466 consume tested codec; GH467/GH484
-prove genuine `rendererReq → mainResp`; GH464 alone
-updates scored cells on actual passing evidence.
+The GH-464 owner records the native results and changes the conformance entries. This closes B-4.
 
 ## 7. Test plan & evidence
 
-| Criteria | Test | Mutation that must fail |
+Test files are in `packages/@keld/kipc/src`, unless the table names a different package.
+
+| Criterion | Committed test | Gap |
 |---|---|---|
-| V1 | Two fresh endpoint builds match all independent goldens and checked source identity | Hand-edit renderer artifact without source change |
-| V2 | Every positive §4.3 vector matches full bytes and typed shape in both realms, including `Object.is(decoded,-0)` and `Date(1)` little-endian | Replace tagged encoding with `JSON.stringify`, collapse `-0` to `+0`, flip Date i64 endianness or keep class prototype |
-| V3 | Root+nested forbidden type table, zero sends | Accept Function/Symbol/Map/Buffer or defer failure to Host |
-| V4 | Cycle, `[x,x]`, invalid Date, sparse; each Error own `name`/`message`/`stack` accessor must fail typed with getter counter **0** | Replace descriptor reads with `error.stack`/`error.name`, invoking an accessor |
-| V5 | Independent 16-byte U+E000/U+10000 and 12-byte `aa`/`z` raw UTF-8 positives in both builds; corresponding wrong UTF-16 and wrong length-prefix order `MalformedValue` negatives; other hostile tags/keys and unchanged prototype | Mutate to JS default `.sort()` or length-prefixed-key sort (respective golden fails), or accept either reversed key order (typed negative fails) |
-| V6 | See V6 boundary tests below | See V6 boundary mutations below |
-| V7 | Encode then mutate caller object and decoder byte source; output unchanged; Host opaque W12 | Retain mutable caller/transport memory or parse value tag in Rust |
-| V8 | Small `reqId`+Error data endpoint fixture, conformance score unchanged | Drop `reqId`, silently map Error to `{}` |
+| AC-1 | `preload-runtime-generated.test.ts` in `packages/@keld/electron/src` | The vectors do not run in the bundle (B-3) |
+| AC-2 | `endpoint-contract-boundaries.test.ts`, `endpoint-prototype-regressions.test.ts` | none |
+| AC-3 | `endpoint-value-codec-hostile.test.ts`, `endpoint-native-labels.test.ts`, `endpoint-hostile-input.test.ts` | Unproxied `Promise`, primitive BigInt, `URL`, `URLSearchParams`, `Blob`, `SharedArrayBuffer` |
+| AC-4 | `endpoint-hostile-input.test.ts`, `endpoint-value-codec-hostile.test.ts` | Cycle, shared object, sparse array, non-finite number, enumerable accessor, Error field checks, unproxied `Date` lookalike |
+| AC-5 | `endpoint-contract-boundaries.test.ts`, `endpoint-prototype-regressions.test.ts`, `endpoint-hostile-input.test.ts` | none |
+| AC-6 | `endpoint-contract-boundaries.test.ts`, `endpoint-value-codec-hostile.test.ts` | The three visits of an Error, the exact array key limits |
+| AC-7 | none | All. E-1 checked it one time |
+| AC-8 | `preload-runtime.test.ts` in `packages/@keld/electron/src` | none |
 
-### V6 boundary tests
+The tests use no ports, sleeps or native windows.
 
-Independent 4096/4097 bytes, depth 16/17 (root included), value nodes 256/257, aggregate
-value/property visits 255/256/257 (127-key nulls, exact-256-visit positive, 128-key
-nulls), extra 254-key/509-visit negative, and 16/17 IPC arguments at the selected
-arguments-root boundary; allow a generic 17-item result array. Encoder/decoder reject
-over-budget work before dispatch; Proxy traps can run before returning but do not grant
-Host authority.
+### E-1: Behavior probe
 
-### V6 boundary mutations
+- **Run:** a temporary Bun script called the codec for each row in §4.3 to §4.6.
+- **n:** one run for each input.
+- **Environment:** macOS arm64, Bun 1.5.0, the codec at the `Pin`.
+- **Limits:** the script is not committed. It ran in Bun and not in WebKit.
 
-Mutations: reject exactly 256 visits instead of only over-limit (the exact positive MUST
-fail), omit the IPC arguments cap (17 null args must fail), omit property-key charging
-(128 and 254 null-key objects must fail), retain a property descriptor before budget
-admission, or treat a Proxy trap as trusted Host admission.
+### E-2: Mutation check of the vectors
 
-Pure codec tests use no sleeps, ports or native GUI.
-Run Bun tests/typecheck and hosted relevant CI.
-Real native/senderFrame/credit-release/draw.io two-request
-acceptance belongs to GH465/GH543/GH466/GH467/GH484,
-never inferred from a codec-only test.
+- **Run:** nine single faults in a copy of the codec, each against `endpoint-contract-boundaries.test.ts`.
+- **n:** nine faults. All turned RED, and the unchanged copy passed.
+- **Environment:** macOS arm64, Bun 1.5.0.
+- **Limits:** the faults cover number sign, `Date` byte order, key order, Error stack, depth, nodes and tag `0a`.
+
+### E-3: Vectors in the preload bundle
+
+- **Run:** a temporary script ran 14 §4.3 vectors in the generated bundle, in a Bun `node:vm` context.
+- **n:** one run. All bytes matched.
+- **Environment:** macOS arm64, Bun 1.5.0.
+- **Limits:** the script is not committed. A `node:vm` context is not WebKit.
 
 ## 9. Perf impact
 
-No performance gain claimed. An admitted value uses <=4096
-encoded bytes, <=16 depth (root level 1), <=256 value nodes and <=256
-aggregate value/property visits, with <=16 arguments for IPC callers;
-later code must
-measure transient scratch/renderer bundle size and mutation
-cost. GH540 owns whole-hop quota, envelope and backpressure;
-GH544 cannot raise them or add another Worker/pump/queue.
+None. This change edits the spec and one test. GH-545 owns the cost of large messages.
 
 ## 10. Open questions, blockers & unknowns
 
-### Q-1: Owner question 1
+### Q-1: Does the owner accept the contract as it is on `main`?
 
-Does the GH540/IPC and canonical error-registry owner
-approve these **proposed** closed tags `00..09`, signed
-Date, UTF-8 key sort, reserved keys, Error field own-data-only
-extraction/defaults, Proxy trap limitations, stack optional
-flag, caps and noncolliding typed error codes/fix messages?
-No tags or numeric errors are currently deployed.
-
-### Q-2: Owner question 2
-
-GH544 remains blocked by open GH464 and approved-but-
-**unmerged** GH540. The owner has explicitly authorized
-**this spec first**, not production T2. Confirm the exact
-implementation-edge disposition before T2.
-
-### Q-3: Owner question 3
-
-Approve the cold renderer source-identity checker and
-generated artifact path without editing GH467/GH484
-preload/world or creating a second hand-written codec.
-
-### Q-4: Owner question 4
-
-Keep unsupported value types an explicit v0 divergence
-from full Electron structured clone; only GH464 owns
-the downstream score and pinned product evidence.
+This includes the tags, the limits, the error codes and the known limits in §4.6.
+Recommendation: accept the bytes and the limits.
+Track a typed refusal for the silent `{}` results as a code change under GH-544.
 
 ### B-1: Exact-content approval
 
 - **Status:** open
-- **Owner:** GH544 and GH540 public-API/wire owners and canonical error-registry owner
-- **Impact:** Production T2 and approval remain blocked.
-- **Check:** Record exact-content approval, error allocation and canonical source-location reconciliation.
+- **Owner:** the GH-544 owner, with a public API and wire protocol review
+- **Impact:** the status of this spec stays `draft`, although the code is on `main`.
+- **Check:** an approval comment that names the exact commit.
 
-### B-2: Pre-enumeration resource proof
-
-- **Status:** open
-- **Owner:** GH540/GH544 resource owners
-- **Impact:** V6 and public codec implementation remain BLOCKED.
-- **Check:** Approve finite enumeration admission or tighter input policy and verify runtime memory/CPU high-water controls.
-
-### B-3: Endpoint source identity
+### B-2: Memory bound for key enumeration
 
 - **Status:** open
-- **Owner:** GH544 endpoint build owner
-- **Impact:** Endpoint qualification remains blocked.
-- **Check:** Run both endpoint goldens and cold build-identity checks, including the renderer-edit negative.
+- **Owner:** the GH-544 owner
+- **Impact:** Keld must not claim a memory limit for the encoder when an object has very many keys.
+- **Check:** complete U-1, then accept the result or add a stricter input rule.
 
-### B-4: Native consumer acceptance
+### B-3: Vectors in the preload bundle
 
 - **Status:** open
-- **Owner:** GH465/GH543/GH466/GH467/GH484 and GH464 evidence owners
-- **Impact:** Product acceptance and conformance-cell flips remain blocked.
-- **Check:** Record genuine native/listener evidence and independently accepted consumer results.
+- **Owner:** the GH-544 owner
+- **Impact:** the GH-544 criterion for vectors in both endpoint builds stays open.
+- **Check:** T-3 passes in hosted CI.
 
-**DRAFT / DO NOT MERGE.** Stop before implementation
-until exact-content owner approval and `Status: approved`.
+### B-4: Native acceptance
+
+- **Status:** open
+- **Owner:** the GH-464 owner
+- **Impact:** these tests do not permit a change to a conformance entry.
+- **Check:** a native run that GH-464 accepts.
+
+### B-5: Architecture 02 names a different codec
+
+- **Status:** open
+- **Owner:** GH-540, in [PR #1122](https://github.com/gyldlab/keld/pull/1122)
+- **Impact:** architecture 02 §5 describes a `postcard` value type with `Map`, `Set` and binary values for `invoke`.
+- **Check:** PR #1122 or its successor aligns §5 with this codec.
+
+### U-1: Engine memory in `Reflect.ownKeys`
+
+UNKNOWN: how much memory the engine uses for the key list of a large object.
+Check: encode objects with 1,000, 100,000 and 1,000,000 own keys, each in a new process.
+Record the peak memory of each process in Bun and in a WebKit page. Compare it with a run that does not encode.
