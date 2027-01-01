@@ -178,9 +178,7 @@ pub enum CorpusError {
     },
     /// A product run was requested for a non-product corpus.
     NotProductPanel { corpus_id: String },
-    /// A product receipt has no covered cells (GH-587 C15).
-    EmptyProductReceipt { corpus_id: String },
-    /// A product receipt lists the same cell more than once (GH-587 C15).
+    /// A product receipt names the same cell more than once.
     DuplicateProductReceiptCell { corpus_id: String, cell: String },
     /// A product receipt cell has no record, so the run would be dropped (gh532 AC8).
     MissingProductRecord {
@@ -201,8 +199,10 @@ pub enum CorpusError {
 }
 
 impl fmt::Display for CorpusError {
-    // One arm per typed rejection, each with its fix guidance; splitting would scatter it.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per typed rejection, each with its fix guidance; splitting would scatter it"
+    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io { path, error } => write!(
@@ -443,13 +443,9 @@ impl fmt::Display for CorpusError {
                 f,
                 "{corpus_id}: product runs exist only for product corpora. Validate harness runs instead."
             ),
-            Self::EmptyProductReceipt { corpus_id } => write!(
-                f,
-                "{corpus_id}: product receipt has no cells (GH-587 C15). Supply a verified nonempty set of observed product cells before validating records."
-            ),
             Self::DuplicateProductReceiptCell { corpus_id, cell } => write!(
                 f,
-                "{corpus_id}: product receipt repeats cell {cell} (GH-587 C15). Each observed product cell must appear exactly once in the receipt."
+                "{corpus_id}: product receipt repeats cell {cell}. Name each cell one time."
             ),
             Self::MissingProductRecord {
                 corpus_id,
