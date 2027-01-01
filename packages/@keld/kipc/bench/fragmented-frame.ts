@@ -1,5 +1,5 @@
 /** Reproducible fragmented-frame scaling receipt for KEL-136. */
-import { FrameKind, FrameReader, encodeHeader } from "../src/transport.ts";
+import { encodeHeader, FrameKind, FrameReader } from "../src/transport.ts";
 
 const CHUNK_BYTES = 256;
 const SAMPLE_COUNT = 3;

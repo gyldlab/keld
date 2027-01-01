@@ -1,6 +1,11 @@
 //! Per-user production writer admission over real Windows handles.
 
-#![allow(unsafe_code)] // Test-only adoption of the exact remote handle returned by DuplicateHandle.
+#![allow(
+    unsafe_code,
+    reason = "Test-only adoption of the exact remote handle returned by DuplicateHandle"
+)]
+
+use crate::tests::native_windows::native_install_tempdir;
 
 use std::fs::OpenOptions;
 use std::io::Cursor;
@@ -165,7 +170,7 @@ fn qf1_witness_composes_with_recovery_inspection_under_the_reacquired_lease() {
     reason = "one Windows crash cut proves coordinator/keeper loss, family exit, writer reacquisition and fail-closed byte preservation"
 )]
 fn lost_coordinator_and_keeper_leave_pending_journal_refusing_ordinary_writer() {
-    let fixture = tempfile::tempdir().expect("all-owners-lost fixture");
+    let fixture = native_install_tempdir().expect("all-owners-lost fixture");
     let trust = seed_per_user_baseline(fixture.path());
     let verifier = crate::UpdateVerifier::new(
         trust.installation.clone(),
@@ -209,8 +214,8 @@ fn lost_coordinator_and_keeper_leave_pending_journal_refusing_ordinary_writer() 
         .parse::<u32>()
         .expect("valid member PID");
     let mut coordinator_session = 0_u32;
-    // SAFETY: coordinator PID comes from the live Child; the output is writable.
     assert_ne!(
+        // SAFETY: coordinator PID comes from the live Child; the output is writable.
         unsafe {
             windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
                 coordinator.id(),
@@ -308,7 +313,7 @@ enum QfBindingSubstitution {
     reason = "one native fixture proves QF1 and protected recovery-context equality across coordinator, keeper and successor"
 )]
 fn run_qf1_recovery_composition_case(substitution: QfBindingSubstitution) {
-    let fixture = tempfile::tempdir().expect("QF1/recovery composition fixture");
+    let fixture = native_install_tempdir().expect("QF1/recovery composition fixture");
     let trust = seed_per_user_baseline(fixture.path());
     let verifier = crate::UpdateVerifier::new(
         trust.installation.clone(),
@@ -370,8 +375,8 @@ fn run_qf1_recovery_composition_case(substitution: QfBindingSubstitution) {
         .parse::<u32>()
         .expect("valid member PID");
     let mut coordinator_session = 0_u32;
-    // SAFETY: the coordinator PID comes from this live Child, and the output is writable.
     assert_ne!(
+        // SAFETY: the coordinator PID comes from this live Child, and the output is writable.
         unsafe {
             windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
                 coordinator.id(),
@@ -425,8 +430,8 @@ fn run_qf1_recovery_composition_case(substitution: QfBindingSubstitution) {
     );
 
     let mut keeper_session = 0_u32;
-    // SAFETY: keeper is live and its PID is returned by the exact Child owner.
     assert_ne!(
+        // SAFETY: keeper is live and its PID is returned by the exact Child owner.
         unsafe {
             windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
                 keeper.id(),
@@ -624,7 +629,7 @@ fn run_qf1_recovery_composition_case(substitution: QfBindingSubstitution) {
 
 #[test]
 fn reduced_activation_lease_transfer_preserves_share_zero_after_coordinator_drop() {
-    let fixture = tempfile::tempdir().expect("per-user keeper lease fixture");
+    let fixture = native_install_tempdir().expect("per-user keeper lease fixture");
     let trust = seed_per_user_baseline(fixture.path());
     let verifier = crate::UpdateVerifier::new(
         trust.installation.clone(),
@@ -645,8 +650,8 @@ fn reduced_activation_lease_transfer_preserves_share_zero_after_coordinator_drop
     let keeper_stdout = keeper.stdout.take().expect("keeper stdout");
     let mut keeper_lines = BufReader::new(keeper_stdout).lines();
     let mut keeper_session = 0_u32;
-    // SAFETY: keeper is live and its PID comes from Child.
     assert_ne!(
+        // SAFETY: keeper is live and its PID comes from Child.
         unsafe {
             windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
                 keeper.id(),
@@ -748,8 +753,8 @@ struct ChildReaper {
 fn unassigned_lifecycle_member_is_reaped_when_job_assignment_fails() {
     let child = spawn_lifecycle_process_helper("member");
     let mut session = 0_u32;
-    // SAFETY: child is live and the session output is writable.
     assert_ne!(
+        // SAFETY: child is live and the session output is writable.
         unsafe {
             windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
                 child.id(),
@@ -899,8 +904,8 @@ fn run_recovery_composition_coordinator() {
     let listener = WindowsLifecycleRendezvousListener::bind(locator, binding)
         .expect("bind one-shot coordinator-to-keeper endpoint");
     let mut coordinator_session = 0_u32;
-    // SAFETY: the current coordinator PID is live and the output is writable.
     assert_ne!(
+        // SAFETY: the current coordinator PID is live and the output is writable.
         unsafe {
             windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
                 std::process::id(),
@@ -1045,8 +1050,8 @@ fn retire_recovery_composition_handoff(
         .flush()
         .expect("flush successor listener readiness");
     let mut keeper_session = 0_u32;
-    // SAFETY: current keeper PID is live and the output is writable.
     assert_ne!(
+        // SAFETY: current keeper PID is live and the output is writable.
         unsafe {
             windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId(
                 std::process::id(),
