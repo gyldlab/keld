@@ -9,7 +9,9 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
+use std::process::ExitStatus;
 use std::process::Output;
+use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
@@ -323,7 +325,7 @@ pub(crate) fn wait_child_output_observing(
     observe: impl FnMut(),
 ) -> Output {
     // Rust's Child alone does not kill/reap on Drop.
-    wait_owned_child_output_observing(ReapOnDrop(child), timeout, observe)
+    wait_owned_child_output_observing(ReapOnDrop::new(child), timeout, observe)
 }
 
 /// Preserve a caller's existing custody through the bounded output wait.
@@ -471,7 +473,7 @@ fn native_watch_handoff_refuses_invalid_ready_and_early_eof() {
     ] {
         let fixture = tempfile::tempdir().expect("create handoff fixture");
         let resumed = fixture.path().join("resumed");
-        let child = ReapOnDrop(
+        let child = ReapOnDrop::new(
             Command::new("/bin/sh")
                 .args([
                     "-c",
@@ -483,7 +485,7 @@ fn native_watch_handoff_refuses_invalid_ready_and_early_eof() {
                 .expect("start owned shell"),
         );
         await_process_state(child.0.id(), 'T');
-        let watcher = ReapOnDrop(
+        let watcher = ReapOnDrop::new(
             Command::new("/bin/sh")
                 .args(["-c", script])
                 .stdin(Stdio::piped())
@@ -530,7 +532,7 @@ if [ "$2" != early ]; then printf 'DONE %s\n' "${request#F}"; fi
 "#;
     for mode in ["early", "duplicate", "ordered"] {
         let fixture = tempfile::tempdir().expect("create handoff order fixture");
-        let child = ReapOnDrop(
+        let child = ReapOnDrop::new(
             Command::new("/bin/sh")
                 .args(["-c", child_script, "handoff-child"])
                 .arg(fixture.path())
@@ -538,7 +540,7 @@ if [ "$2" != early ]; then printf 'DONE %s\n' "${request#F}"; fi
                 .expect("start owned shell"),
         );
         await_process_state(child.0.id(), 'T');
-        let watcher = ReapOnDrop(
+        let watcher = ReapOnDrop::new(
             Command::new("/bin/sh")
                 .args(["-c", watcher_script, "handoff-watcher"])
                 .arg(fixture.path())
@@ -688,13 +690,33 @@ fn bounded_child_timeout_stderr_diagnostics_do_not_echo_untrusted_fields() {
 
 /// Owns a spawned child so every exit path, including unwinding, kills and
 /// reaps it.
-pub(crate) struct ReapOnDrop(pub(crate) Child);
+pub(crate) struct ReapOnDrop(pub(crate) Child, Option<mpsc::Sender<(u32, ExitStatus)>>);
+
+impl ReapOnDrop {
+    pub(crate) fn new(child: Child) -> Self {
+        Self(child, None)
+    }
+
+    /// Observe the actual Drop wait of this owner in the pre-wait test.
+    pub(crate) fn observe_pre_wait_reap(&mut self) -> (u32, mpsc::Receiver<(u32, ExitStatus)>) {
+        let pid = self.0.id();
+        assert!(self.1.is_none(), "child wait witness already armed");
+        let (receipt, observed) = mpsc::channel();
+        self.1 = Some(receipt);
+        (pid, observed)
+    }
+}
 
 impl Drop for ReapOnDrop {
     fn drop(&mut self) {
         // Child caches an observed exit, so these do not signal a reused PID.
         let _ = self.0.kill();
-        let _ = self.0.wait();
+        let waited = self.0.wait();
+        if let Ok(status) = waited
+            && let Some(receipt) = self.1.take()
+        {
+            let _ = receipt.send((self.0.id(), status));
+        }
     }
 }
 

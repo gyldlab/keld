@@ -1,8 +1,7 @@
 //! Owned temporary resources, process probes, and bounded test-control events.
 use super::{
-    BufRead, BufReader, Child, Command, Instant, NEXT_PATH_ID, Ordering, PROCESS_GONE_DEADLINE,
-    Path, PathBuf, PermissionsExt, Stdio, SystemTime, UNIX_EPOCH, UnixListener, UnixStream, Write,
-    fs, thread,
+    Child, Command, Instant, NEXT_PATH_ID, Ordering, PROCESS_GONE_DEADLINE, Path, PathBuf,
+    PermissionsExt, Stdio, SystemTime, UNIX_EPOCH, UnixListener, UnixStream, Write, fs, thread,
 };
 
 pub(super) fn send_event(control: &Path, event: &str) {
@@ -28,24 +27,13 @@ pub(super) fn revoke_registered_link(path: &Path) -> std::io::Result<()> {
 
 pub(super) fn accept_line_before(listener: &UnixListener, deadline: Instant) -> String {
     loop {
+        super::deadline_io::remaining(deadline).expect("controller event deadline");
         match listener.accept() {
             Ok((stream, _)) => {
-                stream
-                    .set_nonblocking(false)
-                    .expect("normalize accepted controller stream");
-                let mut line = String::new();
-                BufReader::new(stream)
-                    .read_line(&mut line)
-                    .expect("read controller event");
-                return line.trim_end().to_owned();
+                return super::deadline_io::read_event_before(stream, deadline)
+                    .expect("read complete controller event before deadline");
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                assert!(
-                    Instant::now() < deadline,
-                    "controller received no event before its deadline"
-                );
-                thread::yield_now();
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => thread::yield_now(),
             Err(error) => panic!("accept controller event: {error}"),
         }
     }

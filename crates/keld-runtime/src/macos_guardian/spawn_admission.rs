@@ -33,7 +33,10 @@ pub(super) struct SpawnAdmission {
 impl SpawnAdmission {
     // This is the sole new macOS fork/exec safety seam. The pre-exec closure
     // uses only async-signal-safe syscalls; it MUST NOT allocate or lock.
-    #[allow(unsafe_code)]
+    #[allow(
+        unsafe_code,
+        reason = "reviewed pre-exec boundary; the function proof limits it to async-signal-safe calls"
+    )]
     pub(super) fn install(
         command: &mut Command,
         register: impl FnOnce(u32) -> Result<(), RuntimeError> + Send + 'static,
@@ -165,7 +168,10 @@ fn gate_error(phase: &'static str, source: nix::errno::Errno) -> RuntimeError {
     lifecycle_error(phase, io::Error::from_raw_os_error(source as i32))
 }
 
-#[allow(unsafe_code)] // read-only poll on the retained, owned pre-exec report pipe
+#[allow(
+    unsafe_code,
+    reason = "read-only poll on the retained, owned pre-exec report pipe"
+)]
 fn read_child_pid(reader: &OwnedFd) -> Result<u32, RuntimeError> {
     let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
     let fd = reader.as_raw_fd();
