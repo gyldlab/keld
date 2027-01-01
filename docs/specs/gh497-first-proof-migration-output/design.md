@@ -36,7 +36,8 @@ success.
   - **Consumer test/gate:** M06 + GH-499 A08, rejected loader/env test
   - **First-proof status:** **BLOCKED until #452 approves/implements key**; no `KELD_*`
 - Proposed `windows.<w>.preload` (Electron window's `webPreferences.preload` source path; **not** a Keld config key)
-  - **Sole owner and reader:** Pinned `jgraph/drawio-desktop@2edf9fb` `src/main/electron.js` references unchanged `src/main/electron-preload.js` (GH-499 A01/A02); **no `keld.config.ts` `windows.<w>.preload` grammar**. `keld.build.ts` `graphSource.preload` is the live reader for an installed original app; its author writes the path and digest. #484 owns macOS app-world preload injection/containment, #467 owns
+  - **Sole owner and reader:** Pinned `jgraph/drawio-desktop@2edf9fb` `src/main/electron.js` references unchanged `src/main/electron-preload.js` (GH-499 A01/A02); **no `keld.config.ts` `windows.<w>.preload` grammar**. `keld.build.ts` `graphSource.preload` is the live reader for an installed
+    original app; its author writes the path and digest. #484 owns macOS app-world preload injection/containment, #467 owns
     `contextBridge` /`ipcRenderer`, and existing CLI boot/package owner handles delivery
   - **Consumer test/gate:** M04/M17 + GH-499 A01/A02/A09/A13; #484 document-start/contained-path and #467 round-trip tests
   - **First-proof status:** **NOT WRITTEN** by #497; the report names the source path for the author. Qualification stays at M17; never generate a guessed window/preload key
