@@ -117,6 +117,17 @@ fn wait_dialog(run: &mut FacadeRun, parent: isize) -> isize {
     }
 }
 
+/// The original call failed with a typed KELD code (for example the
+/// KELD-IPC-022 link close), never an untyped rejection.
+fn assert_typed(value: &Value) {
+    assert!(
+        value["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("KELD-")),
+        "untyped failure: {value}"
+    );
+}
+
 /// Physical disappearance: the dialog HWND is destroyed and the Host owns no
 /// other dialog. Returns the time from `since`.
 ///
@@ -698,6 +709,7 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
         elapsed.as_millis()
     );
     assert_eq!(kind, "OPEN_ERROR", "Quit cleanup became a reply: {value}");
+    assert_typed(&value);
     run.finish_quit();
     dialogs.close();
 }
@@ -921,13 +933,7 @@ fn windows_t2_quit_while_the_overwrite_confirmation_is_open_closes_both() {
     );
     let (kind, value) = original.expect("Save outcome");
     assert_eq!(kind, "SAVE_ERROR", "Quit cleanup became a reply: {value}");
-    // Any typed KELD code, such as KELD-IPC-022 link close; never untyped.
-    assert!(
-        value["code"]
-            .as_str()
-            .is_some_and(|code| code.starts_with("KELD-")),
-        "untyped Save failure: {value}"
-    );
+    assert_typed(&value);
     assert_eq!(fs::read(&existing).expect("existing file"), b"keep");
     run.finish_quit();
     fixture.close();
@@ -1378,6 +1384,7 @@ fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
         kind, "MESSAGE_ERROR",
         "Quit cleanup became a click: {value}"
     );
+    assert_typed(&value);
     run.finish_quit();
     dialogs.close();
 }
@@ -2032,11 +2039,7 @@ fn windows_t3_parent_retired_before_presentation_shows_no_late_message() {
         kind, "MESSAGE_ERROR",
         "a retired request became a click: {value}"
     );
-    assert!(
-        value["code"]
-            .as_str()
-            .is_some_and(|code| code.starts_with("KELD-"))
-    );
+    assert_typed(&value);
     assert_eq!(finished.expect("destroy finished")["closed"], 1);
     assert!(!live(parent), "the parent must be destroyed");
     assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");
