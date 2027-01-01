@@ -292,7 +292,7 @@ Use the existing cleanup owner and clocks; do not add a timer or extend existing
 
 A healthy link gets independent Cancel and original terminal frames. A dead link gets native cleanup without fabricated delivery. Do not retry an original dialog after an
 ambiguous outcome. A cleanup failure enters the existing fatal/custody path.
-Cleanup answers Save's "replace file?" box No and closes it; a T-2 receipt covers it.
+Cleanup answers Save's "replace file?" box No and closes it. A T-2 receipt covers it.
 
 ### D-6: paths, grants, and migration seam
 
