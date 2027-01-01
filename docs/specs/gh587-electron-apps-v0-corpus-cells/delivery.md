@@ -7,7 +7,8 @@ Owns: original sections 5–7.
 ## 5. Boundaries
 
 **This GH-587 specification PR may edit only:**
-- `docs/specs/gh587-electron-apps-v0-corpus-cells.md` (this file).
+- The six multipart documentation files listed in [index.md](index.md) under
+  `docs/specs/gh587-electron-apps-v0-corpus-cells/`.
 - `docs/architecture/04-electron-compat.md` section 6 (the stale corpus storage and CLI statement).
 - Generator-produced `llms.txt`/`llms-full.txt` **only** if the tracked generator includes those source changes.
 
