@@ -191,7 +191,7 @@ rules, add a second transport or add no-ops for other platforms.
 ### T-5: First slice, reload and loadFile
 
 - **Blocked by:** B-1
-- [ ] Add `reload` and `loadFile` over the existing guarded load owner. Run their arms of AC-7. No new event.
+- [ ] Record their pending cells first. Then add `reload` and `loadFile` over the existing guarded load owner. Run their arms of AC-7. No new event.
 
 ### T-2: Native observations
 
