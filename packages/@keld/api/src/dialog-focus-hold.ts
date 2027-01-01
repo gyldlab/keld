@@ -6,8 +6,10 @@
  * Host's one dialog slot still held and get KELD-NATIVE-013, where Electron
  * shows the dialog. While an async dialog on a parent is pending, only the
  * listener dispatch of that parent's focus gain waits, until the reply
- * proves the Host freed the slot. A blur, CloseRequested or Destroyed is
- * never held and drops a held gain. The mirror applies a fact before its
+ * proves the Host freed the slot. CloseRequested or Destroyed is never held
+ * and drops a held gain. A blur drops a held gain and is swallowed with it:
+ * listeners saw the blur when the dialog took focus, so they see neither
+ * fact. The mirror applies a fact before its
  * listener dispatch, so at release a held gain is delivered only while the
  * mirror still reports that exact parent focused; a blur it already applied
  * drops the gain. Holds are keyed by window incarnation.
@@ -38,15 +40,16 @@ export class DialogFocusHold {
     if (!("window" in fact)) return false;
     const hold = stateMapGet(this.#holds, key(fact.window));
     if (hold === undefined) return false;
-    if (fact.variant === "Focus" && fact.focused) {
-      hold.held = fact;
-      return true;
+    if (fact.variant === "Focus") {
+      if (fact.focused) {
+        hold.held = fact;
+        return true;
+      }
+      const cancelled = hold.held !== undefined;
+      hold.held = undefined;
+      return cancelled;
     }
-    if (
-      fact.variant === "Focus" ||
-      fact.variant === "CloseRequested" ||
-      fact.variant === "Destroyed"
-    ) {
+    if (fact.variant === "CloseRequested" || fact.variant === "Destroyed") {
       hold.held = undefined;
     }
     return false;

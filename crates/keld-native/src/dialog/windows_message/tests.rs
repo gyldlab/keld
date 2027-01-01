@@ -85,6 +85,19 @@ fn common_labels_become_native_buttons_and_others_command_links() {
 }
 
 #[test]
+fn a_native_cancel_button_beats_cancel_id() {
+    // Pinned Electron `message_box_win.cc:294-301`: with links allowed, a
+    // label that becomes the native Cancel button owns Esc and the close
+    // button, so they return its index, not `cancelId` (spec D-4).
+    let plan = button_plan(&MessageOptions {
+        cancel_id: Some(2),
+        ..options(&["OK", "Cancel", "Later"])
+    });
+    assert_eq!(plan.cancel, 2, "cancelId is still the fallback");
+    assert_eq!(plan.response(IDCANCEL.0), 1);
+}
+
+#[test]
 fn a_repeated_common_label_keeps_its_last_index() {
     let plan = button_plan(&options(&["OK", "ok"]));
     assert_eq!(plan.common, TDCBF_OK_BUTTON);
@@ -211,7 +224,11 @@ fn text_with_nul_is_refused_and_ordinary_text_is_admitted() {
             _ => value.checkbox_label = text,
         }
         assert!(!supports_message(&value), "field {field}");
-        assert!(WindowsMessageDialog::prepare(&value).is_err());
+        // Refused for the NUL itself, before the Common Controls 6 lookup.
+        let Err(error) = WindowsMessageDialog::prepare(&value) else {
+            panic!("field {field}: NUL text must be refused");
+        };
+        assert!(error.to_string().contains("NUL"), "field {field}: {error}");
     }
 }
 

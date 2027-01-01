@@ -7,8 +7,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use tao::event::Event;
@@ -165,7 +163,10 @@ struct ModalBinding {
     owner: Rc<dyn NativeModalOwner>,
     parent: Box<dyn Fn(WebviewId) -> Option<HWND>>,
     wake: Box<dyn Fn()>,
-    terminal_intent: Arc<AtomicBool>,
+    /// The loop is ending: terminal intent or a release fault. A dispatch that
+    /// records a browser failure keeps the parent alive until it returns, so
+    /// the entry after it must still see the stop.
+    stopping: Box<dyn Fn() -> bool>,
 }
 
 /// The one modal-entry slot. Empty unless Core installed an owner, so the
@@ -190,7 +191,7 @@ impl ModalEntry {
         &self,
         windows: &Rc<RefCell<ManagedWindows>>,
         wake: EventLoopProxy<WindowsLoopEvent>,
-        terminal_intent: Arc<AtomicBool>,
+        stopping: Box<dyn Fn() -> bool>,
     ) -> Result<(), WvError> {
         let Some(owner) = self.owner.borrow_mut().take() else {
             return Ok(());
@@ -210,7 +211,7 @@ impl ModalEntry {
                 // Delivery is a prompt only; Core's custody state is authoritative.
                 let _ = wake.send_event(WindowsLoopEvent::App(AppWindowCommand::MacDialogWake));
             }),
-            terminal_intent,
+            stopping,
         })
     }
 
@@ -259,7 +260,7 @@ impl ModalEntry {
         super::callback_depth::modal_entry();
         let result = binding.owner.present(
             &mut |view| (binding.parent)(view),
-            binding.terminal_intent.load(Ordering::Acquire),
+            (binding.stopping)(),
             &*binding.wake,
         );
         self.next_service.set(None);
@@ -269,17 +270,22 @@ impl ModalEntry {
             eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
             gate.held.push_back(AppWindowCommand::Fatal);
         }
-        let replay = !gate.held.is_empty();
         drop(gate);
-        if replay {
-            (binding.wake)();
-        }
+        // The next loop turn replays held commands and schedules a queued build.
+        (binding.wake)();
+    }
+
+    /// Whether a native modal's `Show` is on the stack.
+    pub(super) fn presenting(&self) -> bool {
+        self.gate.borrow().presenting
     }
 
     /// While a modal is presenting, a loop fault must not destroy its parent
     /// under `Show`. Hold the terminal command instead (Fatal when the fault
     /// latched one): `service` dismisses the modal first, and the command runs
     /// through the ordinary stop owner after `Show` returns. `true` means held.
+    /// Idempotent: a fault polled again under `Show` adds no command or wake,
+    /// but a held Quit still admits a later Fatal.
     pub(super) fn defer_stop(&self, fatal: bool) -> bool {
         let Some(binding) = self.binding.get() else {
             return false;
@@ -288,6 +294,14 @@ impl ModalEntry {
             let mut gate = self.gate.borrow_mut();
             if !gate.presenting {
                 return false;
+            }
+            let already = if fatal {
+                gate.held.contains(&AppWindowCommand::Fatal)
+            } else {
+                gate.holds_terminal()
+            };
+            if already {
+                return true;
             }
             gate.held.push_back(if fatal {
                 AppWindowCommand::Fatal
