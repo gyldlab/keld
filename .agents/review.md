@@ -1,13 +1,41 @@
 # Git, PR and review playbook
 
+## Before you open a PR
+
+Open a PR only to ask for a merge. Unfinished work stays on its pushed branch.
+
+1. Search for the same work: `gh pr list --state all --search "<issue or topic>"`, then
+   `git log origin/main -- <path>` for the paths that you change.
+
+   | You find | Do this |
+   |---|---|
+   | `main` already does it | Open no PR. Update the issue. |
+   | An open PR for it | Add your commits to that PR, or comment there if you do not own it. |
+   | A closed PR for it | Read why it closed. Continue only if that reason is gone. |
+
+2. One issue has one open PR. Its tests, review fixes, CI repairs and docs are commits on that
+   PR. Open a second one only for a separate result that can merge into `main` alone.
+3. Put an audit record, a plan, a progress note or a saved copy on the issue, not in a PR.
+4. Open a spec PR only when its work starts next.
+5. An experiment that needs hosted CI gets one draft PR with `DO NOT MERGE` in the title. Use
+   the same PR for each variant. Write the result on the issue and close the PR that day.
+
+## Finish or close a PR
+
+- Before you start new work on an issue, finish its open PR.
+- If your PR replaces another one, list what the old PR has that `main` lacks. Add each part or
+  write it on the issue. Then close the old PR with a link, or ask its owner to close it.
+- After 14 days without progress, finish your PR or close it with the reason. Keep the branch.
+
 ## Branch and commit contract
 
 - Branch from `origin/main` as `agent/kel-<n>-<slug>` or `agent/gh-<n>-<slug>`.
 - MUST NOT force-push `main`. Use `--force-with-lease` only on your feature branch.
 - The PR title and the six body headings follow [`ci.md`](ci.md) § KeldBot.
-- Base a PR on `main`. Stack only on a parent that is green and has no open change request.
+- Base a PR on `main`. Stack at most one PR, on a parent that is green and has no open change
+  request.
 - Above about 1,500 added lines, divide the PR or say why you cannot.
-- After the first review, put added scope in a new PR.
+- After the first review, do not add scope. Start the added scope after this PR merges.
 - State in the Summary what you deleted or reused, and why the new code is necessary.
 - Before you delete a large part, list what the user or CI loses with it.
 - Do not add an AI co-author line to a commit.

@@ -29,7 +29,7 @@ flowchart TD
 ```
 
 - **Read.** Read the issue, its comments, the governing spec and the crate `AGENTS.md`.
-  Compare the issue with current `origin/main` and open PRs.
+  Then do the search in `.agents/review.md` § Before you open a PR, before you write code.
 - **Spec.** Use `.agents/specs.md`. MUST NOT implement a spec before a human approves it.
 - **Isolate.** Run `just work-start <issue-id> <slug> --session <id>`. Use one worktree and
   one writer for each issue.
@@ -120,6 +120,8 @@ Agents run on more than one machine, so the tracker shows who owns the work.
 - One writer at a time for `Cargo.toml`, `rust-toolchain.toml`, the wire protocol, the
   manifest schema, CI workflows and root `AGENTS.md`. Claim them in "Shared files needed".
 - For other files, the first green PR wins and the later PR rebases.
+- When more than one agent works on an issue, one agent owns the PR. The others give that
+  agent their branch and open no PR.
 - Run one Cargo build in each worktree at a time.
 - Give OS acceptance work only to an agent that has that OS.
 
