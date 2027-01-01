@@ -12,10 +12,15 @@
 #[cfg(all(feature = "profile-test-hooks", not(debug_assertions)))]
 compile_error!("KEL-135 profile test hooks are available only in debug builds");
 
+#[cfg(target_os = "windows")]
+extern crate tao_windows as tao;
+
 mod engine;
 mod error;
 mod hello;
 mod media;
+#[cfg(any(target_os = "macos", windows))]
+mod native_window;
 pub mod profile;
 #[cfg(target_os = "macos")]
 mod startup;
@@ -41,9 +46,13 @@ mod view_drop_order;
 /// short. On Windows that bound is `webview2::WEBVIEW2_STARTUP_BOUND`, which composes
 /// this deadline with the launch and recovery bounds; the Windows no-flag harness reads
 /// it.
+/// Shared 15-second first-milestone bound: navigation on renderer boots, Init
+/// on zero-window macOS facade boots. The host coordinates the latter itself.
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-pub(crate) const INITIAL_NAVIGATION_DEADLINE: std::time::Duration =
-    std::time::Duration::from_secs(15);
+pub const INITIAL_MILESTONE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+pub(crate) const INITIAL_NAVIGATION_DEADLINE: std::time::Duration = INITIAL_MILESTONE_DEADLINE;
 
 /// A user closing the last view leaves no renderer whose startup can time out.
 /// Terminal app intent also wins over the initial navigation hang guard.
@@ -104,10 +113,18 @@ pub mod wkwebview;
 #[doc(hidden)]
 pub mod wv_link;
 
+#[cfg(any(target_os = "macos", windows))]
+pub use engine::MacDialogUiOutcome;
+#[cfg(target_os = "macos")]
+pub use engine::{AppDesktopDisplay, AppDesktopFacts, AppDesktopRect, MAX_STARTUP_OPEN_FILES};
 pub use engine::{
-    AppWindowCommand, AppWindowEvent, BuildStage, DevtoolsAction, LogicalSize, NavTarget, Rect,
-    WebEngine, WebKitGtkEngineExt, WebView2EngineExt, WebviewSpec, WindowSnapshot,
-    WkWebViewEngineExt,
+    AppWindowCommand, AppWindowEvent, ApplicationNameForUserAgent, BuildStage, DevtoolsAction,
+    LogicalSize, NavTarget, Rect, WebEngine, WebKitGtkEngineExt, WebView2EngineExt, WebviewSpec,
+    WindowSnapshot, WkWebViewEngineExt,
+};
+#[cfg(target_os = "macos")]
+pub use engine::{
+    MacOriginalNavigationFact, NativeNavigationContext, NativeNavigationRefusal, OriginalEntryQuery,
 };
 pub use error::WvError;
 pub use hello::{DEFAULT_HTML as HELLO_HTML, run as run_hello_window};
@@ -117,6 +134,16 @@ pub use media::{
 pub use profile::{ProfileError, ProfileErrorKind, ProfileIdentity, WebProfileSelection};
 #[cfg(all(feature = "profile-test-hooks", target_os = "windows"))]
 pub use webview2::TEST_WINDOWS_BARRIER_GRACE_EXPIRY_ENV;
+#[cfg(all(
+    feature = "profile-test-hooks",
+    debug_assertions,
+    target_os = "windows"
+))]
+pub use webview2::{
+    TEST_STALL_BEFORE_INIT_ENV, TEST_WINDOWS_FAIL_BUILD_ENV, TEST_WINDOWS_HANG_GUARD_SECS_ENV,
+    TEST_WINDOWS_NATIVE_HOLD_ENV, TEST_WINDOWS_PAGE_READBACK_ENV, TEST_WINDOWS_T2_OBSERVE_ENV,
+    TEST_WINDOWS_WITHHOLD_LATER_GENERATION_RECEIPT_ENV,
+};
 
 /// Identifies a webview instance owned by the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

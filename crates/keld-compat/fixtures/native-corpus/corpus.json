@@ -1,0 +1,264 @@
+{
+  "schema": "keld.compat.corpus/v1",
+  "corpus_id": "electron-native-v1",
+  "scope": "@keld/electron macOS first-proof F06 native conformance baselines at Electron 44.4.5: dialog, menu-role, display and native theme; not median-app/product compatibility or native acceptance",
+  "panel": "showcase",
+  "kind": "primary_workflow",
+  "artifact_digest": "manifest_bytes",
+  "engine": {
+    "macos": "wkwebview"
+  },
+  "doc_snapshots": {
+    "docs/api/dialog.md": "sha256:bc0b63b7775fcaff5fd74b1649d8b9e6247f8cc2cfd26fc7a7b080ffb0cffeba",
+    "docs/api/menu.md": "sha256:be20d946e45a53773caa8edd18e26e8ce013a9bb4a8d8491a27906bdac7d5a47",
+    "docs/api/menu-item.md": "sha256:72112434b21cbbc6ec5acd2fe8eb2b396d1e6286712c8ce669c996918af0a0d4",
+    "docs/api/screen.md": "sha256:6e50825cb7de15e94886afda2aa1e75871cfe3d3ada236b7816827f0f563a496",
+    "docs/api/native-theme.md": "sha256:5da32f0af52f3edaa35f00ea6258e59f38f770451fc17d561b04194e38f2e1cd",
+    "docs/api/structures/display.md": "sha256:3720894f1a27e346b3d26bb81b4e58be463bac3188aa032434554dd444331b88",
+    "docs/tutorial/menus.md": "sha256:2d7a30381b7934f30bcd4cb018b6e95e66917c38d1309359b2d0307fd0d51030"
+  },
+  "upstream": {
+    "electron_version": "44.4.5",
+    "electron_commit": "694f45852a0f1726cd23bfd379854de489cccb65"
+  },
+  "cells": [
+    {
+      "operation_id": "dialog.show-message-box-sync.clicked-index",
+      "oracle_id": "electron-v44.4.5.dialog.show-message-box-sync.integer",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#dialogshowmessageboxsyncwindow-options",
+        "quote": "Returns `Integer` - the index of the clicked button.\n\nShows a message box, it will block the process until the message box is closed.\nIt returns the index of the clicked button.",
+        "quote_sha256": "sha256:45013213ac200284e3283762bb1b755f9b28830b02b7ad9874623eaa1aca7a47"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-564",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/dialog.test.ts",
+      "test_name": "dialog.show-message-box-sync.clicked-index today: dialog.showMessageBoxSync refuses synchronously before Ready with KELD-CORE-040 and no link effects",
+      "negative_control": "Before Ready on either export shape, a missing callable, any normal return including a Promise or guessed index, a wrong-code or unsupported-member error, app-link connection, blocking dialog invocation, or a changed Ready state fails the mapped case. It requires a synchronous KELD-CORE-040 CallError; actual native clicked index, authority denial and teardown remain separate GH-564 requirements."
+    },
+    {
+      "operation_id": "dialog.show-open-dialog.canceled-paths",
+      "oracle_id": "electron-v44.4.5.dialog.show-open-dialog.canceled-paths",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#dialogshowopendialogwindow-options",
+        "quote": "Returns `Promise<Object>` - Resolve with an object containing the following:\n\n* `canceled` boolean - whether or not the dialog was canceled.\n* `filePaths` string[] - An array of file paths chosen by the user. If the dialog is cancelled this will be an empty array.",
+        "quote_sha256": "sha256:77f1bf6043eb0abc478d469d3af4f5fa18897c5b3f427311724591c954730478"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-478",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/dialog.test.ts",
+      "test_name": "dialog.show-open-dialog.canceled-paths: parentless call returns a Promise; option refusal",
+      "negative_control": "Removing the callable or changing named/default method identity, accepting the wildcard *.drawio extension instead of KELD-COMPAT-010, or returning a non-Promise for the checked parentless options fails the mapped source case. The rejection is consumed without checking its result; actual selected paths, canceled:true with empty filePaths and parentless native behavior remain separate GH-478 requirements."
+    },
+    {
+      "operation_id": "dialog.show-save-dialog.canceled-path",
+      "oracle_id": "electron-v44.4.5.dialog.show-save-dialog.canceled-path",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#dialogshowsavedialogwindow-options",
+        "quote": "Returns `Promise<Object>` - Resolve with an object containing the following:\n\n* `canceled` boolean - whether or not the dialog was canceled.\n* `filePath` string - If the dialog is canceled, this will be an empty string.",
+        "quote_sha256": "sha256:8d8c88610d91b08dffe58100ba0b66da8048e80381bb9dcd950c60423351c760"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-478",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/dialog.test.ts",
+      "test_name": "dialog.show-save-dialog.canceled-path: parentless call returns a Promise; option refusal",
+      "negative_control": "Removing the callable or changing named/default method identity, accepting securityScopedBookmarks:true instead of KELD-COMPAT-010, or returning a non-Promise for the checked parentless options fails the mapped source case. The rejection is consumed without checking its result; actual native paths, canceled:true with an empty filePath, path-only behavior and parentless completion remain separate GH-478 requirements."
+    },
+    {
+      "operation_id": "dialog.show-message-box.response-checkbox",
+      "oracle_id": "electron-v44.4.5.dialog.show-message-box.response-checkbox",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#dialogshowmessageboxwindow-options",
+        "quote": "Returns `Promise<Object>` - resolves with a promise containing the following properties:\n\n* `response` number - The index of the clicked button.\n* `checkboxChecked` boolean - The checked state of the checkbox if\n  `checkboxLabel` was set. Otherwise `false`.",
+        "quote_sha256": "sha256:3b4fe2ff683d3c0135e72e293a3bd33306c04a93df6d9383342952161a439355"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-478",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/dialog.test.ts",
+      "test_name": "dialog.show-message-box.response-checkbox: parentless call returns a Promise; option refusal",
+      "negative_control": "Removing the callable or changing named/default method identity, accepting the unsupported option instead of KELD-COMPAT-010, or returning a non-Promise for valid options fails the mapped source case. The rejection is consumed without checking its result; actual clicked response, checkbox state and parentless native completion remain separate GH-478 requirements."
+    },
+    {
+      "operation_id": "dialog.show-message-box.modal-parent-focus",
+      "oracle_id": "electron-v44.4.5.dialog.show-message-box.modal",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#dialogshowmessageboxwindow-options",
+        "quote": "The `window` argument allows the dialog to attach itself to a parent window, making it modal.",
+        "quote_sha256": "sha256:0028e3721c58c58988254bafd243fc2da2fb9f4322a942a42cbb23a63635a0e1"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-1189",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/dialog.test.ts",
+      "test_name": "dialog.show-message-box.modal-parent-focus today: parent focus fires only after its async Message or Open dialog settles",
+      "negative_control": "Deleting app.ts's DialogFocusHold.hold call or either around() wrapper fires the parent's focus before the dialog Promise settles and fails the mapped case. It controls only the Host seam; native modality, OS focus order and the Windows receipts remain separate GH-1189 requirements."
+    },
+    {
+      "operation_id": "menu.build-from-template",
+      "oracle_id": "electron-v44.4.5.menu.build-from-template",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/menu.md#menubuildfromtemplatetemplate",
+        "quote": "#### `Menu.buildFromTemplate(template)`\n\n- `template` ([MenuItemConstructorOptions](menu-item.md#new-menuitemoptions) | [MenuItem](menu-item.md))[]\n\nReturns [`Menu`](menu.md)",
+        "quote_sha256": "sha256:0436b27d1b1a2f46817b785d341f93972998b658d1a10000355c4b30a98fa4e0"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-480",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "menu.build-from-template source: synchronous branded tree; native acceptance remains pending GH-480",
+      "negative_control": "Returning a Promise or non-Menu, losing the existing nested MenuItem identity, producing the wrong Copy label or Command+C accelerator, or leaving menu.items mutable fails the mapped source case on either export shape. Actual native menu construction and installation remain separate GH-480 requirements."
+    },
+    {
+      "operation_id": "menu.set-application-menu",
+      "oracle_id": "electron-v44.4.5.menu.set-application-menu",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/menu.md#menusetapplicationmenumenu",
+        "quote": "Sets `menu` as the application menu on macOS. On Windows and Linux, the\n`menu` will be set as each window's top menu.",
+        "quote_sha256": "sha256:443fc60e89dd9fe8d844ecdca4329abebd93df32fe28684175e004700a0df3b6"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-480",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "menu.set-application-menu source: void call reports actual missing-link failure; native acceptance remains pending GH-480",
+      "negative_control": "A non-undefined return, unhandled rejection, failed child completion, missing or duplicate diagnostic, or diagnostic code/phase/result other than KELD-IPC-007/menu-install/not-sent fails the mapped missing-link case. This does not observe successful native installation; actual application-menu installation remains a separate GH-480 requirement."
+    },
+    {
+      "operation_id": "menu-item.role-overrides-click",
+      "oracle_id": "electron-v44.4.5.menu-item.role-overrides-click",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/menu-item.md#new-menuitemoptions",
+        "quote": "- Define the action of the menu item, when specified the\n    `click` property will be ignored. See [roles](../tutorial/menus.md#roles).",
+        "quote_sha256": "sha256:2d61a207d3b1af4c8e940130bd0908ad3ded5936aaa4e14a1995ee84a5746c05"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-480",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "menu-item.role-overrides-click source: recognized role constructs without invoking click; native activation remains pending GH-480",
+      "negative_control": "Losing the MenuItem identity, failing to normalize COPY to copy, producing the wrong Copy label, or invoking click during construction fails the mapped source case. Suppression of click during actual recognized-role activation remains a separate GH-480 requirement; construction alone does not qualify native activation."
+    },
+    {
+      "operation_id": "menu.role-close.vetoable",
+      "oracle_id": "electron-v44.4.5.menu.role-close",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/tutorial/menus.md#window-roles",
+        "quote": "* `close` - Close current window.\n* `quit` - Quit the application.",
+        "quote_sha256": "sha256:7f287c669edfe0d174fbc6ded07a1aa71de2c5ede456d13abb38b5f3cc103460"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-480",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "menu.role-close.vetoable source: close role projects its default command; native veto acceptance remains pending GH-480",
+      "negative_control": "Losing the existing MenuItem identity or producing the wrong close role, Close Window label or Command+W accelerator fails the mapped source case. It neither activates Close nor exercises veto; actual role close must still enter the GH450 vetoable native CloseRequested path, and direct native destruction cannot qualify GH-480."
+    },
+    {
+      "operation_id": "menu.role-quit.before-quit",
+      "oracle_id": "electron-v44.4.5.menu.role-quit",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/tutorial/menus.md#window-roles",
+        "quote": "* `close` - Close current window.\n* `quit` - Quit the application.",
+        "quote_sha256": "sha256:7f287c669edfe0d174fbc6ded07a1aa71de2c5ede456d13abb38b5f3cc103460"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-563",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "menu.role-quit.before-quit pending GH-563: generic live-window Quit stays refused; native menu qualification remains pending",
+      "negative_control": "Removing the quit role or Command+Q projection, losing generic app.quit() refusal matching KELD-COMPAT-012 before Ready or with a live vetoed window, or making a forceful Host Quit call fails the mapped child role. It does not activate a native menu and explicitly destroys its test window later. The GH-1156 review #5638444771 transition requirement remains unproved by this mapping: GH-480 still owes actual native role Quit refusal with a typed diagnostic naming GH-563, no termination and no fabricated before-quit. Keep this cell fail under GH-563 until actual menu/Cmd+Q uses the Host cancelable quit state machine, emits before-quit and honors dirty-window veto; raw OS termination cannot qualify it."
+    },
+    {
+      "operation_id": "screen.get-primary-display",
+      "oracle_id": "electron-v44.4.5.screen.get-primary-display",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/screen.md#screengetprimarydisplay",
+        "quote": "### `screen.getPrimaryDisplay()`\n\nReturns [`Display`](structures/display.md) - The primary display.",
+        "quote_sha256": "sha256:a1e1a53526de88cfe893a67df823121660fa978e8b4ff33d3eee951361de0fb6"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-481",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "screen.get-primary-display today: screen.getPrimaryDisplay refuses with KELD-COMPAT-013 naming GH-481",
+      "negative_control": "A missing callable, any normal return including a Promise or undefined, or a refusal with the wrong KELD-COMPAT-013 code, screen.getPrimaryDisplay member, GH-481 ticket or issue reference fails on either export shape. Actual synchronous primary Display identity remains a separate GH-481 requirement."
+    },
+    {
+      "operation_id": "screen.get-all-displays",
+      "oracle_id": "electron-v44.4.5.screen.get-all-displays",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/screen.md#screengetalldisplays",
+        "quote": "### `screen.getAllDisplays()`\n\nReturns [`Display[]`](structures/display.md) - An array of displays that are currently available.",
+        "quote_sha256": "sha256:4015e225742219a8bf5d26d868751c96eb8916a5939bb327bdd795b2d97452f3"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-481",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "screen.get-all-displays today: screen.getAllDisplays refuses with KELD-COMPAT-013 naming GH-481",
+      "negative_control": "A missing callable, any normal return including a Promise or undefined, or a refusal with the wrong KELD-COMPAT-013 code, screen.getAllDisplays member, GH-481 ticket or issue reference fails on either export shape. Actual synchronous display-list contents remain a separate GH-481 requirement."
+    },
+    {
+      "operation_id": "display.work-area.rectangle",
+      "oracle_id": "electron-v44.4.5.display.work-area.rectangle",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/structures/display.md#display-object",
+        "quote": "* `workArea` [Rectangle](rectangle.md) - the work area of the display in DIP points.",
+        "quote_sha256": "sha256:ca13258c4abb85ab167469fffff50c4e3c437f28124e38e6fd12083f019b2346"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-481",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "display.work-area.rectangle today: no Display workArea is reachable because screen.getPrimaryDisplay refuses with KELD-COMPAT-013 naming GH-481",
+      "negative_control": "The mapped case shares the typed screen.getPrimaryDisplay refusal: a missing callable, normal return or wrong code/member/GH-481 ticket/issue reference fails on either export shape. It does not inspect a Rectangle; finite workArea x/y/width/height in display-independent units remain a separate GH-481 requirement."
+    },
+    {
+      "operation_id": "native-theme.should-use-dark-colors",
+      "oracle_id": "electron-v44.4.5.native-theme.should-use-dark-colors",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/native-theme.md#nativethemeshouldusedarkcolors-readonly",
+        "quote": "A `boolean` for if the OS / Chromium currently has a dark mode enabled or is\nbeing instructed to show a dark-style UI.",
+        "quote_sha256": "sha256:42be920c8fed0eca5364e257455520896860b259ddf416747878c0a57fd189d2"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-481",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/native-surface.test.ts",
+      "test_name": "native-theme.should-use-dark-colors today: reading nativeTheme.shouldUseDarkColors refuses with KELD-COMPAT-013 naming GH-481",
+      "negative_control": "A missing nativeTheme object, a normal property value of any type, or a refusal with the wrong KELD-COMPAT-013 code, nativeTheme.shouldUseDarkColors member, GH-481 ticket or issue reference fails on either export shape. Actual boolean operating-system theme behavior remains a separate GH-481 requirement."
+    }
+  ]
+}

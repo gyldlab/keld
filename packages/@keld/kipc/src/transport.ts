@@ -1,4 +1,4 @@
-// @keld/kipc-transport sha256:aaf48f66ca16dfb28493103f1579a066e9d5514f9c3fba1c08b0ea97a3359ef2
+// @keld/kipc-transport sha256:54fbc49e4d6931a64e0f9f76bd2428da53f799de401f23e2cbe638cbae9e6cf0
 /**
  * Canonical TypeScript kipc v2 app-link transport (KEL-136).
  *
@@ -18,14 +18,630 @@
  */
 
 import {
-  MessageChannel,
-  Worker,
   isMainThread,
+  MessageChannel,
+  MessagePort,
   parentPort,
   receiveMessageOnPort,
+  Worker,
   workerData,
-  type MessagePort,
 } from "node:worker_threads";
+
+/** @internal Host-selected launch mode captured by the qualified native preload. */
+export const nativeFacadeBootSelected =
+  process.env.KELD_NATIVE_WINDOW_FACADE === "1";
+
+/** @internal Trusted Host selection; metadata never grants a principal or Ready. */
+declare const __KELD_RUNTIME_PROCESS_FACTS__: boolean;
+export const runtimeProcessFactsSelected =
+  typeof __KELD_RUNTIME_PROCESS_FACTS__ !== "undefined" &&
+  __KELD_RUNTIME_PROCESS_FACTS__ === true;
+
+// @generated-begin host-launch-facts: packages/@keld/kipc/scripts/echo-codegen.ts from
+// packages/@keld/kipc/src/launch-facts.ts. Do not edit by hand.
+/**
+ * Closed, non-authority Host launch facts (GH-452; GH-1404 §4.5).
+ *
+ * This is the single JavaScript codec. echo-codegen embeds this module intact in
+ * the standalone canonical transport. Installed bootstrap imports this same
+ * source as a separately generated, exact-byte-checked module.
+ */
+import { isProxy as isLaunchFactsProxy } from "node:util/types";
+
+// The qualified Host fixes this parse-time constant before application imports.
+declare const __KELD_HOST_LAUNCH_FACTS__: unknown;
+
+export interface DevelopmentHostLaunchFacts {
+  readonly schema: 1 | 2 | 3 | 4 | 5;
+  readonly kind: "development";
+  readonly name: string;
+  readonly root: string;
+  readonly version?: string;
+  readonly locale?: string;
+  readonly singleInstance?: HostSingleInstanceFact;
+  readonly originalResourcePolicy?: HostOriginalResourcePolicy;
+  readonly paths?: Readonly<
+    Partial<Record<"appData" | "userData" | "documents", string>>
+  >;
+}
+
+/** A captured kernel-lock result; the descriptor and ownership stay with Host. */
+export interface HostSingleInstanceFact {
+  readonly verdict: "acquired" | "contended";
+}
+
+/** Prepared-source data; each native operation still needs its own Guard grant. */
+export interface HostOriginalResourcePolicy {
+  readonly contract: "gh473-original-editor-offline/v1";
+  readonly graphSha256: string;
+  readonly policySha256: string;
+  readonly windowKey: string;
+  readonly selector:
+    "original-editor-offline" | "original-editor-offline-empty-style";
+}
+
+export interface InstalledHostLaunchFacts {
+  readonly schema: 6;
+  readonly kind: "local-development";
+  readonly name: string;
+  readonly root: string;
+  readonly version: string;
+  readonly resourcesRoot: string;
+  readonly locale?: never;
+  readonly paths?: never;
+  readonly singleInstance?: never;
+  readonly originalResourcePolicy?: never;
+}
+
+/** Closed installed-original extension; schema 6 retains its original meaning. */
+export interface InstalledOriginalHostLaunchFacts {
+  readonly schema: 7;
+  readonly kind: "local-development";
+  readonly name: string;
+  readonly root: string;
+  readonly version: string;
+  readonly resourcesRoot: string;
+  readonly paths: Readonly<
+    Partial<Record<"appData" | "userData" | "documents", string>>
+  >;
+  readonly locale?: string;
+  readonly singleInstance?: HostSingleInstanceFact;
+  readonly originalResourcePolicy: HostOriginalResourcePolicy;
+}
+
+/** Data only. Neither a path nor a packaged-state fact grants access. */
+export type HostLaunchFacts =
+  | DevelopmentHostLaunchFacts
+  | InstalledHostLaunchFacts
+  | InstalledOriginalHostLaunchFacts;
+
+function invalidLaunchFacts(): never {
+  // Define the typed code directly: inherited setters or read-only fields
+  // must not intercept refusal. Keep the former own property attributes.
+  const descriptor = {
+    __proto__: null,
+    value: "KELD-IPC-029",
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  };
+  throw Object.defineProperty(
+    new Error(
+      "KELD-IPC-029: invalid Host launch facts; restage through the qualified Host startup path",
+    ),
+    "code",
+    descriptor,
+  );
+}
+
+/** @internal The single closed decoder, also used by the installed preload. */
+export function captureHostLaunchFacts(
+  value: unknown,
+): HostLaunchFacts | undefined {
+  if (value === undefined) return undefined;
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    isLaunchFactsProxy(value) ||
+    Array.isArray(value)
+  )
+    return invalidLaunchFacts();
+  const keys = Reflect.ownKeys(value);
+  const baseKeys = ["schema", "kind", "name", "root"];
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
+      return invalidLaunchFacts();
+  }
+  const record = value as Record<string, unknown>;
+  // Decide the closed variant from an own data descriptor. A missing schema
+  // must not read a prototype accessor before the required-key refusal below.
+  const schema = Object.getOwnPropertyDescriptor(value, "schema")?.value;
+  const installed = schema === 6 || schema === 7;
+  const required = installed
+    ? [
+        ...baseKeys,
+        "version",
+        "resourcesRoot",
+        ...(schema === 7 ? ["paths", "originalResourcePolicy"] : []),
+      ]
+    : baseKeys;
+  const allowed = installed
+    ? [...required, ...(schema === 7 ? ["locale", "singleInstance"] : [])]
+    : [
+        ...baseKeys,
+        "version",
+        "paths",
+        "locale",
+        "singleInstance",
+        "originalResourcePolicy",
+      ];
+  if (
+    required.some((key) => !keys.includes(key)) ||
+    keys.some((key) => typeof key !== "string" || !allowed.includes(key))
+  )
+    return invalidLaunchFacts();
+  const encoder = new TextEncoder();
+  const validText = (text: unknown): text is string =>
+    typeof text === "string" &&
+    text.length > 0 &&
+    // UTF-8 uses at least as many bytes as the input has UTF-16 code units.
+    // Refuse an already overlong string before allocating an encoded copy.
+    text.length <= 4096 &&
+    !text.includes("\0") &&
+    // Native installed-original facts contain Unicode scalar values only.
+    // Older schema admission retains its original string contract.
+    (schema !== 7 || text.isWellFormed()) &&
+    encoder.encode(text).byteLength <= 4096;
+  if (
+    !validText(record.name) ||
+    !validText(record.root) ||
+    !record.root.startsWith("/")
+  )
+    return invalidLaunchFacts();
+
+  if (
+    installed
+      ? record.kind !== "local-development"
+      : (schema !== 1 &&
+          schema !== 2 &&
+          schema !== 3 &&
+          schema !== 4 &&
+          schema !== 5) ||
+        record.kind !== "development"
+  )
+    return invalidLaunchFacts();
+  if (schema === 1 && keys.length !== baseKeys.length)
+    return invalidLaunchFacts();
+
+  // Only the new installed schema has these canonical native-path requirements.
+  // Earlier schemas retain their existing lexical contract.
+  const canonicalPath = (path: string): boolean =>
+    path === "/" ||
+    (path.startsWith("/") &&
+      path
+        .slice(1)
+        .split("/")
+        .every((part) => part !== "" && part !== "." && part !== ".."));
+  let version: string | undefined;
+  if (keys.includes("version")) {
+    if (!validText(record.version)) return invalidLaunchFacts();
+    version = record.version;
+  }
+  let locale: string | undefined;
+  if (keys.includes("locale")) {
+    if (
+      (schema !== 3 && schema !== 4 && schema !== 5 && schema !== 7) ||
+      !validText(record.locale)
+    )
+      return invalidLaunchFacts();
+    // The native owner already selected the first ordered preference. Preserve
+    // those bounded UTF-8 bytes; do not invent a second localization policy.
+    locale = record.locale;
+  }
+  let paths: DevelopmentHostLaunchFacts["paths"];
+  if (schema !== 1 && schema !== 6) {
+    if (!keys.includes("paths")) return invalidLaunchFacts();
+    const input = record.paths;
+    if (
+      input === null ||
+      typeof input !== "object" ||
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
+    )
+      return invalidLaunchFacts();
+    const copied: Partial<
+      Record<"appData" | "userData" | "documents", string>
+    > = Object.create(null);
+    for (const key of Reflect.ownKeys(input)) {
+      if (key !== "appData" && key !== "userData" && key !== "documents")
+        return invalidLaunchFacts();
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (descriptor === undefined || !Object.hasOwn(descriptor, "value"))
+        return invalidLaunchFacts();
+      const path: unknown = descriptor.value;
+      if (
+        !validText(path) ||
+        !path.startsWith("/") ||
+        (schema === 7 && !canonicalPath(path))
+      )
+        return invalidLaunchFacts();
+      copied[key] = path;
+    }
+    paths = Object.freeze(copied);
+  }
+  let singleInstance: HostSingleInstanceFact | undefined;
+  if (keys.includes("singleInstance")) {
+    const input = record.singleInstance;
+    if (
+      (schema !== 4 && schema !== 5 && schema !== 7) ||
+      input === null ||
+      typeof input !== "object" ||
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
+    )
+      return invalidLaunchFacts();
+    const fields = Reflect.ownKeys(input);
+    const descriptor = Object.getOwnPropertyDescriptor(input, "verdict");
+    if (
+      fields.length !== 1 ||
+      fields[0] !== "verdict" ||
+      descriptor === undefined ||
+      !Object.hasOwn(descriptor, "value") ||
+      (descriptor.value !== "acquired" && descriptor.value !== "contended")
+    )
+      return invalidLaunchFacts();
+    const copy = Object.create(null) as { verdict: "acquired" | "contended" };
+    copy.verdict = descriptor.value;
+    singleInstance = Object.freeze(copy);
+  }
+  let originalResourcePolicy: HostOriginalResourcePolicy | undefined;
+  if (
+    (schema === 5 || schema === 7) !== keys.includes("originalResourcePolicy")
+  )
+    return invalidLaunchFacts();
+  if (keys.includes("originalResourcePolicy")) {
+    const input = record.originalResourcePolicy;
+    if (
+      input === null ||
+      typeof input !== "object" ||
+      isLaunchFactsProxy(input) ||
+      Array.isArray(input)
+    )
+      return invalidLaunchFacts();
+    const fields = [
+      "contract",
+      "graphSha256",
+      "policySha256",
+      "windowKey",
+      "selector",
+    ] as const;
+    const own = Reflect.ownKeys(input);
+    if (
+      own.length !== fields.length ||
+      own.some(
+        (key) =>
+          typeof key !== "string" ||
+          !fields.includes(key as (typeof fields)[number]),
+      )
+    )
+      return invalidLaunchFacts();
+    const copied = Object.create(null) as Record<
+      (typeof fields)[number],
+      string
+    >;
+    for (const key of fields) {
+      const descriptor = Object.getOwnPropertyDescriptor(input, key);
+      if (
+        descriptor === undefined ||
+        !Object.hasOwn(descriptor, "value") ||
+        !validText(descriptor.value)
+      )
+        return invalidLaunchFacts();
+      copied[key] = descriptor.value;
+    }
+    if (
+      copied.contract !== "gh473-original-editor-offline/v1" ||
+      (copied.selector !== "original-editor-offline" &&
+        !(
+          schema === 7 &&
+          copied.selector === "original-editor-offline-empty-style"
+        )) ||
+      !/^sha256:[0-9a-f]{64}$/.test(copied.graphSha256) ||
+      !/^sha256:[0-9a-f]{64}$/.test(copied.policySha256)
+    )
+      return invalidLaunchFacts();
+    originalResourcePolicy = Object.freeze(
+      copied,
+    ) as HostOriginalResourcePolicy;
+  }
+
+  let captured: HostLaunchFacts;
+  if (installed) {
+    if (
+      !validText(version) ||
+      !validText(record.resourcesRoot) ||
+      !record.resourcesRoot.startsWith("/") ||
+      record.root !== record.resourcesRoot + "/app"
+    )
+      return invalidLaunchFacts();
+    const metadata = {
+      kind: "local-development" as const,
+      name: record.name,
+      root: record.root,
+      version,
+      resourcesRoot: record.resourcesRoot,
+    };
+    if (schema === 7) {
+      if (
+        paths === undefined ||
+        originalResourcePolicy === undefined ||
+        record.name === "." ||
+        record.name === ".." ||
+        record.name.includes("/") ||
+        !canonicalPath(record.root) ||
+        !canonicalPath(record.resourcesRoot)
+      )
+        return invalidLaunchFacts();
+      if (singleInstance !== undefined && paths.appData === undefined)
+        return invalidLaunchFacts();
+      if (
+        paths.userData !== undefined &&
+        (paths.appData === undefined ||
+          paths.userData !==
+            (paths.appData === "/" ? "/" : paths.appData + "/") + record.name)
+      )
+        return invalidLaunchFacts();
+      captured = {
+        schema: 7,
+        ...metadata,
+        paths,
+        ...(locale === undefined ? {} : { locale }),
+        ...(singleInstance === undefined ? {} : { singleInstance }),
+        originalResourcePolicy,
+      };
+    } else {
+      captured = { schema: 6, ...metadata };
+    }
+  } else {
+    captured = {
+      schema,
+      kind: "development",
+      name: record.name,
+      root: record.root,
+      ...(version === undefined ? {} : { version }),
+      ...(locale === undefined ? {} : { locale }),
+      ...(paths === undefined ? {} : { paths }),
+      ...(singleInstance === undefined ? {} : { singleInstance }),
+      ...(originalResourcePolicy === undefined
+        ? {}
+        : { originalResourcePolicy }),
+    };
+  }
+  // Do this before serialization too: an inherited toJSON must not run.
+  Object.setPrototypeOf(captured, null);
+  if (encoder.encode(JSON.stringify(captured)).byteLength > 16 * 1024)
+    return invalidLaunchFacts();
+  // Missing facts must not become readable through later prototype writes.
+  return Object.freeze(captured);
+}
+
+/** @internal Frozen at preload/import; the application has no setter. */
+export const hostLaunchFacts = captureHostLaunchFacts(
+  typeof __KELD_HOST_LAUNCH_FACTS__ === "undefined"
+    ? undefined
+    : __KELD_HOST_LAUNCH_FACTS__,
+);
+// @generated-end host-launch-facts
+
+// The macOS guardian preloads this sidecar before application dependencies. These
+// immutable operations own §4.6 state/wake-drain/copy and Source failure; consumers
+// never invoke a saved method through mutable Function.prototype methods.
+const intrinsicApply = Reflect.apply;
+const IntrinsicError = Error;
+const IntrinsicUint8Array = Uint8Array;
+const IntrinsicInt32Array = Int32Array;
+const IntrinsicSharedArrayBuffer = SharedArrayBuffer;
+const IntrinsicMap = Map;
+const IntrinsicWeakMap = WeakMap;
+const IntrinsicArray = Array;
+const intrinsicIsArray = Array.isArray;
+const IntrinsicDataView = DataView;
+const intrinsicGetFloat64 = DataView.prototype.getFloat64;
+const intrinsicFreeze = Object.freeze;
+const intrinsicSetPrototypeOf = Object.setPrototypeOf;
+const intrinsicDefineProperty = Object.defineProperty;
+const intrinsicDescriptor = Object.getOwnPropertyDescriptor;
+const intrinsicIsProxy = isLaunchFactsProxy;
+const intrinsicInteger = Number.isInteger;
+const intrinsicBigInt = BigInt;
+const intrinsicMin = Math.min;
+const intrinsicMax = Math.max;
+const intrinsicPerformance = performance;
+const intrinsicNow = performance.now;
+const intrinsicFloor = Math.floor;
+const intrinsicMapGet = Map.prototype.get;
+const intrinsicMapHas = Map.prototype.has;
+const intrinsicMapSet = Map.prototype.set;
+const intrinsicMapDelete = Map.prototype.delete;
+const intrinsicMapClear = Map.prototype.clear;
+const intrinsicMapValues = Map.prototype.values;
+const intrinsicMapNext = Object.getPrototypeOf(
+  new IntrinsicMap().values(),
+).next;
+const intrinsicMapSize = intrinsicDescriptor(Map.prototype, "size")!.get!;
+const intrinsicArraySort = Array.prototype.sort;
+const intrinsicWeakMapGet = WeakMap.prototype.get;
+const intrinsicWeakMapSet = WeakMap.prototype.set;
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+const intrinsicByteLength = intrinsicDescriptor(
+  typedArrayPrototype,
+  "byteLength",
+)!.get!;
+const intrinsicBuffer = intrinsicDescriptor(
+  typedArrayPrototype,
+  "buffer",
+)!.get!;
+const intrinsicByteOffset = intrinsicDescriptor(
+  typedArrayPrototype,
+  "byteOffset",
+)!.get!;
+const intrinsicTypedTag = intrinsicDescriptor(
+  typedArrayPrototype,
+  Symbol.toStringTag,
+)!.get!;
+const intrinsicStartsWith = String.prototype.startsWith;
+const intrinsicExec = RegExp.prototype.exec;
+const intrinsicSlice = String.prototype.slice;
+const IntrinsicMessageChannel = MessageChannel;
+const intrinsicChannelPort1 = intrinsicDescriptor(
+  MessageChannel.prototype,
+  "port1",
+)?.get;
+const intrinsicChannelPort2 = intrinsicDescriptor(
+  MessageChannel.prototype,
+  "port2",
+)?.get;
+const intrinsicPortPost = MessagePort.prototype.postMessage;
+const intrinsicTerminate = Worker.prototype.terminate;
+const IntrinsicTextDecoder = TextDecoder;
+const intrinsicTextDecode = TextDecoder.prototype.decode;
+const intrinsicSetImmediate = setImmediate;
+const intrinsicConsole = console;
+const intrinsicConsoleError = console.error;
+const atomicLoad = Atomics.load;
+const atomicStore = Atomics.store;
+const atomicAdd = Atomics.add;
+const atomicNotify = Atomics.notify;
+const atomicCompareExchange = Atomics.compareExchange;
+const atomicWait = Atomics.wait;
+
+/** @internal Invoke a captured framework method without late Function lookups. */
+export function stateApply<A extends unknown[], R>(
+  method: (...args: A) => R,
+  receiver: unknown,
+  args: A,
+): R {
+  return intrinsicApply(method, receiver, args);
+}
+/** @internal Freeze an internal own-data fact/snapshot. */
+export const stateFreeze: <T>(value: T) => Readonly<T> = intrinsicFreeze;
+/** @internal Sort a Source-owned dense array with the captured preload method. */
+export function stateArraySort<T>(
+  values: T[],
+  compare: (a: T, b: T) => number,
+): void {
+  intrinsicApply(intrinsicArraySort, values, [compare]);
+}
+/** @internal Define an own framework property without application hooks. */
+export const stateDefineProperty: typeof Object.defineProperty =
+  intrinsicDefineProperty;
+/** @internal Read an optional own-data Source property without inherited hooks. */
+export function stateOwnData<T extends object, K extends keyof T & string>(
+  value: T | undefined,
+  name: K,
+): T[K] | undefined {
+  return stateErrorData(value, name) as T[K] | undefined;
+}
+/** @internal Construct Source-owned state with the captured native constructor. */
+export function stateMap<K, V>(): Map<K, V> {
+  return new IntrinsicMap<K, V>();
+}
+/** @internal Native Source/transport lookup without application method lookup. */
+export const stateMapGet: <K, V>(
+  map: ReadonlyMap<K, V>,
+  key: K,
+) => V | undefined = intrinsicApply(
+  Function.prototype.bind,
+  Function.prototype.call,
+  [intrinsicMapGet],
+);
+/** @internal Native Source membership lookup. */
+export function stateMapHas<K, V>(map: Map<K, V>, key: K): boolean {
+  return intrinsicApply(intrinsicMapHas, map, [key]);
+}
+/** @internal Native Source mutation. */
+export function stateMapSet<K, V>(map: Map<K, V>, key: K, value: V): void {
+  intrinsicApply(intrinsicMapSet, map, [key, value]);
+}
+/** @internal Remove private Source state without application method lookup. */
+export function stateMapDelete<K, V>(map: Map<K, V>, key: K): boolean {
+  return intrinsicApply(intrinsicMapDelete, map, [key]);
+}
+/** @internal Construct the private facade identity ledger. */
+export function stateWeakMap<K extends object, V>(): WeakMap<K, V> {
+  return new IntrinsicWeakMap<K, V>();
+}
+/** @internal Read identity without exposing the private ledger receiver. */
+export const stateWeakMapGet: <K extends object, V>(
+  map: WeakMap<K, V>,
+  key: K,
+) => V | undefined = intrinsicApply(
+  Function.prototype.bind,
+  Function.prototype.call,
+  [intrinsicWeakMapGet],
+);
+/** @internal Record facade identity without application method lookup. */
+export function stateWeakMapSet<K extends object, V>(
+  map: WeakMap<K, V>,
+  key: K,
+  value: V,
+): void {
+  intrinsicApply(intrinsicWeakMapSet, map, [key, value]);
+}
+/** @internal Clear the private Source map without exposing its receiver. */
+export function stateMapClear<K, V>(map: Map<K, V>): void {
+  intrinsicApply(intrinsicMapClear, map, []);
+}
+/** @internal Copy values without exposing the private map or its iterator. */
+export function stateMapValues<K, V>(map: ReadonlyMap<K, V>): V[] {
+  const iterator = intrinsicApply(intrinsicMapValues, map, []);
+  const values: V[] = [];
+  for (;;) {
+    const step = intrinsicApply(
+      intrinsicMapNext,
+      iterator,
+      [],
+    ) as IteratorResult<V>;
+    if (step.done) return values;
+    intrinsicDefineProperty(values, values.length, {
+      __proto__: null,
+      value: step.value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    } as PropertyDescriptor);
+  }
+}
+/** @internal Native Source census. */
+export function stateMapSize<K, V>(map: Map<K, V>): number {
+  return intrinsicApply(intrinsicMapSize, map, []);
+}
+/** @internal Intrinsic brand check; does not invoke constructor @@hasInstance. */
+export function stateIsUint8Array(value: unknown): value is Uint8Array {
+  return intrinsicApply(intrinsicTypedTag, value, []) === "Uint8Array";
+}
+/** @internal Read native storage length without an application getter. */
+export function stateByteLength(value: Uint8Array): number {
+  return intrinsicApply(intrinsicByteLength, value, []);
+}
+/** @internal Array brand test captured before application dependencies. */
+export const stateIsArray: typeof Array.isArray = intrinsicIsArray;
+/** @internal Decode one little-endian f64 without late buffer/offset/native hooks. */
+export function stateFloat64At(value: Uint8Array, offset: number): number {
+  const buffer = intrinsicApply(intrinsicBuffer, value, []) as ArrayBuffer;
+  const byteOffset = intrinsicApply(intrinsicByteOffset, value, []) as number;
+  const byteLength = intrinsicApply(intrinsicByteLength, value, []) as number;
+  const view = new IntrinsicDataView(buffer, byteOffset, byteLength);
+  return intrinsicApply(intrinsicGetFloat64, view, [offset, true]);
+}
+/** @internal Private dense helper backing; bounded own indices preserve its shape. */
+export function stateSlots<T>(capacity: number): (T | undefined)[] {
+  const slots = new IntrinsicArray<T | undefined>(capacity);
+  intrinsicSetPrototypeOf(slots, null);
+  for (let index = 0; index < capacity; index += 1) slots[index] = undefined;
+  return slots;
+}
 
 const MAGIC_BYTES = new Uint8Array([0x4b, 0x49]); // "KI", matches Rust `u16::from_le_bytes(*b"KI")`
 /** Mirrors `keld_ipc::PROTOCOL_VERSION`. */
@@ -48,12 +664,39 @@ export const LIFECYCLE_CHANNEL = 3;
 export const AUTH_CHANNEL = 4;
 /** Channel `window` (`keld_ipc::channel_table::WINDOW`). */
 export const WINDOW_CHANNEL = 5;
+/** Channel `dialog` (`keld_ipc::channel_table::DIALOG`). */
+export const DIALOG_CHANNEL = 6;
+/** Channel `compat-control` (`keld_ipc::channel_table::COMPAT_CONTROL`). */
+export const COMPAT_CONTROL_CHANNEL = 7;
+/** Channel `menu` (`keld_ipc::channel_table::MENU`). */
+export const MENU_CHANNEL = 8;
 /** An allocated channel id (`keld_ipc::channel_table::CHANNEL_TABLE`). */
-export type AllocatedChannel = typeof ECHO_CHANNEL | typeof FS_CHANNEL | typeof LIFECYCLE_CHANNEL | typeof AUTH_CHANNEL | typeof WINDOW_CHANNEL;
+export type AllocatedChannel =
+  | typeof ECHO_CHANNEL
+  | typeof FS_CHANNEL
+  | typeof LIFECYCLE_CHANNEL
+  | typeof AUTH_CHANNEL
+  | typeof WINDOW_CHANNEL
+  | typeof DIALOG_CHANNEL
+  | typeof COMPAT_CONTROL_CHANNEL
+  | typeof MENU_CHANNEL;
 /** Every allocated channel id, in table order. */
-export const ALLOCATED_CHANNELS: readonly AllocatedChannel[] = Object.freeze([ECHO_CHANNEL, FS_CHANNEL, LIFECYCLE_CHANNEL, AUTH_CHANNEL, WINDOW_CHANNEL]);
+export const ALLOCATED_CHANNELS: readonly AllocatedChannel[] = Object.freeze([
+  ECHO_CHANNEL,
+  FS_CHANNEL,
+  LIFECYCLE_CHANNEL,
+  AUTH_CHANNEL,
+  WINDOW_CHANNEL,
+  DIALOG_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
+  MENU_CHANNEL,
+]);
 /** Channels whose receive class carries host `EVENT`s (`ReceiveClass::carries_host_events`). */
-export const HOST_EVENT_CHANNELS: readonly AllocatedChannel[] = Object.freeze([LIFECYCLE_CHANNEL, WINDOW_CHANNEL]);
+export const HOST_EVENT_CHANNELS: readonly AllocatedChannel[] = Object.freeze([
+  LIFECYCLE_CHANNEL,
+  WINDOW_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
+]);
 // @generated-end channel-table
 /** Mirrors `keld_ipc::APP_LINK_IO_DEADLINE` (arch/02 §7). Bun has no `SO_RCVTIMEO`. */
 export const APP_LINK_IO_DEADLINE_MS = 5_000;
@@ -75,9 +718,16 @@ export const FrameKind = {
   Ping: 10,
 } as const;
 
+// Save the canonical owner's values for protected branches without changing
+// the public readonly object's descriptors or introducing wire literals.
+const stateEventKind = FrameKind.Event;
+const stateErrKind = FrameKind.Err;
+
 export type FrameKindValue = (typeof FrameKind)[keyof typeof FrameKind];
 
-const KNOWN_FRAME_KINDS: ReadonlySet<number> = new Set(Object.values(FrameKind));
+const KNOWN_FRAME_KINDS: ReadonlySet<number> = new Set(
+  Object.values(FrameKind),
+);
 
 export interface FrameHeader {
   kind: number;
@@ -117,15 +767,21 @@ export interface ReceivePolicy {
   /** Structured frame kinds this policy admits. */
   kinds: readonly number[];
   /** Correlation rule: exact zero, any nonzero, or one awaited id. */
-  corr: { rule: "zero" } | { rule: "non-zero" } | { rule: "exactly"; id: number };
+  corr:
+    { rule: "zero" } | { rule: "non-zero" } | { rule: "exactly"; id: number };
   /** Exact declared payload length, if the policy pins one. */
   exactLen?: number;
+  /** Canonical per-kind bound checked before any body allocation/read. */
+  maxLen?: number;
   /** Whether the payload must be empty. */
   emptyPayload?: boolean;
   /** Whether the live v0 `PING` probe is admissible. */
   allowPing?: boolean;
 }
 
+// The source generator imports stamping primitives before it regenerates new
+// table exports. Defer this one factory until first use; retain one stable policy.
+let lifecycleEventPolicy: ReceivePolicy | undefined;
 export const RECEIVE_POLICIES = {
   serverPreAuthHello: {
     channel: HANDSHAKE_CHANNEL,
@@ -151,7 +807,9 @@ export const RECEIVE_POLICIES = {
     corr: { rule: "non-zero" },
     allowPing: true,
   } as ReceivePolicy,
-  lifecycleEventReceiver: eventReceiverOn(LIFECYCLE_CHANNEL),
+  get lifecycleEventReceiver(): ReceivePolicy {
+    return (lifecycleEventPolicy ??= eventReceiverOn(LIFECYCLE_CHANNEL));
+  },
 } as const;
 
 /**
@@ -164,7 +822,11 @@ export function windowReceiver(): ReceivePolicy {
 }
 
 export function echoReplyWaiter(corr: number): ReceivePolicy {
-  return { channel: ECHO_CHANNEL, kinds: [FrameKind.Reply], corr: { rule: "exactly", id: corr } };
+  return {
+    channel: ECHO_CHANNEL,
+    kinds: [FrameKind.Reply],
+    corr: { rule: "exactly", id: corr },
+  };
 }
 
 export function lifecycleReplyWaiter(corr: number): ReceivePolicy {
@@ -180,23 +842,43 @@ export function lifecycleReplyWaiter(corr: number): ReceivePolicy {
  * only `HELLO`, and echo replies keep KEL-133 row 4's REPLY-only
  * `echoReplyWaiter`, so each is `KELD-IPC-005`.
  */
-export function replyWaiter(channel: AllocatedChannel, corr: number): ReceivePolicy {
+export function replyWaiter(
+  channel: AllocatedChannel,
+  corr: number,
+): ReceivePolicy {
   // The type admits only table ids; a caller's cast cannot widen the runtime rule.
   const id: number = channel;
   if (id === HANDSHAKE_CHANNEL) {
     throw kipcError("KELD-IPC-005", "channel 0 carries only HELLO");
   }
   if (!isAllocatedChannel(id)) {
-    throw kipcError("KELD-IPC-005", "channel is not allocated by the channel table");
+    throw kipcError(
+      "KELD-IPC-005",
+      "channel is not allocated by the channel table",
+    );
   }
   if (channel === ECHO_CHANNEL) {
-    throw kipcError("KELD-IPC-005", "echo replies use the REPLY-only echo reply waiter");
+    throw kipcError(
+      "KELD-IPC-005",
+      "echo replies use the REPLY-only echo reply waiter",
+    );
   }
-  return { channel, kinds: [FrameKind.Reply, FrameKind.Err], corr: { rule: "exactly", id: corr } };
+  return {
+    channel,
+    kinds: [FrameKind.Reply, FrameKind.Err],
+    corr: { rule: "exactly", id: corr },
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Reply),
+  };
 }
 
 function eventReceiverOn(channel: number): ReceivePolicy {
-  return { channel, kinds: [FrameKind.Event], corr: { rule: "zero" }, allowPing: true };
+  return {
+    channel,
+    kinds: [FrameKind.Event],
+    corr: { rule: "zero" },
+    maxLen: compatControlPayloadLimit(channel, FrameKind.Event),
+    allowPing: true,
+  };
 }
 
 /**
@@ -210,7 +892,9 @@ function eventReceiverOn(channel: number): ReceivePolicy {
  * Whether `channel` is an allocated table id (the generated `ALLOCATED_CHANNELS`;
  * Rust's `keld_ipc::channel_table::entry`).
  */
-export function isAllocatedChannel(channel: number): channel is AllocatedChannel {
+export function isAllocatedChannel(
+  channel: number,
+): channel is AllocatedChannel {
   return (ALLOCATED_CHANNELS as readonly number[]).includes(channel);
 }
 
@@ -236,16 +920,44 @@ export function primaryAppReceiver(): ReceivePolicy {
 }
 
 export function kipcError(code: string, detail: string): Error {
-  return new Error(`${code}: ${detail}`);
+  return new IntrinsicError(`${code}: ${detail}`);
 }
+
+const FRAME_PAYLOAD_REMEDY =
+  "Shrink the payload to fit one frame. App-link has no bulk transport.";
 
 function payloadTooLarge(detail?: string): Error {
   return kipcError(
     "KELD-IPC-004",
     detail ??
       `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ` +
-        "Shrink the payload or move large transfers to the bulk plane.",
+        FRAME_PAYLOAD_REMEDY,
   );
+}
+
+/** Compat CALL/EVENT payload budget; equals keld-ipc's `COMPAT_DATA_FRAME_BYTES`. */
+const COMPAT_DATA_FRAME_BYTES = 8_400_896;
+
+// Fixed transport envelope only. Worker role, channel subscriptions and
+// pending-correlation policy are still selected separately by the dispatcher.
+function compatControlPayloadLimit(
+  channel: number,
+  kind: number,
+): number | undefined {
+  if (channel !== COMPAT_CONTROL_CHANNEL) return undefined;
+  if (kind === FrameKind.Call || kind === FrameKind.Event)
+    return COMPAT_DATA_FRAME_BYTES;
+  if (kind === FrameKind.Reply || kind === FrameKind.Err) return 4_096;
+  return undefined;
+}
+
+function validateReadPayloadLen(header: FrameHeader): void {
+  if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+  const limit = compatControlPayloadLimit(header.channel, header.kind);
+  if (limit !== undefined && header.len > limit)
+    throw payloadTooLarge(
+      "compat-control header exceeds its admitted per-kind bound",
+    );
 }
 
 function ioDeadlineExceeded(): Error {
@@ -255,8 +967,17 @@ function ioDeadlineExceeded(): Error {
   );
 }
 
-function requireHeaderInteger(field: string, value: unknown, max: number): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
+function requireHeaderInteger(
+  field: string,
+  value: unknown,
+  max: number,
+): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 0 ||
+    value > max
+  ) {
     throw kipcError(
       "KELD-IPC-003",
       `${field} must be an unsigned integer no greater than ${max}`,
@@ -272,14 +993,25 @@ function validateHeaderForEncoding(header: unknown): FrameHeader {
   const candidate = header as Partial<FrameHeader>;
   const kind = requireHeaderInteger("frame kind", candidate.kind, 0xff);
   if (!KNOWN_FRAME_KINDS.has(kind)) {
-    throw kipcError("KELD-IPC-003", `frame kind ${kind} is not declared by kipc v${PROTOCOL_VERSION}`);
+    throw kipcError(
+      "KELD-IPC-003",
+      `frame kind ${kind} is not declared by kipc v${PROTOCOL_VERSION}`,
+    );
   }
   return {
     kind,
     flags: requireHeaderInteger("frame flags", candidate.flags, 0xffff),
     channel: requireHeaderInteger("frame channel", candidate.channel, 0xffff),
-    corr: requireHeaderInteger("frame correlation", candidate.corr, 0xffff_ffff),
-    len: requireHeaderInteger("frame payload length", candidate.len, 0xffff_ffff),
+    corr: requireHeaderInteger(
+      "frame correlation",
+      candidate.corr,
+      0xffff_ffff,
+    ),
+    len: requireHeaderInteger(
+      "frame payload length",
+      candidate.len,
+      0xffff_ffff,
+    ),
   };
 }
 
@@ -345,7 +1077,10 @@ export function decodeHeader(bytes: Uint8Array): FrameHeader {
   }
   const kindByte = bytes[3];
   if (!KNOWN_FRAME_KINDS.has(kindByte)) {
-    throw kipcError("KELD-IPC-002", `unknown kipc frame kind: ${kindByte} (valid kinds are 0..=10)`);
+    throw kipcError(
+      "KELD-IPC-002",
+      `unknown kipc frame kind: ${kindByte} (valid kinds are 0..=10)`,
+    );
   }
   return {
     kind: kindByte,
@@ -362,7 +1097,10 @@ export function decodeHeader(bytes: Uint8Array): FrameHeader {
  * and the same `KELD-IPC-005` details, so both languages produce identical
  * corpus results. Throws; returns the header unchanged on admission.
  */
-export function validateReceivedHeader(policy: ReceivePolicy, header: FrameHeader): FrameHeader {
+export function validateReceivedHeader(
+  policy: ReceivePolicy,
+  header: FrameHeader,
+): FrameHeader {
   if (policy.allowPing === true && header.kind === FrameKind.Ping) {
     if (header.flags !== 0) {
       throw kipcError("KELD-IPC-005", "PING flags must be 0");
@@ -373,15 +1111,24 @@ export function validateReceivedHeader(policy: ReceivePolicy, header: FrameHeade
     return header;
   }
   if (!policy.kinds.includes(header.kind)) {
-    throw kipcError("KELD-IPC-005", "frame kind is not declared by the session policy");
+    throw kipcError(
+      "KELD-IPC-005",
+      "frame kind is not declared by the session policy",
+    );
   }
   if ((header.flags & FLAG_RAW) !== 0) {
-    throw kipcError("KELD-IPC-005", "FLAG_RAW is invalid for a structured session");
+    throw kipcError(
+      "KELD-IPC-005",
+      "FLAG_RAW is invalid for a structured session",
+    );
   }
   if (header.flags !== 0) {
     throw kipcError("KELD-IPC-005", "unknown flag bits are reserved");
   }
-  if (header.channel !== policy.channel && header.channel !== policy.alsoChannel) {
+  if (
+    header.channel !== policy.channel &&
+    header.channel !== policy.alsoChannel
+  ) {
     throw kipcError("KELD-IPC-005", "wrong channel for the session policy");
   }
   switch (policy.corr.rule) {
@@ -397,16 +1144,26 @@ export function validateReceivedHeader(policy: ReceivePolicy, header: FrameHeade
       break;
     case "exactly":
       if (header.corr !== policy.corr.id) {
-        throw kipcError("KELD-IPC-005", "correlation does not match the awaited call");
+        throw kipcError(
+          "KELD-IPC-005",
+          "correlation does not match the awaited call",
+        );
       }
       break;
   }
   if (policy.exactLen !== undefined && header.len !== policy.exactLen) {
-    throw kipcError("KELD-IPC-005", "payload length does not match the declared exact shape");
+    throw kipcError(
+      "KELD-IPC-005",
+      "payload length does not match the declared exact shape",
+    );
   }
   if (policy.emptyPayload === true && header.len !== 0) {
     throw kipcError("KELD-IPC-005", "payload must be empty for this frame");
   }
+  if (policy.maxLen !== undefined && header.len > policy.maxLen)
+    throw payloadTooLarge(
+      "compat-control header exceeds its admitted per-kind bound",
+    );
   return header;
 }
 
@@ -414,12 +1171,18 @@ export function validateReceivedHeader(policy: ReceivePolicy, header: FrameHeade
 export function parseAppLink(link: string): AppLink {
   const hashIndex = link.lastIndexOf("#");
   if (hashIndex <= 0) {
-    throw kipcError("KELD-IPC-007", "KELD_APP_LINK must be <endpoint>#<64 hex chars>");
+    throw kipcError(
+      "KELD-IPC-007",
+      "KELD_APP_LINK must be <endpoint>#<64 hex chars>",
+    );
   }
   const endpoint = link.slice(0, hashIndex);
   const hex = link.slice(hashIndex + 1);
   if (!/^[0-9a-fA-F]{64}$/.test(hex)) {
-    throw kipcError("KELD-IPC-007", "KELD_APP_LINK token must be 64 hex characters");
+    throw kipcError(
+      "KELD-IPC-007",
+      "KELD_APP_LINK token must be 64 hex characters",
+    );
   }
   const token = new Uint8Array(32);
   for (let i = 0; i < 32; i += 1) {
@@ -469,6 +1232,14 @@ export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
  * Prefix-concatenating the whole buffer on every chunk is quadratic on a
  * fragmented max-size frame.
  *
+ * While a waiter is set and the head frame's header is complete but its
+ * payload is not, the reader allocates that payload once (its declared length
+ * is already capped by `MAX_FRAME_LEN`) and copies each later callback buffer
+ * straight into it: one copy per byte, no per-fragment allocation, and no
+ * second gather at completion. Bytes past the frame's end are queued as owned
+ * chunks for the next frame. Fragments that arrive while no waiter is set, or
+ * before a header is complete, are queued as owned chunks as before.
+ *
  * One in-flight `readFrame()` only. A second call while a waiter is set is
  * `KELD-IPC-005`; it must not overwrite the waiter. An idle waiter has no
  * deadline; its first buffered byte starts one absolute frame deadline that
@@ -476,7 +1247,11 @@ export function timingSafeEqual(a: Uint8Array, b: Uint8Array): boolean {
  */
 const CHUNK_COMPACT_THRESHOLD = 1024;
 
-/** Maximum unread fragments retained for one in-flight frame. */
+/**
+ * Maximum unread socket fragments counted against one in-flight frame. A
+ * fragment copied straight into a payload still counts until that frame is
+ * delivered, so the bound does not depend on how the bytes are stored.
+ */
 export const MAX_PENDING_CHUNKS = 65_536;
 
 export class FrameReader {
@@ -484,41 +1259,77 @@ export class FrameReader {
   #chunkArrivals: Array<number | undefined> = [];
   #chunkIndex = 0;
   #head = 0;
+  /** Bytes held in the chunk queue; `bufferedBytes()` adds the active fill. */
   #length = 0;
   #censusChunkIndex = 0;
   #censusOffset = 0;
   #censusBytes = 0;
-  #pending: { resolve: (f: DecodedFrame) => void; reject: (e: Error) => void } | null = null;
+  #pending: {
+    resolve: (f: DecodedFrame) => void;
+    reject: (e: Error) => void;
+  } | null = null;
   #closed = false;
   #closeError: Error | null = null;
   #ending: Error | null = null;
   #frameDeadline: ReturnType<typeof setTimeout> | undefined;
+  // The frame the waiter is receiving once its header is decoded: the exact
+  // payload, how much of it has arrived, the arrival of its first byte (the
+  // frame deadline clock), the arrival that completed it, and how many socket
+  // fragments it has consumed (header fragments included) so
+  // `pendingChunkCount()` is unchanged by where the bytes live.
+  #fillHeader: FrameHeader | null = null;
+  #fill: Uint8Array | null = null;
+  #fillOffset = 0;
+  #fillStartedAt = 0;
+  #fillCompletedAt = 0;
+  #fillChunks = 0;
 
   /** Unread buffered bytes. Independent of how many socket chunks carried them. */
   bufferedBytes(): number {
-    return this.#length;
+    return this.#fill === null
+      ? this.#length
+      : this.#length + HEADER_LEN + this.#fillOffset;
   }
 
   /**
    * Unread socket chunks. A prefix-concat reader collapses this to 1 after the
-   * second `push`; the chunk-queue reader keeps one entry per unread chunk.
+   * second `push`; this reader counts one per fragment until its frame is
+   * delivered, whether the fragment is queued or already in the payload.
    */
   pendingChunkCount(): number {
-    return this.#chunks.length - this.#chunkIndex;
+    return this.#chunks.length - this.#chunkIndex + this.#fillChunks;
   }
 
   push(chunk: Uint8Array): void {
     const arrivedAt = performance.now();
     if (this.#closed || this.#ending !== null || chunk.byteLength === 0) return;
-    // Bun documents the callback value's type but not a retain-after-callback
-    // lifetime. Own each queued chunk so a reused/mutated producer buffer
-    // cannot rewrite a partially received frame after `push` returns.
-    this.#chunks.push(new Uint8Array(chunk));
-    this.#chunkArrivals.push(arrivedAt);
-    this.#length += chunk.byteLength;
+    const fill = this.#fill;
+    if (fill === null) {
+      // Bun documents the callback value's type but not a retain-after-callback
+      // lifetime. Own each queued chunk so a reused/mutated producer buffer
+      // cannot rewrite a partially received frame after `push` returns.
+      this.#enqueue(new Uint8Array(chunk), arrivedAt);
+    } else {
+      // The header is decoded and the payload allocated: copy the callback
+      // bytes into it now (the one copy; the callback buffer is not retained).
+      // A complete fill resolves synchronously below, so `room` is positive.
+      const room = fill.byteLength - this.#fillOffset;
+      this.#fillChunks += 1;
+      if (chunk.byteLength <= room) {
+        fill.set(chunk, this.#fillOffset);
+        this.#fillOffset += chunk.byteLength;
+      } else {
+        fill.set(chunk.subarray(0, room), this.#fillOffset);
+        this.#fillOffset += room;
+        // The rest starts the next frame: queue an owned copy, same arrival.
+        this.#enqueue(new Uint8Array(chunk.subarray(room)), arrivedAt);
+      }
+      if (this.#fillOffset === fill.byteLength)
+        this.#fillCompletedAt = arrivedAt;
+    }
     this.#ensureFrameDeadline();
     this.#tryResolve();
-    if (!this.#closed && this.#length > HEADER_LEN + MAX_FRAME_LEN) {
+    if (!this.#closed && this.bufferedBytes() > HEADER_LEN + MAX_FRAME_LEN) {
       this.fail(
         payloadTooLarge(
           `buffered app-link data exceeds one maximum frame envelope (${HEADER_LEN + MAX_FRAME_LEN} bytes). ` +
@@ -561,25 +1372,47 @@ export class FrameReader {
     this.#censusChunkIndex = 0;
     this.#censusOffset = 0;
     this.#censusBytes = 0;
+    this.#dropFill();
     const pending = this.#pending;
     this.#pending = null;
     pending?.reject(err);
   }
 
-  #copyOut(n: number): Uint8Array {
-    const out = new Uint8Array(n);
+  #enqueue(owned: Uint8Array, arrivedAt: number): void {
+    this.#chunks.push(owned);
+    this.#chunkArrivals.push(arrivedAt);
+    this.#length += owned.byteLength;
+  }
+
+  #dropFill(): void {
+    this.#fillHeader = null;
+    this.#fill = null;
+    this.#fillOffset = 0;
+    this.#fillStartedAt = 0;
+    this.#fillCompletedAt = 0;
+    this.#fillChunks = 0;
+  }
+
+  /** Copies the next `n` unread queue bytes into `out` at `at` without consuming them. */
+  #copyInto(out: Uint8Array, at: number, n: number): void {
     let written = 0;
     let idx = this.#chunkIndex;
     let offset = this.#head;
     while (written < n) {
       const chunk = this.#chunks[idx];
-      if (chunk === undefined) throw kipcError("KELD-IPC-001", "frame reader underrun");
+      if (chunk === undefined)
+        throw kipcError("KELD-IPC-001", "frame reader underrun");
       const take = Math.min(chunk.byteLength - offset, n - written);
-      out.set(chunk.subarray(offset, offset + take), written);
+      out.set(chunk.subarray(offset, offset + take), at + written);
       written += take;
       idx += 1;
       offset = 0;
     }
+  }
+
+  #copyOut(n: number): Uint8Array {
+    const out = new Uint8Array(n);
+    this.#copyInto(out, 0, n);
     return out;
   }
 
@@ -614,7 +1447,6 @@ export class FrameReader {
       const avail = chunk.byteLength - this.#head;
       if (left < avail) {
         this.#head += left;
-        left = 0;
         break;
       }
       left -= avail;
@@ -654,7 +1486,13 @@ export class FrameReader {
   }
 
   #tryResolve(): void {
-    if (!this.#pending || this.#length < HEADER_LEN) return;
+    if (!this.#pending) return;
+    if (this.#fill !== null) {
+      if (this.#fillOffset < this.#fill.byteLength) return;
+      this.#resolveFill();
+      return;
+    }
+    if (this.#length < HEADER_LEN) return;
     const startedAt = this.#arrivalAt(0);
     const headerCompletedAt = this.#arrivalAt(HEADER_LEN - 1);
     if (headerCompletedAt - startedAt >= APP_LINK_IO_DEADLINE_MS) {
@@ -664,16 +1502,18 @@ export class FrameReader {
     let header: FrameHeader;
     try {
       header = decodeHeader(this.#copyOut(HEADER_LEN));
+      validateReadPayloadLen(header);
     } catch (err) {
-      this.fail(err instanceof Error ? err : kipcError("KELD-IPC-002", String(err)));
-      return;
-    }
-    if (header.len > MAX_FRAME_LEN) {
-      this.fail(payloadTooLarge());
+      this.fail(
+        err instanceof Error ? err : kipcError("KELD-IPC-002", String(err)),
+      );
       return;
     }
     const total = HEADER_LEN + header.len;
-    if (this.#length < total) return;
+    if (this.#length < total) {
+      this.#startFill(header, startedAt);
+      return;
+    }
     const completedAt = this.#arrivalAt(total - 1);
     if (completedAt - startedAt >= APP_LINK_IO_DEADLINE_MS) {
       this.fail(
@@ -685,8 +1525,55 @@ export class FrameReader {
       return;
     }
     this.#consume(HEADER_LEN);
-    const payload = header.len === 0 ? new Uint8Array(0) : this.#copyOut(header.len);
+    const payload =
+      header.len === 0 ? new Uint8Array(0) : this.#copyOut(header.len);
     if (header.len > 0) this.#consume(header.len);
+    this.#clearFrameDeadline();
+    this.#ensureFrameDeadline();
+    const pending = this.#pending;
+    this.#pending = null;
+    pending?.resolve({ header, payload });
+  }
+
+  /**
+   * The waiter's frame has a complete header but an incomplete payload: move
+   * the frame out of the chunk queue into its exact-size payload so later
+   * fragments are copied once, straight from the callback buffer. The queue is
+   * empty afterwards (only this frame's bytes could precede its completion),
+   * and the frame keeps its first-byte deadline clock and fragment count.
+   */
+  #startFill(header: FrameHeader, startedAt: number): void {
+    const payload = new Uint8Array(header.len);
+    const prefix = this.#length - HEADER_LEN;
+    this.#fillChunks = this.pendingChunkCount();
+    this.#consume(HEADER_LEN);
+    if (prefix > 0) {
+      this.#copyInto(payload, 0, prefix);
+      this.#consume(prefix);
+    }
+    this.#fillHeader = header;
+    this.#fill = payload;
+    this.#fillOffset = prefix;
+    this.#fillStartedAt = startedAt;
+  }
+
+  #resolveFill(): void {
+    const header = this.#fillHeader;
+    const payload = this.#fill;
+    if (header === null || payload === null) return;
+    if (
+      this.#fillCompletedAt - this.#fillStartedAt >=
+      APP_LINK_IO_DEADLINE_MS
+    ) {
+      this.fail(
+        kipcError(
+          "KELD-IPC-006",
+          "started app-link frame did not finish within the I/O deadline",
+        ),
+      );
+      return;
+    }
+    this.#dropFill();
     this.#clearFrameDeadline();
     this.#ensureFrameDeadline();
     const pending = this.#pending;
@@ -696,7 +1583,9 @@ export class FrameReader {
 
   readFrame(): Promise<DecodedFrame> {
     if (this.#closed) {
-      return Promise.reject(this.#closeError ?? kipcError("KELD-IPC-001", "connection closed"));
+      return Promise.reject(
+        this.#closeError ?? kipcError("KELD-IPC-001", "connection closed"),
+      );
     }
     if (this.#pending) {
       return Promise.reject(
@@ -710,12 +1599,18 @@ export class FrameReader {
       this.#pending = { resolve, reject };
       this.#ensureFrameDeadline();
       this.#tryResolve();
-      if (this.#pending !== null && this.#ending !== null && !this.#closed) this.fail(this.#ending);
+      if (this.#pending !== null && this.#ending !== null && !this.#closed)
+        this.fail(this.#ending);
     });
   }
 
   #ensureFrameDeadline(): void {
-    if (this.#censusBytes >= this.#length || this.#frameDeadline !== undefined) return;
+    if (this.#frameDeadline !== undefined) return;
+    if (this.#fill !== null) {
+      this.#scheduleFrameDeadline(this.#fillStartedAt);
+      return;
+    }
+    if (this.#censusBytes >= this.#length) return;
     this.#scheduleFrameDeadline(this.#censusArrival());
   }
 
@@ -729,7 +1624,10 @@ export class FrameReader {
 
   #scheduleFrameDeadline(startedAt: number): void {
     if (this.#frameDeadline !== undefined) return;
-    const remaining = Math.max(0, startedAt + APP_LINK_IO_DEADLINE_MS - performance.now());
+    const remaining = Math.max(
+      0,
+      startedAt + APP_LINK_IO_DEADLINE_MS - performance.now(),
+    );
     this.#frameDeadline = setTimeout(() => {
       this.#frameDeadline = undefined;
       // After end() no byte can arrive: the next read reports the close.
@@ -738,7 +1636,9 @@ export class FrameReader {
       try {
         incompleteStartedAt = this.#incompleteFrameStartedAt();
       } catch (err) {
-        this.fail(err instanceof Error ? err : kipcError("KELD-IPC-002", String(err)));
+        this.fail(
+          err instanceof Error ? err : kipcError("KELD-IPC-002", String(err)),
+        );
         return;
       }
       if (incompleteStartedAt === undefined) return;
@@ -756,6 +1656,9 @@ export class FrameReader {
   }
 
   #incompleteFrameStartedAt(): number | undefined {
+    // The waiter's frame is the only incomplete one while it is being filled;
+    // its first byte's arrival left the queue with the header.
+    if (this.#fill !== null) return this.#fillStartedAt;
     let idx = this.#censusChunkIndex;
     let chunkOffset = this.#censusOffset;
     let remaining = this.#length - this.#censusBytes;
@@ -763,7 +1666,10 @@ export class FrameReader {
     const currentArrival = (): number => {
       const value = this.#chunkArrivals[idx];
       if (value === undefined) {
-        throw kipcError("KELD-IPC-001", "frame reader deadline census underrun");
+        throw kipcError(
+          "KELD-IPC-001",
+          "frame reader deadline census underrun",
+        );
       }
       return value;
     };
@@ -776,7 +1682,10 @@ export class FrameReader {
         const chunk = this.#chunks[idx];
         const arrival = this.#chunkArrivals[idx];
         if (chunk === undefined || arrival === undefined) {
-          throw kipcError("KELD-IPC-001", "frame reader deadline census underrun");
+          throw kipcError(
+            "KELD-IPC-001",
+            "frame reader deadline census underrun",
+          );
         }
         lastArrival = arrival;
         const take = Math.min(chunk.byteLength - chunkOffset, left);
@@ -802,9 +1711,10 @@ export class FrameReader {
         throw ioDeadlineExceeded();
       }
       const header = decodeHeader(encodedHeader);
-      if (header.len > MAX_FRAME_LEN) throw payloadTooLarge();
+      validateReadPayloadLen(header);
       if (remaining < header.len) return startedAt;
-      const completedAt = header.len === 0 ? headerCompletedAt : advance(header.len);
+      const completedAt =
+        header.len === 0 ? headerCompletedAt : advance(header.len);
       if (completedAt - startedAt >= APP_LINK_IO_DEADLINE_MS) {
         throw ioDeadlineExceeded();
       }
@@ -908,7 +1818,15 @@ export class WriteQueue {
       if (this.#poison) {
         throw this.#poison;
       }
-      return writeOneFrame(this.#socket, this.#drain, kind, flags, channel, corr, payload);
+      return writeOneFrame(
+        this.#socket,
+        this.#drain,
+        kind,
+        flags,
+        channel,
+        corr,
+        payload,
+      );
     });
     this.#chain = run.then(
       () => undefined,
@@ -988,8 +1906,16 @@ export async function connectKipcSocket(
 
 /** Encodes a `u32` as an unsigned LEB128 varint. Rejects anything outside that range. */
 export function encodeVarint(n: number): Uint8Array {
-  if (!Number.isInteger(n) || n < 0 || n > 0xffff_ffff) {
-    throw kipcError("KELD-IPC-003", "varint value must be an integer in [0, 4294967295]");
+  if (
+    typeof n !== "number" ||
+    !Number.isInteger(n) ||
+    n < 0 ||
+    n > 0xffff_ffff
+  ) {
+    throw kipcError(
+      "KELD-IPC-003",
+      `varint value must be an integer in [0, 4294967295], got ${typeof n === "number" ? n : typeof n}`,
+    );
   }
   const bytes: number[] = [];
   let v = n;
@@ -1005,7 +1931,10 @@ export function encodeVarint(n: number): Uint8Array {
 /** Encodes an exact Rust u64 as an unsigned LEB128 varint without Number conversion. */
 export function encodeU64Varint(n: bigint): Uint8Array {
   if (typeof n !== "bigint" || n < 0n || n > 0xffff_ffff_ffff_ffffn) {
-    throw kipcError("KELD-IPC-003", "u64 varint value must be a bigint in [0, 18446744073709551615]");
+    throw kipcError(
+      "KELD-IPC-003",
+      "u64 varint value must be a bigint in [0, 18446744073709551615]",
+    );
   }
   const bytes: number[] = [];
   let value = n;
@@ -1018,18 +1947,34 @@ export function encodeU64Varint(n: bigint): Uint8Array {
   return new Uint8Array(bytes);
 }
 
-function decodeVarintAt(bytes: Uint8Array, offset: number, truncatedDetail: string): [number, number];
-function decodeVarintAt(bytes: Uint8Array, offset: number, truncatedDetail: string, width: 64): [bigint, number];
+function decodeVarintAt(
+  bytes: Uint8Array,
+  offset: number,
+  truncatedDetail: string,
+): [number, number];
+function decodeVarintAt(
+  bytes: Uint8Array,
+  offset: number,
+  truncatedDetail: string,
+  width: 64,
+): [bigint, number];
 function decodeVarintAt(
   bytes: Uint8Array,
   offset: number,
   truncatedDetail: string,
   width: 32 | 64 = 32,
 ): [number | bigint, number] {
-  if (!Number.isInteger(offset) || offset < 0 || offset > bytes.length) {
+  if (
+    !intrinsicInteger(offset) ||
+    offset < 0 ||
+    offset > stateByteLength(bytes)
+  ) {
     throw kipcError(
       "KELD-IPC-003",
-      "varint offset must be an integer in [0, " + bytes.length + "], got " + offset,
+      "varint offset must be an integer in [0, " +
+        stateByteLength(bytes) +
+        "], got " +
+        offset,
     );
   }
   let result = 0;
@@ -1039,31 +1984,48 @@ function decodeVarintAt(
   const maximumBytes = width === 32 ? 5 : 10;
   const finalMaximum = width === 32 ? 0x0f : 0x01;
   for (let byteIndex = 0; byteIndex < maximumBytes; byteIndex += 1) {
-    if (pos >= bytes.length) throw kipcError("KELD-IPC-003", truncatedDetail);
+    if (pos >= stateByteLength(bytes))
+      throw kipcError("KELD-IPC-003", truncatedDetail);
     const byte = bytes[pos];
     pos += 1;
     if (byteIndex === maximumBytes - 1 && byte > finalMaximum) {
-      throw kipcError("KELD-IPC-003", width === 32
-        ? "u32 varint exceeds five bytes or overflows its fifth byte"
-        : "u64 varint exceeds ten bytes or overflows its tenth byte");
+      throw kipcError(
+        "KELD-IPC-003",
+        width === 32
+          ? "u32 varint exceeds five bytes or overflows its fifth byte"
+          : "u64 varint exceeds ten bytes or overflows its tenth byte",
+      );
     }
     if (width === 32) result += (byte & 0x7f) * placeValue;
-    else wideResult = (wideResult ?? 0n) | (BigInt(byte & 0x7f) << BigInt(byteIndex * 7));
-    if ((byte & 0x80) === 0) return [width === 32 ? result : wideResult ?? 0n, pos];
+    else
+      wideResult =
+        (wideResult ?? 0n) |
+        (intrinsicBigInt(byte & 0x7f) << intrinsicBigInt(byteIndex * 7));
+    if ((byte & 0x80) === 0)
+      return [width === 32 ? result : (wideResult ?? 0n), pos];
     placeValue *= 128;
   }
-  throw kipcError("KELD-IPC-003", width === 32
-    ? "u32 varint exceeds five bytes" : "u64 varint exceeds ten bytes");
+  throw kipcError(
+    "KELD-IPC-003",
+    width === 32
+      ? "u32 varint exceeds five bytes"
+      : "u64 varint exceeds ten bytes",
+  );
 }
 
 /** Decode an exact Rust u64 as bigint; no Number conversion loses its precision. */
-export function decodeU64Varint(bytes: Uint8Array, offset: number): [bigint, number] {
+export function decodeU64Varint(
+  bytes: Uint8Array,
+  offset: number,
+): [bigint, number] {
   return decodeVarintAt(bytes, offset, "truncated u64 varint", 64);
 }
 
-
 /** Decodes an unsigned LEB128 varint starting at `offset`. Returns `[value, nextOffset]`. */
-export function decodeVarint(bytes: Uint8Array, offset: number): [number, number] {
+export function decodeVarint(
+  bytes: Uint8Array,
+  offset: number,
+): [number, number] {
   return decodeVarintAt(bytes, offset, "truncated varint");
 }
 
@@ -1071,17 +2033,40 @@ export function decodeVarint(bytes: Uint8Array, offset: number): [number, number
  * Reads one postcard string starting at `offset`; returns it with the index
  * one past its last byte. Preserves every Unicode scalar, including U+FEFF.
  */
-export function decodePostcardStringAt(bytes: Uint8Array, offset: number): [string, number] {
-  const [len, afterLen] = decodeVarintAt(bytes, offset, "truncated postcard string");
+export function decodePostcardStringAt(
+  bytes: Uint8Array,
+  offset: number,
+): [string, number] {
+  const lengthRecord = decodeVarintAt(
+    bytes,
+    offset,
+    "truncated postcard string",
+  );
+  const len = lengthRecord[0];
+  const afterLen = lengthRecord[1];
   const end = afterLen + len;
-  const text = bytes.subarray(afterLen, end);
-  if (text.length !== len) {
-    throw kipcError("KELD-IPC-003", "postcard string length does not match payload");
+  if (end > stateByteLength(bytes)) {
+    throw kipcError(
+      "KELD-IPC-003",
+      "postcard string length does not match payload",
+    );
   }
+  const text = new IntrinsicUint8Array(
+    intrinsicApply(intrinsicBuffer, bytes, []),
+    intrinsicApply(intrinsicByteOffset, bytes, []) + afterLen,
+    len,
+  );
   try {
     // A postcard String carries data, not a text-file encoding signature.
     // Preserve U+FEFF rather than consuming it as a byte-order mark.
-    return [new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(text), end];
+    return [
+      intrinsicApply(
+        intrinsicTextDecode,
+        new IntrinsicTextDecoder("utf-8", { fatal: true, ignoreBOM: true }),
+        [text],
+      ),
+      end,
+    ];
   } catch {
     throw kipcError("KELD-IPC-003", "invalid UTF-8 in postcard string");
   }
@@ -1091,7 +2076,11 @@ export function decodePostcardStringAt(bytes: Uint8Array, offset: number): [stri
  * A rejected privileged `Call`: the `Error` carries the registered `KELD-*`
  * code as a field, so callers branch on `code` instead of parsing `message`.
  */
-export type KeldCallError = Error & { code: string };
+export type KeldCallError = Error & {
+  code: string;
+  /** Decoder-marked peer ERR diagnostic; never authentication or effect certainty. */
+  readonly origin?: "peer";
+};
 
 /** True when `e` is a rejected `Call` carrying a registered `KELD-*` code. */
 export function isCallError(e: unknown): e is KeldCallError {
@@ -1100,7 +2089,10 @@ export function isCallError(e: unknown): e is KeldCallError {
   return typeof code === "string" && code.startsWith("KELD-");
 }
 
-export function encodePostcardString(value: string, field = "postcard string"): Uint8Array {
+export function encodePostcardString(
+  value: string,
+  field = "postcard string",
+): Uint8Array {
   if (typeof value !== "string") {
     throw kipcError("KELD-IPC-003", `${field} must be a string`);
   }
@@ -1109,11 +2101,17 @@ export function encodePostcardString(value: string, field = "postcard string"): 
     if (unit >= 0xd800 && unit <= 0xdbff) {
       const next = value.charCodeAt(i + 1);
       if (!(next >= 0xdc00 && next <= 0xdfff)) {
-        throw kipcError("KELD-IPC-003", `${field} contains an unpaired UTF-16 surrogate`);
+        throw kipcError(
+          "KELD-IPC-003",
+          `${field} contains an unpaired UTF-16 surrogate`,
+        );
       }
       i += 1;
     } else if (unit >= 0xdc00 && unit <= 0xdfff) {
-      throw kipcError("KELD-IPC-003", `${field} contains an unpaired UTF-16 surrogate`);
+      throw kipcError(
+        "KELD-IPC-003",
+        `${field} contains an unpaired UTF-16 surrogate`,
+      );
     }
   }
   const utf8 = new TextEncoder().encode(value);
@@ -1126,7 +2124,10 @@ export function encodePostcardString(value: string, field = "postcard string"): 
 
 export function encodeCallError(code: string, message: string): Uint8Array {
   if (!code.startsWith("KELD-")) {
-    throw kipcError("KELD-IPC-003", "CallError code is not a KELD-* identifier");
+    throw kipcError(
+      "KELD-IPC-003",
+      "CallError code is not a KELD-* identifier",
+    );
   }
   const encodedCode = encodePostcardString(code, "CallError code");
   const encodedMessage = encodePostcardString(message, "CallError message");
@@ -1136,29 +2137,54 @@ export function encodeCallError(code: string, message: string): Uint8Array {
   return out;
 }
 
-export function decodeCallError(payload: Uint8Array): { code: string; message: string } {
-  const [code, afterCode] = decodePostcardStringAt(payload, 0);
-  const [message, end] = decodePostcardStringAt(payload, afterCode);
-  if (end !== payload.length) {
+export function decodeCallError(payload: Uint8Array): {
+  code: string;
+  message: string;
+} {
+  const codeRecord = decodePostcardStringAt(payload, 0);
+  const code = codeRecord[0];
+  const afterCode = codeRecord[1];
+  const messageRecord = decodePostcardStringAt(payload, afterCode);
+  const message = messageRecord[0];
+  const end = messageRecord[1];
+  if (end !== stateByteLength(payload)) {
     throw kipcError("KELD-IPC-003", "trailing bytes after CallError");
   }
-  if (!code.startsWith("KELD-")) {
-    throw kipcError("KELD-IPC-003", "CallError code is not a KELD-* identifier");
+  if (!intrinsicApply(intrinsicStartsWith, code, ["KELD-"])) {
+    throw kipcError(
+      "KELD-IPC-003",
+      "CallError code is not a KELD-* identifier",
+    );
   }
   return { code, message };
 }
 
 export function errorFromErrFrame(payload: Uint8Array): Error {
-  if (payload.length === 0) {
+  if (stateByteLength(payload) === 0) {
     return kipcError("KELD-IPC-005", "peer sent Err with empty payload");
   }
   let call: { code: string; message: string };
   try {
     call = decodeCallError(payload);
   } catch {
-    return kipcError("KELD-IPC-005", "peer sent an Err payload that is not a CallError");
+    return kipcError(
+      "KELD-IPC-005",
+      "peer sent an Err payload that is not a CallError",
+    );
   }
-  return codedError(call.code, call.message);
+  const error = codedError(call.code, call.message);
+  // The normal caller has validated the matching authenticated reply waiter.
+  // Calling this public decoder alone does not authenticate supplied bytes.
+  // Provenance is distinct from whether the Host committed, canceled or even
+  // dispatched the operation; the original typed outcome/fix keeps that meaning.
+  intrinsicDefineProperty(error, "origin", {
+    __proto__: null,
+    value: "peer",
+    enumerable: false,
+    writable: false,
+    configurable: false,
+  } as PropertyDescriptor);
+  return error;
 }
 
 // ---------------------------------------------------------------------------
@@ -1181,7 +2207,10 @@ export const DEFAULT_REPLY_BYTES = 1 << 16;
 export const MAX_RING_BYTES = 1 << 30;
 /** Largest deadline `callBlocking` and `call` accept (§4.5). */
 export const MAX_BLOCKING_CALL_DEADLINE_MS = 24 * 60 * 60 * 1000;
-/** Transport Worker heartbeat period; a parked main re-checks at least this often. */
+/**
+ * Transport Worker heartbeat period while a call is parked; a parked main
+ * re-checks at least this often.
+ */
 export const WORKER_HEARTBEAT_INTERVAL_MS = 100;
 /** A heartbeat unchanged this long while parked is `KELD-IPC-025` (§4.5). */
 export const WORKER_LIVENESS_WINDOW_MS = 1_000;
@@ -1235,64 +2264,76 @@ const STATE_ABANDONED = 27;
  * Message and fix guidance per terminal code (§4.4). Literal codes keep the
  * `crates/keld-cli/tests/error_registry.rs` scan exact.
  */
-const TERMINAL_CODES: ReadonlyMap<number, { code: string; text: string }> = new Map([
-  [
-    STATE_CLOSED,
-    {
-      code: "KELD-IPC-022",
-      text:
-        "link closed before the host replied; no reply was received and the call's host effect is unknown. " +
-        "Treat the call as not answered: the role's link is gone and cannot reconnect, so check the host log " +
-        "for the close cause and do not retry on this link",
-    },
-  ],
-  [
-    STATE_WORKER_LOST,
-    {
-      code: "KELD-IPC-025",
-      text:
-        "transport Worker dead or unresponsive; the role's link is lost. The role cannot reconnect: report the " +
-        "crash (the host restarts the role per its policy) and check the role log for the Worker's last error",
-    },
-  ],
-  [
-    STATE_OVERFLOW,
-    {
-      code: "KELD-IPC-026",
-      text:
-        "parked ring or reply slot full; the link was closed rather than drop a frame. Raise ringBytes, " +
-        "ringRecords or replyBytes at WorkerLink.open, or reduce the host event rate toward this role; " +
-        "retained events were delivered in order",
-    },
-  ],
-  [
-    STATE_ABANDONED,
-    {
-      code: "KELD-IPC-027",
-      text:
-        "too many unanswered calls; the link was closed rather than track another abandoned id. The host is " +
-        "not answering this role's calls: check the host log for the stalled handler, and raise call deadlines " +
-        "only if the host is slow rather than stuck. The role's link is gone and cannot reconnect",
-    },
-  ],
-]);
+const TERMINAL_CODES: ReadonlyMap<number, { code: string; text: string }> =
+  new Map([
+    [
+      STATE_CLOSED,
+      {
+        code: "KELD-IPC-022",
+        text:
+          "link closed before the host replied; no reply was received and the call's host effect is unknown. " +
+          "Treat the call as not answered: the role's link is gone and cannot reconnect, so check the host log " +
+          "for the close cause and do not retry on this link",
+      },
+    ],
+    [
+      STATE_WORKER_LOST,
+      {
+        code: "KELD-IPC-025",
+        text:
+          "transport Worker dead or unresponsive; the role's link is lost. The role cannot reconnect: report the " +
+          "crash (the host restarts the role per its policy) and check the role log for the Worker's last error",
+      },
+    ],
+    [
+      STATE_OVERFLOW,
+      {
+        code: "KELD-IPC-026",
+        text:
+          "parked ring or reply slot full; the link was closed rather than drop a frame. Raise ringBytes, " +
+          "ringRecords or replyBytes at WorkerLink.open, or reduce the host event rate toward this role; " +
+          "retained events were delivered in order",
+      },
+    ],
+    [
+      STATE_ABANDONED,
+      {
+        code: "KELD-IPC-027",
+        text:
+          "too many unanswered calls; the link was closed rather than track another abandoned id. The host is " +
+          "not answering this role's calls: check the host log for the stalled handler, and raise call deadlines " +
+          "only if the host is slow rather than stuck. The role's link is gone and cannot reconnect",
+      },
+    ],
+  ]);
 
 /** Builds an `Error` that carries its registered code as a field. */
 function codedError(code: string, message: string): KeldCallError {
-  const error = new Error(message.startsWith(code) ? message : `${code}: ${message}`);
-  Object.defineProperty(error, "code", {
+  const error = new IntrinsicError(
+    intrinsicApply(intrinsicStartsWith, message, [code])
+      ? message
+      : `${code}: ${message}`,
+  );
+  intrinsicDefineProperty(error, "code", {
+    __proto__: null,
     value: code,
     enumerable: true,
     writable: true,
     configurable: true,
-  });
+  } as PropertyDescriptor);
   return error as KeldCallError;
 }
 
-function terminalError(state: number, cause: string | undefined): KeldCallError {
-  const entry = TERMINAL_CODES.get(state);
+function terminalError(
+  state: number,
+  cause: string | undefined,
+): KeldCallError {
+  const entry = stateMapGet(TERMINAL_CODES, state);
   if (entry === undefined) {
-    return codedError("KELD-IPC-005", `link ended with an unknown state ${state}`);
+    return codedError(
+      "KELD-IPC-005",
+      `link ended with an unknown state ${state}`,
+    );
   }
   const detail = cause === undefined ? "" : ` (cause: ${cause})`;
   return codedError(entry.code, `${entry.code}: ${entry.text}${detail}`);
@@ -1316,6 +2357,49 @@ function uncodedText(err: unknown): string {
 function codeOfText(text: string): string {
   const match = /^KELD-[A-Z]+-\d{3}/.exec(text);
   return match === null ? "KELD-IPC-001" : match[0];
+}
+
+function stateErrorData(error: unknown, name: string): unknown {
+  if (
+    error === null ||
+    (typeof error !== "object" && typeof error !== "function") ||
+    // A captured descriptor operation still invokes a Proxy's application trap.
+    // The native brand predicate rejects even revoked proxies without hooks;
+    // ordinary own-data diagnostics keep their existing code/text contract.
+    intrinsicIsProxy(error)
+  )
+    return undefined;
+  const descriptor = intrinsicDescriptor(error, name);
+  return descriptor === undefined
+    ? undefined
+    : intrinsicDescriptor(descriptor, "value")?.value;
+}
+function stateErrorMessage(error: unknown): string {
+  const message = stateErrorData(error, "message");
+  return typeof message === "string"
+    ? message
+    : typeof error === "string"
+      ? error
+      : "state applier failed";
+}
+function stateFailureCode(error: unknown): string {
+  const code = stateErrorData(error, "code");
+  if (typeof code === "string") return code;
+  const message = stateErrorData(error, "message");
+  return typeof message === "string"
+    ? (intrinsicApply(intrinsicExec, /^KELD-[A-Z]+-\d{3}/, [message])?.[0] ??
+        "KELD-IPC-005")
+    : "KELD-IPC-005";
+}
+function stateFailureText(error: unknown): string {
+  const message = stateErrorData(error, "message");
+  if (typeof message !== "string") return "state applier failed";
+  const prefix = intrinsicApply(intrinsicExec, /^KELD-[A-Z]+-\d{3}: /, [
+    message,
+  ]);
+  return prefix === null
+    ? message
+    : intrinsicApply(intrinsicSlice, message, [prefix[0].length]);
 }
 
 /** Role-supplied inbound frames beyond replies to its own calls; narrows, never grants (§4.7). */
@@ -1368,7 +2452,11 @@ export interface PendingCallEntry {
 export type InboundAction = "ping" | "append" | "claim" | "discard";
 
 /** A policy that admits no kind: validating under it is the §4.7 "no match" `KELD-IPC-005`. */
-const NO_FRAME_POLICY: ReceivePolicy = { channel: HANDSHAKE_CHANNEL, kinds: [], corr: { rule: "zero" } };
+const NO_FRAME_POLICY: ReceivePolicy = {
+  channel: HANDSHAKE_CHANNEL,
+  kinds: [],
+  corr: { rule: "zero" },
+};
 
 /**
  * The GH-527 §4.7 per-frame selection: trusted state (the frame's kind and
@@ -1385,11 +2473,15 @@ export function selectInboundPolicy(
 ): { policy: ReceivePolicy; action: InboundAction } {
   switch (header.kind) {
     case FrameKind.Ping:
-      return { policy: RECEIVE_POLICIES.lifecycleEventReceiver, action: "ping" };
+      return {
+        policy: RECEIVE_POLICIES.lifecycleEventReceiver,
+        action: "ping",
+      };
     case FrameKind.Reply:
     case FrameKind.Err: {
       const entry = pending.get(header.corr);
-      if (entry === undefined) return { policy: NO_FRAME_POLICY, action: "append" };
+      if (entry === undefined)
+        return { policy: NO_FRAME_POLICY, action: "append" };
       // An unallocated pending channel has no waiter: its reply is "no match".
       const policy =
         entry.channel === ECHO_CHANNEL
@@ -1405,7 +2497,10 @@ export function selectInboundPolicy(
         ? { policy: eventReceiver(header.channel), action: "append" }
         : { policy: NO_FRAME_POLICY, action: "append" };
     case FrameKind.Call:
-      return { policy: table.callPolicies.get(header.channel) ?? NO_FRAME_POLICY, action: "append" };
+      return {
+        policy: table.callPolicies.get(header.channel) ?? NO_FRAME_POLICY,
+        action: "append",
+      };
     default:
       return { policy: NO_FRAME_POLICY, action: "append" };
   }
@@ -1426,16 +2521,37 @@ function withCode<T>(rule: () => T): T {
   }
 }
 
-function requirePositiveInteger(name: string, value: number, min: number, max: number): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < min || value > max) {
-    throw linkError("KELD-IPC-005", `${name} must be an integer from ${min} to ${max}; got ${String(value)}`);
+function requirePositiveInteger(
+  name: string,
+  value: number,
+  min: number,
+  max: number,
+): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < min ||
+    value > max
+  ) {
+    throw linkError(
+      "KELD-IPC-005",
+      `${name} must be an integer from ${min} to ${max}; got ${String(value)}`,
+    );
   }
   return value;
 }
 
 function requireChannel(name: string, value: unknown): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > 0xffff) {
-    throw linkError("KELD-IPC-005", `${name} must be a channel from 1 to 65535; got ${String(value)}`);
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < 1 ||
+    value > 0xffff
+  ) {
+    throw linkError(
+      "KELD-IPC-005",
+      `${name} must be a channel from 1 to 65535; got ${String(value)}`,
+    );
   }
   return value;
 }
@@ -1447,17 +2563,25 @@ interface WorkerLinkConfig {
   ringRecords: number;
   replyBytes: number;
   eventChannels: number[];
-  callReceivers: Array<{ policy: "echoReceiver" | "privilegedCallReceiver"; channel: number }>;
+  callReceivers: Array<{
+    policy: "echoReceiver" | "privilegedCallReceiver";
+    channel: number;
+  }>;
   table: InboundTable;
 }
 
 /** Validates every open bound and the `receive` table before the Worker spawns (§4.3, §4.7). */
-function validateWorkerLinkOptions(options: WorkerLinkOptions): WorkerLinkConfig {
+function validateWorkerLinkOptions(
+  options: WorkerLinkOptions,
+): WorkerLinkConfig {
   if (options === null || typeof options !== "object") {
     throw linkError("KELD-IPC-005", "WorkerLink.open needs an options object");
   }
   if (typeof options.link !== "string") {
-    throw linkError("KELD-IPC-005", "WorkerLink.open needs the KELD_APP_LINK text as `link`");
+    throw linkError(
+      "KELD-IPC-005",
+      "WorkerLink.open needs the KELD_APP_LINK text as `link`",
+    );
   }
   const ringBytes = options.ringBytes ?? DEFAULT_RING_BYTES;
   if (
@@ -1491,7 +2615,10 @@ function validateWorkerLinkOptions(options: WorkerLinkOptions): WorkerLinkConfig
     !Array.isArray(receive.eventChannels) ||
     !Array.isArray(receive.callReceivers)
   ) {
-    throw linkError("KELD-IPC-005", "receive must declare eventChannels and callReceivers arrays");
+    throw linkError(
+      "KELD-IPC-005",
+      "receive must declare eventChannels and callReceivers arrays",
+    );
   }
   const seen = new Set<number>();
   const claim = (channel: number | undefined): void => {
@@ -1518,15 +2645,21 @@ function validateWorkerLinkOptions(options: WorkerLinkOptions): WorkerLinkConfig
     if (receiver?.policy === "echoReceiver") {
       policy = RECEIVE_POLICIES.echoReceiver;
     } else if (receiver?.policy === "privilegedCallReceiver") {
-      policy = privilegedCallReceiver(requireChannel("a privilegedCallReceiver channel", receiver.channel));
+      policy = privilegedCallReceiver(
+        requireChannel("a privilegedCallReceiver channel", receiver.channel),
+      );
     } else {
-      throw linkError("KELD-IPC-005", "a callReceivers entry must name echoReceiver or privilegedCallReceiver");
+      throw linkError(
+        "KELD-IPC-005",
+        "a callReceivers entry must name echoReceiver or privilegedCallReceiver",
+      );
     }
     claim(policy.channel);
     claim(policy.alsoChannel);
     callReceivers.push({ policy: receiver.policy, channel: policy.channel });
     callPolicies.set(policy.channel, policy);
-    if (policy.alsoChannel !== undefined) callPolicies.set(policy.alsoChannel, policy);
+    if (policy.alsoChannel !== undefined)
+      callPolicies.set(policy.alsoChannel, policy);
   }
   return {
     link: options.link,
@@ -1550,7 +2683,8 @@ function inboundTable(
         ? RECEIVE_POLICIES.echoReceiver
         : privilegedCallReceiver(receiver.channel);
     callPolicies.set(policy.channel, policy);
-    if (policy.alsoChannel !== undefined) callPolicies.set(policy.alsoChannel, policy);
+    if (policy.alsoChannel !== undefined)
+      callPolicies.set(policy.alsoChannel, policy);
   }
   return { eventChannels: new Set(eventChannels), callPolicies };
 }
@@ -1572,8 +2706,16 @@ export function requireDeadline(deadlineMs: number): void {
 }
 
 function requireOutboundFrame(channel: number, payload: Uint8Array): void {
-  if (typeof channel !== "number" || !Number.isInteger(channel) || channel < 0 || channel > 0xffff) {
-    throw linkError("KELD-IPC-003", "frame channel must be an unsigned integer no greater than 65535");
+  if (
+    typeof channel !== "number" ||
+    !Number.isInteger(channel) ||
+    channel < 0 ||
+    channel > 0xffff
+  ) {
+    throw linkError(
+      "KELD-IPC-003",
+      "frame channel must be an unsigned integer no greater than 65535",
+    );
   }
   if (channel === HANDSHAKE_CHANNEL) {
     throw linkError("KELD-IPC-005", "channel 0 carries only HELLO");
@@ -1584,7 +2726,7 @@ function requireOutboundFrame(channel: number, payload: Uint8Array): void {
   if (payload.byteLength > MAX_FRAME_LEN) {
     throw linkError(
       "KELD-IPC-004",
-      `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). Shrink the payload or move large transfers to the bulk plane.`,
+      `frame payload exceeds MAX_FRAME_LEN (${MAX_FRAME_LEN} bytes). ${FRAME_PAYLOAD_REMEDY}`,
     );
   }
 }
@@ -1722,9 +2864,15 @@ export function stampTransport(unstamped: string): string {
  */
 export function verifyTransportStamp(source: Uint8Array, file: string): void {
   const newline = source.indexOf(0x0a);
-  const line = newline < 0 ? "" : new TextDecoder().decode(source.subarray(0, newline));
-  const digest = line.startsWith(TRANSPORT_STAMP_PREFIX) ? line.slice(TRANSPORT_STAMP_PREFIX.length) : "";
-  if (!STAMP_DIGEST.test(digest) || digest !== sha256Hex(source.subarray(newline + 1))) {
+  const line =
+    newline < 0 ? "" : new TextDecoder().decode(source.subarray(0, newline));
+  const digest = line.startsWith(TRANSPORT_STAMP_PREFIX)
+    ? line.slice(TRANSPORT_STAMP_PREFIX.length)
+    : "";
+  if (
+    !STAMP_DIGEST.test(digest) ||
+    digest !== sha256Hex(source.subarray(newline + 1))
+  ) {
     throw linkError(
       "KELD-IPC-005",
       `the kipc transport file \`${file}\` is not the stamped canonical transport (line 1 must be ` +
@@ -1744,8 +2892,11 @@ export function verifyTransportStamp(source: Uint8Array, file: string): void {
 async function requireStampedTransportFile(file: string): Promise<void> {
   let text: string;
   try {
-    const own = (await import(import.meta.url, { with: { type: "text" } })) as { default: unknown };
-    if (typeof own.default !== "string") throw new TypeError("the text import returned no string");
+    const own = (await import(import.meta.url, { with: { type: "text" } })) as {
+      default: unknown;
+    };
+    if (typeof own.default !== "string")
+      throw new TypeError("the text import returned no string");
     text = own.default;
   } catch (err) {
     throw linkError(
@@ -1802,13 +2953,46 @@ interface WorkerLinkBoot {
 }
 
 type ToWorker =
-  | { t: "call"; corr: number; channel: number; payload: Uint8Array; blocking: boolean }
+  | {
+      t: "call";
+      corr: number;
+      channel: number;
+      payload: Uint8Array;
+      blocking: boolean;
+    }
   | { t: "event"; channel: number; payload: Uint8Array }
-  | { t: "answer"; channel: number; corr: number; kind: number; payload: Uint8Array }
+  | {
+      t: "answer";
+      channel: number;
+      corr: number;
+      kind: number;
+      payload: Uint8Array;
+    }
   | { t: "abandon"; corr: number }
   | { t: "close" };
 
-type FromWorker = { t: "open" } | { t: "open-failed"; message: string } | { t: "kick" };
+type FromWorker =
+  { t: "open" } | { t: "open-failed"; message: string } | { t: "kick" };
+
+/**
+ * A compat EVENT payload above this travels beside the ring (GH-545). The ring
+ * keeps its record header, so order and release are unchanged, and a role that
+ * never receives a document does not pay for a document-sized ring.
+ */
+const DETACHED_PAYLOAD_BYTES = 65_536;
+
+function isDetached(header: FrameHeader): boolean {
+  return (
+    header.channel === COMPAT_CONTROL_CHANNEL &&
+    header.kind === FrameKind.Event &&
+    header.len > DETACHED_PAYLOAD_BYTES
+  );
+}
+
+/** Ring bytes one record occupies. */
+function recordBytes(header: FrameHeader): number {
+  return HEADER_LEN + (isDetached(header) ? 0 : header.len);
+}
 
 /** A cause the Worker posts before its `STATE` compare-and-exchange (§4.4 detail). */
 interface WorkerCause {
@@ -1846,12 +3030,15 @@ function ringHeader(ring: Uint8Array, mask: number, pos: number): FrameHeader {
 }
 
 /** Copies `len` ring bytes starting at counter `pos` into a fresh array. */
-function ringCopy(ring: Uint8Array, mask: number, pos: number, len: number): Uint8Array {
-  const out = new Uint8Array(len);
-  const at = pos & mask;
-  const first = Math.min(len, ring.length - at);
-  out.set(ring.subarray(at, at + first), 0);
-  if (first < len) out.set(ring.subarray(0, len - first), first);
+function ringCopy(
+  ring: Uint8Array,
+  mask: number,
+  pos: number,
+  len: number,
+): Uint8Array {
+  const out = new IntrinsicUint8Array(len);
+  for (let index = 0; index < len; index += 1)
+    out[index] = ring[(pos + index) & mask];
   return out;
 }
 
@@ -1877,14 +3064,23 @@ export class WorkerLink {
   readonly #slot: Uint8Array;
   readonly #ring: Uint8Array;
   readonly #mask: number;
+  /** @internal Upper bound already imposed by normalized ring bytes/records. */
+  declare readonly stateFactCapacity: number;
   readonly #worker: Worker;
   readonly #causePort: MessagePort;
   readonly #table: InboundTable;
   readonly #hooks: WorkerLinkTestHooks | undefined;
   readonly #pending = new Map<number, PendingAsyncCall>();
-  readonly #appliers = new Map<number, (payload: Uint8Array) => void>();
+  readonly #appliers = stateMap<number, (payload: Uint8Array) => void>();
   readonly #listeners = new Map<number, Set<(payload: Uint8Array) => void>>();
-  readonly #callHandlers = new Map<number, (payload: Uint8Array) => Promise<WorkerCallReply>>();
+  /** One framework consumer whose receipt follows this ring's physical release. */
+  #releasedEventHandler:
+    | { channel: number; dispatch: (payload: Uint8Array) => () => void }
+    | undefined;
+  readonly #callHandlers = new Map<
+    number,
+    (payload: Uint8Array) => Promise<WorkerCallReply>
+  >();
   readonly #endListeners = new Set<(error: KeldCallError) => void>();
   #nextCorr = 1;
   #blockingInFlight = false;
@@ -1892,6 +3088,8 @@ export class WorkerLink {
   #blockingCorr = 0;
   #localCause: string | undefined;
   #workerCause: string | undefined;
+  /** Received ahead of its record; the Worker keeps at most one outstanding. */
+  #detachedPayload: Uint8Array | undefined;
   #deliveryStopAt: number | undefined;
   #deliveryStopped = false;
   #finalized = false;
@@ -1922,12 +3120,20 @@ export class WorkerLink {
           hooks.words.length < WORKER_LINK_TEST_WORDS.LENGTH
         ) {
           return Promise.reject(
-            linkError("KELD-IPC-005", "test hooks need WORKER_LINK_TEST_WORDS.LENGTH Int32 words on a SharedArrayBuffer"),
+            linkError(
+              "KELD-IPC-005",
+              "test hooks need WORKER_LINK_TEST_WORDS.LENGTH Int32 words on a SharedArrayBuffer",
+            ),
           );
         }
-        return WorkerLink.#open(options, hooks).then((link) => ({ link, control: link.#ctrl }));
+        return WorkerLink.#open(options, hooks).then((link) => ({
+          link,
+          control: link.#ctrl,
+        }));
       };
-      (globalThis as unknown as Record<symbol, unknown>)[Symbol.for("keld.kipc.worker-link-test-seam/v1")] = seam;
+      (globalThis as unknown as Record<symbol, unknown>)[
+        Symbol.for("keld.kipc.worker-link-test-seam/v1")
+      ] = seam;
     }
   }
 
@@ -1938,19 +3144,35 @@ export class WorkerLink {
     causePort: MessagePort,
     hooks: WorkerLinkTestHooks | undefined,
   ) {
-    this.#ctrl = new Int32Array(sab, 0, CONTROL_WORDS);
-    this.#slot = new Uint8Array(sab, CONTROL_BYTES, config.replyBytes);
-    this.#ring = new Uint8Array(sab, CONTROL_BYTES + config.replyBytes, config.ringBytes);
+    this.#ctrl = new IntrinsicInt32Array(sab, 0, CONTROL_WORDS);
+    this.#slot = new IntrinsicUint8Array(sab, CONTROL_BYTES, config.replyBytes);
+    this.#ring = new IntrinsicUint8Array(
+      sab,
+      CONTROL_BYTES + config.replyBytes,
+      config.ringBytes,
+    );
     this.#mask = config.ringBytes - 1;
+    intrinsicDefineProperty(this, "stateFactCapacity", {
+      __proto__: null,
+      value: intrinsicMin(
+        config.ringRecords,
+        intrinsicFloor(config.ringBytes / HEADER_LEN),
+      ),
+    } as PropertyDescriptor);
     this.#worker = worker;
     this.#causePort = causePort;
     this.#table = config.table;
     this.#hooks = typeof KELD_KIPC_RELEASE === "undefined" ? hooks : undefined;
-    worker.on("message", (message: FromWorker) => this.#onWorkerMessage(message));
-    worker.on("error", (err: Error) => this.#onWorkerGone(`transport Worker error: ${errorText(err)}`));
+    worker.on("message", (message: FromWorker) =>
+      this.#onWorkerMessage(message),
+    );
+    worker.on("error", (err: Error) =>
+      this.#onWorkerGone(`transport Worker error: ${errorText(err)}`),
+    );
     worker.on("exit", (code: number) => {
       this.#onWorkerGone(`transport Worker exited with code ${code}`);
-      if (typeof KELD_KIPC_RELEASE === "undefined") this.#hooks?.onWorkerExit?.(code);
+      if (typeof KELD_KIPC_RELEASE === "undefined")
+        this.#hooks?.onWorkerExit?.(code);
     });
   }
 
@@ -1963,6 +3185,15 @@ export class WorkerLink {
     options: WorkerLinkOptions,
     hooks: WorkerLinkTestHooks | undefined,
   ): Promise<WorkerLink> {
+    if (
+      typeof intrinsicChannelPort1 !== "function" ||
+      typeof intrinsicChannelPort2 !== "function"
+    ) {
+      throw linkError(
+        "KELD-IPC-005",
+        "This runtime has no early-captured MessageChannel accessor pair. Open the app link under the qualified Bun runtime",
+      );
+    }
     const config = validateWorkerLinkOptions(options);
     // The name is not identity: a bundle named transport.js passes every check
     // in requireStagedTransport, so the file's bytes must be the stamped
@@ -1975,12 +3206,28 @@ export class WorkerLink {
       );
     }
     workerLinkOpened = true;
-    const sab = new SharedArrayBuffer(CONTROL_BYTES + config.replyBytes + config.ringBytes);
-    if (typeof KELD_KIPC_RELEASE === "undefined" && hooks?.counterStart !== undefined) {
-      const ctrl = new Int32Array(sab, 0, CONTROL_WORDS);
-      for (const word of [W_BYTES, A_BYTES, R_BYTES]) Atomics.store(ctrl, word, hooks.counterStart | 0);
+    const sab = new IntrinsicSharedArrayBuffer(
+      CONTROL_BYTES + config.replyBytes + config.ringBytes,
+    );
+    if (
+      typeof KELD_KIPC_RELEASE === "undefined" &&
+      hooks?.counterStart !== undefined
+    ) {
+      const ctrl = new IntrinsicInt32Array(sab, 0, CONTROL_WORDS);
+      for (const word of [W_BYTES, A_BYTES, R_BYTES])
+        atomicStore(ctrl, word, hooks.counterStart | 0);
     }
-    const { port1, port2 } = new MessageChannel();
+    const channel = new IntrinsicMessageChannel();
+    const port1 = intrinsicApply(
+      intrinsicChannelPort1,
+      channel,
+      [],
+    ) as MessagePort;
+    const port2 = intrinsicApply(
+      intrinsicChannelPort2,
+      channel,
+      [],
+    ) as MessagePort;
     const boot: WorkerLinkBoot = {
       marker: WORKER_LINK_MARKER,
       sab,
@@ -2003,7 +3250,10 @@ export class WorkerLink {
             },
     };
     if (typeof KELD_KIPC_RELEASE === "undefined") hooks?.beforeWorkerSpawn?.();
-    const worker = new Worker(new URL(import.meta.url), { workerData: boot, transferList: [port2] });
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: boot,
+      transferList: [port2],
+    });
     const link = new WorkerLink(sab, config, worker, port1, hooks);
     return new Promise((resolve, reject) => {
       link.#opened = { resolve, reject };
@@ -2011,7 +3261,11 @@ export class WorkerLink {
   }
 
   /** Parks the calling thread; returns the host REPLY bytes or throws a KeldCallError. */
-  callBlocking(channel: number, payload: Uint8Array, deadlineMs: number): Uint8Array {
+  callBlocking(
+    channel: number,
+    payload: Uint8Array,
+    deadlineMs: number,
+  ): Uint8Array {
     requireDeadline(deadlineMs);
     if (this.#blockingInFlight || this.#applying) {
       throw linkError(
@@ -2025,7 +3279,7 @@ export class WorkerLink {
     try {
       const corr = this.#allocateCorr();
       this.#blockingCorr = corr;
-      Atomics.store(this.#ctrl, BLOCKING, corr | 0);
+      atomicStore(this.#ctrl, BLOCKING, corr | 0);
       this.#post({ t: "call", corr, channel, payload, blocking: true });
       return this.#park(corr, deadlineMs);
     } finally {
@@ -2034,8 +3288,21 @@ export class WorkerLink {
     }
   }
 
+  /** @internal Read-only admission observation; never a Host/native authority. */
+  get callAdmissionOpen(): boolean {
+    return (
+      atomicLoad(this.#ctrl, STATE) === 0 &&
+      !this.#finalized &&
+      !this.#terminated
+    );
+  }
+
   /** Same correlation and ring path, Promise-shaped, for non-blocking callers. */
-  call(channel: number, payload: Uint8Array, deadlineMs: number): Promise<Uint8Array> {
+  call(
+    channel: number,
+    payload: Uint8Array,
+    deadlineMs: number,
+  ): Promise<Uint8Array> {
     try {
       requireDeadline(deadlineMs);
       requireOutboundFrame(channel, payload);
@@ -2055,10 +3322,15 @@ export class WorkerLink {
         // The link already ended: every end path requests a dispatch task,
         // whose finalize rejects this call with the code STATE records (§4.6),
         // never 006, and no abandon goes to an ended Worker.
-        if (Atomics.load(this.#ctrl, STATE) !== 0) return;
+        if (atomicLoad(this.#ctrl, STATE) !== 0) return;
         this.#pending.delete(corr);
         this.#post({ t: "abandon", corr });
-        reject(linkError("KELD-IPC-006", `call deadline of ${deadlineMs} ms expired with no host reply`));
+        reject(
+          linkError(
+            "KELD-IPC-006",
+            `call deadline of ${deadlineMs} ms expired with no host reply`,
+          ),
+        );
       }, deadlineMs);
       this.#pending.set(corr, { resolve, reject, timer });
       this.#post({ t: "call", corr, channel, payload, blocking: false });
@@ -2073,28 +3345,49 @@ export class WorkerLink {
   }
 
   /** Framework-only synchronous state applier; at most one per channel; never user code. */
-  setStateApplier(channel: number, applier: (payload: Uint8Array) => void): void {
+  setStateApplier(
+    channel: number,
+    applier: (payload: Uint8Array) => void,
+  ): void {
     this.#requireEventChannel(channel);
-    if (this.#appliers.has(channel)) {
-      throw linkError("KELD-IPC-005", `channel ${channel} already has a state applier`);
+    if (stateMapHas(this.#appliers, channel)) {
+      throw linkError(
+        "KELD-IPC-005",
+        `channel ${channel} already has a state applier`,
+      );
     }
-    this.#appliers.set(channel, applier);
+    stateMapSet(this.#appliers, channel, applier);
   }
 
   /** Framework-only answer to host CALLs on a `receive.callReceivers` channel; at most one per channel. */
-  setCallHandler(channel: number, handler: (payload: Uint8Array) => Promise<WorkerCallReply>): void {
+  setCallHandler(
+    channel: number,
+    handler: (payload: Uint8Array) => Promise<WorkerCallReply>,
+  ): void {
     if (!this.#table.callPolicies.has(channel)) {
-      throw linkError("KELD-IPC-005", `receive.callReceivers does not name channel ${channel}`);
+      throw linkError(
+        "KELD-IPC-005",
+        `receive.callReceivers does not name channel ${channel}`,
+      );
     }
     if (this.#callHandlers.has(channel)) {
-      throw linkError("KELD-IPC-005", `channel ${channel} already has a call handler`);
+      throw linkError(
+        "KELD-IPC-005",
+        `channel ${channel} already has a call handler`,
+      );
     }
     this.#callHandlers.set(channel, handler);
   }
 
   /** Registers an EVENT listener; it runs after the caller's synchronous continuation. */
-  onEvent(channel: number, listener: (payload: Uint8Array) => void): () => void {
+  onEvent(
+    channel: number,
+    listener: (payload: Uint8Array) => void,
+  ): () => void {
     this.#requireEventChannel(channel);
+    if (this.#releasedEventHandler?.channel === channel) {
+      throw linkError("KELD-IPC-005", "EVENT already has a post-ring consumer");
+    }
     let set = this.#listeners.get(channel);
     if (set === undefined) {
       set = new Set();
@@ -2103,6 +3396,26 @@ export class WorkerLink {
     set.add(listener);
     return () => {
       set.delete(listener);
+    };
+  }
+
+  /** One framework consumer; its returned receipt runs after R_BYTES/R_RECS advance. */
+  onEventAfterRingRelease(
+    channel: number,
+    dispatch: (payload: Uint8Array) => () => void,
+  ): () => void {
+    this.#requireEventChannel(channel);
+    if (
+      this.#releasedEventHandler !== undefined ||
+      (this.#listeners.get(channel)?.size ?? 0) > 0
+    ) {
+      throw linkError("KELD-IPC-005", "EVENT already has a consumer");
+    }
+    const owner = { channel, dispatch };
+    this.#releasedEventHandler = owner;
+    return () => {
+      if (this.#releasedEventHandler === owner)
+        this.#releasedEventHandler = undefined;
     };
   }
 
@@ -2125,9 +3438,9 @@ export class WorkerLink {
         this.#endListeners.delete(listener);
       };
     }
-    const state = Atomics.load(this.#ctrl, STATE);
+    const state = atomicLoad(this.#ctrl, STATE);
     let removed = false;
-    setImmediate(() => {
+    intrinsicSetImmediate(() => {
       if (!removed) listener(this.#endError(state));
     });
     return () => {
@@ -2145,12 +3458,17 @@ export class WorkerLink {
 
   #requireEventChannel(channel: number): void {
     if (!this.#table.eventChannels.has(channel)) {
-      throw linkError("KELD-IPC-005", `receive.eventChannels does not name channel ${channel}`);
+      throw linkError(
+        "KELD-IPC-005",
+        `receive.eventChannels does not name channel ${channel}`,
+      );
     }
   }
 
   #post(message: ToWorker): void {
-    this.#worker.postMessage(message);
+    // The node Worker wrapper looks up its hidden public port's method late.
+    // Reuse our existing owned port with one native FIFO for all ToWorker data.
+    intrinsicApply(intrinsicPortPost, this.#causePort, [message]);
   }
 
   #allocateCorr(): number {
@@ -2163,26 +3481,57 @@ export class WorkerLink {
 
   /** Records a main-side terminal code; the first compare-and-exchange on `STATE` wins (§4.5). */
   #recordMain(state: number, cause: string): boolean {
-    if (Atomics.compareExchange(this.#ctrl, STATE, 0, state) !== 0) return false;
+    if (atomicCompareExchange(this.#ctrl, STATE, 0, state) !== 0) return false;
     this.#localCause = cause;
-    Atomics.add(this.#ctrl, SEQ, 1);
-    Atomics.notify(this.#ctrl, SEQ);
+    atomicAdd(this.#ctrl, SEQ, 1);
+    atomicNotify(this.#ctrl, SEQ);
     return true;
   }
 
   /** The error for the code `STATE` records, with the cause its recorder gave. */
   #terminalError(state: number): KeldCallError {
-    return terminalError(state, this.#localCause ?? this.#readWorkerCause(state));
+    return terminalError(
+      state,
+      this.#localCause ?? this.#readWorkerCause(state),
+    );
   }
 
   #readWorkerCause(state: number): string | undefined {
     while (this.#workerCause === undefined) {
       const received = receiveMessageOnPort(this.#causePort);
       if (received === undefined) break;
-      const cause = received.message as WorkerCause;
+      const cause = received.message as WorkerCause | Uint8Array;
+      if (stateIsUint8Array(cause)) {
+        this.#detachedPayload = cause;
+        continue;
+      }
       if (cause.state === state) this.#workerCause = cause.detail;
     }
     return this.#workerCause;
+  }
+
+  /**
+   * One record's payload, for its state applier and then its delivery. A
+   * detached payload is kept until `#drainRing` releases the record; the Worker
+   * admits no second one before that. `undefined` means the link has failed.
+   */
+  #recordPayload(pos: number, header: FrameHeader): Uint8Array | undefined {
+    if (!isDetached(header))
+      return ringCopy(this.#ring, this.#mask, pos + HEADER_LEN, header.len);
+    while (this.#detachedPayload === undefined) {
+      const received = receiveMessageOnPort(this.#causePort);
+      if (received === undefined) break;
+      const message = received.message as WorkerCause | Uint8Array;
+      if (stateIsUint8Array(message)) this.#detachedPayload = message;
+      else this.#workerCause ??= message.detail;
+    }
+    const payload = this.#detachedPayload;
+    if (payload !== undefined && stateByteLength(payload) === header.len)
+      return payload;
+    this.#deliveryStopAt = pos;
+    this.#deliveryStopped = true;
+    this.#failLink("a detached EVENT record has no matching payload");
+    return undefined;
   }
 
   /**
@@ -2194,7 +3543,11 @@ export class WorkerLink {
     const cause = this.#localCause ?? this.#readWorkerCause(state);
     if (state === STATE_CLOSED && cause !== undefined) {
       const code = /^KELD-[A-Z]+-\d{3}/.exec(cause)?.[0];
-      if (code !== undefined && code !== "KELD-IPC-001" && code !== "KELD-IPC-022") {
+      if (
+        code !== undefined &&
+        code !== "KELD-IPC-001" &&
+        code !== "KELD-IPC-022"
+      ) {
         return codedError(code, cause);
       }
     }
@@ -2202,7 +3555,7 @@ export class WorkerLink {
   }
 
   #throwIfTerminal(): void {
-    const state = Atomics.load(this.#ctrl, STATE);
+    const state = atomicLoad(this.#ctrl, STATE);
     if (state !== 0) throw this.#terminalError(state);
   }
 
@@ -2215,7 +3568,9 @@ export class WorkerLink {
   #failLink(detail: string, code = "KELD-IPC-005"): void {
     const cause = `${code}: ${detail}`;
     if (this.#recordMain(STATE_CLOSED, cause)) {
-      console.error(`kipc WorkerLink: ${cause}`);
+      intrinsicApply(intrinsicConsoleError, intrinsicConsole, [
+        `kipc WorkerLink: ${cause}`,
+      ]);
       this.#post({ t: "close" });
     }
     this.#forceDispatch();
@@ -2227,38 +3582,40 @@ export class WorkerLink {
    * kick (§4.6). A second dispatch task is harmless.
    */
   #forceDispatch(): void {
-    Atomics.store(this.#ctrl, KICK, 1);
-    setImmediate(() => this.#runDispatchTask());
+    atomicStore(this.#ctrl, KICK, 1);
+    intrinsicSetImmediate(() => this.#runDispatchTask());
   }
 
   #terminateWorker(): void {
     if (this.#terminated) return;
     this.#terminated = true;
-    void this.#worker.terminate();
+    void intrinsicApply(intrinsicTerminate, this.#worker, []);
   }
 
   /** Main's wait loop (§4.5 step 3). */
   #park(corr: number, deadlineMs: number): Uint8Array {
     const ctrl = this.#ctrl;
-    const words = typeof KELD_KIPC_RELEASE === "undefined" ? this.#hooks?.words : undefined;
-    const started = performance.now();
+    const words =
+      typeof KELD_KIPC_RELEASE === "undefined" ? this.#hooks?.words : undefined;
+    const started = intrinsicApply(intrinsicNow, intrinsicPerformance, []);
     const deadlineAt = started + deadlineMs;
-    let heartbeat = Atomics.load(ctrl, HEARTBEAT);
+    let heartbeat = atomicLoad(ctrl, HEARTBEAT);
     let heartbeatAt = started;
     let claimedAt: number | undefined;
     for (;;) {
-      const seen = Atomics.load(ctrl, SEQ);
-      if (Atomics.load(ctrl, REPLY_READY) === 1) return this.#takeReply();
-      if (typeof KELD_KIPC_RELEASE === "undefined") this.#hooks?.beforeStateCheck?.();
-      if (Atomics.load(ctrl, STATE) !== 0) return this.#endPark(corr);
-      const now = performance.now();
-      const beat = Atomics.load(ctrl, HEARTBEAT);
+      const seen = atomicLoad(ctrl, SEQ);
+      if (atomicLoad(ctrl, REPLY_READY) === 1) return this.#takeReply();
+      if (typeof KELD_KIPC_RELEASE === "undefined")
+        this.#hooks?.beforeStateCheck?.();
+      if (atomicLoad(ctrl, STATE) !== 0) return this.#endPark(corr);
+      const now = intrinsicApply(intrinsicNow, intrinsicPerformance, []);
+      const beat = atomicLoad(ctrl, HEARTBEAT);
       if (beat !== heartbeat) {
         heartbeat = beat;
         heartbeatAt = now;
       } else if (now - heartbeatAt >= WORKER_LIVENESS_WINDOW_MS) {
         if (typeof KELD_KIPC_RELEASE === "undefined" && words !== undefined) {
-          Atomics.add(words, WORKER_LINK_TEST_WORDS.LIVENESS_BRANCH, 1);
+          atomicAdd(words, WORKER_LINK_TEST_WORDS.LIVENESS_BRANCH, 1);
         }
         this.#recordMain(
           STATE_WORKER_LOST,
@@ -2269,21 +3626,31 @@ export class WorkerLink {
         return this.#endPark(corr);
       }
       if (claimedAt === undefined && now >= deadlineAt) {
-        if (typeof KELD_KIPC_RELEASE === "undefined" && this.#hooks?.beforeDeadlineCas?.() === false) continue;
-        if (Atomics.compareExchange(ctrl, BLOCKING, corr | 0, 0) === (corr | 0)) {
+        if (
+          typeof KELD_KIPC_RELEASE === "undefined" &&
+          this.#hooks?.beforeDeadlineCas?.() === false
+        )
+          continue;
+        if (atomicCompareExchange(ctrl, BLOCKING, corr | 0, 0) === (corr | 0)) {
           this.#post({ t: "abandon", corr });
-          throw linkError("KELD-IPC-006", `blocking call deadline of ${deadlineMs} ms expired with no host reply`);
+          throw linkError(
+            "KELD-IPC-006",
+            `blocking call deadline of ${deadlineMs} ms expired with no host reply`,
+          );
         }
         // The Worker already claimed the reply: wait for its publish, bounded.
-        claimedAt = performance.now();
+        claimedAt = intrinsicApply(intrinsicNow, intrinsicPerformance, []);
         if (typeof KELD_KIPC_RELEASE === "undefined" && words !== undefined) {
-          Atomics.store(words, WORKER_LINK_TEST_WORDS.DEADLINE_CAS_FAILED, 1);
-          Atomics.notify(words, WORKER_LINK_TEST_WORDS.DEADLINE_CAS_FAILED);
+          atomicStore(words, WORKER_LINK_TEST_WORDS.DEADLINE_CAS_FAILED, 1);
+          atomicNotify(words, WORKER_LINK_TEST_WORDS.DEADLINE_CAS_FAILED);
         }
       }
-      if (claimedAt !== undefined && now - claimedAt >= WORKER_LIVENESS_WINDOW_MS) {
+      if (
+        claimedAt !== undefined &&
+        now - claimedAt >= WORKER_LIVENESS_WINDOW_MS
+      ) {
         if (typeof KELD_KIPC_RELEASE === "undefined" && words !== undefined) {
-          Atomics.add(words, WORKER_LINK_TEST_WORDS.POST_CLAIM_BRANCH, 1);
+          atomicAdd(words, WORKER_LINK_TEST_WORDS.POST_CLAIM_BRANCH, 1);
         }
         this.#recordMain(
           STATE_WORKER_LOST,
@@ -2293,9 +3660,15 @@ export class WorkerLink {
         this.#requestDispatch();
         return this.#endPark(corr);
       }
-      const nextCheck = claimedAt === undefined ? deadlineAt : claimedAt + WORKER_LIVENESS_WINDOW_MS;
-      const slice = Math.max(1, Math.min(WORKER_HEARTBEAT_INTERVAL_MS, nextCheck - now));
-      Atomics.wait(ctrl, SEQ, seen, slice);
+      const nextCheck =
+        claimedAt === undefined
+          ? deadlineAt
+          : claimedAt + WORKER_LIVENESS_WINDOW_MS;
+      const slice = intrinsicMax(
+        1,
+        intrinsicMin(WORKER_HEARTBEAT_INTERVAL_MS, nextCheck - now),
+      );
+      atomicWait(ctrl, SEQ, seen, slice);
     }
   }
 
@@ -2305,28 +3678,30 @@ export class WorkerLink {
    * and wins (§4.1 edge A8 to A6); otherwise the call throws the recorded code.
    */
   #endPark(corr: number): Uint8Array {
-    Atomics.compareExchange(this.#ctrl, BLOCKING, corr | 0, 0);
-    if (Atomics.load(this.#ctrl, REPLY_READY) === 1) return this.#takeReply();
-    throw this.#terminalError(Atomics.load(this.#ctrl, STATE));
+    atomicCompareExchange(this.#ctrl, BLOCKING, corr | 0, 0);
+    if (atomicLoad(this.#ctrl, REPLY_READY) === 1) return this.#takeReply();
+    throw this.#terminalError(atomicLoad(this.#ctrl, STATE));
   }
 
   /** Wake drain and copy-out (§4.5 step 3, §4.6 step 1). */
   #takeReply(): Uint8Array {
     const ctrl = this.#ctrl;
-    const kind = Atomics.load(ctrl, REPLY_KIND);
-    const len = Atomics.load(ctrl, REPLY_LEN);
-    const at = Atomics.load(ctrl, REPLY_AT) >>> 0;
+    const kind = atomicLoad(ctrl, REPLY_KIND);
+    const len = atomicLoad(ctrl, REPLY_LEN);
+    const at = atomicLoad(ctrl, REPLY_AT) >>> 0;
     let bytes: Uint8Array;
     try {
-      if (typeof KELD_KIPC_RELEASE === "undefined") this.#hooks?.beforeWakeDrain?.();
+      if (typeof KELD_KIPC_RELEASE === "undefined")
+        this.#hooks?.beforeWakeDrain?.();
       this.#applyUpTo(at);
-      bytes = new Uint8Array(len);
-      bytes.set(this.#slot.subarray(0, len));
+      bytes = new IntrinsicUint8Array(len);
+      for (let index = 0; index < len; index += 1)
+        bytes[index] = this.#slot[index];
     } finally {
-      Atomics.store(ctrl, REPLY_READY, 0);
+      atomicStore(ctrl, REPLY_READY, 0);
       this.#requestDispatch();
     }
-    if (kind === FrameKind.Err) throw this.#callErrorOrFail(bytes);
+    if (kind === stateErrKind) throw this.#callErrorOrFail(bytes);
     return bytes;
   }
 
@@ -2335,41 +3710,45 @@ export class WorkerLink {
     try {
       decodeCallError(payload);
     } catch (err) {
-      this.#failLink(`an ERR payload is not a CallError: ${errorText(err)}`);
-      return this.#terminalError(Atomics.load(this.#ctrl, STATE));
+      this.#failLink(
+        `an ERR payload is not a CallError: ${stateErrorMessage(err)}`,
+      );
+      return this.#terminalError(atomicLoad(this.#ctrl, STATE));
     }
     return errorFromErrFrame(payload) as KeldCallError;
   }
 
   /** Runs state appliers for EVENT records from `A_BYTES` up to `limit` (§4.6 step 1). */
   #applyUpTo(limit: number): void {
-    let a = Atomics.load(this.#ctrl, A_BYTES) >>> 0;
+    let a = atomicLoad(this.#ctrl, A_BYTES) >>> 0;
     while (a !== limit) {
       const header = ringHeader(this.#ring, this.#mask, a);
       if (!this.#applyRecord(a, header)) {
-        throw this.#terminalError(Atomics.load(this.#ctrl, STATE));
+        throw this.#terminalError(atomicLoad(this.#ctrl, STATE));
       }
-      a = (a + HEADER_LEN + header.len) >>> 0;
-      Atomics.store(this.#ctrl, A_BYTES, a | 0);
+      a = (a + recordBytes(header)) >>> 0;
+      atomicStore(this.#ctrl, A_BYTES, a | 0);
     }
   }
 
   /** Applies one record's state fact; a throwing applier ends the link (§4.6). */
   #applyRecord(pos: number, header: FrameHeader): boolean {
-    if (header.kind !== FrameKind.Event) return true;
-    const applier = this.#appliers.get(header.channel);
+    if (header.kind !== stateEventKind) return true;
+    const applier = stateMapGet(this.#appliers, header.channel);
     if (applier === undefined) return true;
+    const payload = this.#recordPayload(pos, header);
+    if (payload === undefined) return false;
     this.#applying = true;
     try {
-      applier(ringCopy(this.#ring, this.#mask, pos + HEADER_LEN, header.len));
+      applier(payload);
       return true;
     } catch (err) {
       // A mirror that cannot apply a fact must not serve stale state: stop
       // delivery at this record and end the link.
       this.#deliveryStopAt = pos;
       this.#failLink(
-        `the state applier for channel ${header.channel} threw: ${uncodedText(err)}`,
-        keldCodeOf(err),
+        `the state applier for channel ${header.channel} threw: ${stateFailureText(err)}`,
+        stateFailureCode(err),
       );
       return false;
     } finally {
@@ -2378,13 +3757,16 @@ export class WorkerLink {
   }
 
   #requestDispatch(): void {
-    if (Atomics.compareExchange(this.#ctrl, KICK, 0, 1) === 0) {
-      setImmediate(() => this.#runDispatchTask());
+    if (atomicCompareExchange(this.#ctrl, KICK, 0, 1) === 0) {
+      intrinsicSetImmediate(() => this.#runDispatchTask());
     }
   }
 
   #runDispatchTask(): void {
-    const defer = typeof KELD_KIPC_RELEASE === "undefined" ? this.#hooks?.deferDispatch : undefined;
+    const defer =
+      typeof KELD_KIPC_RELEASE === "undefined"
+        ? this.#hooks?.deferDispatch
+        : undefined;
     if (defer === undefined) this.#dispatch();
     else defer(() => this.#dispatch());
   }
@@ -2393,15 +3775,18 @@ export class WorkerLink {
   #dispatch(): void {
     const ctrl = this.#ctrl;
     const r = this.#drainRing();
-    Atomics.store(ctrl, KICK, 0);
+    atomicStore(ctrl, KICK, 0);
     // STATE is loaded before W_BYTES: every record appended before the Worker
     // recorded STATE is then visible to the W_BYTES load (§4.6 step 3).
-    const state = Atomics.load(ctrl, STATE);
-    if ((Atomics.load(ctrl, W_BYTES) >>> 0) !== r) {
+    const state = atomicLoad(ctrl, STATE);
+    if (atomicLoad(ctrl, W_BYTES) >>> 0 !== r) {
       this.#requestDispatch();
     } else {
       if (typeof KELD_KIPC_RELEASE === "undefined") {
-        this.#hooks?.onDispatchIdle?.(Atomics.load(ctrl, R_RECS) >>> 0, Atomics.load(ctrl, W_RECS) >>> 0);
+        this.#hooks?.onDispatchIdle?.(
+          atomicLoad(ctrl, R_RECS) >>> 0,
+          atomicLoad(ctrl, W_RECS) >>> 0,
+        );
       }
       if (state !== 0) this.#finalize(state);
     }
@@ -2416,36 +3801,58 @@ export class WorkerLink {
    */
   #drainRing(): number {
     const ctrl = this.#ctrl;
-    const end = Atomics.load(ctrl, W_BYTES) >>> 0;
-    let r = Atomics.load(ctrl, R_BYTES) >>> 0;
-    let rRecs = Atomics.load(ctrl, R_RECS) >>> 0;
+    const end = atomicLoad(ctrl, W_BYTES) >>> 0;
+    let r = atomicLoad(ctrl, R_BYTES) >>> 0;
+    let rRecs = atomicLoad(ctrl, R_RECS) >>> 0;
     let failed = false;
     let firstError: unknown;
     while (r !== end) {
       const header = ringHeader(this.#ring, this.#mask, r);
-      const envelope = HEADER_LEN + header.len;
+      const envelope = recordBytes(header);
       if (r === this.#deliveryStopAt) this.#deliveryStopped = true;
       // After finalize only frames that arrived after a main-recorded end
       // remain; the link is gone, so they are released, never delivered.
       let deliver = !this.#deliveryStopped && !this.#finalized;
-      if (deliver && (Atomics.load(ctrl, A_BYTES) >>> 0) === r) {
+      if (deliver && atomicLoad(ctrl, A_BYTES) >>> 0 === r) {
         deliver = this.#applyRecord(r, header);
-        if (deliver) Atomics.store(ctrl, A_BYTES, (r + envelope) | 0);
+        if (deliver) atomicStore(ctrl, A_BYTES, (r + envelope) | 0);
         else this.#deliveryStopped = true;
       }
-      const payload = deliver ? ringCopy(this.#ring, this.#mask, r + HEADER_LEN, header.len) : undefined;
+      const payload = deliver ? this.#recordPayload(r, header) : undefined;
+      if (isDetached(header)) this.#detachedPayload = undefined;
       const release = (): void => {
         r = (r + envelope) >>> 0;
         rRecs = (rRecs + 1) >>> 0;
-        Atomics.store(ctrl, R_BYTES, r | 0);
-        Atomics.store(ctrl, R_RECS, rRecs | 0);
+        atomicStore(ctrl, R_BYTES, r | 0);
+        atomicStore(ctrl, R_RECS, rRecs | 0);
       };
       if (payload === undefined) {
         release();
         continue;
       }
       switch (header.kind) {
-        case FrameKind.Event:
+        case FrameKind.Event: {
+          const dispatch =
+            this.#releasedEventHandler?.channel === header.channel
+              ? this.#releasedEventHandler.dispatch
+              : undefined;
+          let afterRelease: (() => void) | undefined;
+          if (dispatch !== undefined) {
+            try {
+              const candidate = dispatch(payload);
+              if (typeof candidate !== "function")
+                throw linkError(
+                  "KELD-IPC-005",
+                  "EVENT consumer returned no release callback",
+                );
+              afterRelease = candidate;
+            } catch (err) {
+              if (!failed) {
+                failed = true;
+                firstError = err;
+              }
+            }
+          }
           for (const listener of this.#listeners.get(header.channel) ?? []) {
             try {
               listener(payload);
@@ -2457,7 +3864,18 @@ export class WorkerLink {
             }
           }
           release();
+          if (afterRelease)
+            intrinsicSetImmediate(() => {
+              try {
+                afterRelease();
+              } catch (err) {
+                intrinsicSetImmediate(() => {
+                  throw err;
+                });
+              }
+            });
           break;
+        }
         case FrameKind.Reply:
         case FrameKind.Err: {
           release();
@@ -2479,7 +3897,7 @@ export class WorkerLink {
       }
     }
     if (failed) {
-      setImmediate(() => {
+      intrinsicSetImmediate(() => {
         throw firstError;
       });
     }
@@ -2490,31 +3908,45 @@ export class WorkerLink {
   #startCallHandler(header: FrameHeader, payload: Uint8Array): void {
     const handler = this.#callHandlers.get(header.channel);
     if (handler === undefined) {
-      this.#failLink(`host CALL on channel ${header.channel} has no call handler`);
+      this.#failLink(
+        `host CALL on channel ${header.channel} has no call handler`,
+      );
       return;
     }
     let answer: Promise<WorkerCallReply>;
     try {
       answer = handler(payload);
     } catch (err) {
-      this.#failLink(`the call handler for channel ${header.channel} threw: ${uncodedText(err)}`, keldCodeOf(err));
+      this.#failLink(
+        `the call handler for channel ${header.channel} threw: ${uncodedText(err)}`,
+        keldCodeOf(err),
+      );
       return;
     }
     Promise.resolve(answer).then(
       (reply) => {
         if (reply === null || typeof reply !== "object") {
-          this.#failLink(`the call handler for channel ${header.channel} returned no WorkerCallReply`);
+          this.#failLink(
+            `the call handler for channel ${header.channel} returned no WorkerCallReply`,
+          );
           return;
         }
         if (reply.kind !== FrameKind.Reply && reply.kind !== FrameKind.Err) {
-          this.#failLink(`the call handler for channel ${header.channel} returned kind ${String(reply.kind)}`);
+          this.#failLink(
+            `the call handler for channel ${header.channel} returned kind ${String(reply.kind)}`,
+          );
           return;
         }
-        if (!(reply.payload instanceof Uint8Array) || reply.payload.byteLength > MAX_FRAME_LEN) {
-          this.#failLink(`the call handler for channel ${header.channel} returned an invalid payload`);
+        if (
+          !(reply.payload instanceof Uint8Array) ||
+          reply.payload.byteLength > MAX_FRAME_LEN
+        ) {
+          this.#failLink(
+            `the call handler for channel ${header.channel} returned an invalid payload`,
+          );
           return;
         }
-        if (Atomics.load(this.#ctrl, STATE) !== 0) return;
+        if (atomicLoad(this.#ctrl, STATE) !== 0) return;
         this.#post({
           t: "answer",
           channel: header.channel,
@@ -2524,7 +3956,10 @@ export class WorkerLink {
         });
       },
       (err: unknown) => {
-        this.#failLink(`the call handler for channel ${header.channel} failed: ${uncodedText(err)}`, keldCodeOf(err));
+        this.#failLink(
+          `the call handler for channel ${header.channel} failed: ${uncodedText(err)}`,
+          keldCodeOf(err),
+        );
       },
     );
   }
@@ -2540,14 +3975,14 @@ export class WorkerLink {
       waiter.reject(this.#terminalError(state));
     }
     // In a later task, so every pending call's rejection handlers ran first.
-    setImmediate(() => {
+    intrinsicSetImmediate(() => {
       const listeners = [...this.#endListeners];
       this.#endListeners.clear();
       for (const listener of listeners) {
         try {
           listener(this.#endError(state));
         } catch (err) {
-          setImmediate(() => {
+          intrinsicSetImmediate(() => {
             throw err;
           });
         }
@@ -2569,7 +4004,9 @@ export class WorkerLink {
       case "open-failed": {
         const opened = this.#opened;
         this.#opened = undefined;
-        opened?.reject(codedError(codeOfText(message.message), message.message));
+        opened?.reject(
+          codedError(codeOfText(message.message), message.message),
+        );
         return;
       }
       case "kick":
@@ -2583,7 +4020,9 @@ export class WorkerLink {
     const opened = this.#opened;
     this.#opened = undefined;
     if (opened !== undefined) {
-      opened.reject(linkError("KELD-IPC-025", `${cause} before HELLO completed`));
+      opened.reject(
+        linkError("KELD-IPC-025", `${cause} before HELLO completed`),
+      );
     }
     this.#recordMain(STATE_WORKER_LOST, cause);
     this.#forceDispatch();
@@ -2602,11 +4041,21 @@ export class WorkerLink {
  * its backstop. Resolves once the REPLY is `LifecycleResponse::Quit`; any other
  * REPLY rejects with `KELD-IPC-003`, and a host ERR with its own `CallError`.
  */
-export async function quitAndCloseLink(link: WorkerLink, deadlineMs: number): Promise<void> {
+export async function quitAndCloseLink(
+  link: WorkerLink,
+  deadlineMs: number,
+): Promise<void> {
   try {
-    const reply = await link.call(LIFECYCLE_CHANNEL, new Uint8Array([0x00]), deadlineMs);
+    const reply = await link.call(
+      LIFECYCLE_CHANNEL,
+      new Uint8Array([0x00]),
+      deadlineMs,
+    );
     if (reply.length !== 1 || reply[0] !== 0) {
-      throw linkError("KELD-IPC-003", "the Quit REPLY must contain LifecycleResponse::Quit");
+      throw linkError(
+        "KELD-IPC-003",
+        "the Quit REPLY must contain LifecycleResponse::Quit",
+      );
     }
   } finally {
     link.close();
@@ -2635,9 +4084,12 @@ class TransportWorker {
   readonly #drain = new DrainSignal();
   readonly #header = new Uint8Array(HEADER_LEN);
   readonly #headerView = new DataView(this.#header.buffer);
+  /** Ring position after a detached record main has not been seen to release. */
+  #detachedEnd: number | undefined;
   readonly #words: Int32Array | undefined;
   readonly #hooks: WorkerHookData | undefined;
-  readonly #heartbeat: ReturnType<typeof setInterval>;
+  /** Runs only from a blocking CALL to its settlement: only a parked main reads it. */
+  #heartbeat: ReturnType<typeof setInterval> | undefined;
   #socket: KipcSocket | undefined;
   #writes: WriteQueue | undefined;
   #lastWrite: Promise<void> = Promise.resolve();
@@ -2650,15 +4102,26 @@ class TransportWorker {
     this.#causePort = boot.causePort;
     this.#ctrl = new Int32Array(boot.sab, 0, CONTROL_WORDS);
     this.#slot = new Uint8Array(boot.sab, CONTROL_BYTES, boot.replyBytes);
-    this.#ring = new Uint8Array(boot.sab, CONTROL_BYTES + boot.replyBytes, boot.ringBytes);
+    this.#ring = new Uint8Array(
+      boot.sab,
+      CONTROL_BYTES + boot.replyBytes,
+      boot.ringBytes,
+    );
     this.#mask = boot.ringBytes - 1;
     this.#ringBytes = boot.ringBytes;
     this.#ringRecords = boot.ringRecords;
     this.#replyBytes = boot.replyBytes;
     this.#table = inboundTable(boot.eventChannels, boot.callReceivers);
-    this.#hooks = typeof KELD_KIPC_RELEASE === "undefined" ? boot.hooks : undefined;
+    this.#hooks =
+      typeof KELD_KIPC_RELEASE === "undefined" ? boot.hooks : undefined;
     this.#words =
-      typeof KELD_KIPC_RELEASE === "undefined" && boot.hooks !== undefined ? new Int32Array(boot.hooks.words) : undefined;
+      typeof KELD_KIPC_RELEASE === "undefined" && boot.hooks !== undefined
+        ? new Int32Array(boot.hooks.words)
+        : undefined;
+  }
+
+  #startHeartbeat(): void {
+    clearInterval(this.#heartbeat);
     this.#heartbeat = setInterval(() => {
       Atomics.add(this.#ctrl, HEARTBEAT, 1);
     }, WORKER_HEARTBEAT_INTERVAL_MS);
@@ -2669,26 +4132,46 @@ class TransportWorker {
     // The Worker's exit handler (§4.5 "orderly exit"): an uncaught error
     // records 25, or keeps the code recorded first.
     const onFault = (err: unknown): void => {
-      if (typeof KELD_KIPC_RELEASE === "undefined" && this.#words !== undefined) {
+      if (
+        typeof KELD_KIPC_RELEASE === "undefined" &&
+        this.#words !== undefined
+      ) {
         Atomics.add(this.#words, WORKER_LINK_TEST_WORDS.EXIT_HANDLER, 1);
       }
       this.#end(STATE_WORKER_LOST, `transport Worker fault: ${errorText(err)}`);
     };
     process.on("uncaughtException", onFault);
     process.on("unhandledRejection", onFault);
-    this.#port.on("message", (message: ToWorker) => this.#onMessage(message));
+    this.#causePort.on("message", (message: ToWorker) =>
+      this.#onMessage(message),
+    );
     try {
       const { endpoint, token } = parseAppLink(link);
-      this.#socket = await connectKipcSocket(endpoint, this.#reader, this.#drain);
+      this.#socket = await connectKipcSocket(
+        endpoint,
+        this.#reader,
+        this.#drain,
+      );
       this.#writes = new WriteQueue(this.#socket, this.#drain);
-      await withIoDeadline(this.#writes.writeFrame(FrameKind.Hello, 0, HANDSHAKE_CHANNEL, 0, token));
+      await withIoDeadline(
+        this.#writes.writeFrame(
+          FrameKind.Hello,
+          0,
+          HANDSHAKE_CHANNEL,
+          0,
+          token,
+        ),
+      );
       const hello = await withIoDeadline(this.#reader.readFrame());
       validateReceivedHeader(RECEIVE_POLICIES.clientAwaitHello, hello.header);
       if (!timingSafeEqual(hello.payload, token)) {
         throw kipcError("KELD-IPC-007", "HELLO session token mismatch");
       }
     } catch (err) {
-      this.#port.postMessage({ t: "open-failed", message: errorText(err) } satisfies FromWorker);
+      this.#port.postMessage({
+        t: "open-failed",
+        message: errorText(err),
+      } satisfies FromWorker);
       this.#ended = true;
       clearInterval(this.#heartbeat);
       this.#socket?.end();
@@ -2726,11 +4209,20 @@ class TransportWorker {
     // inbound frame is retained after it. Its queued `close` ends the socket.
     if (Atomics.load(this.#ctrl, STATE) !== 0) return;
     const header = frame.header;
-    const { policy, action } = selectInboundPolicy(header, this.#table, this.#pending);
+    const { policy, action } = selectInboundPolicy(
+      header,
+      this.#table,
+      this.#pending,
+    );
     validateReceivedHeader(policy, header);
     switch (action) {
       case "ping":
-        this.#write(FrameKind.Ping, header.channel, header.corr, new Uint8Array(0));
+        this.#write(
+          FrameKind.Ping,
+          header.channel,
+          header.corr,
+          new Uint8Array(0),
+        );
         return;
       case "discard":
         // A late reply for an abandoned call: discarded, never returned (§4.5).
@@ -2756,7 +4248,10 @@ class TransportWorker {
     const corr = frame.header.corr | 0;
     // A failed claim means main abandoned the call at its deadline: a late
     // reply, discarded whatever its size.
-    if (Atomics.compareExchange(ctrl, BLOCKING, corr, 0) !== corr) return;
+    if (Atomics.compareExchange(ctrl, BLOCKING, corr, 0) !== corr) {
+      clearInterval(this.#heartbeat);
+      return;
+    }
     if (typeof KELD_KIPC_RELEASE === "undefined" && this.#words !== undefined) {
       Atomics.store(this.#words, WORKER_LINK_TEST_WORDS.CLAIMED, 1);
       Atomics.notify(this.#words, WORKER_LINK_TEST_WORDS.CLAIMED);
@@ -2769,44 +4264,81 @@ class TransportWorker {
       return;
     }
     try {
-      if (typeof KELD_KIPC_RELEASE === "undefined" && this.#hooks?.claimFault === "throw") {
+      if (
+        typeof KELD_KIPC_RELEASE === "undefined" &&
+        this.#hooks?.claimFault === "throw"
+      ) {
         throw new Error("test-only claim-step fault");
       }
       Atomics.store(ctrl, REPLY_AT, Atomics.load(ctrl, W_BYTES));
       this.#slot.set(frame.payload, 0);
       Atomics.store(ctrl, REPLY_KIND, frame.header.kind);
       Atomics.store(ctrl, REPLY_LEN, frame.payload.byteLength);
-      if (typeof KELD_KIPC_RELEASE === "undefined" && this.#hooks?.claimFault === "skip-publish") return;
+      if (
+        typeof KELD_KIPC_RELEASE === "undefined" &&
+        this.#hooks?.claimFault === "skip-publish"
+      )
+        return;
       if (
         typeof KELD_KIPC_RELEASE === "undefined" &&
         this.#hooks?.claimFault === "stall-until-deadline-cas" &&
         this.#words !== undefined
       ) {
-        Atomics.wait(this.#words, WORKER_LINK_TEST_WORDS.DEADLINE_CAS_FAILED, 0, 60_000);
+        Atomics.wait(
+          this.#words,
+          WORKER_LINK_TEST_WORDS.DEADLINE_CAS_FAILED,
+          0,
+          60_000,
+        );
       }
       Atomics.store(ctrl, REPLY_READY, 1);
       Atomics.add(ctrl, SEQ, 1);
       Atomics.notify(ctrl, SEQ);
+      clearInterval(this.#heartbeat);
     } catch (err) {
-      this.#end(STATE_WORKER_LOST, `the claim step failed after the reply was claimed: ${errorText(err)}`);
+      this.#end(
+        STATE_WORKER_LOST,
+        `the claim step failed after the reply was claimed: ${errorText(err)}`,
+      );
     }
   }
 
   /** Appends one admitted frame as a ring record, or fails closed with 26 (§4.7). */
   #append(frame: DecodedFrame): void {
     const ctrl = this.#ctrl;
-    const len = frame.payload.byteLength;
-    const envelope = HEADER_LEN + len;
+    const envelope = recordBytes(frame.header);
+    const detached = isDetached(frame.header);
     const w = Atomics.load(ctrl, W_BYTES) >>> 0;
-    const free = this.#ringBytes - ((w - (Atomics.load(ctrl, R_BYTES) >>> 0)) >>> 0);
+    const free =
+      this.#ringBytes - ((w - (Atomics.load(ctrl, R_BYTES) >>> 0)) >>> 0);
     const wRecs = Atomics.load(ctrl, W_RECS) >>> 0;
     const records = (wRecs - (Atomics.load(ctrl, R_RECS) >>> 0)) >>> 0;
     if (envelope > free) {
-      this.#end(STATE_OVERFLOW, `a ${envelope}-byte frame did not fit the ${free} free ring bytes`);
+      this.#end(
+        STATE_OVERFLOW,
+        `a ${envelope}-byte frame did not fit the ${free} free ring bytes`,
+      );
       return;
     }
     if (records >= this.#ringRecords) {
-      this.#end(STATE_OVERFLOW, `the ring already held ringRecords (${this.#ringRecords}) records`);
+      this.#end(
+        STATE_OVERFLOW,
+        `the ring already held ringRecords (${this.#ringRecords}) records`,
+      );
+      return;
+    }
+    // Checked on every record: positions wrap at 2^32, so the comparison holds
+    // only while the two are less than half of that apart.
+    if (
+      this.#detachedEnd !== undefined &&
+      ((Atomics.load(ctrl, R_BYTES) - this.#detachedEnd) | 0) >= 0
+    )
+      this.#detachedEnd = undefined;
+    if (detached && this.#detachedEnd !== undefined) {
+      this.#end(
+        STATE_OVERFLOW,
+        "a second document-sized EVENT arrived before the first was released",
+      );
       return;
     }
     const view = this.#headerView;
@@ -2819,7 +4351,16 @@ class TransportWorker {
     view.setUint32(8, header.corr, true);
     view.setUint32(12, header.len, true);
     this.#ringWrite(w, this.#header);
-    this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
+    if (detached) {
+      // Posted before W_BYTES publishes the record, as a cause is before STATE.
+      // FrameReader allocated this payload at its exact size and nothing in the
+      // Worker reads it again, so its buffer moves to main without a copy.
+      const { payload } = frame;
+      this.#causePort.postMessage(payload, [payload.buffer as ArrayBuffer]);
+      this.#detachedEnd = (w + envelope) >>> 0;
+    } else {
+      this.#ringWrite((w + HEADER_LEN) >>> 0, frame.payload);
+    }
     Atomics.store(ctrl, W_BYTES, (w + envelope) | 0);
     Atomics.store(ctrl, W_RECS, (wRecs + 1) | 0);
     this.#kick();
@@ -2835,7 +4376,11 @@ class TransportWorker {
   /** Requests one main dispatch task: only the side that sets KICK 0 -> 1 posts (§4.6 step 3). */
   #kick(): void {
     if (Atomics.compareExchange(this.#ctrl, KICK, 0, 1) === 0) {
-      if (typeof KELD_KIPC_RELEASE === "undefined" && this.#hooks?.wedgeHoldingKick === true && this.#words !== undefined) {
+      if (
+        typeof KELD_KIPC_RELEASE === "undefined" &&
+        this.#hooks?.wedgeHoldingKick === true &&
+        this.#words !== undefined
+      ) {
         // Test hook: wedge while holding KICK, never posting the kick.
         Atomics.store(this.#words, WORKER_LINK_TEST_WORDS.KICK_HELD, 1);
         Atomics.notify(this.#words, WORKER_LINK_TEST_WORDS.KICK_HELD);
@@ -2846,7 +4391,12 @@ class TransportWorker {
     }
   }
 
-  #write(kind: number, channel: number, corr: number, payload: Uint8Array): void {
+  #write(
+    kind: number,
+    channel: number,
+    corr: number,
+    payload: Uint8Array,
+  ): void {
     const writes = this.#writes;
     if (writes === undefined || this.#ended) return;
     const write = writes.writeFrame(kind, 0, channel, corr, payload);
@@ -2857,7 +4407,11 @@ class TransportWorker {
   }
 
   #onMessage(message: ToWorker): void {
-    if (typeof KELD_KIPC_RELEASE === "undefined" && this.#hooks?.holdMessagesUntilBlocking === true && !this.#released) {
+    if (
+      typeof KELD_KIPC_RELEASE === "undefined" &&
+      this.#hooks?.holdMessagesUntilBlocking === true &&
+      !this.#released
+    ) {
       // Test hook (criterion 20): every frame main posts is queued before any is handled.
       while (Atomics.load(this.#ctrl, BLOCKING) === 0) {
         Atomics.wait(this.#ctrl, BLOCKING, 0, 5);
@@ -2876,28 +4430,44 @@ class TransportWorker {
           );
           return;
         }
+        if (message.blocking) this.#startHeartbeat();
         this.#pending.set(message.corr, {
           channel: message.channel,
           blocking: message.blocking,
           abandoned: false,
         });
-        this.#write(FrameKind.Call, message.channel, message.corr, message.payload);
-        if (typeof KELD_KIPC_RELEASE === "undefined" && message.blocking) this.#armBlockingFault();
+        this.#write(
+          FrameKind.Call,
+          message.channel,
+          message.corr,
+          message.payload,
+        );
+        if (typeof KELD_KIPC_RELEASE === "undefined" && message.blocking)
+          this.#armBlockingFault();
         return;
       }
       case "event":
         this.#write(FrameKind.Event, message.channel, 0, message.payload);
         return;
       case "answer":
-        this.#write(message.kind, message.channel, message.corr, message.payload);
+        this.#write(
+          message.kind,
+          message.channel,
+          message.corr,
+          message.payload,
+        );
         return;
       case "abandon": {
         const entry = this.#pending.get(message.corr);
         if (entry === undefined || entry.abandoned) return; // already answered or discarded
+        if (entry.blocking) clearInterval(this.#heartbeat);
         entry.abandoned = true;
         this.#abandoned += 1;
         if (this.#abandoned > MAX_ABANDONED_CALLS) {
-          this.#end(STATE_ABANDONED, `${this.#abandoned} calls are abandoned unanswered`);
+          this.#end(
+            STATE_ABANDONED,
+            `${this.#abandoned} calls are abandoned unanswered`,
+          );
         }
         return;
       }
@@ -2924,7 +4494,12 @@ class TransportWorker {
           Atomics.wait(words, WORKER_LINK_TEST_WORDS.WEDGE, 0);
           break;
         case "stall-then-close":
-          Atomics.wait(words, WORKER_LINK_TEST_WORDS.WEDGE, 0, fault.stallMs ?? WORKER_LIVENESS_WINDOW_MS);
+          Atomics.wait(
+            words,
+            WORKER_LINK_TEST_WORDS.WEDGE,
+            0,
+            fault.stallMs ?? WORKER_LIVENESS_WINDOW_MS,
+          );
           this.#end(STATE_CLOSED, "test-only close after a stall");
           break;
       }

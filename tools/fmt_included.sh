@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # rustfmt coverage for Rust files `cargo fmt` cannot reach (#834, #1055): the
 # one copy of this check. `cargo fmt --all` follows `mod` items only and never
-# expands macros, so it misses two kinds of file:
+# expands macros, so it misses three kinds of file:
 #   - a file pulled in by a literal `include!("x.rs")`, and every `mod` file
 #     declared inside it;
 #   - a file declared by `#[path = "x.rs"] mod m;` inside a macro body (for
 #     example `keld_native_fs_observer_items! { ... }`), and every `mod` file
-#     declared inside it, `#[path]` or not.
-# Both kinds are discovered from every tracked `.rs` file, so a new declaration,
+#     declared inside it, `#[path]` or not;
+#   - a repository tool `tools/*.rs`, which rustc builds directly and no Cargo
+#     package owns.
+# All kinds are discovered from every tracked `.rs` file, so a new declaration,
 # and a `#[path]` nested in a `#[path]` file, is covered without editing a list.
 # Each file is handed to rustfmt, which then also follows the `mod` items
 # declared in it. A `#[path]` file `cargo fmt` already reaches is checked twice,
@@ -51,8 +53,11 @@ included_files() {
 # block enclosing an indented line is the last less-indented line above it that
 # is still open; only a macro invocation (`name! {`) is accepted there.
 path_files() {
-    local -a declaring
-    mapfile -t declaring < <(git grep -lE \
+    local -a declaring=()
+    local entry
+    while IFS= read -r entry; do
+        declaring[${#declaring[@]}]="$entry"
+    done < <(git grep -lE \
         '^[[:space:]]*#[[:space:]]*\[[[:space:]]*(path[[:space:]]*[]=]|cfg_attr[[:space:]]*\(.*[(,[:space:]]path[[:space:]]*=)' \
         -- '*.rs' || true)
     ((${#declaring[@]})) || return 0
@@ -118,7 +123,7 @@ run() {
     local -a args=(--edition "$edition")
     [[ "$mode" == check ]] && args+=(--check)
     # shellcheck disable=SC2046 -- one path per line, no spaces in tracked paths
-    rustfmt "${args[@]}" $(printf '%s\n%s\n' "$included" "$declared" | sort -u)
+    rustfmt "${args[@]}" $({ printf '%s\n%s\n' "$included" "$declared"; git ls-files 'tools/*.rs'; } | sort -u)
 }
 
 if [[ "${1:-}" == test ]]; then
@@ -150,6 +155,7 @@ items! {
 RS
     printf '#[path = "inner.rs"]\nmod inner;\nfn outer() {}\n' >crates/demo/src/native/outer.rs
     printf 'fn inner() {}\n' >crates/demo/src/native/inner.rs
+    printf 'fn main() {}\n' >tools/standalone.rs
     git add -A >/dev/null
     cp -R crates "$temp/.pristine"
     reset() { # restore the formatted fixture, tree and index
@@ -203,7 +209,11 @@ RS
     git rm -rqf crates/demo/src/obs.rs crates/demo/src/native
     expect_fail "a tree with no #[path] declaration" 'no #[path]-declared Rust files found'
     reset
-    # Negative control 9: no include! at all must not be a silent green.
+    # Negative control 9: a tool that no Cargo package owns.
+    printf 'fn   drift() {}\n' >>tools/standalone.rs
+    expect_fail "drift in a standalone tool"
+    printf 'fn main() {}\n' >tools/standalone.rs
+    # Negative control 10: no include! at all must not be a silent green.
     printf '// nothing\n' >crates/demo/src/tests.rs
     expect_fail "a tree with no include!" 'no include!d Rust files found'
     echo "fmt_included self-test: ok"

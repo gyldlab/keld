@@ -1,39 +1,28 @@
 # Agent playbook index
 
-Use this file only to select the minimum task-relevant guidance. Product behavior
-remains owned by `docs/architecture/`; development lifecycle remains owned by
-`docs/agents/workflow.md`.
+Root [`AGENTS.md`](../AGENTS.md) binds every task. Load a playbook only when its row matches
+the task. If two rules conflict, stop, cite both and ask.
 
-## Precedence
-
-Root [`AGENTS.md`](../AGENTS.md) is the binding repository floor. The nearest crate
-`AGENTS.md` adds path-local constraints and MUST NOT weaken the root. Topic playbooks
-under `.agents/` are loaded only when their trigger matches the task. If applicable
-instructions conflict, stop mutation, cite both rules, and ask one focused question;
-do not silently choose the less restrictive rule.
+External contributors follow [`CONTRIBUTING.md`](../CONTRIBUTING.md). Claim, worktree and
+merge rules apply only to maintainers and their agents.
 
 ## Task routing
 
-| Task or path | Read |
+| Task | Read |
 |---|---|
-| Any non-trivial design, diagnosis, review, or implementation | Root `AGENTS.md` § Atomic problem-solving protocol, relevant architecture and nearest crate `AGENTS.md`; query only relevant-area entries in `docs/agents/learnings.md` |
-| Starting, resuming, or closing non-trivial repository work: implementation, research, audit, review, or cleanup | [`docs/agents/workflow.md`](../docs/agents/workflow.md) |
-| Using an issue tracker, creating/using a branch or worktree, OS-scoped acceptance, or handoff | [`docs/agents/workflow.md`](../docs/agents/workflow.md), [`coordination.md`](coordination.md), and [`review.md`](review.md) for branch operations |
-| Opening/updating/rebasing/pushing/reviewing a PR or resolving review feedback | [`review.md`](review.md); CodeRabbit fixes additionally use [`autofix/SKILL.md`](skills/autofix/SKILL.md) and [`autofix/github.md`](skills/autofix/github.md) |
-| Editing GitHub Actions, the CI router/checkers, required checks, KeldBot, or branch protection | [`ci.md`](ci.md) and [`testing.md`](testing.md) |
-| Observed protocol failure or editing agent instructions, playbooks, workflow/templates, skills, repository harness assembly config, instruction budgets, or their CI enforcement | [`instructions.md`](instructions.md) and [`instruction-review/SKILL.md`](skills/instruction-review/SKILL.md) |
-| Editing generated docs, Mermaid, public documentation, or publishing/correcting a public technical audit | [`docs.md`](docs.md) and [`testing.md`](testing.md) |
-| Writing or changing a feature/architecture specification | [`docs/agents/spec-template.md`](../docs/agents/spec-template.md) and the governing architecture section |
-| Starting work on an issue when another agent or device may also hold it | `docs/agents/workflow.md` § Agent claim |
-| Test-layout, placement, oversized tests, discovery or acceptance refactors | [`test-layout.md`](test-layout.md) |
-| Tests, bug fixes, compatibility, process boundaries, fuzzing, or platform behavior | [`testing.md`](testing.md) |
-| Add/change Mermaid under private research or synthesize external evidence | [`docs.md`](docs.md), [`testing.md`](testing.md), and [`research.md`](research.md) |
-| Needs a paste prompt or external-research pack; or would otherwise invent a new prompt taxonomy | [`research.md`](research.md) and Prompt Tracker (`0monish/prompt-tracker` / local `keld-agent-prompts`) |
-| Material decision depends on current external OS/platform command, SDK/API, runtime, or external-tool semantics | [`research.md`](research.md) § Current-documentation receipt; [`testing.md`](testing.md) when behavior is exercised |
-| Material decision needs current external facts, sentiment, unpublished changes, or cross-source synthesis and local/primary evidence is insufficient | [`research.md`](research.md) |
-| Local docs, code, tests, and Prompt Tracker still cannot answer a material question | [`memory.md`](memory.md) for MemPalace and untrusted-lead rules |
-| Add, bump, remove, migrate, or make a current-version claim about a Cargo or Bun dependency | [`dependencies.md`](dependencies.md) |
-| Configure, use, review, upgrade, or remove an approved external contributor-memory service; or encounter recalled material or a memory result unexpectedly | [`memory.md`](memory.md) |
-
-Load only matched rows. When touched paths or scope expand, route again before editing
-the newly reached domain.
+| Start, resume or finish repository work | [`workflow.md`](../docs/agents/workflow.md) |
+| Write or change an issue | [`workflow.md`](../docs/agents/workflow.md) § Write an issue |
+| Worktrees, OS handoff, merge | [`coordination.md`](coordination.md) |
+| Branch, PR or review | [`review.md`](review.md) |
+| Fix CodeRabbit findings | [`autofix/SKILL.md`](skills/autofix/SKILL.md) |
+| Review with the CodeRabbit CLI | [`code-review/SKILL.md`](skills/code-review/SKILL.md) |
+| Write, change or review a spec | [`specs.md`](specs.md), [`spec-template.md`](../docs/agents/spec-template.md) |
+| Tests, bug fixes, fuzzing, platform behavior | [`testing.md`](testing.md) |
+| Move or split test files | [`test-layout.md`](test-layout.md) |
+| GitHub Actions, CI router, KeldBot | [`ci.md`](ci.md) |
+| Add, update or remove a dependency | [`dependencies.md`](dependencies.md) |
+| Generated docs, public audits, a diagram in any text | [`docs.md`](docs.md) |
+| A claim about a tool, OS, API, paper or competitor | [`research.md`](research.md) |
+| Recalled memory appears, or a memory service changes | [`memory.md`](memory.md) |
+| Agent instructions | [`instructions.md`](instructions.md) |
+| A past failure in the same area | Search [`learnings.md`](../docs/agents/learnings.md) by area |

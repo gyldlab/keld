@@ -2,7 +2,7 @@
   "schema": "keld.compat.denominator/v1",
   "panel": "showcase",
   "corpus_id": "electron-window-v1",
-  "corpus_sha256": "sha256:fa399ec18adc5a93736accc44e66a2e06b6c10a1ee9ea3cc1e0f7a158a3d2c7c",
+  "corpus_sha256": "sha256:bf844abc3a52728a5e4f816ad798fce96b5d6223dc39dc48869b890f9d2d69ce",
   "kind": "primary_workflow",
   "cells": [
     {
@@ -72,6 +72,18 @@
     {
       "operation_id": "window.destroy.after-veto-emits-closed",
       "oracle_id": "electron-v44.4.5.browser-window.destroy-guarantees-closed"
+    },
+    {
+      "operation_id": "window.load-file.app-path",
+      "oracle_id": "electron-v44.4.5.browser-window.load-file"
+    },
+    {
+      "operation_id": "window.load-file.outside-entry",
+      "oracle_id": "electron-v44.4.5.browser-window.load-file"
+    },
+    {
+      "operation_id": "window.reload.current-document",
+      "oracle_id": "electron-v44.4.5.browser-window.reload"
     }
   ]
 }

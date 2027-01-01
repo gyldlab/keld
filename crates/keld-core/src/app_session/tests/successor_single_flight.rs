@@ -134,6 +134,7 @@ fn successor_drain_test_router(
             attempt: 1,
             writer: g1_server,
             reader_stop: Arc::new(AtomicBool::new(false)),
+            dialog_nonce_high_water: 0,
             pending_quit: None,
         }))),
         readers: Arc::new(Mutex::new(HashMap::new())),
@@ -146,6 +147,7 @@ fn successor_drain_test_router(
         windows: None,
         recovery_armed: Arc::new(AtomicBool::new(true)),
         last_revoked_attempt: Arc::new(AtomicU32::new(0)),
+        pre_ready_link_failed: Arc::new(AtomicBool::new(false)),
         shutdown: SessionShutdownState::new(),
         fs: Some(snapshot.fs_weak()),
         fs_worker_commands: None,
@@ -153,11 +155,17 @@ fn successor_drain_test_router(
         auth: None,
         #[cfg(target_os = "macos")]
         auth_commands: None,
+        #[cfg(any(target_os = "macos", windows))]
+        dialog: None,
+        #[cfg(target_os = "macos")]
+        menu: None,
+        #[cfg(target_os = "macos")]
+        compat: None,
         guardian: GuardianOwnerHandle {
             command_tx: guardian_tx,
         },
         window_commands: window_tx,
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         quit_drain_hooks: Arc::default(),
     };
     let router = PrimaryRouter::finish_start(
@@ -169,6 +177,8 @@ fn successor_drain_test_router(
         ),
         1,
         None,
+        None,
+        #[cfg(target_os = "macos")]
         None,
         #[cfg(target_os = "macos")]
         None,

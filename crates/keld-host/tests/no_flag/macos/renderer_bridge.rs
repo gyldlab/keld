@@ -277,29 +277,67 @@ pub(crate) fn bundle_public_api_entry(
     fs::remove_file(build).expect("remove bundle-only script");
 }
 
+/// Stages one ordinary source-package graph without bundling or copying KIPC
+/// a second time. The API's declared dependency resolves to the same staged
+/// KIPC package, distinct from the optional Host-preloaded transport sidecar.
+pub(crate) fn copy_public_package_sources(repo: &Path, destination: &Path) {
+    fn copy_directory(source: &Path, destination: &Path) {
+        fs::create_dir_all(destination).expect("package source destination");
+        for entry in fs::read_dir(source).expect("canonical package source directory") {
+            let entry = entry.expect("canonical source entry");
+            let target = destination.join(entry.file_name());
+            if entry.file_type().expect("canonical source type").is_dir() {
+                copy_directory(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), &target).expect("byte-identical package source");
+            }
+        }
+    }
+    for package in ["api", "electron", "kipc"] {
+        let original = repo.join(format!("packages/@keld/{package}"));
+        let staged = destination.join(format!("@keld/{package}"));
+        copy_directory(&original.join("src"), &staged.join("src"));
+        fs::copy(original.join("package.json"), staged.join("package.json"))
+            .expect("byte-identical package manifest");
+    }
+    let api: serde_json::Value = serde_json::from_slice(
+        &fs::read(destination.join("@keld/api/package.json")).expect("staged API manifest"),
+    )
+    .expect("actual API manifest JSON");
+    let kipc: serde_json::Value = serde_json::from_slice(
+        &fs::read(destination.join("@keld/kipc/package.json")).expect("staged KIPC manifest"),
+    )
+    .expect("actual KIPC manifest JSON");
+    assert_eq!(
+        api["dependencies"]["@keld/kipc"], "link:../kipc",
+        "the staged dependency must be the actual local SDK package edge"
+    );
+    assert_eq!(
+        kipc["name"], "@keld/kipc",
+        "the declared package edge must select canonical KIPC"
+    );
+    // The real package manager supplies this local, declared edge. The late
+    // source-copy fixture must do the same rather than silently depend on the
+    // caller's ambient node_modules or create another transport instance.
+    for (package, dependency) in [("api", "kipc"), ("electron", "api"), ("electron", "kipc")] {
+        let link_parent = destination.join(format!("@keld/{package}/node_modules/@keld"));
+        fs::create_dir_all(&link_parent).expect("dependency parent");
+        let linked = link_parent.join(dependency);
+        std::os::unix::fs::symlink(format!("../../../{dependency}"), &linked)
+            .expect("one link to the staged package");
+        assert_eq!(
+            fs::canonicalize(&linked).expect("resolved package"),
+            fs::canonicalize(destination.join(format!("@keld/{dependency}")))
+                .expect("staged package"),
+            "{package} must reuse the one staged {dependency} package"
+        );
+    }
+}
+
 /// Bundles an `@keld/api` entry with the kipc transport left external as
 /// `./kipc-transport.ts` (GH-527 §4.2: the Worker's entry is that file).
-const KIPC_SIDECAR_BUILD: &str = r#"const [entry, out] = process.argv.slice(2);
-const result = await Bun.build({
-  entrypoints: [entry],
-  target: "bun",
-  format: "esm",
-  plugins: [{
-    name: "kipc-transport-sidecar",
-    setup(build) {
-      build.onResolve({ filter: /[\\/]kipc[\\/]src[\\/]transport\.ts$/ }, () => ({
-        path: "./kipc-transport.ts",
-        external: true,
-      }));
-    },
-  }],
-});
-if (!result.success) {
-  console.error(result.logs);
-  process.exit(1);
-}
-await Bun.write(out, result.outputs[0]);
-"#;
+const KIPC_SIDECAR_BUILD: &str =
+    include_str!("../../../../../packages/@keld/api/fixtures/staged-api-bundle.ts");
 
 /// The page's beacon server and the handles the test keeps for it.
 struct RenderBeacon {
@@ -431,6 +469,10 @@ fn real_pointer_roundtrip_uses_isolated_bridge_and_keld_api_handler() {
     let child = Command::new(stage.host())
         .current_dir(stage.root())
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(
+            keld_core::app_session::DEV_STAGE_ID_ENV,
+            crate::dev_stage_id(stage.root()),
+        )
         .env("KELD_KEL142_ACCEPTANCE_REPORT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -642,4 +684,77 @@ fn pointer_failure_evidence_fixture_process() {
         Vec::new()
     });
     let _ = finish_renderer_observation(cleanup, host_pid, Some(&click), observation);
+}
+
+#[test]
+fn staged_source_packages_resolve_one_canonical_kipc_and_refuse_a_missing_edge() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let root = tempfile::tempdir().expect("isolated staged package graph");
+    copy_public_package_sources(repo, root.path());
+    let api = root.path().join("@keld/api");
+    let probe = |source: &str| {
+        let child = Command::new("bun")
+            .args(["--no-install", "--eval", source])
+            .current_dir(&api)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("execute actual staged package imports");
+        crate::support::control::wait_child_output(child, EVENT_DEADLINE)
+    };
+    let intact = probe(
+        r#"
+import { strict as assert } from "node:assert";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import * as declared from "@keld/kipc";
+import * as sibling from "../kipc/src/transport.ts";
+import * as apiLink from "./src/link.ts";
+assert.equal(realpathSync(fileURLToPath(import.meta.resolve("@keld/kipc"))), realpathSync("../kipc/src/transport.ts"));
+assert.equal(declared, sibling);
+assert.equal(declared.WorkerLink, sibling.WorkerLink);
+for (const name of ["FrameReader", "DrainSignal", "RECEIVE_POLICIES", "isCallError"])
+  assert.equal(apiLink[name], declared[name], "staged API must consume canonical KIPC");
+console.log("CANONICAL_STAGED_KIPC");
+"#,
+    );
+    let api_only = r#"
+import "./src/link.ts";
+console.log("STAGED_API_LOADED");
+"#;
+    assert!(intact.status.success(), "staged import failed: {intact:?}");
+    assert_eq!(intact.stdout, b"CANONICAL_STAGED_KIPC\n");
+    for package in ["api", "electron", "kipc"] {
+        assert_eq!(
+            fs::read(repo.join(format!("packages/@keld/{package}/package.json")))
+                .expect("original manifest"),
+            fs::read(root.path().join(format!("@keld/{package}/package.json")))
+                .expect("staged manifest"),
+            "staging must preserve the actual source manifest"
+        );
+    }
+    // The sole mutation removes the declared dependency, leaving actual source
+    // files intact. No ambient package or alternate transport may hide it.
+    let edge = api.join("node_modules/@keld/kipc");
+    let removed = api.join("node_modules/@keld/kipc-removed");
+    fs::rename(&edge, &removed).expect("remove only the declared package link");
+    let missing = probe(api_only);
+    assert!(
+        !missing.status.success(),
+        "missing package edge was accepted"
+    );
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("@keld/kipc"),
+        "missing edge failed for an unrelated reason: {missing:?}"
+    );
+    fs::rename(&removed, &edge).expect("restore original package link");
+    let restored = probe(api_only);
+    assert!(
+        restored.status.success(),
+        "restored graph failed: {restored:?}"
+    );
+    assert_eq!(restored.stdout, b"STAGED_API_LOADED\n");
 }

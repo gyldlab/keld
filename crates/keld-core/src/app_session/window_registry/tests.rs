@@ -105,7 +105,10 @@ fn native_close_holds_one_pending_sequence_instead_of_tearing_down() -> TestResu
         state: snapshot(),
         pending_close: Some(1),
     };
-    assert_eq!(registry.replay(owner(1)).collect::<Vec<_>>(), vec![pending]);
+    assert_eq!(
+        registry.replay(owner(1)).collect::<Vec<_>>(),
+        vec![pending.clone()]
+    );
     registry.native_close(WebviewId(7));
     assert_eq!(registry.replay(owner(1)).collect::<Vec<_>>(), vec![pending]);
     Ok(())
@@ -155,6 +158,37 @@ fn native_view_numbers_do_not_mint_logical_window_ids() -> TestResult {
     assert_eq!(first.id, WindowId(1));
     assert_eq!(second.id, WindowId(2));
     assert_ne!(first.incarnation, second.incarnation);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn dialog_parent_resolution_never_changes_window_adoption_state() -> TestResult {
+    let mut registry = ready();
+    let current = owner(1);
+    let window = complete(&mut registry, current, 1, 7)?;
+    // Use a deliberate state sentinel to detect the existing setter's
+    // adoption-mark side effect. Resolving a dialog parent is read-only:
+    // an eventually refused Busy/nonce must not mutate this window.
+    registry.entries.get_mut(&window.id.0).unwrap().adoptable = true;
+    assert_eq!(
+        registry.admitted_dialog_view(current, window),
+        Ok(WebviewId(7))
+    );
+    assert!(registry.entries.get(&window.id.0).unwrap().adoptable);
+    let forged = WindowRef {
+        incarnation: WindowGeneration(window.incarnation.0 + 1),
+        ..window
+    };
+    assert_eq!(
+        registry.admitted_dialog_view(current, forged),
+        Err(WindowError::StaleWindow)
+    );
+    assert_eq!(
+        registry.admitted_dialog_view(owner(2), window),
+        Err(WindowError::WrongOwner)
+    );
+    assert!(registry.entries.get(&window.id.0).unwrap().adoptable);
     Ok(())
 }
 
@@ -274,6 +308,87 @@ fn identity_exhaustion_is_checked_before_either_counter_changes() {
         assert_eq!(registry.last_incarnation, last_incarnation);
         assert!(registry.entries.is_empty());
     }
+}
+
+#[test]
+fn cumulative_window_churn_refuses_max_plus_one_without_minting_or_native_effect() -> TestResult {
+    // Candidate GH1149 numeric policy, deliberately not yet accepted. A
+    // destroyed window must still consume a session identity slot.
+    const PROPOSED_SESSION_CAP: u32 = 1024;
+    let mut registry = ready();
+    for correlation in 1..=PROPOSED_SESSION_CAP {
+        let (build, window) = begin(&mut registry, owner(1), correlation)?;
+        assert_eq!(window.id.0, correlation);
+        let failure = registry.native_failed(build);
+        assert_eq!(
+            failure
+                .call
+                .expect("admitted Create must have a terminal reply")
+                .correlation,
+            CorrelationId(correlation)
+        );
+    }
+    assert_eq!(registry.entries.len(), PROPOSED_SESSION_CAP as usize);
+    let before = (registry.last_id, registry.last_incarnation);
+    assert_eq!(
+        registry.create(owner(1), CorrelationId(2000), 320, 240, None, None),
+        Err(WindowError::SessionWindowCapacity)
+    );
+    assert_eq!((registry.last_id, registry.last_incarnation), before);
+    assert_eq!(registry.entries.len(), PROPOSED_SESSION_CAP as usize);
+    // Both authenticated limits can be reached concurrently: original
+    // counter-exhaustion diagnostics retain their precedence, and no pair
+    // changes on a refused call.
+    registry.last_id = u32::MAX;
+    assert_eq!(
+        registry.create(owner(1), CorrelationId(2002), 320, 240, None, None),
+        Err(WindowError::Exhausted(WindowCounter::Id))
+    );
+    registry.last_id = before.0;
+    registry.last_incarnation = u64::MAX;
+    assert_eq!(
+        registry.create(owner(1), CorrelationId(2003), 320, 240, None, None),
+        Err(WindowError::Exhausted(WindowCounter::Incarnation))
+    );
+    registry.last_incarnation = before.1;
+    // Retiring a Bun role does not reset the Host session's lifetime history.
+    registry.role_lost(owner(1), |_| {});
+    registry.subscribe_successor(owner(2));
+    assert_eq!(
+        registry.create(owner(2), CorrelationId(2001), 320, 240, None, None),
+        Err(WindowError::SessionWindowCapacity)
+    );
+    let mut fresh = WindowRegistry::new();
+    assert!(fresh.mark_ready());
+    assert!(matches!(
+        fresh.create(owner(3), CorrelationId(1), 320, 240, None, None),
+        Ok(CreateOutcome::Build { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn adopted_survivor_at_cumulative_capacity_does_not_mint_another_identity() -> TestResult {
+    const PROPOSED_SESSION_CAP: u32 = 1024;
+    let mut registry = ready();
+    let survivor = complete(&mut registry, owner(1), 1, 7)?;
+    for correlation in 2..=PROPOSED_SESSION_CAP {
+        let (build, _) = begin(&mut registry, owner(1), correlation)?;
+        assert!(registry.native_failed(build).call.is_some());
+    }
+    registry.role_lost(owner(1), |_| {});
+    registry.subscribe_successor(owner(2));
+    let before = (registry.last_id, registry.last_incarnation);
+    assert_eq!(
+        registry.create(owner(2), CorrelationId(2000), 1, 1, None, None),
+        Ok(CreateOutcome::Adopted(survivor)),
+    );
+    assert_eq!((registry.last_id, registry.last_incarnation), before);
+    assert_eq!(
+        registry.create(owner(2), CorrelationId(2001), 1, 1, None, None),
+        Err(WindowError::SessionWindowCapacity)
+    );
+    Ok(())
 }
 
 #[test]
@@ -675,3 +790,11 @@ fn late_initialization_cannot_reopen_a_terminated_registry() {
         Err(WindowError::NotReady)
     );
 }
+
+mod original_load_context;
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod original_document_destroy;
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod original_recovery;

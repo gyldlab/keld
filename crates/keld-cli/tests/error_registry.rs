@@ -3,14 +3,18 @@
 //! The registry file is the docs stub. These tests fail when:
 //! - a code is listed twice
 //! - an entry is missing `crate` / `message` / `fix`
-//! - scanned crates or workspace tools emit a code that is not listed
+//! - scanned crates, TypeScript package sources or workspace tools emit an unlisted code
 //! - the registry lists a code the scanned sources do not emit
 //!
 //! Why: a deleted uniqueness check, an empty `fix`, or a new `KELD-WV-008` in
 //! `error.rs` without a heading must fail CI. Scanning only developer-facing source
 //! trees (not the whole repo) is the v0 scraper.
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are assertion oracles"
+)]
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -44,6 +48,14 @@ const SCAN_REL: &[&str] = &[
     "packages/@keld/kipc/src",
     // Application-layer errors must not rely on Rust fixture copies.
     "packages/@keld/api/src",
+    // Public Electron facade errors must not be silently invisible just
+    // because no Rust binary emits the same KELD-COMPAT identifier.
+    "packages/@keld/electron/src",
+    // The compatibility updater emits KELD-COMPAT-050 (its own module comment
+    // promises registry coverage); without this entry the code shipped with no
+    // heading, and the registry test failed on the missing document entry only
+    // from the TypeScript side.
+    "packages/@keld/electron-updater/src",
     "tools",
 ];
 
@@ -331,6 +343,105 @@ fn registry_file_exists_and_is_unique_with_fixes() {
     }
 }
 
+/// A registry "fix" must not direct users to `keld build` where it cannot help (it
+/// packages only local macOS apps), call that shipped verb reserved, or imply that an unimplemented app-link bulk transport is usable.
+/// Emitted Display strings are checked separately by their owning crates.
+#[test]
+fn recovery_registry_never_offers_a_command_or_transport_that_cannot_help() {
+    let text = fs::read_to_string(registry_path()).expect("read registry");
+    let entries = parse_registry(&text).expect("parse registry");
+
+    for entry in &entries {
+        if entry.fix.contains("`keld build`") {
+            assert!(
+                entry
+                    .fix
+                    .contains("packages only local macOS arm64 apps and cannot")
+                    && !entry.fix.contains("KELD-CLI-045"),
+                "{} must say what the build verb cannot do here: {}",
+                entry.code,
+                entry.fix
+            );
+        }
+    }
+
+    for code in ["KELD-UPDATE-019", "KELD-PACK-007", "KELD-PACK-011"] {
+        let entry = entries
+            .iter()
+            .find(|entry| entry.code == code)
+            .expect("known code");
+        assert!(
+            entry.fix.contains("before signing"),
+            "{code}: {}",
+            entry.fix
+        );
+        if code == "KELD-PACK-007" {
+            assert!(
+                entry.fix.contains(
+                    "Reinstall the trusted signed package if this is an installed image."
+                ),
+                "{code} must give the installed-image remedy: {}",
+                entry.fix
+            );
+            assert!(
+                entry.fix.contains(
+                    "For a new image, the packaging integration must use `keld-pack` to embed the expected identity into the unsigned prebuilt",
+                ),
+                "{code} must give the new-image remedy: {}",
+                entry.fix
+            );
+        } else {
+            assert!(
+                entry.fix.contains("signed package") || entry.fix.contains("packaging integration"),
+                "{code}: {}",
+                entry.fix
+            );
+        }
+    }
+
+    let update = entries
+        .iter()
+        .find(|entry| entry.code == "KELD-UPDATE-019")
+        .expect("updater container refusal");
+    assert!(
+        update.fix.contains("KELD-PACK-012")
+            && update.fix.contains("volume is readable and relaunch")
+            && update.fix.contains("only if the failure persists")
+            && !update.fix.contains("writer reports a read-back"),
+        "UPDATE-019 must preserve the nested read remedy: {}",
+        update.fix
+    );
+
+    let pack = entries
+        .iter()
+        .find(|entry| entry.code == "KELD-PACK-011")
+        .expect("invalid container or writer read-back failure");
+    assert!(
+        pack.fix.contains("writer reports a read-back")
+            && pack
+                .fix
+                .contains("discard its output and report a Keld build defect")
+            && !pack.fix.contains("KELD-PACK-012"),
+        "PACK-011 must include the writer self-check remedy: {}",
+        pack.fix
+    );
+
+    let ipc = entries
+        .iter()
+        .find(|entry| entry.code == "KELD-IPC-004")
+        .expect("IPC oversize code");
+    assert!(
+        ipc.fix.contains("not available transports"),
+        "no live bulk lane must be implied by the registry: {}",
+        ipc.fix
+    );
+    let emitted = keld_ipc::IpcError::PayloadTooLarge.to_string();
+    assert!(
+        emitted.contains("No bulk/resource transport is implemented"),
+        "{emitted}"
+    );
+}
+
 #[test]
 fn scanned_source_codes_match_registry() {
     let root = workspace_root();
@@ -373,4 +484,28 @@ fn api_emitter_is_scanned_without_a_rust_shadow() {
         emitted_codes(root.path()).contains("KELD-API-001"),
         "the production application emitter must be covered without a Rust copy"
     );
+}
+
+#[test]
+fn electron_emitter_is_scanned_without_a_rust_shadow() {
+    let root = tempfile::tempdir().expect("isolated registry source roots");
+    for rel in SCAN_REL {
+        fs::create_dir_all(root.path().join(rel)).expect("create scanner root");
+    }
+    // Neither the Rust crates nor the other packages contain these errors.
+    fs::write(root.path().join("crates/keld-core/src/lib.rs"), "")
+        .expect("write empty Rust source");
+    let electron = root.path().join("packages/@keld/electron/src");
+    fs::copy(
+        workspace_root().join("packages/@keld/electron/src/browser-window.ts"),
+        electron.join("browser-window.ts"),
+    )
+    .expect("copy real Electron facade emitter");
+    let emitted = emitted_codes(root.path());
+    for code in ["KELD-COMPAT-010", "KELD-COMPAT-011"] {
+        assert!(
+            emitted.contains(code),
+            "{code} must be covered without Rust shadows or test-only copies"
+        );
+    }
 }

@@ -107,10 +107,9 @@ impl ObjectIdentity {
 }
 
 pub(super) fn file_digest(path: &Path) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(fs::read(path).expect("actual supplied object bytes"))
-    )
+    Sha256::digest(fs::read(path).expect("actual supplied object bytes"))
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
 }
 
 pub(super) fn captured_digest(text: &str) -> [u8; 32] {
@@ -203,6 +202,7 @@ impl Inputs {
             .arg(&self.entry_relative)
             .arg(entry.dev().to_string())
             .arg(entry.ino().to_string())
+            .arg("0") // existing staged public-FS fixture is renderer-declared
             .env_remove("KELD_DEV_LEASE")
             .stderr(Stdio::inherit())
             .process_group(0);
