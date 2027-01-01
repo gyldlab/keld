@@ -58,6 +58,8 @@ pub(super) fn install_guarded_media_permissions(
     // the callback carry their own SAFETY proofs instead of inheriting one
     // lexically.
     let handler = PermissionRequestedEventHandler::create(Box::new(move |sender, args| {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let _callback = super::callback_depth::Callback::enter();
         // Fail closed: without args no state can be set, and `Ok(())` would
         // silently hand the decision back to WebView2's own prompt
         // (default-ask). An error at least refuses to report success.
@@ -140,6 +142,8 @@ pub(super) fn install_guarded_media_permissions(
     // v0 denies every popup; SetHandled(true) without NewWindow loads nothing.
     // https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2newwindowrequestedeventargs#put_handled
     let popup_handler = NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let _callback = super::callback_depth::Callback::enter();
         let Some(args) = args else {
             return Err(windows::core::Error::from(E_POINTER));
         };
@@ -162,12 +166,89 @@ pub(super) fn navigate_initial(
     guard: &GuardInstalled<'_>,
     target: &NavTarget,
 ) -> Result<(), WvError> {
-    let webview = guard.0;
-    // SAFETY: `webview` lives on this thread; both calls take an HSTRING by
-    // reference that outlives the call.
-    let loaded = match target {
-        NavTarget::Html(html) => unsafe { webview.NavigateToString(&HSTRING::from(html.as_str())) },
-        NavTarget::Url(url) => unsafe { webview.Navigate(&HSTRING::from(url.as_str())) },
+    dispatch_initial(
+        target,
+        // SAFETY: the guarded webview lives on this STA; each borrowed argument
+        // remains valid until its synchronous COM call returns.
+        |html| unsafe { guard.0.NavigateToString(html) },
+        // SAFETY: the URL buffer has the same lifetime as the HTML buffer above.
+        |url| unsafe { guard.0.Navigate(url) },
+    )
+}
+
+/// Encodes text only if a `WebView2` `LPCWSTR` argument can carry it intact.
+/// See [`ICoreWebView2`](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2#navigatetostring).
+pub(super) fn pcwstr_argument(text: &str) -> Option<HSTRING> {
+    (!text.as_bytes().contains(&0)).then(|| HSTRING::from(text))
+}
+
+fn dispatch_initial(
+    target: &NavTarget,
+    navigate_to_string: impl FnOnce(&HSTRING) -> windows::core::Result<()>,
+    navigate: impl FnOnce(&HSTRING) -> windows::core::Result<()>,
+) -> Result<(), WvError> {
+    let (NavTarget::Html(text) | NavTarget::Url(text)) = target;
+    let argument = pcwstr_argument(text).ok_or_else(|| {
+        WvError::Navigate(
+            "initial navigation contains a NUL character; remove it before loading".to_owned(),
+        )
+    })?;
+    let result = match target {
+        NavTarget::Html(_) => navigate_to_string(&argument),
+        NavTarget::Url(_) => navigate(&argument),
     };
-    loaded.map_err(|err| WvError::Navigate(err.to_string()))
+    result.map_err(|err| WvError::Navigate(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initial_navigation_rejects_nul_before_either_native_call() {
+        for value in ["\0suffix", "private-prefix\0private-suffix", "prefix\0"] {
+            for target in [NavTarget::Html(value.into()), NavTarget::Url(value.into())] {
+                let result = dispatch_initial(
+                    &target,
+                    |_| panic!("submitted a truncated initial document"),
+                    |_| panic!("submitted a truncated initial URL"),
+                );
+                let Err(WvError::Navigate(detail)) = result else {
+                    panic!("expected a navigation refusal");
+                };
+                assert!(!detail.contains("private"));
+            }
+        }
+    }
+
+    #[test]
+    fn initial_navigation_submits_the_complete_argument_to_the_selected_method() {
+        let html = "<p>東京 🦀 %00</p>";
+        let url = "file:///C:/東京/%00.html";
+        let mut submitted = Vec::new();
+        for value in ["", html] {
+            dispatch_initial(
+                &NavTarget::Html(value.into()),
+                |arg| {
+                    submitted.push(arg.to_vec());
+                    Ok(())
+                },
+                |_| panic!("HTML routed to Navigate"),
+            )
+            .expect("valid HTML submitted");
+        }
+        dispatch_initial(
+            &NavTarget::Url(url.into()),
+            |_| panic!("URL routed to NavigateToString"),
+            |arg| {
+                submitted.push(arg.to_vec());
+                Ok(())
+            },
+        )
+        .expect("valid URL submitted");
+        assert_eq!(
+            submitted,
+            ["", html, url].map(|value| value.encode_utf16().collect::<Vec<_>>())
+        );
+    }
 }

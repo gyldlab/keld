@@ -20,6 +20,8 @@ use std::time::Duration;
 
 mod close_failures;
 mod close_policy;
+#[cfg(target_os = "macos")]
+mod desktop;
 
 #[cfg(any(target_os = "linux", windows))]
 use super::super::DirectPrimaryOwnerCommand as OwnerCommand;
@@ -155,6 +157,7 @@ impl Fixture {
             height,
             x,
             y,
+            ..
         } = self.commands.recv_timeout(Duration::from_secs(3))?
         else {
             return Err(std::io::Error::other("Create command expected").into());
@@ -226,7 +229,7 @@ fn reply(fixture: &mut Fixture, correlation: u32, expected: WindowResponse) -> T
     assert_eq!(decode::<WindowResponse>(&bytes)?, expected);
     Ok(())
 }
-fn fact(fixture: &mut Fixture, expected: WindowEvent) -> TestResult {
+fn fact(fixture: &mut Fixture, expected: &WindowEvent) -> TestResult {
     let (header, bytes) = read_frame(&mut fixture.peer)?;
     assert_eq!(
         (header.kind, header.channel, header.corr),
@@ -236,7 +239,7 @@ fn fact(fixture: &mut Fixture, expected: WindowEvent) -> TestResult {
             CorrelationId(0)
         )
     );
-    assert_eq!(decode::<WindowEvent>(&bytes)?, expected);
+    assert_eq!(&decode::<WindowEvent>(&bytes)?, expected);
     Ok(())
 }
 fn verdict(
@@ -405,7 +408,7 @@ fn window_router_native_snapshot_identity_and_setter_wire_are_actual() -> TestRe
         },
         23,
     )?;
-    assert_eq!(
+    assert!(matches!(
         fixture
             .commands
             .recv_timeout(Duration::from_secs(3))
@@ -414,7 +417,7 @@ fn window_router_native_snapshot_identity_and_setter_wire_are_actual() -> TestRe
             view: WebviewId(7),
             maximized: true
         }
-    );
+    ));
     let (header, bytes) = read_frame(&mut fixture.peer).expect("accepted response");
     assert_eq!(
         (header.kind, header.corr),
@@ -652,13 +655,13 @@ fn window_router_terminal_cut_precedes_release_and_is_idempotent() -> TestResult
             .end_window_session_guarded()
             .expect("idempotent second service drive");
     }
-    assert_eq!(
+    assert!(matches!(
         fixture
             .commands
             .recv_timeout(Duration::from_secs(3))
             .expect("sole teardown"),
         AppWindowCommand::DestroyWindow { view: WebviewId(7) }
-    );
+    ));
     assert!(fixture.commands.try_recv().is_err());
     fixture
         .handle
@@ -833,13 +836,13 @@ fn window_router_duplicate_live_correlation_closes_link_before_second_effect() -
             snapshot: snapshot(),
         })
         .expect("late build still physically cleaned up");
-    assert_eq!(
+    assert!(matches!(
         fixture
             .commands
             .recv_timeout(Duration::from_secs(3))
             .expect("late cleanup"),
         AppWindowCommand::DestroyWindow { view: WebviewId(7) }
-    );
+    ));
     Ok(())
 }
 
@@ -930,10 +933,10 @@ fn window_router_existing_primary_reader_admits_the_named_window_policy() -> Tes
         decode::<WindowResponse>(&bytes).expect("Create response"),
         WindowResponse::Created { window }
     );
-    caller.reader_stop.store(true, Ordering::Release);
+    fixture.handle.shutdown.stop_reader();
     join.join()
         .expect("join actual reader")
-        .expect("bounded poll exits on existing reader-stop owner");
+        .expect("the reader ends when its owner stops it");
     Ok(())
 }
 
@@ -961,8 +964,14 @@ fn window_router_maximum_created_fact_fits_the_fixed_writer_storage() -> TestRes
     let mut failed = None;
     {
         let mut guard = fixture.handle.current.lock().expect("current writer");
-        event(guard.as_mut().expect("active writer"), fact, &mut failed)
-            .expect("maximum fact encodes into caller storage");
+        let mut scratch = vec![0_u8; keld_ipc::window::NAVIGATION_EVENT_STORAGE_BYTES];
+        event(
+            guard.as_mut().expect("active writer"),
+            &fact,
+            &mut scratch,
+            &mut failed,
+        )
+        .expect("maximum fact encodes into caller storage");
     }
     let (header, bytes) = read_frame(&mut fixture.peer).expect("actual maximum fact frame");
     assert_eq!(
@@ -998,20 +1007,20 @@ fn window_router_successor_has_no_stale_legacy_last_window_replay() -> TestResul
         .expect("native close request");
     fact(
         &mut fixture,
-        WindowEvent::CloseRequested {
+        &WindowEvent::CloseRequested {
             window: first,
             close_seq: 1,
         },
     )?;
     verdict(&fixture, first, 1, CloseVerdict::Allow, 3)?;
     reply(&mut fixture, 3, WindowResponse::ReplyApplied)?;
-    assert_eq!(
+    assert!(matches!(
         fixture
             .commands
             .recv_timeout(Duration::from_secs(3))
             .expect("sole Destroy"),
         AppWindowCommand::DestroyWindow { view: WebviewId(7) }
-    );
+    ));
     fixture
         .handle
         .window_native_event(AppWindowEvent::WindowReleased { view: WebviewId(7) })
@@ -1318,10 +1327,10 @@ fn window_router_failed_quit_reply_still_ends_managed_windows() -> TestResult {
         !serviceable,
         "an accepted Quit reply failure must end managed windows before reader return"
     );
-    assert_eq!(
+    assert!(matches!(
         teardown.expect("managed teardown was enqueued before reader return"),
         AppWindowCommand::DestroyWindow { view: WebviewId(7) }
-    );
+    ));
     Ok(())
 }
 
@@ -1330,3 +1339,432 @@ fn window_router_failed_quit_reply_still_ends_managed_windows() -> TestResult {
 #[cfg(target_os = "linux")]
 #[path = "authenticated_tests.rs"]
 mod authenticated_tests;
+
+#[cfg(target_os = "macos")]
+mod original_load;
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+mod original_document_destroy;
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+impl WindowSession {
+    pub(in crate::app_session) fn fixture_original_recovery_document(
+        &mut self,
+        owner: WindowOwner,
+    ) -> TestResult<(
+        tempfile::TempDir,
+        keld_wv::wkwebview::MacNativeDocumentFixture,
+        WindowRef,
+        keld_wv::NativeNavigationContext,
+    )> {
+        // These component fixtures replace the Host's session after Ready.
+        // Qualify the registry before the original-page admission path.
+        assert!(
+            self.registry.mark_ready(),
+            "original recovery fixture requires a serviceable registry"
+        );
+        self.registry
+            .fixture_original_document(owner, WebviewId(700), Some(false), true)
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn original_menu_quit_selection_reuses_exact_bootstrap_source_and_subscribed_owner() -> TestResult {
+    let fixture = Fixture::new(Some(true))?;
+    let caller = fixture.caller()?;
+    let owner = WindowOwner::new(caller.identity, caller.attempt);
+    let mut session = WindowSession::new(true);
+    assert!(!session.original_menu_quit_selected(owner));
+    session.subscribed = Some(owner);
+    assert!(
+        !session.original_menu_quit_selected(owner),
+        "a subscribed current caller cannot invent the original source selection"
+    );
+    session.subscribed = None;
+    let (_retained_stage, selection) =
+        crate::app_session::tests::gh499_graph::original_quit_selection();
+    session.install_original_selection(selection)?;
+    assert!(
+        !session.original_menu_quit_selected(owner),
+        "bootstrap metadata alone is not subscribed admission"
+    );
+    session.subscribed = Some(owner);
+    assert!(
+        session.original_menu_quit_selected(owner),
+        "zero-window intent uses the same original bootstrap selection"
+    );
+    session.native_supported = false;
+    assert!(!session.original_menu_quit_selected(owner));
+    session.native_supported = true;
+    session.subscribed = None;
+    assert!(
+        !session.original_menu_quit_selected(owner),
+        "retired source cannot qualify"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn native_original_reopen_uses_current_ready_owner_without_terminal_command() -> TestResult {
+    use std::io::{ErrorKind, Read as _};
+    fn no_intent(fixture: &mut Fixture) -> TestResult {
+        for event in [
+            AppWindowEvent::NativeOriginalReopenRequested,
+            AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+        ] {
+            fixture.handle.window_native_event(event)?;
+        }
+        let mut byte = [0_u8; 1];
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("ineligible OS intent must not publish");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+        assert!(
+            fixture.commands.try_recv().is_err(),
+            "no native terminal command"
+        );
+        Ok(())
+    }
+    let mut fixture = Fixture::new(Some(true))?;
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+    no_intent(&mut fixture)?; // no original source or subscribed role
+    let (_retained_stage, selection) =
+        crate::app_session::tests::gh499_graph::original_quit_selection();
+    fixture
+        .handle
+        .windows
+        .as_ref()
+        .expect("window owner")
+        .lock()
+        .expect("window lock")
+        .install_original_selection(selection)?;
+    no_intent(&mut fixture)?; // original selection alone is insufficient
+    fixture.subscribe()?;
+    no_intent(&mut fixture)?; // selected and subscribed, but not Ready
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_secs(3)))?;
+    fixture.ready()?;
+    // The files of the two earlier opens of the selected app are retained. Reopen
+    // remains a post-Ready intent.
+    for _ in 0..2 {
+        let (header, bytes) = read_frame(&mut fixture.peer)?;
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+        );
+        assert_eq!(
+            decode::<LifecycleEvent>(&bytes)?,
+            LifecycleEvent::OpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            }
+        );
+    }
+    for (event, expected) in [
+        (
+            AppWindowEvent::NativeOriginalReopenRequested,
+            LifecycleEvent::ReopenRequested,
+        ),
+        (
+            AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+            LifecycleEvent::OpenFileRequested {
+                path: "/private/tmp/a.drawio".into(),
+            },
+        ),
+    ] {
+        fixture.handle.window_native_event(event)?;
+        let (header, bytes) = read_frame(&mut fixture.peer)?;
+        assert_eq!(
+            (header.kind, header.channel, header.corr),
+            (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+        );
+        assert_eq!(decode::<LifecycleEvent>(&bytes)?, expected);
+    }
+    fixture
+        .handle
+        .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+            path: "../bad".into(),
+        })?;
+    assert!(
+        fixture.commands.try_recv().is_err(),
+        "intent is not terminal"
+    );
+    fixture
+        .peer
+        .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+    let caller = fixture.caller()?;
+    caller.reader_stop.store(true, Ordering::Release);
+    no_intent(&mut fixture)?; // retired role must not receive intent
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn initial_native_files_are_delivered_after_both_ready_and_subscription() -> TestResult {
+    use std::io::{ErrorKind, Read as _};
+    for ready_first in [false, true] {
+        let mut fixture = Fixture::new(Some(true))?;
+        let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+        fixture
+            .handle
+            .windows
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .install_original_selection(selection)?;
+        fixture
+            .handle
+            .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/initial.drawio".into(),
+            })?;
+        fixture
+            .handle
+            .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                path: "/private/tmp/later.drawio".into(),
+            })?;
+        if ready_first {
+            fixture.ready()?;
+        } else {
+            fixture.subscribe()?;
+        }
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+        let mut byte = [0_u8; 1];
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("both milestones required");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_secs(3)))?;
+        if ready_first {
+            fixture.subscribe()?;
+        } else {
+            fixture.ready()?;
+        }
+        for path in ["/private/tmp/initial.drawio", "/private/tmp/later.drawio"] {
+            let (header, bytes) = read_frame(&mut fixture.peer)?;
+            assert_eq!(
+                (header.kind, header.channel, header.corr),
+                (FrameKind::Event, LIFECYCLE_CHANNEL, CorrelationId(0))
+            );
+            assert_eq!(
+                decode::<LifecycleEvent>(&bytes)?,
+                LifecycleEvent::OpenFileRequested { path: path.into() }
+            );
+        }
+        // Re-subscribing must not replay the initial documents.
+        fixture.subscribe()?;
+        fixture
+            .peer
+            .set_app_link_read_deadline(Some(Duration::from_millis(100)))?;
+        let error = fixture
+            .peer
+            .read(&mut byte)
+            .expect_err("startup file consumed");
+        assert!(matches!(
+            error.kind(),
+            ErrorKind::TimedOut | ErrorKind::WouldBlock
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn initial_native_file_is_discarded_on_initial_role_retirement() -> TestResult {
+    let fixture = Fixture::new(Some(true))?;
+    let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+    let windows = fixture.handle.windows.as_ref().unwrap();
+    windows
+        .lock()
+        .unwrap()
+        .install_original_selection(selection)?;
+    fixture
+        .handle
+        .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+            path: "/private/tmp/initial.drawio".into(),
+        })?;
+    let caller = fixture.caller()?;
+    let owner = WindowOwner::new(caller.identity, caller.attempt);
+    {
+        let _transition = fixture.handle.shutdown.transition_guard();
+        let _current = fixture.handle.current.lock().unwrap();
+        fixture.handle.retire_window_owner(owner)?;
+    }
+    let session = windows.lock().unwrap();
+    assert!(session.startup_open.is_none());
+    Ok(())
+}
+
+/// The app's link has just broken and nobody has retired it yet.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_opened_on_a_broken_link_is_reported() -> TestResult {
+    use std::io::{Read as _, Seek as _};
+    const CHILD: &str = "KELD_BROKEN_LINK_OPEN_FILE_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        let mut fixture = Fixture::new(Some(true))?;
+        let (_stage, selection) = crate::app_session::tests::gh499_graph::original_quit_selection();
+        fixture
+            .handle
+            .windows
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .install_original_selection(selection)?;
+        fixture.subscribe()?;
+        fixture.ready()?;
+        drop(fixture.peer);
+        // The write owner decides what the broken link means for the session.
+        let _ =
+            fixture
+                .handle
+                .window_native_event(AppWindowEvent::NativeOriginalOpenFileRequested {
+                    path: "/private/tmp/a.drawio".into(),
+                });
+        return Ok(());
+    }
+    let mut stderr = tempfile::tempfile()?;
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "app_session::window_router::tests::a_file_opened_on_a_broken_link_is_reported",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(stderr.try_clone()?)
+        .status()?;
+    assert!(status.success(), "{status:?}");
+    stderr.rewind()?;
+    let mut text = String::new();
+    stderr.read_to_string(&mut text)?;
+    assert_eq!(text.matches("KELD-WV-015: 1 file(s)").count(), 1, "{text}");
+    assert!(!text.contains("a.drawio"), "the path is the user's");
+    Ok(())
+}
+
+/// The actual socket/error owner and inherited stderr are independent observers.
+/// Fixture identities are component inputs, not Runtime/native authentication.
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn window_refusal_diagnostic_matches_actual_reply_without_private_message() -> TestResult {
+    use crate::app_session::tests::ReapedRouterProbe;
+    use std::io::{Read as _, Seek as _};
+    const CHILD: &str = "KELD_WINDOW_REFUSAL_DIAGNOSTIC_CHILD";
+    const PRIVATE: &str = "WINDOW_DIAGNOSTIC_PRIVATE_ARGUMENT";
+    if std::env::var_os(CHILD).is_some() {
+        let mut fixture = Fixture::new(Some(true))?;
+        let caller = fixture.caller()?;
+        for (code, correlation) in [("KELD-CORE-051", 71), ("KELD-CORE-045", 72)] {
+            let message = format!(
+                "{PRIVATE}: file:///DO_NOT_LOG_SELECTOR token=not-a-real-token KELD-IPC-003"
+            );
+            let mut failed = None;
+            crate::app_session::with_primary_caller_locked(
+                &fixture.handle.current,
+                &fixture.handle.shutdown,
+                &caller,
+                |current| {
+                    let active = current.as_mut().ok_or_else(|| {
+                        crate::app_session::app_detail(
+                            "window diagnostic fixture",
+                            "current owner missing",
+                        )
+                    })?;
+                    super::call_error(
+                        active,
+                        CorrelationId(correlation),
+                        code,
+                        message.clone(),
+                        &mut failed,
+                    )
+                },
+            )?;
+            let (header, bytes) = read_frame(&mut fixture.peer)?;
+            assert_eq!(
+                (header.kind, header.channel, header.corr),
+                (
+                    FrameKind::Err,
+                    keld_ipc::channel_table::WINDOW.id(),
+                    CorrelationId(correlation)
+                )
+            );
+            let error = decode::<CallError>(&bytes)?;
+            assert_eq!(error.code, code);
+            assert_eq!(
+                error.message, message,
+                "wire keeps the actual typed error body"
+            );
+            assert!(
+                failed.is_none(),
+                "successful error reply does not retire its caller"
+            );
+            assert!(
+                fixture.commands.try_recv().is_err(),
+                "error publication creates no native work"
+            );
+        }
+        return Ok(());
+    }
+    let mut stderr_file = tempfile::tempfile()?;
+    let mut child = ReapedRouterProbe::new(std::process::Command::new(std::env::current_exe()?)
+        .args(["--exact", "app_session::window_router::tests::window_refusal_diagnostic_matches_actual_reply_without_private_message", "--nocapture"])
+        .env(CHILD, "1").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(stderr_file.try_clone()?)).spawn()?);
+    let status = child.wait_bounded_stderr(&stderr_file, 1024)?;
+    assert!(
+        status.success(),
+        "isolated window diagnostic contract failed: {status:?}"
+    );
+    assert!(
+        stderr_file.metadata()?.len() < 1024,
+        "window diagnostics exceeded fixed-field bound"
+    );
+    stderr_file.rewind()?;
+    let mut stderr = String::new();
+    (&mut stderr_file).take(1024).read_to_string(&mut stderr)?;
+    let records: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.contains("phase=window-request"))
+        .collect();
+    assert_eq!(
+        records,
+        [
+            "KELD-CORE-051 phase=window-request correlation=71",
+            "KELD-CORE-045 phase=window-request correlation=72",
+        ],
+        "one bounded record per actual correlated error, in reply order"
+    );
+    assert!(
+        stderr.len() < 1024,
+        "window diagnostics printed a body instead of fixed fields"
+    );
+    for private in [PRIVATE, "file://", "token=", "KELD-IPC-003"] {
+        assert!(
+            !stderr.contains(private),
+            "window diagnostic leaked untrusted error content"
+        );
+    }
+    Ok(())
+}
