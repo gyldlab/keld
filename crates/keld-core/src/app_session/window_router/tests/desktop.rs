@@ -394,6 +394,33 @@ fn a_desktop_change_after_init_reaches_the_app() -> TestResult {
     accepted(&mut fixture, 72)
 }
 
+/// Before Init there is exactly one sample; a second one still ends the Host.
+#[test]
+fn a_second_desktop_sample_before_init_is_refused() -> TestResult {
+    let fixture = desktop_fixture()?;
+    let (send, events) = mpsc::channel();
+    for dark in [false, true] {
+        send.send(AppWindowEvent::DesktopObserved {
+            facts: Some(observed(dark)),
+        })?;
+    }
+    drop(send);
+    let refused = crate::app_session::coordinate_window_events(
+        &events,
+        &fixture.handle,
+        &fixture.handle.window_commands,
+        crate::app_session::AppReadyTrigger::HostInitialized,
+        |_| Ok(()),
+        None,
+    );
+    assert!(refused.is_err());
+    assert!(matches!(
+        fixture.commands.try_recv()?,
+        keld_wv::AppWindowCommand::Fatal
+    ));
+    Ok(())
+}
+
 /// The order in which the native loop queues a cold open. Core reads it only after the
 /// first-Init deadline, and the Init itself was in time.
 #[test]

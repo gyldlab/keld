@@ -190,7 +190,7 @@ The permission review of the implementing PR confirms this.
 - **Status:** closed
 - **Owner:** GH-481.
 - **Impact:** None now. Before the fix, OS theme and display changes never reached the app.
-- **Check:** `a_desktop_change_after_init_reaches_the_app` passes.
+- **Check:** `a_desktop_change_after_init_reaches_the_app` passes. It covers the Host routing. The AppKit observer had a manual macOS trial only.
 
 ### B-2: Zettlr theme subscription
 
