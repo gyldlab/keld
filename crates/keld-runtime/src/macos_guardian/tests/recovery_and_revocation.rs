@@ -40,6 +40,7 @@ fn guarded_primary_rejects_non_supervised_bootstrap_before_generation() {
         liveness_writer: Some(writer),
         quit_ack_reader: None,
         registration,
+        launch: super::super::bootstrap::Launch::CommandLine,
     };
     let error = bootstrap
         .register_guarded_primary_until(Instant::now() + Duration::from_secs(5))
@@ -214,6 +215,7 @@ fn denied_recovery_cannot_be_rearmed_by_late_ready() {
         current_generation: Arc::new(Mutex::new(None)),
         recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
         updates_rx,
+        changes: std::sync::Arc::default(),
         worker: None,
         shutdown_attributed: false,
         shutdown_failed: false,

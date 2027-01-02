@@ -18,7 +18,7 @@ chain. GitHub updates the host image independently, so the consumer records its
 
 Non-goals:
 
-- Moving MSRV into Linux. MSRV runs on macOS and owns no WebKitGTK acquisition.
+- Moving the macOS MSRV to Linux or adding separate MSRV WebKitGTK acquisition.
 - Pinning the complete GitHub runner OS or installing a frozen base-system closure over
   a newer runner.
 - Increasing timeouts, retrying a mirror, accepting an alternate source, or falling

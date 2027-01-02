@@ -31,12 +31,7 @@ pub(super) fn process_image_path(pid: u32) -> PathBuf {
         )
     };
     let error = (returned <= 0).then(std::io::Error::last_os_error);
-    let prefix_end =
-        usize::try_from(returned).map_or(0, |length| length.saturating_add(1).min(bytes.len()));
-    eprintln!(
-        "KELD_KEL140_PROCESS_IMAGE_CENSUS pid={pid} returned={returned} error={error:?} raw_bytes={:?}",
-        &bytes[..prefix_end]
-    );
+    eprintln!("KELD_KEL140_PROCESS_IMAGE_CENSUS returned={returned} error={error:?}");
     assert!(
         returned > 0,
         "kernel process-image query failed for {pid}: {error:?}"
@@ -52,11 +47,7 @@ pub(super) fn process_image_path(pid: u32) -> PathBuf {
         "kernel path has an interior NUL"
     );
     let image = PathBuf::from(std::ffi::OsString::from_vec(bytes[..length].to_vec()));
-    assert!(
-        image.is_absolute(),
-        "kernel image path must be absolute: {}",
-        image.display()
-    );
+    assert!(image.is_absolute(), "kernel image path must be absolute");
     image
 }
 

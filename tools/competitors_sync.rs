@@ -421,7 +421,14 @@ fn split_kv(line: &str, line_no: usize) -> Result<(&str, &str), String> {
 fn unquote(value: &str, line_no: usize) -> Result<String, String> {
     let value = value.trim();
     if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
-        return Ok(value[1..value.len() - 1].to_string());
+        let value = &value[1..value.len() - 1];
+        // Git reads a URL, branch or commit that starts with `-` as an option.
+        if value.starts_with('-') {
+            return Err(format!(
+                "line {line_no}: `{value}` must not start with `-`. Correct competitors.lock.toml."
+            ));
+        }
+        return Ok(value.to_string());
     }
     Err(format!(
         "line {line_no}: expected a double-quoted string, got `{value}`."
@@ -584,6 +591,15 @@ branch = "dev"
             err.contains(".") || err.contains("escapes") || err.contains("normalized"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rejects_a_value_that_git_reads_as_an_option() {
+        for key in ["url", "branch", "sha"] {
+            let text = format!("[[repo]]\n{key} = \"--upload-pack=touch x\"\n");
+            let err = parse_lockfile(&text).expect_err(key);
+            assert!(err.contains("must not start with `-`"), "{err}");
+        }
     }
 
     #[test]
