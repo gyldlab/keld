@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1356
 - Owner: @0monish
-- Updated: 2026-11-17
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -12,19 +12,22 @@ Zettlr's AppearanceProvider must be able to register for a macOS system-theme ch
 
 ## 2. Spec refs
 
-[Tracker and dependency map](https://github.com/gyldlab/keld/issues/1356), [host observation #481](https://github.com/gyldlab/keld/issues/481), [effective appearance #558](https://github.com/gyldlab/keld/issues/558), [draft mirror design](https://github.com/gyldlab/keld/blob/5de312ec0c8517cbb57733baaebc63e5d9ccd343/docs/specs/gh481-host-pushed-display-theme.md).
-[Compatibility policy](../architecture/04-electron-compat.md), [principal boundary](../architecture/03-security.md), [existing export surface][surface].
+[Tracker and dependency map](https://github.com/gyldlab/keld/issues/1356), [host observation #481](https://github.com/gyldlab/keld/issues/481), [effective appearance #558](https://github.com/gyldlab/keld/issues/558) ([screen and theme spec](gh558-screen-theme-extensions.md)), [closed draft mirror design](https://github.com/gyldlab/keld/blob/5de312ec0c8517cbb57733baaebc63e5d9ccd343/docs/specs/gh481-host-pushed-display-theme.md).
+[Compatibility policy](../architecture/04-electron-compat.md), [principal boundary](../architecture/03-security.md), existing export surface `packages/@keld/electron/src/index.ts:136`.
 
 Upstream [Electron API][edoc] and [macOS binding][ebind] establish numeric subscription IDs, callback arguments, unsubscribe by ID and RGBA output. [Zettlr's constructor][zapp] uses the OS event and the effective-theme event for different purposes. [Its color helper][zcolor] catches failures and supplies its own fallback.
 
 FACT: The pinned macOS binding starts with an empty sender string and uses a dictionary for user information. [Electron binding][ebind].
 
+FACT: The same binding throws for a name that is neither a string nor null. Keep that refusal. [Electron binding][ebind].
+
 FACT: Zettlr subscribes to `AppleInterfaceThemeChangedNotification` separately from `nativeTheme.on('updated', ...)`. [Consumer][zapp]. Sources retrieved 2026-11-06.
 
 FACT: [Zettlr proof owner #1354](https://github.com/gyldlab/keld/issues/1354) selects v4.9.0 for application acceptance. Its Electron lock is 44.9.1. The KELD API oracle stays 44.4.5. The older demand sample e6c7fd8 remains historical.
 
-FACT (2026-12-30): The current [nativeTheme facade](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/packages/@keld/electron/src/native-theme.ts#L14-L37) already includes an effective-appearance getter on the supported path.
-Its event methods remain unsupported, and `systemPreferences` is absent from the [public export surface](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/packages/@keld/electron/src/index.ts).
+FACT: `packages/@keld/electron/src/native-theme.ts:33` returns the effective appearance on the supported path. Its event methods and `themeSource` remain unsupported.
+FACT: `packages/@keld/electron/src/index.ts:136` does not export `systemPreferences`. A named import of it fails to link.
+FACT: The macOS Host now sends new desktop facts after Init (`crates/keld-core/src/app_session/window_router.rs:915`). They carry the app's effective appearance.
 This partial coverage does not qualify the proposed subscriptions or resolve B-1, B-2 or Q-1.
 
 ## 3. Acceptance criteria
@@ -137,8 +140,8 @@ An authenticated Host seed establishes the baseline without a callback. Seed arr
 Preserve OS transitions after registration, including transitions before mirror capture. AC-8 is conditional on B-2.
 Do not infer a transition from the seed value alone. That inference cannot distinguish an unchanged dark system from light-to-dark.
 
-FACT: The [pinned mirror design] selects the latest snapshot when an OS change commits before Subscribe capture.
-It sends no earlier baseline in that ordering. The current proposal therefore cannot satisfy AC-8 using that snapshot alone.
+FACT: The mirror keeps only the latest snapshot (`crates/keld-core/src/app_session/window_router.rs:181`). The [draft mirror design] says the same for Subscribe capture.
+A change that commits before capture sends no earlier baseline. The current proposal therefore cannot satisfy AC-8 using that snapshot alone.
 B-2 blocks delivery implementation until the mirror owners approve a bounded ordering contract.
 Do not add per-registration Host calls, another observer, or unbounded replay history to bypass B-2.
 
@@ -150,7 +153,7 @@ The supported callback carries the exact event name. Never forward a distributed
 string in the other two argument positions as a documented projected payload. Do not claim full parity for listeners that inspect metadata. For null, the pinned
 Electron binding supports all senders/names. Return an inert handle and record the divergence; never grant a wildcard.
 
-Choose the canonical unsupported-member error for getAccentColor until an independently approved accent fact exists. The Zettlr source calls this inside a try/catch and owns the fallback value. Fabricating a color in KELD would hide missing support. An eventual native RGBA cell must verify byte order, alpha, and absence of a hash prefix.
+Choose the canonical unsupported-member error (`KELD-COMPAT-013`, `packages/@keld/electron/src/unsupported.ts:59`) for getAccentColor until an independently approved accent fact exists. The Zettlr source calls this inside a try/catch and owns the fallback value. Fabricating a color in KELD would hide missing support. An eventual native RGBA cell must verify byte order, alpha, and absence of a hash prefix.
 
 No new native observer, framework-level configuration or persisted registration. The admitted main role owns handlers. The Host owns system facts, role eligibility, and the existing stream. There are no new renderer or generic notification permissions. A second Cocoa observer or separate app-link subscription for each subscriber fails the single-owner contract.
 
@@ -164,7 +167,7 @@ Implement in the canonical Electron module, the process-local subscriber registr
 
 - **Blocked by:** none
 
-Land missing red conformance rows and record the pinned Electron cases. Verify link-time export ownership against PR #1366. Trace the current host fact from acquisition to a zero-window role.
+Land missing red conformance rows and record the pinned Electron cases. Verify link-time export ownership against the [GH-565 spec](gh565-link-time-electron-bindings/index.md). Trace the current host fact from acquisition to a zero-window role.
 
 ### T-2: Implement local registration and fallback
 
@@ -235,7 +238,7 @@ No measurement. Count host observations per OS transition and messages per regis
 - **Status:** open
 - **Owner:** The #481 and #558 mirror owners
 - **Impact:** An effective-theme-only mirror cannot implement the actual Zettlr callback.
-- **Check:** Observe an OS change while the app forces light and identify its authenticated underlying source.
+- **Check:** Observe an OS change while the app forces light and identify its authenticated underlying source. Forcing light needs the GH-558 `themeSource` setter.
 
 ### B-2: Approve pre-seed transition custody
 
@@ -255,10 +258,9 @@ Record the selected contract in both owning specs before closing B-2. Test-only 
 
 Approve the inert-null and metadata projection divergences, numeric retention budget, exhaustion behavior, and source of the system-level fact when themeSource is overridden. The actual OS event/order and native app behavior require their own receipts.
 
-[surface]: https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/index.ts
 [edoc]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/system-preferences.md
 [ebind]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_system_preferences_mac.mm
 [zapp]: https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/appearance/index.ts#L77-L111
 [zcolor]: https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/common/util/get-system-colors.ts#L23-L47
 
-[pinned mirror design]: https://github.com/gyldlab/keld/blob/5de312ec0c8517cbb57733baaebc63e5d9ccd343/docs/specs/gh481-host-pushed-display-theme.md#L363-L375
+[draft mirror design]: https://github.com/gyldlab/keld/blob/5de312ec0c8517cbb57733baaebc63e5d9ccd343/docs/specs/gh481-host-pushed-display-theme.md#L363-L375
