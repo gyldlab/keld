@@ -192,6 +192,7 @@ fn product_run_labels_follow_the_receipt_state() {
 
 /// gh532 AC8 and gh566 D7: every receipt cell has a record, and no record names a cell
 /// the receipt did not run. Without the coverage check, cell B would score as a pass.
+/// The receipt names each cell one time.
 #[test]
 fn product_run_covers_exactly_the_receipt_cells() {
     let corpus = product();
@@ -214,6 +215,14 @@ fn product_run_covers_exactly_the_receipt_cells() {
     assert!(matches!(
         corpus.validate_product_run(&unverified, &both, V1_RECORDS_AS_OF),
         Err(CorpusError::UncoveredProductRecord { .. })
+    ));
+    let a_twice = ProductReceipt {
+        state: ProfileState::Unverified,
+        cells: &keys(&corpus, &[0, 0]),
+    };
+    assert!(matches!(
+        corpus.validate_product_run(&a_twice, &both[..1], V1_RECORDS_AS_OF),
+        Err(CorpusError::DuplicateProductReceiptCell { .. })
     ));
     let a_and_b = keys(&corpus, &[0, 3]);
     let covered = ProductReceipt {

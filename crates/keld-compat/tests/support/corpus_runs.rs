@@ -162,6 +162,14 @@ impl Corpus {
             });
         }
         self.check_run_identity(records, receipt.cells.is_empty())?;
+        // The loops below test membership only, so a repeated cell would pass.
+        let mut seen = BTreeSet::new();
+        if let Some(cell) = receipt.cells.iter().find(|cell| !seen.insert(*cell)) {
+            return Err(CorpusError::DuplicateProductReceiptCell {
+                corpus_id: self.id.clone(),
+                cell: format!("{}/{}", cell.operation_id, cell.oracle_id),
+            });
+        }
         for record in records {
             self.check_record(record)?;
             if !receipt.cells.contains(&key_of(record)) {
