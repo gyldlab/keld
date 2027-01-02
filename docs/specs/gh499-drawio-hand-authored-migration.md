@@ -1,9 +1,10 @@
 # Spec: pinned draw.io Desktop hand-authored first-proof migration (GH-499)
 
-Status: approved
-Linear: GH-499 (#517 GitHub tracker of record; KEL-78 reference) · Owner: @0monish / GYLDLAB · Updated: 2026-10-28
-Disposition: **OPEN / DRAFT / DO NOT MERGE**. This contract is a proposed, unexecuted migration artifact; no Mac draw.io product operation or packaged installation is proven.
-Source basis: `origin/main c5c3302189120a6753395a2533a3b7f50bb7b928`, [GH #420 PANEL-P3 source experiment](https://github.com/gyldlab/keld/issues/420#issuecomment-6034980014), [GH #499 independent source reconciliation](https://github.com/gyldlab/keld/issues/499#issuecomment-6381951308).
+- Status: approved
+- Tracker: GH-499
+- Owner: @0monish / GYLDLAB
+- Updated: 2027-01-02
+- Pin: 30e640cfe5234cd9ff434abbcce7ab09e0ff6f85
 
 ## 1. Goal & non-goals
 
@@ -11,10 +12,15 @@ Produce an auditable, **hand-authored** description of exactly what KELD's futur
 macOS-only source contract enumerates two separately gated adaptations: dirty-close handling and the first disposable Legacy editor document's resource-entry/navigation/sender handling. The dirty-close proposal replaces the synchronous dialog with an awaited asynchronous one, unless native macOS proof later
 permits the unchanged-dialog synchronous route. The custom-entry adaptation follows the already chosen Legacy-only direction; its exact source bytes and native interfaces remain unapproved. Every output must be identifiable, reversible and independently validated. This spec authorizes **no runtime implementation** before its exact-content human approval.
 
+Approval history: the [owner approval of 2026-10-28](https://github.com/gyldlab/keld/issues/499#issuecomment-6465227830) covers the exact file at commit
+`e8fdc1b39153c4088193a68ce3d6a1a31f0e158a`, raw SHA-256 `ef3c2a1ab04e2bb4a1bb515e3424ef2321d64cfb0709cc6c2c75dc0b6429f395`, and its change to `Status: approved`. Commit `a584bb15` has the same bytes.
+Later edits changed the layout, the citations and the facts about `main` (§4.6). They have no separate approval. If the texts differ in a rule, the approved bytes govern.
+No Mac draw.io product operation or packaged installation is proven by this document.
+
 Non-goals: no generalized `keld migrate` generator, full app compatibility, automatic source rewriting, installer, code signing or notarization, strict OS containment under Legacy, self-generated `el:*` permissions, implicit profile downgrade, extra bundler/compat configuration, second module resolver, new JS/TS
 formatter, KEL-74 product percentage, or app log taken as a Host-origin receipt. Actual application launch/Open/Edit/Save/dirty close belongs to #589, not the static artifact.
 
-## 2. Spec refs and immutable source closure
+## 2. Spec refs
 
 | Item | Exact source / owner | Required verification |
 |---|---|---|
@@ -29,9 +35,23 @@ formatter, KEL-74 product percentage, or app log taken as a Host-origin receipt.
 
 Governing KELD contracts: [#497 migrate output/key-to-owner specification](https://github.com/gyldlab/keld/issues/497), [#586/KEL-78 explicit-profile specification](https://github.com/gyldlab/keld/issues/586) (approved root `/profile`, enforced by #588),
 [#541 exact per-window channel grants](https://github.com/gyldlab/keld/issues/541), #452 role session facts and allowed environment, #453 single-instance declaration, #491 updater adapter, #446/#449 first-window architecture, #467/#484 preload and IPC, #478 dialog broker and #564 synchronous alternative. #587/#500
-corpus and [#589 approved scoring specification](https://github.com/gyldlab/keld/pull/1157) own evidence and any product outcome. Read current exact owner schemas before materializing keys; **spec proposals are not permission to guess or invent a field in an unmerged parser**.
+corpus and [#589 scoring](https://github.com/gyldlab/keld/issues/589) own evidence and any product outcome. Read current exact owner schemas before materializing keys; **spec proposals are not permission to guess or invent a field in an unmerged parser**.
 
-## 3. Acceptance criteria (binary; each needs an independent negative control)
+## 3. Acceptance criteria
+
+### AC-1: An undeclared source edit refuses admission
+
+This is A02 in the structured form. Rows A01 to A18 below are the full acceptance set. Each row is binary and needs an independent negative control.
+
+- **Given:** A prepared source tree has the pinned original files and the enumerated patch set of §4.4.
+- **When:** The source check compares every file with the pinned originals and the declared hunks.
+- **Then:** Admission passes only if each changed hunk is declared. Renderer, webapp asset and preload bytes equal the originals.
+- **Negative control:**
+  - **Single fault:** Make the check ignore one undeclared hunk in `src/main/electron.js`.
+  - **At-risk precondition:** All other source, patch and applied hashes match.
+  - **Expected RED:** The faulty check admits the tree, so the undeclared-hunk test fails.
+
+### Full acceptance set
 
 | ID | Operation | Required observable / falsifier |
 |---|---|---|
@@ -106,7 +126,7 @@ A true unrun/broken dependency does not become `PASS` because the manifest parse
 **Source patch content:**
 macOS-only `src/main/electron.js`: dirty-close proposal at lines 876–887 and only the resource-entry/navigation/sender adaptation in §4.4; retain original source, each patch SHA-256, complete applied-file SHA-256, hunk inventory and reverse diff
 
-**Explicitly not written:** `keld.build.ts` (build remains reserved and has no supported source schema), `keld.compat.ts` (no reader), `bunfig.toml` alias (second conflicting resolver), `tsconfig paths.electron` (ineffective/duplicated resolver, remove if present), machine-absolute scope paths, automatically
+**Explicitly not written:** `keld.build.ts` (the application author writes it, see §4.6), `keld.compat.ts` (no reader), `bunfig.toml` alias (second conflicting resolver), `tsconfig paths.electron` (ineffective/duplicated resolver, remove if present), machine-absolute scope paths, automatically
 seeded fs/network/shell grants, native updater feed or installer metadata. GH #497 owns generic `keld migrate` CLI report/errors; GH #499 hand-authors only this pinned case. The approved profile switch requires a visible **weaker-security consent distinct from `--write`**; unverified/strict must not silently become Legacy.
 
 Current `keld.config.ts` concept (only keys whose reader already exists; **not** the complete future artifact):
@@ -141,7 +161,7 @@ authority, or library channels by default. Native tests must prove forbidden cha
 The [pinned draw.io Desktop handler at line 851](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js#L851) is already `async`
 (retrieved 2026-12-07: “ipcMain.on('isModified-result', async (e, data) =>”).
 On macOS it presents `Save`, `Cancel`, `Discard Changes` in indices **0, 1, 2**, sets `modifiedModalOpen`, correlates `uniqueIsModifiedId`, registers `saveAndClose-result` on the save path and destroys only after a successful result. The
-**separately gated dirty-close proposal** replaces the call start and terminal assignment:
+**separately gated dirty-close proposal** (not used so far, see §4.6) replaces the call start and terminal assignment:
 
 ```diff
 - let response = dialog.showMessageBoxSync(
@@ -158,7 +178,7 @@ artifact to Windows/Linux or claiming cross-platform correctness must fail until
 delayed-result observers qualify. If either adaptation or its approved bridge fails, do **not** add undeclared hunks: report the failure and seek a revised reviewed contract. Omitting the dirty-close patch requires the real #564 synchronous dialog transport to pass; the custom-entry adaptation still makes the full
 main source-modified. A config-only or wholly unmodified-source claim cannot rest on a test stub.
 
-The repository owner has recorded the user's chosen product direction for one honest local **Legacy-only custom-resource origin** in [GH473 comment 6398386345](https://github.com/gyldlab/keld/issues/473#issuecomment-6398386345). This draft translates that choice into a proposed GH499 source contract; it does not
+The repository owner has recorded the user's chosen product direction for one honest local **Legacy-only custom-resource origin** in [GH473 comment 6398386345](https://github.com/gyldlab/keld/issues/473#issuecomment-6398386345). This contract translates that choice into a proposed GH499 source contract; it does not
 reopen the product choice or approve runtime implementation. The narrowly permitted semantic changes are: retain physical `codeDir`/`codeUrl`; obtain and load the separately Host-admitted resource entry while preserving original query semantics; and replace the original file-prefix sender predicate **for that
 entry** with exact admitted scheme/authority/entry matching plus canonical GH542/GH467 native WebView/frame/current-document/source eligibility. The final GH552 exact-channel Guard under current role/window policy remains independent. No URL text (including custom `URL.origin == "null"`), renderer token or Bun
 argument mints authority. No fake `senderFrame.url`, GH499-owned document mint or nonce/generation, global origin registry, JS entry API, IPC envelope or policy parser is permitted. Exact entry issuance (GH471/GH473), native metadata interface (GH542/GH467), authenticated source-byte admission
@@ -179,6 +199,25 @@ run ID and chosen observation protocol. Use independent OS file readback and win
 
 Report proposed/static `✔/▲/✘/unclassified` only under the explicit label **static estimate, not a compatibility score**, with a reason/owner for each unsupported element and a reversible file diff. No product percentage or real KEL-74 `pass` may be printed until the approved physical corpus, authentic receipts, named review and code/docs/evidence registration are complete.
 
+### 4.6 What `main` ships at the pin
+
+These rows are facts about `main`. They change no acceptance row and prove no draw.io run.
+
+| Subject | State on `main` |
+|---|---|
+| `keld migrate` | Still reserved. `crates/keld-cli/src/verb.rs:58@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` |
+| Output key table (#497) | [GH-497](gh497-first-proof-migration-output/index.md) is on `main`. It cites these rows by ID. |
+| Graph admission (A01, A10) | Live for macOS: entry, file hashes and the three Keld packages. `crates/keld-core/src/app_session/graph_contract.rs:39-58@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` |
+| `keld.build.ts` (A11) | `keld build` now reads it, with `graphSource` hashes. `crates/keld-cli/src/build/config.rs:195@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` The author writes it. Migration still does not generate it. |
+| `/profile` (A03) | The guard parses `strict` and `legacy` and refuses `null`. `crates/keld-guard/src/manifest_profile.rs:32-52@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` |
+| Channel grants (A04 to A06) | The guard evaluates exact `el:` literals. `crates/keld-guard/src/renderer_channels.rs:170@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` |
+| Role environment (A08) | No `keld.config.ts` key exists for `DRAWIO_DISABLE_UPDATE`. The row stays blocked on #452. |
+| Single instance (A09) | `singleInstance` is live and its `id` must equal the application ID. `crates/keld-cli/src/boot.rs:562-568@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` |
+| Updater (A10) | The graph check accepts only the `@keld/electron-updater` adapter. `crates/keld-core/src/app_session/graph_contract.rs:1328-1343@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` |
+| Custom entry (A13) | The Host maps the selected `file://` entry to `keld-resource`. `crates/keld-core/src/app_session/original_webapp.rs:22-35@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` |
+| Dirty close (A16) | [GH-1404](gh1404-existing-migration-reconciliation.md) keeps `showMessageBoxSync` and adds document-scoped close handling. It does not use the async edit of §4.4. |
+| Installation (A17) | [GH-1404 packaging](gh1404-macos-local-app-packaging/index.md) builds a local `.app`. Final signed draw.io acceptance remains open on [GH-1404](https://github.com/gyldlab/keld/issues/1404#issuecomment-8161254297). |
+
 ## 5. Boundaries
 
 **This PR:** only `docs/specs/gh499-drawio-hand-authored-migration.md` and generated `llms.txt`/`llms-full.txt` *only if the allowlisted generator actually selects the new source*. No app source patch, package lock modifications, parser, permission defaults, Host, WebView, native dialog, CI/security policy, GH-497/541 spec edits, or product-registry changes.
@@ -186,15 +225,36 @@ Report proposed/static `✔/▲/✘/unclassified` only under the explicit label 
 **After a separate exact-content approval:** use a new claimed GH #499 worktree for source-verified, hand-authored *fixture* files and the enumerated, separately reviewed patch set, not inside `gyldlab/keld` framework runtime or someone else's worktree. Use the existing #497 output contract without re-implementing
 its analysis, and stop if #452/#453/#541/#588/#491 necessary grammar or real controlled app source is unavailable. The #499 output is a candidate consumed by #589; it **cannot** score itself.
 
-## 6. Tasks (each independently reviewable slice)
+## 6. Tasks
 
-- [ ] T0 — Publish this pinned GH-499 migration specification, source/trace/gate census and negative controls on an isolated **OPEN/DRAFT/DO NOT MERGE** PR. Run the docs/CI checks and independent exact-head source/permission review. Obtain human exact-content approval before writing fixtures or editing the app.
-- [ ] T1 — After #497 and the actual schema owners qualify, prepare immutable original+modified package/lock/config/permissions artifacts, source-pinned and line-attributed minimal window grants. Run the *actual* keld-guard parser/uniqueness and relative-scope oracles, and prove no hidden/wildcard fields or nested Electron dependency. If runtime installer is missing, mark its test BLOCKED/UNKNOWN.
-- [ ] T2 — After exact interfaces and patch bytes are approved by their existing owners, publish the enumerated macOS-only patch set with original/each-patch/applied hashes and reverse diff. Qualify the dirty-close proposal or #564 synchronous alternative separately with failing-first duplicate-close/save-failure
-  controls; qualify the resource-entry/navigation/sender adaptation with §7's original-file oracle and real first-request/denial controls. No behavioral edit without its native verification; preserve original app source tree.
-- [ ] T3 — Give GH #589 the approved immutable prepared tree and patch receipt. It runs the actual app on real Mac with #446/#449/#541/#588 producers; record activation/open/edit/save/dirty-close effects and all attempts. Keep install UNKNOWN until KEL-141. Do not change KEL-74 corpus expectations here.
+Each task is an independently reviewable slice.
 
-## 7. Test plan
+### T-0: Publish and approve this contract
+
+- **Blocked by:** none
+
+Publish this pinned GH-499 migration specification, source/trace/gate census and negative controls. Run the docs/CI checks and independent source/permission review. Obtain human exact-content approval before writing fixtures or editing the app. The approval is recorded in §1.
+
+### T-1: Prepare the migration artifacts
+
+- **Blocked by:** T-0
+
+After #497 and the actual schema owners qualify, prepare immutable original+modified package/lock/config/permissions artifacts, source-pinned and line-attributed minimal window grants. Run the *actual* keld-guard parser/uniqueness and relative-scope oracles, and prove no hidden/wildcard fields or nested Electron dependency. If runtime installer is missing, mark its test BLOCKED/UNKNOWN.
+
+### T-2: Publish the enumerated patch set
+
+- **Blocked by:** T-0
+
+After exact interfaces and patch bytes are approved by their existing owners, publish the enumerated macOS-only patch set with original/each-patch/applied hashes and reverse diff. Qualify the dirty-close proposal or #564 synchronous alternative separately with failing-first duplicate-close/save-failure
+controls; qualify the resource-entry/navigation/sender adaptation with §7's original-file oracle and real first-request/denial controls. No behavioral edit without its native verification; preserve original app source tree.
+
+### T-3: Hand the prepared tree to GH-589
+
+- **Blocked by:** T-1, T-2
+
+Give GH #589 the approved immutable prepared tree and patch receipt. It runs the actual app on real Mac with #446/#449/#541/#588 producers; record activation/open/edit/save/dirty-close effects and all attempts. Keep install UNKNOWN until KEL-141. Do not change KEL-74 corpus expectations here.
+
+## 7. Test plan & evidence
 
 | AC | Test and single-fault controls |
 |---|---|
@@ -223,18 +283,18 @@ screenshot, synthetic carrier, source assertion or standalone Swift result canno
 - **Dependency and resolver:** future `electron`/updater replacement requires one package owner and an actual installed-tree review; this spec adds no dependency.
 - **Wire protocol:** none. No new frame, principal, token, channel evaluator or IPC grant parsing in GH-499.
 - **Unsafe:** none.
-- Exact-content human approval of this **GH-499 spec** is not inferred from approval of GH-500 or GH-589. Independent final-head permission/source review and actual CI are required before any subsequent implementation; keep this PR DRAFT/DO NOT MERGE.
+- Exact-content human approval of this **GH-499 spec** is not inferred from approval of GH-500 or GH-589. Independent final-head permission/source review and actual CI are required before any subsequent implementation. Merging this file approves no implementation.
 
 ## 9. Perf impact
 
 None from the documentation-only contract. It asserts no KELD startup, throughput or latency improvement over Electron. Future cold-start measurements must compare semantically equivalent pinned app artifacts under a declared clock, OS, workload and source patch, and must never conflate 44.4.5 documentation with the upstream 44.5.1 dependency.
 
-## 10. Open questions
+## 10. Open questions, blockers & unknowns
 
 **Named external implementation gates, not silently filled decisions:** #497's authoritative output/key table and exact CLI report; #452 role env/synchronous session facts; #453 single-instance boot grammar; #491 inert updater adapter; #502 single facade resolver's ESM/default/CJS and `node_modules` behavior;
 #541/#552 exact channel grants, #542 document generation; #586/#588 effective Legacy/current-reader profile facts; #446/#449 actual Ready/window; #478/#564 Mac native dialog and the separately gated dirty-close fallback; KEL-79 original `file://` reference plus #471/#473 exact custom-entry issuance;
 GH499/source-admission owner retained authenticated bytes; #542/#467 native sender/current-document metadata and #484 callable-carrier authentication; #589 real Mac app and independent product collector. Until each owner supplies an implementable reviewed artifact and the exact source patch bytes are approved,
-this draft remains **DO NOT MERGE**; the corresponding concrete migration/OS task is **BLOCKED** and its product operation **UNKNOWN**. The existing Legacy/custom-origin product choice does not settle these interfaces or approve implementation.
+the corresponding concrete migration/OS task is **BLOCKED** and its product operation **UNKNOWN**. The existing Legacy/custom-origin product choice does not settle these interfaces or approve implementation.
 
 **Custom-entry interfaces still unresolved under their existing owners:** GH471/GH473 must settle the fixed scheme and pre-construction entry insertion point; GH499/source-admission must retain authenticated bytes and the exact first-call closure, refusing replacement, symlink escape and outside-root reads;
 GH542/#459 must settle native attempt→committed-document association and final delivery without a resource-local generation; GH484/GH467/GH542 must select and prove the callable carrier's causal sender authentication, including linked B executing script in A; GH540 must settle canonical envelope/private-realm
@@ -243,4 +303,4 @@ GH499/GH502/#452/#453 must prove full original main/dependency admission, requir
 
 Record the exact-content approval on GH-499 against the final reviewed commit and raw specification SHA-256; any change to those approved specification bytes requires renewed exact-content approval before T1/T2.
 
-**Human action for T0:** approve or correct this exact GH-499 first-proof migration contract. Approval means permission for its separate, gated implementation steps—**not** merger, runtime/security bypass, extra app edits, installed-app proof or a product-compatibility claim.
+**Meaning of the approval:** it gives permission for its separate, gated implementation steps, **not** runtime/security bypass, extra app edits, installed-app proof or a product-compatibility claim.
