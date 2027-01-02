@@ -3,10 +3,14 @@
 //! registered target once with the live KEL-237 command lines and admits a cell only
 //! when its exact case passed once. It holds no test function, and it needs the owner
 //! module `corpus_manifest` beside it at the crate root.
-// Each including target uses a different subset of this module (keld-ipc precedent).
-#![allow(dead_code)]
-// Typed rejections come from the owner's `CorpusError` (see its module note).
-#![allow(clippy::result_large_err)]
+#![allow(
+    dead_code,
+    reason = "each including target uses a different subset of this module"
+)]
+#![allow(
+    clippy::result_large_err,
+    reason = "typed rejections come from the owner's `CorpusError`"
+)]
 
 use std::process::Command;
 

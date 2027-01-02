@@ -17,16 +17,16 @@ import type { EchoRequest, EchoResponse } from "./echo.generated.ts";
 
 import {
   APP_LINK_IO_DEADLINE_MS,
-  ECHO_CHANNEL,
-  LIFECYCLE_CHANNEL,
-  WorkerLink,
   decodePostcardStringAt,
   decodeVarint,
+  ECHO_CHANNEL,
   encodePostcardString,
   encodeVarint,
-  kipcError,
-  quitAndCloseLink,
   type KeldCallError,
+  kipcError,
+  LIFECYCLE_CHANNEL,
+  quitAndCloseLink,
+  WorkerLink,
 } from "./kipc-transport.ts";
 
 /** Postcard encoding of `EchoRequest`: struct-as-tuple, field order = declaration order. */
