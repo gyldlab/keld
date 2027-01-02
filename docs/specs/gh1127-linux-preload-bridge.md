@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1127
 - Owner: Monish Khandelwal (@0monish, approval pending)
-- Updated: 2026-11-05
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -23,28 +23,29 @@ This document proposes future work. It does not enable a renderer capability.
 ## 2. Spec refs
 
 FACT: Linux currently creates its application view through the guarded media builder.
-Sources: `crates/keld-wv/src/webkitgtk/mod.rs:516` and `crates/keld-wv/src/media.rs:289`.
+Sources: `crates/keld-wv/src/webkitgtk/mod.rs:543` and `crates/keld-wv/src/media.rs:340`.
 The listed source path installs no Linux app-owned isolated preload runtime.
-FACT: The canonical renderer decoder accepts v1 Bind and numeric Invoke.
-Source: `crates/keld-wv/src/wv_link.rs:40`.
-This is not a named Electron send/event implementation.
+FACT: The canonical renderer decoder accepts Bind, numeric Invoke, named Send and Consumed.
+Source: `crates/keld-wv/src/wv_link.rs:58`.
+The Linux backend installs no route to it.
 
 FACT: The Linux lockfile selects Wry 0.56.1, webkit2gtk 2.0.2 and JavaScriptCore bindings 1.1.2.
-Sources: `Cargo.lock:3733`, `Cargo.lock:3230` and `Cargo.lock:1427`.
+Sources: `Cargo.lock:3926`, `Cargo.lock:3341` and `Cargo.lock:1436`.
 Native WebKitGTK version and session type must be recorded during future execution.
 
 FACT: Governing sources are `docs/architecture/03-security.md:8`,
-`docs/architecture/04-electron-compat.md:63` and `docs/architecture/05-webview-and-native.md:167`.
+`docs/architecture/04-electron-compat.md:100` and `docs/architecture/05-webview-and-native.md:165`.
 The architecture's bridge sketch is a destination, not Linux qualification.
 
 FACT: Cross-owner inputs are pinned here for review:
 
-- Preload/source contract: #1155 `docs/specs/gh484-macos-app-preload.md:84@0ad15d8df9897620bcad9c923b9b3f6aa224a982`.
-- Source-authentication requirements: #1155 `docs/specs/gh484-macos-app-preload.md:122@0ad15d8df9897620bcad9c923b9b3f6aa224a982`.
+- Preload wrapper, built for macOS: `packages/@keld/electron/src/preload-runtime.ts:908`.
+- Source authentication, built for macOS: `crates/keld-wv/src/wkwebview/macos_bridge.rs:104`.
 - Document/realm owner: #1192 `docs/specs/gh542-native-document-dual-world-binding.md:121@c889a0f054b89de9b838a1a3451238cf638f86e2`.
 - Literal grant owner: #1123 `docs/specs/gh541-channel-grants-navigation.md:101@3b879e40ff33aaf1b27ef49153f5e97aeb50cc68`.
-- Single carrier: #1122 `docs/specs/gh540-compat-ipc.md:326@16b00a2e388449c4525a30913937bc2f6e11c472`.
-- Single codec: #1190 `docs/specs/gh544-endpoint-value-codec.md:7@0437c9104077e6a52c9128e4367e91c57937b22a`.
+- Single carrier: `crates/keld-ipc/src/compat_control.rs:59`.
+- Single codec: `docs/specs/gh544-endpoint-value-codec/index.md:11`.
+- Early page calls: `docs/specs/gh545-document-sized-messages.md:64`.
 
 FACT: GH-542 explicitly leaves Linux provenance unqualified at that pinned revision.
 Source: #1192 `docs/specs/gh542-native-document-dual-world-binding.md:153@c889a0f054b89de9b838a1a3451238cf638f86e2`.
@@ -116,15 +117,15 @@ All criteria below are targets. No native pass is claimed by this specification.
   - **At-risk precondition:** The visible wrapper's first-inline call reaches method dispatch. Source, document, role and grant gates remain valid.
   - **Expected RED:** The required genuine effect is absent. The positive application-effect oracle fails even when refusal is safe and correct.
 
-### AC-7: Refuse early work without retaining or replaying it
+### AC-7: Keep early page calls bounded and deliver each once
 
 - **Given:** The page-visible API exists, but native document or Bun-role admission is not complete.
-- **When:** Call a required method before admission, then complete admission and call it again explicitly.
-- **Then:** The early call follows the shared refusal contract with zero retained work. Only the fresh call can produce an effect.
+- **When:** Call a required method before admission, then complete admission.
+- **Then:** The call waits in the page runtime, in order and within its call limit, then runs once. The native side retains nothing before admission.
 - **Negative control:**
-  - **Single fault:** Enqueue the early call for replay after admission.
-  - **At-risk precondition:** Keep admission closed until the early call is observed at its owner, then open the gate.
-  - **Expected RED:** The early operation appears in the post-admission effect transcript or retains a charged queue entry.
+  - **Single fault:** Let the native side accept and keep a call before document admission.
+  - **At-risk precondition:** Keep admission closed until the early call is made, then observe the native owner.
+  - **Expected RED:** The native owner holds a charged entry before admission.
 
 ### AC-8: Revoke stale delivery and keep one aggregate credit owner
 
@@ -217,8 +218,8 @@ Reject symlinks and normalized aliases as that owner's first-proof contract requ
 Hold an immutable snapshot through the window lifetime. Capture additionalArguments and canonical process facts at construction.
 Never reopen a checked source by its display path.
 
-FACT: The pinned GH-484 wrapper has a closed module map and an empty preload environment.
-Source: #1155 `docs/specs/gh484-macos-app-preload.md:84@0ad15d8df9897620bcad9c923b9b3f6aa224a982`.
+FACT: The macOS wrapper has a closed module map and an empty preload environment.
+Source: `packages/@keld/electron/src/preload-runtime.ts:908`.
 Reuse those exact definitions. Do not add a Linux-specific module map or fake process facts.
 That wrapper's process object is distinct from GH-570's main-role process object.
 Missing canonical facts refuse initialization. Browser source, environment and credentials cannot fill the gap.
@@ -229,9 +230,8 @@ The native callback copies bounded data only. No native handle, role token or ex
 
 ### D-5: Keep first-inline publication separate from effect admission
 
-FACT: The pinned GH-484 first-proof scope describes a fixed four-method page facade.
-Its transport and genuine callable binding remain blocked at that revision.
-Source: #1155 `docs/specs/gh484-macos-app-preload.md:110@0ad15d8df9897620bcad9c923b9b3f6aa224a982`.
+FACT: The macOS page facade has four methods.
+Source: `packages/@keld/electron/src/preload-runtime.ts:65`.
 This draft does not approve a Linux substitute.
 
 GH-467 owns the page method table, nested callbacks and allowed caller semantics.
@@ -240,9 +240,9 @@ Native document-start injection is not proof of relative app/page publication or
 AC-6 must test both registration orders and the first actual inline script.
 Freeze any route only after B-2 closes. Neither a static method shape nor a DOM handshake proves genuine callable identity.
 
-Before source, document, role and grant admission, retain zero compatibility calls.
-Follow the shared public return and private refusal contract. Do not invent a retry or readiness queue.
-If required app startup calls arrive too early, leave product acceptance blocked.
+Before source, document, role and grant admission, the native side retains zero compatibility calls.
+The page runtime holds early calls in order, within its call limit (GH-545).
+Reuse that rule. Do not add a second queue, a retry or a replay.
 A safe refusal is not proof that the unmodified app works.
 
 ### D-6: One transport, one identity owner, explicit teardown
@@ -330,7 +330,7 @@ Shared-owner prerequisites cannot substitute for this adapter's integrated accep
 | AC-4 | GH-552/Core/Bun | One permitted effect and zero denied-literal handler entries |
 | AC-5 | GH-484 wrapper | Exact resolver behavior, missing-fact refusal and empty environment |
 | AC-6 | GH-467/GH-484 | Actual method registration and first-inline caller transcript in both orders |
-| AC-7 | Shared early admission | Zero retained early work and one explicit fresh-call effect |
+| AC-7 | Shared early admission | Zero native retention before admission and one effect for each waiting call |
 | AC-8 | GH-540/lifetime owner | Aggregate retained work, once-only release and healthy successor |
 | AC-9 | GH-567/GH-1129 | Real app/preload/Host/Bun effects with shipping-registration deletion |
 
@@ -346,6 +346,7 @@ Static JavaScript visibility, screenshots and generated receipts cannot replace 
 - **n:** One repository snapshot. Zero native executions.
 - **Environment:** Cloud review workspace using GitHub and official API/source documents.
 - **Limits:** This proves source shape and documented API availability only. It proves no native realm, frame, source or product acceptance.
+- **Recheck:** Repository rows were read again at `Pin` on 2027-01-02. The macOS preload runtime is now on main.
 
 ### E-2: Required Linux native evidence
 
@@ -413,7 +414,7 @@ These producer prerequisites must not require this adapter. T-2 and T-4 prove ac
 
 - **Status:** open
 - **Owner:** GH-540/GH-465/GH-543/GH-541/GH-542/GH-552 owners, coordinated by Monish Khandelwal.
-- **Impact:** Blocks T-3 and all named compatibility sends/events. The current v1 decoder cannot supply this contract.
+- **Impact:** Blocks T-3 and all named compatibility sends/events. The carrier and decoder exist for macOS. No Linux route uses them.
 - **Check:** Pin owner-approved carrier, grant and identity implementations with their independent contract evidence. No Linux adapter proof is required here.
 
 T-3 and T-4 produce permitted and forbidden integrated Host/Bun effect evidence. B-8 gates production delivery on those results.
