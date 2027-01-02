@@ -178,6 +178,8 @@ pub enum CorpusError {
     },
     /// A product run was requested for a non-product corpus.
     NotProductPanel { corpus_id: String },
+    /// A product receipt names the same cell more than once.
+    DuplicateProductReceiptCell { corpus_id: String, cell: String },
     /// A product receipt cell has no record, so the run would be dropped (gh532 AC8).
     MissingProductRecord {
         corpus_id: String,
@@ -197,8 +199,10 @@ pub enum CorpusError {
 }
 
 impl fmt::Display for CorpusError {
-    // One arm per typed rejection, each with its fix guidance; splitting would scatter it.
-    #[allow(clippy::too_many_lines)]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per typed rejection, each with its fix guidance; splitting would scatter it"
+    )]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io { path, error } => write!(
@@ -438,6 +442,10 @@ impl fmt::Display for CorpusError {
             Self::NotProductPanel { corpus_id } => write!(
                 f,
                 "{corpus_id}: product runs exist only for product corpora. Validate harness runs instead."
+            ),
+            Self::DuplicateProductReceiptCell { corpus_id, cell } => write!(
+                f,
+                "{corpus_id}: product receipt repeats cell {cell}. Name each cell one time."
             ),
             Self::MissingProductRecord {
                 corpus_id,
