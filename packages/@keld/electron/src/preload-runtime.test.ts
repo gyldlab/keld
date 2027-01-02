@@ -1143,6 +1143,27 @@ describe("original preload runtime only", () => {
       f.restore();
     }
   });
+  test("a page value has at most 256 keys and values", () => {
+    const f = fixture();
+    try {
+      const page = f.page.electron as {
+        sendMessage: (...args: unknown[]) => void;
+      };
+      // The object counts as one. Each entry counts as one key and one value.
+      const withEntries = (count: number) =>
+        Object.fromEntries(
+          Array.from({ length: count }, (_, i) => [`k${i}`, i]),
+        );
+      expect(() => page.sendMessage(withEntries(128))).toThrow(
+        "key bound exceeded",
+      );
+      expect(f.pageMessages).toHaveLength(0);
+      page.sendMessage(withEntries(127));
+      expect(f.pageMessages).toHaveLength(1);
+    } finally {
+      f.restore();
+    }
+  });
   test("local registration has no send dependency and once removes before reentry", () => {
     const f = fixture();
     try {
@@ -1188,6 +1209,51 @@ describe("original preload runtime only", () => {
       f.event("refresh", [], 5);
       f.event("refresh", [], 6);
       expect(calls).toBe(7);
+    } finally {
+      f.restore();
+    }
+  });
+  test("listener aliases, removal and the event object follow Electron", () => {
+    type Registry = Record<
+      "on" | "addListener" | "removeListener" | "removeAllListeners",
+      (...args: unknown[]) => unknown
+    >;
+    let ipc: Registry | undefined;
+    const f = fixture(undefined, true, true, (load) => {
+      ipc = (load("electron") as { ipcRenderer: Registry }).ipcRenderer;
+    });
+    try {
+      const seen: string[] = [];
+      const events: { sender: unknown; ports: unknown }[] = [];
+      const first = (event: (typeof events)[number], value: string) => {
+        events.push(event);
+        seen.push(`first ${value}`);
+      };
+      const second = (_event: unknown, value: string) =>
+        seen.push(`second ${value}`);
+      const consumed = { disposition: { status: "consumed" } };
+      const unheard = { disposition: { status: "no-listener" } };
+
+      // Each method returns ipcRenderer, and the listeners run in order.
+      expect(ipc!.addListener("news", first)).toBe(ipc);
+      expect(ipc!.on("news", second)).toBe(ipc);
+      expect(f.event("news", ["a"], 1)).toMatchObject(consumed);
+      expect(seen).toEqual(["first a", "second a"]);
+      expect(events[0]!.sender).toBe(ipc);
+      expect(events[0]!.ports).toEqual([]);
+
+      expect(ipc!.removeListener("news", first)).toBe(ipc);
+      f.event("news", ["b"], 2);
+      expect(seen.slice(2)).toEqual(["second b"]);
+
+      // With a name, only the listeners of that name go.
+      ipc!.on("other", second);
+      expect(ipc!.removeAllListeners("news")).toBe(ipc);
+      expect(f.event("news", ["c"], 3)).toMatchObject(unheard);
+      expect(f.event("other", ["d"], 4)).toMatchObject(consumed);
+      ipc!.removeAllListeners();
+      expect(f.event("other", ["e"], 5)).toMatchObject(unheard);
+      expect(seen.slice(3)).toEqual(["second d"]);
     } finally {
       f.restore();
     }
