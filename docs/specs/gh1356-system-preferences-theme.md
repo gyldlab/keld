@@ -12,7 +12,8 @@ Zettlr's AppearanceProvider must be able to register for a macOS system-theme ch
 
 ## 2. Spec refs
 
-[Tracker and dependency map](https://github.com/gyldlab/keld/issues/1356), [host observation #481](https://github.com/gyldlab/keld/issues/481), [effective appearance #558](https://github.com/gyldlab/keld/issues/558) ([screen and theme spec](gh558-screen-theme-extensions.md)), [closed draft mirror design](https://github.com/gyldlab/keld/blob/5de312ec0c8517cbb57733baaebc63e5d9ccd343/docs/specs/gh481-host-pushed-display-theme.md).
+[Tracker and dependency map](https://github.com/gyldlab/keld/issues/1356), [host observation #481](https://github.com/gyldlab/keld/issues/481), [effective appearance #558](https://github.com/gyldlab/keld/issues/558) ([screen and theme spec](gh558-screen-theme-extensions.md)),
+[closed draft mirror design](https://github.com/gyldlab/keld/blob/5de312ec0c8517cbb57733baaebc63e5d9ccd343/docs/specs/gh481-host-pushed-display-theme.md).
 [Compatibility policy](../architecture/04-electron-compat.md), [principal boundary](../architecture/03-security.md), existing export surface `packages/@keld/electron/src/index.ts:136`.
 
 Upstream [Electron API][edoc] and [macOS binding][ebind] establish numeric subscription IDs, callback arguments, unsubscribe by ID and RGBA output. [Zettlr's constructor][zapp] uses the OS event and the effective-theme event for different purposes. [Its color helper][zcolor] catches failures and supplies its own fallback.
@@ -153,7 +154,8 @@ The supported callback carries the exact event name. Never forward a distributed
 string in the other two argument positions as a documented projected payload. Do not claim full parity for listeners that inspect metadata. For null, the pinned
 Electron binding supports all senders/names. Return an inert handle and record the divergence; never grant a wildcard.
 
-Choose the canonical unsupported-member error (`KELD-COMPAT-013`, `packages/@keld/electron/src/unsupported.ts:59`) for getAccentColor until an independently approved accent fact exists. The Zettlr source calls this inside a try/catch and owns the fallback value. Fabricating a color in KELD would hide missing support. An eventual native RGBA cell must verify byte order, alpha, and absence of a hash prefix.
+Choose the canonical unsupported-member error (`KELD-COMPAT-013`, `packages/@keld/electron/src/unsupported.ts:59`) for getAccentColor until an independently approved accent fact exists. The
+Zettlr source calls this inside a try/catch and owns the fallback value. Fabricating a color in KELD would hide missing support. An eventual native RGBA cell must verify byte order, alpha, and absence of a hash prefix.
 
 No new native observer, framework-level configuration or persisted registration. The admitted main role owns handlers. The Host owns system facts, role eligibility, and the existing stream. There are no new renderer or generic notification permissions. A second Cocoa observer or separate app-link subscription for each subscriber fails the single-owner contract.
 
