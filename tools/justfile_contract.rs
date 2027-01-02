@@ -166,7 +166,7 @@ mod justfile_contract_tests {
 ci: policy fmt-check && deny
 
 [parallel]
-policy: atomic-protocol mermaid-ci
+policy: agents-md mermaid-ci
 
 mermaid-ci:
     true
@@ -184,7 +184,7 @@ loop: loop gate
     fn grouping_recipes_expand_in_order_and_gates_stay_leaves() {
         assert_eq!(
             expanded_gates(JUSTFILE, "ci"),
-            Some(vec!["atomic-protocol", "mermaid-ci", "fmt-check", "deny"])
+            Some(vec!["agents-md", "mermaid-ci", "fmt-check", "deny"])
         );
     }
 
@@ -192,7 +192,7 @@ loop: loop gate
     fn a_flat_recipe_lists_its_own_dependencies() {
         assert_eq!(
             expanded_gates(JUSTFILE, "policy"),
-            Some(vec!["atomic-protocol", "mermaid-ci"])
+            Some(vec!["agents-md", "mermaid-ci"])
         );
     }
 
@@ -206,7 +206,7 @@ loop: loop gate
     fn a_trailing_comment_names_no_gate() {
         assert_eq!(
             expanded_gates(
-                "ci: fmt-check # audit-docs atomic-protocol
+                "ci: fmt-check # audit-docs agents-md
 ",
                 "ci"
             ),

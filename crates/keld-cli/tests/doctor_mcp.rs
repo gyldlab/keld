@@ -1,6 +1,10 @@
 //! Integration tests for `keld doctor --json` and `keld mcp` (KEL-42).
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are assertion oracles"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
@@ -76,6 +80,61 @@ fn doctor_json_emits_findings_array_matching_library() {
             lib_f.error.is_some(),
             "error presence mismatch for {}",
             lib_f.label
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_json_uses_one_bun_probe_for_output_and_exit_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = empty_path_dir();
+    let probe = bin.path().join("bun");
+    std::fs::write(
+        &probe,
+        r#"#!/bin/sh
+[ "$1" = --version ] || exit 64
+count=0
+if [ -f probe-count ]; then
+    IFS= read -r count < probe-count
+fi
+printf '%s\n' "$((count + 1))" > probe-count
+code=$KELD_DOCTOR_PROBE_FIRST
+if [ "$count" -gt 0 ]; then
+    code=$((1 - code))
+fi
+if [ "$code" -eq 0 ]; then
+    printf '1.4.4\n'
+fi
+exit "$code"
+"#,
+    )
+    .expect("write Bun version probe");
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700))
+        .expect("make probe executable");
+
+    for first_exit in [0, 1] {
+        let cwd = tempfile::tempdir().expect("probe cwd");
+        let project = create_project(cwd.path(), "app").expect("create isolated project");
+        let output = Command::new(keld_bin())
+            .args(["doctor", "--json"])
+            .current_dir(&project)
+            .env("PATH", bin.path())
+            .env("KELD_DOCTOR_PROBE_FIRST", first_exit.to_string())
+            .output()
+            .expect("spawn doctor");
+        let value: Value = serde_json::from_slice(&output.stdout).expect("parse findings");
+        let findings = value.as_array().expect("findings array");
+        let bun = findings
+            .iter()
+            .find(|item| item["label"] == "bun")
+            .expect("Bun finding");
+        assert_eq!(bun["ok"].as_bool(), Some(first_exit == 0));
+        assert_eq!(output.status.code(), Some(first_exit));
+        assert_eq!(
+            std::fs::read_to_string(project.join("probe-count")).expect("read probe count"),
+            "1\n"
         );
     }
 }
@@ -212,6 +271,13 @@ fn mcp_missing_subcommand_exits_2() {
 }
 
 #[test]
+fn mcp_discovery_only_eof_exits_successfully() {
+    let response = mcp_request("server/discover", &serde_json::json!({}));
+    assert_eq!(response["id"], 2, "{response}");
+    assert_eq!(response["result"]["resultType"], "complete", "{response}");
+}
+
+#[test]
 fn mcp_server_discover_advertises_versions_and_identity() {
     let response = mcp_request(
         "server/discover",
@@ -236,6 +302,41 @@ fn mcp_server_discover_advertises_versions_and_identity() {
             "version": env!("CARGO_PKG_VERSION")
         })
     );
+}
+
+#[test]
+fn mcp_legacy_initialize_negotiates_only_handshake_versions() {
+    // MCP 2026-07-28 replaced initialize with per-request metadata.  A client
+    // that still sends initialize must negotiate 2025-11-25, not claim to
+    // have negotiated a stateless version by using a legacy handshake.
+    for requested in ["2025-11-25", "2026-07-28"] {
+        let response =
+            mcp_request_with_lifecycle("tools/list", &serde_json::json!({}), Some(requested));
+        assert_eq!(response["id"], 2);
+        // Session-mode results use the legacy tools/list grammar.  Modern
+        // stateless results add resultType and cache controls instead.
+        assert!(response["result"].is_object(), "{requested}: {response}");
+        assert_eq!(response["result"]["resultType"], Value::Null, "{response}");
+        assert_eq!(response["result"]["ttlMs"], Value::Null);
+        assert_eq!(response["result"]["cacheScope"], Value::Null);
+        let tools = response["result"]["tools"]
+            .as_array()
+            .expect("legacy tool list");
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0]["name"], "keld_doctor");
+        assert_eq!(tools[1]["name"], "keld_docs_search");
+        assert_eq!(tools[2]["name"], "keld_permissions_explain");
+    }
+}
+
+#[test]
+fn mcp_modern_2026_request_without_required_meta_is_rejected() {
+    // A modern request missing required version/capabilities must not inherit
+    // authenticated session privileges from a made-up default.
+    let response = mcp_request("tools/list", &serde_json::json!({"_meta": {}}));
+    assert_eq!(response["id"], 2, "{response}");
+    assert_eq!(response["error"]["code"], -32602, "{response}");
+    assert!(response["result"].is_null(), "no tools on invalid metadata");
 }
 
 #[test]
@@ -309,6 +410,98 @@ fn mcp_doctor_matches_cli_json_over_stdio() {
         assert!(finding["label"].is_string(), "{finding}");
         assert!(finding["ok"].is_boolean(), "{finding}");
         assert!(finding["detail"].is_string(), "{finding}");
+    }
+}
+
+#[test]
+fn doctor_profile_text_exit_json_and_mcp_agree_for_actual_cli_processes() {
+    let dir = tempfile::tempdir().expect("owned project root");
+    create_project(dir.path(), "app").expect("stock scaffold");
+    let project = std::fs::canonicalize(dir.path().join("app")).expect("canonical project");
+    let policy = project.join("keld.permissions.jsonc");
+
+    for (case, source, ok, code, detail_fragment) in [
+        ("absent", None, true, None, "no profile selected"),
+        (
+            "legacy",
+            Some(r#"{"profile":"legacy"}"#),
+            true,
+            None,
+            "legacy — zero-authority claim forfeited",
+        ),
+        (
+            "strict",
+            Some(r#"{"profile":"strict"}"#),
+            false,
+            Some("KELD-GUARD011"),
+            "requested strict",
+        ),
+        (
+            "invalid",
+            Some(r#"{"profile":null}"#),
+            false,
+            Some("KELD-GUARD005"),
+            "KELD-GUARD005",
+        ),
+    ] {
+        match source {
+            Some(bytes) => std::fs::write(&policy, bytes).expect("test-owned manifest"),
+            None => assert!(!policy.exists(), "stock scaffold has no profile manifest"),
+        }
+
+        let human = Command::new(keld_bin())
+            .arg("doctor")
+            .current_dir(&project)
+            .output()
+            .expect("spawn real text doctor");
+        let json = Command::new(keld_bin())
+            .args(["doctor", "--json"])
+            .current_dir(&project)
+            .output()
+            .expect("spawn real JSON doctor");
+        let findings: Value =
+            serde_json::from_slice(&json.stdout).expect("CLI returned JSON findings");
+        let array = findings
+            .as_array()
+            .expect("doctor JSON must remain an array");
+        let profile = array
+            .iter()
+            .find(|finding| finding["label"] == "security_profile")
+            .expect("real CLI must include profile finding");
+        assert_eq!(profile["ok"].as_bool(), Some(ok), "{case}: {profile}");
+        let detail = profile["detail"].as_str().expect("string detail");
+        assert!(detail.contains(detail_fragment), "{case}: {detail}");
+        assert_eq!(
+            profile.pointer("/error/code").and_then(Value::as_str),
+            code,
+            "{case}: {profile}"
+        );
+        if case != "invalid" {
+            assert!(detail.contains("runtime admission not performed"), "{case}");
+        }
+        let mark = if ok { "ok" } else { "FAIL" };
+        let expected_line = format!("[{mark}] security_profile — {detail}");
+        let human_text = std::str::from_utf8(&human.stdout).expect("text doctor UTF-8");
+        assert!(
+            human_text
+                .lines()
+                .any(|line| line == expected_line.as_str()),
+            "{case}: {human_text}"
+        );
+        let exit = i32::from(
+            !array
+                .iter()
+                .all(|finding| finding["ok"].as_bool() == Some(true)),
+        );
+        assert_eq!(human.status.code(), Some(exit), "{case}: {human_text}");
+        assert_eq!(json.status.code(), Some(exit), "{case}: {findings}");
+
+        let response = mcp_tools_call(&serde_json::json!({
+            "name": "keld_doctor",
+            "arguments": { "project_root": project.clone() }
+        }));
+        assert_eq!(response["result"]["resultType"], "complete", "{case}");
+        assert_eq!(response["result"]["structuredContent"], findings, "{case}");
     }
 }
 
@@ -516,10 +709,21 @@ fn mcp_tools_call(params: &Value) -> Value {
     mcp_request("tools/call", params)
 }
 
-/// Initialize a 2026-07-28 stdio MCP session and send one request.
+/// Send one stateless 2026-07-28 stdio request with required per-request
+/// metadata; legacy initialize is a separate, explicitly tested path.
 ///
 /// Awaits complete newline-delimited JSON-RPC frames (no sleep).
 fn mcp_request(method: &str, params: &Value) -> Value {
+    mcp_request_with_lifecycle(method, params, None)
+}
+
+/// The optional legacy path must never agree to a stateless 2026 protocol
+/// through initialize; modern callers always provide a complete request meta.
+fn mcp_request_with_lifecycle(
+    method: &str,
+    params: &Value,
+    legacy_initialize: Option<&str>,
+) -> Value {
     // Drive newline-delimited JSON-RPC over stdio — await complete response lines,
     // never sleep (AGENTS.md anti-flake).
     let mut child = Command::new(keld_bin())
@@ -559,45 +763,37 @@ fn mcp_request(method: &str, params: &Value) -> Value {
         }
     });
 
-    let init = serde_json::json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2026-07-28",
-            "capabilities": {},
-            "clientInfo": { "name": "keld-test", "version": "0.0.1" }
-        }
-    });
-    writeln!(stdin, "{init}").expect("write init");
-    stdin.flush().expect("flush");
-    let init_resp = read_json_line(&line_rx, &mut child);
-    assert_eq!(init_resp["id"], 1, "{init_resp}");
-    assert_eq!(
-        init_resp["result"]["protocolVersion"], "2026-07-28",
-        "{init_resp}"
-    );
-    assert_eq!(init_resp["result"]["serverInfo"]["name"], "keld");
-    assert_eq!(
-        init_resp["result"]["serverInfo"]["version"],
-        env!("CARGO_PKG_VERSION")
-    );
+    if let Some(version) = legacy_initialize {
+        assert_legacy_initialize(&mut stdin, &line_rx, &mut child, version);
+    }
 
-    let initialized = serde_json::json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/initialized"
-    });
-    writeln!(stdin, "{initialized}").expect("write initialized");
-
+    let mut request_params = params.clone();
+    if legacy_initialize.is_none() {
+        let object = request_params
+            .as_object_mut()
+            .expect("modern MCP params must be a JSON object");
+        object.entry("_meta").or_insert_with(|| {
+            serde_json::json!({
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "keld-test", "version": "0.0.1"
+                },
+                "io.modelcontextprotocol/clientCapabilities": {}
+            })
+        });
+    }
     let call = serde_json::json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": method,
-        "params": params
+        "params": request_params
     });
     writeln!(stdin, "{call}").expect("write call");
     stdin.flush().expect("flush");
     let resp = read_json_line(&line_rx, &mut child);
+    if legacy_initialize.is_none() && resp["error"].is_object() {
+        assert_modern_bootstrap_completes(&mut stdin, &line_rx, &mut child);
+    }
 
     drop(stdin);
     let status = child.wait().expect("wait for mcp serve");
@@ -608,4 +804,79 @@ fn mcp_request(method: &str, params: &Value) -> Value {
         String::from_utf8_lossy(&stderr_buf)
     );
     resp
+}
+
+fn assert_legacy_initialize(
+    stdin: &mut impl Write,
+    lines: &mpsc::Receiver<std::io::Result<String>>,
+    child: &mut Child,
+    requested_version: &str,
+) {
+    // A legacy request must never agree to a stateless 2026 version.
+    let init = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": requested_version,
+            "capabilities": {},
+            "clientInfo": { "name": "keld-test", "version": "0.0.1" }
+        }
+    });
+    writeln!(stdin, "{init}").expect("write legacy init");
+    stdin.flush().expect("flush legacy init");
+    let init_resp = read_json_line(lines, child);
+    assert_eq!(init_resp["id"], 1, "{init_resp}");
+    assert_eq!(
+        init_resp["result"]["protocolVersion"], "2025-11-25",
+        "no modern protocol can be negotiated by a legacy initialize: {init_resp}"
+    );
+    assert_eq!(init_resp["result"]["serverInfo"]["name"], "keld");
+    assert_eq!(
+        init_resp["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized"
+        })
+    )
+    .expect("write legacy initialized");
+}
+
+fn assert_modern_bootstrap_completes(
+    stdin: &mut impl Write,
+    lines: &mpsc::Receiver<std::io::Result<String>>,
+    child: &mut Child,
+) {
+    // Discovery and rejected bootstrap requests leave the transport open.
+    // A valid first non-discover request must then establish modern lifecycle
+    // before EOF, without treating a failed initialization as success.
+    let valid = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "tools/list",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "io.modelcontextprotocol/clientInfo": {
+                    "name": "keld-test", "version": "0.0.1"
+                }
+            }
+        }
+    });
+    writeln!(stdin, "{valid}").expect("write post-bootstrap modern request");
+    stdin.flush().expect("flush post-bootstrap request");
+    let accepted = read_json_line(lines, child);
+    assert_eq!(accepted["id"], 3, "{accepted}");
+    assert_eq!(accepted["result"]["resultType"], "complete", "{accepted}");
+    assert_eq!(
+        accepted["result"]["tools"].as_array().map(Vec::len),
+        Some(3),
+        "{accepted}"
+    );
 }

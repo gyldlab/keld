@@ -1,22 +1,6 @@
 /** Internal decode/apply/dispatch owner; not an application export (GH-531 §4.d). */
-import {
-  linkError,
-  stateApply,
-  stateSlots,
-  type WorkerLink,
-} from "../../kipc/src/transport.ts";
-
-/** Framework-owned facts; each production source requires its own heap/alias review. */
-export interface MirrorSource<Fact> {
-  /** An admitted host-event channel from the generated channel constants. */
-  readonly channel: number;
-  /** Decodes once in the state phase; unknown or malformed facts throw. */
-  decode(payload: Uint8Array): Fact;
-  /** Synchronous mirror mutation only, with no application callbacks. */
-  apply(fact: Fact): void;
-  /** Application callbacks, invoked only by the existing event dispatcher. */
-  dispatch(fact: Fact): void;
-}
+import { linkError, stateApply, stateSlots, type WorkerLink } from "@keld/kipc";
+import type { MirrorSource } from "./types/link.ts";
 
 /**
  * Install before requesting the host subscription/replay (GH-531 criterion 20).
@@ -33,6 +17,7 @@ export function attachMirror<Fact>(
   const decode = source.decode;
   const apply = source.apply;
   const dispatch = source.dispatch;
+  const released = source.released;
   // Existing ring admission bounds pending + currently dispatched facts. These
   // private own slots never append/shift or expose storage to application code.
   const capacity = link.stateFactCapacity;
@@ -59,7 +44,7 @@ export function attachMirror<Fact>(
       );
     }
   });
-  link.onEvent(channel, () => {
+  const takeAndDispatch = (): Fact => {
     if (count === 0) {
       throw linkError(
         "KELD-IPC-005",
@@ -73,5 +58,14 @@ export function attachMirror<Fact>(
     head = (head + 1) % capacity;
     count -= 1;
     stateApply(dispatch, source, [fact]);
-  });
+    return fact;
+  };
+  if (released === undefined) {
+    link.onEvent(channel, takeAndDispatch);
+  } else {
+    link.onEventAfterRingRelease(channel, () => {
+      const fact = takeAndDispatch();
+      return () => stateApply(released, source, [fact]);
+    });
+  }
 }
