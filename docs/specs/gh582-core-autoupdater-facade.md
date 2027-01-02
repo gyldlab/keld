@@ -42,7 +42,7 @@ calls QuitAndInstall again, so multiplicity/close-veto behavior requires a nativ
 shared macOS/MSIX ordering claim. Windows/MSIX explicitly error for check-before-feed. macOS check uses the native updater
 pointer; absent-feed observation remains unknown without the requested run. macOS invalid serverType throws TypeError. Upstream Windows and MSIX `getFeedURL` return the URL that `setFeedURL` stored, or an
 empty string. These are source receipts, not executed native results. On main, `@keld/electron` exports no `autoUpdater`.
-Ordinary `app.quit()` honours a `before-quit` veto (`packages/@keld/electron/src/app.ts:342-352`), but the full GH-451 choreography
+Ordinary `app.quit()` honours a `before-quit` veto (`packages/@keld/electron/src/app.ts:342-353`), but the full GH-451 choreography
 is not qualified (`packages/@keld/electron/src/app.ts:407-412`).
 
 All proposed API, schema, ownership and permission changes below are future contracts.

@@ -31,7 +31,7 @@ autoUpdater, bypassing an unapproved installation mode, launching a legacy insta
 - [Never-grantable update authority](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/03-security.md)
 - [Current guard capability/evaluation owner](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-guard/src/lib.rs)
 - [Existing IPC channel table](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-ipc/src/channel_table.rs)
-- Inert adapter on main: `packages/@keld/electron-updater/src/app-updater.ts:115-153`
+- Inert adapter on main: `packages/@keld/electron-updater/src/app-updater.ts:108-135`
 - [Inert adapter specification, not on main](https://github.com/gyldlab/keld/blob/a46299fc4b562424aedb175f60bd906144130c5c/docs/specs/gh491-inert-electron-updater-adapter.md)
 - [electron-updater6.8.9 AppUpdater](https://github.com/electron-userland/electron-builder/blob/bed3a9c421a8a05c49f36a2af5d7ae3598cb1b95/packages/electron-updater/src/AppUpdater.ts)
 - [electron-updater6.8.9 BaseUpdater](https://github.com/electron-userland/electron-builder/blob/bed3a9c421a8a05c49f36a2af5d7ae3598cb1b95/packages/electron-updater/src/BaseUpdater.ts)
