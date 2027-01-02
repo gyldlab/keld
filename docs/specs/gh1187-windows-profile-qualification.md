@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1187
 - Owner: Monish Khandelwal (0monish), with the existing Windows runtime and KEL-78 profile owners
-- Updated: 2026-12-31
-- Pin: 9ad098959dd9c3c22a873b9de3b0af2e51772305
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 ## 1. Goal & non-goals
 
@@ -180,14 +180,14 @@ PR #1120 and PR #1319 closed without merge. FACT: their content landed as the ap
 
 | Label | Fact and source |
 |---|---|
-| FACT | The boot reader parses schemas 1 to 4 (`crates/keld-core/src/app_session/boot_contract.rs:151`, `:186`). |
+| FACT | The boot reader parses schemas 1 to 4 (`crates/keld-core/src/app_session/boot_contract.rs:156`, `:193`). |
 | FACT | Windows and Linux primaries refuse any declared profile with `KELD-CORE-034` (`crates/keld-core/src/app_session/profile_preflight.rs:86`). |
 | FACT | Profile disclosure and the forfeit line are macOS-only (`crates/keld-core/src/app_session/profile_preflight.rs:105`). |
 | FACT | The forfeit text has one owner (`crates/keld-guard/src/manifest_profile.rs:9`). Uncontained admission refuses Strict (`crates/keld-guard/src/admit.rs:569`). |
 | FACT | Prepared commands are `Direct` or Linux-only `LinuxStrict` (`crates/keld-runtime/src/lib.rs:696`). |
-| FACT | Host installs its death Job before app startup (`crates/keld-host/src/main.rs:95`). |
+| FACT | Host installs its death Job before app startup (`crates/keld-host/src/main.rs:91`). |
 | FACT | Job creation sets and reads back exactly kill-on-close with no breakaway (`crates/keld-runtime/src/windows_job.rs:2502`, `:2519`). |
-| FACT | Core creates one session family owner for the Windows primary (`crates/keld-core/src/app_session.rs:4161`). |
+| FACT | Core creates one session family owner for the Windows primary (`crates/keld-core/src/app_session.rs:4213`). |
 | FACT | Family enrollment assigns the spawned `Child` after spawn and before `Spawned` (`crates/keld-runtime/src/windows_job/primary_families.rs:26`, `:147`). |
 | FACT | LPAC is not on the primary route. Its profile `Drop` deletes the registration and frees the SID. No durable grant ledger exists (`crates/keld-runtime/src/windows_lpac.rs:485`). |
 | FACT | Historical W6 probe on Windows 11 and Bun 1.4.4 reported custody, LPAC spawn error 5 and leftover grants. It is not a current-head run. [D1] |
@@ -394,8 +394,8 @@ D-8 records the scope decision. Approval of the amendment stays with its reviewe
 - **Impact:** T-5 cannot publish product evidence. Mechanism evidence from T-3 can proceed.
 - **Check:** an approved GH-587 cell spec, plus a merged collector that rejects a Bun-printed receipt line and accepts the Host record of the same run.
 
-FACT: no collector exists at the pin. `crates/keld-compat/src` has no receipt code, the GH-587 spec is unapproved,
-and receipt-validation PR #1147 is open. A decision cannot replace a missing design, so B-4 stays open.
+FACT: no collector exists at the pin. `crates/keld-compat/src` has no receipt code, and the GH-587 spec is unapproved.
+Merged #1147 added receipt rules to `crates/keld-compat/tests` only. A decision cannot replace a missing design, so B-4 stays open.
 
 ### B-5: Installed Legacy scope
 

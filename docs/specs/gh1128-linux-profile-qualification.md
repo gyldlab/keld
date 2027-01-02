@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1128
 - Owner: Monish Khandelwal (0monish); Linux runtime and shared profile owners keep their scope
-- Updated: 2026-12-31
-- Pin: 9ad098959dd9c3c22a873b9de3b0af2e51772305
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 ## 1. Goal & non-goals
 
@@ -157,11 +157,11 @@ GH-587 owns trusted product receipt collection. Both stay open.
 
 | Label | Fact and source |
 |---|---|
-| FACT | The boot reader parses schemas 1 to 4 (`crates/keld-core/src/app_session/boot_contract.rs:151`). |
+| FACT | The boot reader parses schemas 1 to 4 (`crates/keld-core/src/app_session/boot_contract.rs:156`). |
 | FACT | Linux and Windows primaries refuse any declared profile with `KELD-CORE-034` (`crates/keld-core/src/app_session/profile_preflight.rs:86`). |
-| FACT | Linux direct startup calls `linux_strict_primary_config` (`crates/keld-core/src/app_session.rs:4157`). |
-| FACT | The proved runtime recipe is Ubuntu/Debian x86_64. Other architectures are refused (`crates/keld-core/src/app_session.rs:4587`). |
-| FACT | Strict preparation uses `RoleConfig::linux_strict` with `LinuxStrictProfile` (`crates/keld-runtime/src/role.rs:718`). |
+| FACT | Linux direct startup calls `linux_strict_primary_config` (`crates/keld-core/src/app_session.rs:4209`). |
+| FACT | The proved runtime recipe is Ubuntu/Debian x86_64. Other architectures are refused (`crates/keld-core/src/app_session.rs:4653`). |
+| FACT | Strict preparation uses `RoleConfig::linux_strict` with `LinuxStrictProfile` (`crates/keld-runtime/src/role.rs:722`). |
 | FACT | The strict launcher uses Bubblewrap with a seccomp policy and reports its Landlock layer before the target runs (`crates/keld-runtime/src/linux_strict.rs:6`, `:45`). |
 | FACT | Guard admission allows Unverified and Legacy, and Strict checks its proof catalog (`crates/keld-guard/src/admit.rs:549`). |
 
