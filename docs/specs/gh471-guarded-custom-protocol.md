@@ -1,267 +1,336 @@
 # Spec: Host-owned custom schemes and guarded Bun response production
-Status: draft
-Tracker: GH-471 (#517) · Owner: @0monish (exact approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
-Publication: grouped future documentation; do not merge or implement from this draft.
+
+- Status: draft
+- Tracker: GH-471
+- Owner: Monish Khandelwal (@0monish, exact approval pending)
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 ## 1. Goal & non-goals
 
-Define protocol.handle for the default Session as one guarded route from a current native document to its authenticated Bun
-producer and back. Host construction fixes scheme names; the existing resource adapter owns native request admission, response
-delivery and retirement.
+Define `protocol.handle` for the default Session as one guarded route.
+The route goes from a current native document to its authenticated Bun producer and back.
+Host construction fixes scheme names.
+The existing resource adapter owns native request admission, response delivery and retirement.
+This draft approves no implementation.
 
-Non-goals: General protocol work stays next-milestone work. It does not gate GH473's narrow built-in resource scheme. No
-file/http/https interception, hardening opt-out, service worker support, arbitrary partition, new filesystem grant, Strict virtual
-Node-fs implementation, or cross-platform support claim.
+Non-goals:
+
+- General protocol work stays next-milestone work. It does not gate the narrow built-in resource scheme of GH-473.
+- No file, http or https interception, hardening opt-out, service worker support or arbitrary partition.
+- No new filesystem grant, Strict virtual Node-fs implementation or cross-platform support claim.
 
 ## 2. Spec refs
 
-- [Owning issue GH-471](https://github.com/gyldlab/keld/issues/471).
-- [Architecture 03](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md).
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md).
-- [Current exports](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/index.ts).
-- [Guarded native builder](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/media.rs).
-- [Resource adapter draft](https://github.com/gyldlab/keld/blob/8e8ec354f03e01b15a043d74a361e263967ef496/docs/specs/gh473-macos-resource-origin.md).
+- [Owning issue GH-471](https://github.com/gyldlab/keld/issues/471). Tracker of record under #517.
+- `docs/architecture/03-security.md` owns principals and enforcement.
+- `docs/architecture/05-webview-and-native.md:206` marks the resource path as a destination contract.
+- `docs/architecture/05-webview-and-native.md:28` sketches `register_scheme`. `crates/keld-wv/src/engine.rs:8` omits it from v0.
+- [Resource adapter draft](https://github.com/gyldlab/keld/blob/8e8ec354f03e01b15a043d74a361e263967ef496/docs/specs/gh473-macos-resource-origin.md). It is not on main.
 - [Fixed scheme reservation](https://github.com/gyldlab/keld/issues/471#issuecomment-6396933045).
-- [Default Session owner](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md).
-- [Retained filesystem owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel130-retained-filesystem.md).
+- [Default Session draft](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md). It is not on main.
+- `docs/specs/kel130-retained-filesystem.md` owns the retained filesystem broker.
 - [Electron protocol oracle](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/protocol.md).
 - [Original Zettlr producer](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/util/custom-protocols.ts).
 
-Verified source facts and limits: The pinned main export has no protocol or session. Architecture 05 explicitly distinguishes the
-destination register_scheme sketch from the live engine API. The pinned Zettlr safe-file producer
-parses/decodeURIComponent-transforms the URL, performs fs.access and fs.readFile, and creates Uint8Array, Blob and Response
-values. That producer can allocate before the adapter sees a response. A transport limit therefore cannot prove a bound on
-arbitrary Bun handler allocation. Raw Bun node:fs bypasses the Host broker in explicit Legacy; no claim of OS containment or
-guarded producer reads follows from this facade.
+FACT: `@keld/electron` exports `session` and no `protocol` (`packages/@keld/electron/src/index.ts:147`).
+FACT: `session.defaultSession.protocol` refuses today and names GH-476 (`packages/@keld/electron/src/session-unsupported.ts:74`).
+This spec would move that member to GH-471.
 
-The design below is proposed where it goes beyond the cited owner's adopted contract. Existing approved scopes stay approved;
-draft publication does not transfer their authority or prove runtime behavior.
+FACT: macOS already has one private Host scheme, `keld-resource` (`crates/keld-core/src/app_session/original_webapp.rs:19`).
+The GH-473 handler registers it on a selected `WKWebView` configuration (`crates/keld-wv/src/wkwebview/macos_resource_native.rs:463`).
+It serves verified original files. It has no Bun producer and no app-selected name.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+FACT: The Zettlr producer parses the URL and applies `decodeURIComponent` to the path.
+It then calls `fs.access` and `fs.readFile`, and creates `Uint8Array`, `Blob` and `Response` values.
+Its type table includes images, PDF, MP4 and WebM.
+INFERRED: The producer can allocate before the adapter sees a response.
+A transport limit therefore cannot bound Bun handler allocation.
+Raw Bun `node:fs` bypasses the Host broker in explicit Legacy.
+This facade does not give OS containment or guarded producer reads.
 
-### AC1
+FACT: The Electron oracle says "All methods unless specified can only be used after the `ready` event".
+It says `registerSchemesAsPrivileged` "can only be used before the `ready` event" and "can be called only once".
+Retrieved 2027-01-02.
 
-Given the trusted scheme-name table is frozen, when the native engine is constructed and app code calls
-registerSchemesAsPrivileged before Ready, then only already-listed names with no privilege bits are accepted, at most once; late
-registration, absent names, duplicates and nonempty privilege declarations refuse without mutating the table.
+## 3. Acceptance criteria
 
-Independent negative control: Permit a new name or bypassCSP through the app check; inspect the native registration table, not
-just the return value.
+These are future tests. Each negative control changes one named fault while a legitimate positive remains reachable.
 
-### AC2
+### AC-1: Frozen scheme-name table
 
-Given the admitted default Session is Ready, when protocol.handle registers safe-file and the same Session.protocol is used, then
-both facades address one producer registry. isProtocolHandled reflects actual registration; unhandle removes it for new requests.
-A nonempty partition or protected built-in scheme refuses.
+- **Given:** The trusted scheme-name table is frozen.
+- **When:** App code calls `registerSchemesAsPrivileged` before Ready.
+- **Then:** Only listed names with no privilege bits are accepted, at most once. Late, absent, duplicate or privileged declarations get a typed error that names the config patch. The table does not change.
+- **Negative control:**
+  - **Single fault:** Let the app check accept a new name or `bypassCSP`.
+  - **At-risk precondition:** The call is before Ready and the table was frozen at engine construction.
+  - **Expected RED:** Inspection of the native registration table or the return value shows the widened entry.
 
-Independent negative control: Create an independent registry for Session.protocol; registration through one facade must be visible
-through the other.
+### AC-2: One registry per Session
 
-### AC3
+- **Given:** The admitted default Session is Ready.
+- **When:** `protocol.handle` registers `safe-file` and `Session.protocol` is then used.
+- **Then:** Both facades address one producer registry. `isProtocolHandled` reflects actual registration. `unhandle` removes it for new requests. A nonempty partition or a protected built-in scheme refuses.
+- **Negative control:**
+  - **Single fault:** Create an independent registry for `Session.protocol`.
+  - **At-risk precondition:** Registration happens through one facade and the read through the other.
+  - **Expected RED:** The second facade does not see the registration.
 
-Given raw URL paths containing dot-dot, encoded dot-dot, encoded slash/backslash, malformed escapes or a path outside the approved
-resource scope, when native ingress receives them, then the shared adapter rejects before Bun producer entry and exposes no
-outside-file bytes.
+### AC-3: Rejected paths never reach Bun
 
-Independent negative control: Move the only check after URL normalization or remove one traversal check; use a reachable outside
-marker and a positive allowed sibling.
+- **Given:** An approved resource scope with one allowed file and one reachable outside marker.
+- **When:** Native ingress receives encoded slash or backslash traversal, a malformed escape or an out-of-scope path.
+- **Then:** The adapter rejects before Bun producer entry and exposes no outside-file bytes. Dot-dot forms that reach the adapter reject in the same way.
+- **Negative control:**
+  - **Single fault:** Remove one traversal check, or move the only check after URL normalization.
+  - **At-risk precondition:** The test input reaches the adapter with its encoded form intact (U-1).
+  - **Expected RED:** The Bun handler observes the request or returns the outside marker.
 
-### AC4
+### AC-4: Current document only
 
-Given two current native views and a retired document, when requests carry a foreign, fabricated or stale view/document
-correlation, then the Host rejects before producer dispatch or response delivery.
+- **Given:** Two current native views and one retired document.
+- **When:** Requests carry a foreign, fabricated or stale view or document correlation.
+- **Then:** The Host rejects before producer dispatch or response delivery.
+- **Negative control:**
+  - **Single fault:** Trust a request-supplied view ID, or omit the final current-document check.
+  - **At-risk precondition:** A held response belongs to a retired document.
+  - **Expected RED:** The independent destination observer sees the retired response.
 
-Independent negative control: Trust a request-supplied view id or omit the final current-document check; a retired response must
-fail its independent destination/effect observer.
+### AC-5: Exact size limit
 
-### AC5
+- **Given:** An approved bounded response lane with the proposed 8 MiB maximum.
+- **When:** A body has exactly the maximum, or one byte more.
+- **Then:** The exact body arrives intact. The larger one ends with a named size refusal, never a successful truncation. An unavailable large-body transport refuses explicitly.
+- **Negative control:**
+  - **Single fault:** Truncate the larger body and report success.
+  - **At-risk precondition:** The producer returns one byte over the maximum.
+  - **Expected RED:** Native delivered bytes and completion class differ from the independent fixture hash and refusal.
 
-Given an approved bounded response lane, when a body has exactly the selected 8 MiB maximum or one more byte, then the exact-limit
-body is delivered intact and the excess request ends with a named size refusal, never successful truncation. An unavailable
-large-body transport refuses explicitly.
+### AC-6: Held work stays charged
 
-Independent negative control: Truncate the excess body and report success; compare the native delivered bytes and completion class
-to an independent fixture hash.
+- **Given:** Concurrent requests across views and role turnover.
+- **When:** Cancellation or local rejection occurs while native delivery is held.
+- **Then:** Retained adapter records and bytes stay charged against the view and session totals until actual release. A stale completion cannot release another request.
+- **Negative control:**
+  - **Single fault:** Refund on caller rejection, or reset totals at role restart.
+  - **At-risk precondition:** Native callbacks are held while more requests arrive.
+  - **Expected RED:** An independent count of retained owners exceeds the charged total.
 
-### AC6
+### AC-7: Original Zettlr resources
 
-Given concurrent requests across views and role turnover, when cancellation or local rejection occurs while native delivery is
-held, then retained adapter records and bytes remain charged against the approved view/session aggregate until actual release;
-stale completions cannot release another request.
+- **Given:** The original `safe-file` producer and a macOS Legacy workspace fixture.
+- **When:** The recorded Zettlr resource call sites run.
+- **Then:** Allowed images and PDFs have correct bytes, status and MIME type. Out-of-scope resources refuse visibly. No blanket filesystem grant is added.
+- **Negative control:**
+  - **Single fault:** Replace the producer with a constant `Response`, or remove Host resource admission.
+  - **At-risk precondition:** The fixture has real allowed content and an outside marker.
+  - **Expected RED:** Rendered content differs, or the outside marker loads.
 
-Independent negative control: Refund on caller rejection or reset aggregate counters at restart; independently count retained
-callback/body owners while submitting further requests.
+### AC-8: Replacement and loss
 
-### AC7
+- **Given:** An admitted request.
+- **When:** `unhandle`, handler replacement or Bun loss occurs before the old producer responds.
+- **Then:** That response cannot reach a successor registration or a new document. The native request ends once. A new healthy request succeeds.
+- **Negative control:**
+  - **Single fault:** Key pending work only by scheme name.
+  - **At-risk precondition:** A replacement producer registers while the old request is pending.
+  - **Expected RED:** The old response satisfies the replacement producer's request.
 
-Given the original safe-file producer and a macOS Legacy workspace fixture, when the recorded Zettlr resource call sites execute,
-then allowed images/PDFs have correct bytes, status and MIME while outside-scope resources refuse visibly. No blanket filesystem
-grant is introduced.
+### AC-9: Privilege cells need receipts
 
-Independent negative control: Replace the producer with a constant Response or remove Host resource admission; original rendered
-content and the outside marker must discriminate both faults.
+- **Given:** Each documented `CustomScheme` privilege on each engine.
+- **When:** The compatibility table is recorded.
+- **Then:** Each cell is supported by an exact native receipt, an explicit divergence or refusal, or UNKNOWN. Registration alone proves no storage, fetch, relative URL or service worker behavior.
+- **Negative control:**
+  - **Single fault:** Mark all privilege cells supported when scheme registration succeeds.
+  - **At-risk precondition:** A native storage or fetch witness runs for a cell.
+  - **Expected RED:** The witness fails the claimed cell.
 
-### AC8
+### AC-10: Deferred surface refuses
 
-Given unhandle, handler replacement or Bun loss races with an admitted request, when its old producer responds, then that response
-cannot reach a successor registration or new document. The native request terminates once and a healthy newly admitted request
-succeeds.
-
-Independent negative control: Key pending work only by scheme name; an old response must not satisfy a replacement producer's
-request.
-
-### AC9
-
-Given each documented CustomScheme privilege on each engine, when recording the compatibility table, then every cell is supported
-by an exact native receipt, an explicit divergence/refusal or UNKNOWN. Registration alone does not prove storage, fetch, relative
-URLs or service workers.
-
-Independent negative control: Mark all privilege cells supported when the scheme registration succeeds; a native storage/fetch
-witness must fail this claim.
-
-### AC10
-
-Given deprecated register/intercept APIs, unsupported methods/body streams, or unqualified Range semantics, when invoked in this
-first tranche, then they refuse with the owning typed diagnostic and zero new producer/native effect.
-
-Independent negative control: Silently map an interceptFileProtocol call onto the admitted scheme or read an unsupported native
-upload body before rejecting.
+- **Given:** This first tranche.
+- **When:** App code uses a deprecated `register*` or `intercept*` method, an unsupported method or body stream, or Range.
+- **Then:** Each refuses with the owning typed diagnostic and causes no new producer or native effect.
+- **Negative control:**
+  - **Single fault:** Map `interceptFileProtocol` onto the admitted scheme, or read an unsupported upload body before rejecting.
+  - **At-risk precondition:** The admitted scheme has a registered producer.
+  - **Expected RED:** The producer or native effect counter moves.
 
 ## 4. Design
 
-### 4.1 One table and one adapter
+### D-1: One table and one adapter
 
-GH471 owns the proposed static scheme-name configuration amendment. Coordinate GH473's fixed reservation in that same table; never
-create two registries for native scheme names. Native registration precedes WebView construction. The table carries names, not
-permissions. No app call changes it at runtime. Reserve engine/Host-owned names so a Bun handler cannot replace them.
+GH-471 owns the proposed static scheme-name configuration amendment.
+Coordinate the fixed GH-473 reservation in that same table. Do not create two registries for native scheme names.
+Native registration precedes WebView construction.
+The table carries names, not permissions. No app call changes it at runtime.
+Reserve engine and Host-owned names, including `keld-resource`, so a Bun handler cannot replace them.
+`keld migrate` lifts scheme names into this table.
 
-### 4.2 Default Session facade
+### D-2: Default Session facade
 
-Reuse GH553's one exported Session and GH474's per-admitted-generation default identity. Global protocol and
-defaultSession.protocol share one producer registry for that Session. Other partitions remain refused. Follow the pinned
-before-Ready rule only for registerSchemesAsPrivileged; the handle family requires Ready. Propose typed refusal for duplicate
-active handlers; final exact error/argument behavior needs GH554's oracle before approval. A null/invalid handler is not an
-implicit unhandle.
+Reuse the exported Session of GH-553. GH-474 owns its future profile identity.
+Global `protocol` and `defaultSession.protocol` share one producer registry. Other partitions remain refused.
+Apply the before-Ready rule only to `registerSchemesAsPrivileged`. The `handle` family requires Ready.
+Propose a typed refusal for a duplicate active handler.
+The exact error and argument behavior need the GH-554 oracle before approval.
+A null or invalid handler is not an implicit `unhandle`.
+The deprecated `register*` and `intercept*` methods are not facaded in this tranche.
 
-### 4.3 Ingress, authority and producer reads
+### D-3: Ingress, authority and producer reads
 
-The resource adapter binds the native requesting view, document and scheme entry before parsing or copying attacker-controlled
-body/metadata. Reuse its qualified pre-conversion gate; the public Wry callback alone does not bound earlier work. Accept GET
-without upload body in the first tranche; reject unsupported methods/streams before reading them. Preserve the raw lexical
-evidence required to reject encoded traversal before canonical URL processing erases it. Reuse the guard's parser/matcher and
-retained filesystem owner; do not introduce a second path grammar.
+The resource adapter binds the native requesting view, document and scheme entry before it parses or copies request data.
+Reuse its qualified pre-conversion gate. The public Wry callback alone does not bound earlier work.
+Accept GET without an upload body in the first tranche. Reject other methods and streams before reading them.
+Keep the raw URL evidence that reaches the adapter, so encoded traversal is rejected before further decoding.
+Reuse the guard parser and matcher and the retained filesystem owner. Do not add a second path grammar.
 
-### 4.4 Scope limit in Legacy
+### D-4: Scope limit in Legacy
 
-Host resource admission and the producer's filesystem effects are different atoms. The original Zettlr producer uses raw node:fs;
-explicit Legacy does not turn those calls into brokered reads. A passed URL-scope test does not establish retained-object
-confinement or prevent arbitrary Bun reads. Before claiming the issue's host-enforced read-scope acceptance, the existing
-filesystem/migration owners must select and qualify a producer path through their retained broker or approve a precisely narrower
-resource-only claim. Preserve the original caller and report this acceptance blocker; never disguise a monkeypatch as OS
-containment. Strict remains unavailable until its own fs+ owner exists.
+Host resource admission and producer filesystem effects are separate facts.
+The Zettlr producer uses raw `node:fs`. Explicit Legacy does not turn those calls into brokered reads.
+A passed URL-scope test does not prove retained-object confinement and does not prevent arbitrary Bun reads.
+The issue asks for host-enforced read scopes.
+Before that claim, the filesystem and migration owners must qualify a producer path through their retained broker.
+The other option is an approved, narrower resource-only claim.
+Keep the original caller and report this blocker. Do not present a monkeypatch as OS containment.
+Strict remains unavailable until its own filesystem facade exists.
 
-### 4.5 Bounded response choice
+### D-5: Bounded response
 
-Select a bounded stream of existing owner-approved transport records, with an 8 MiB per-response ceiling proposed for this
-tranche, rather than enlarging canonical 4096-byte control messages. Reuse the resource/transport owners' chunk and credit
-contracts; no new virtual-port parser or numerical wire constant is allocated here. Large bodies are unavailable until that
-transport lane is approved and live. Reject oversize with an explicit divergence; never truncate to fit. Range/media seeking
-remains refused until independently specified.
+Use a bounded stream of owner-approved transport records, with a proposed 8 MiB ceiling per response.
+Do not enlarge the 4096-byte compat-control frames (`crates/keld-ipc/src/compat_control.rs:21`).
+Reuse the resource and transport owners' chunk and credit contracts. This draft allocates no parser or wire constant.
+Large bodies are unavailable until that transport lane is approved and live.
+Reject an oversize body with an explicit divergence. Never truncate to fit.
+Range and media seeking remain refused until separately specified.
+FACT: The GH-473 static adapter allows 32 MiB per asset (`crates/keld-wv/src/wkwebview/macos_resource_intake.rs:29`).
 
-### 4.6 Aggregate and completion ownership
+### D-6: Totals and completion ownership
 
-Propose at most eight adapter requests per view lifetime and 32 per Host session, with 16 MiB of total adapter-owned retained body
-backing across those requests. Admission accounts for queues, copies and unquiesced retired work before making an adapter-owned
-copy. The producer's already-created Response and whole-engine allocation remain separately measured/unbounded by this claim.
-Bytes shared by aliases are attributed once, but every additional owned copy is charged. The approved implementation must prove
-backpressure and pre-copy enforcement for each boundary before enabling the lane.
+Propose at most eight active producer requests per view lifetime and 32 per Host session.
+Further admitted tasks wait and hold metadata only, under a task-slot ceiling that T-1 fixes.
+Do not use eight as an admission limit.
+FACT: The GH-473 owner records that WebKit starts every page request at once and never retries a refused one.
+See `crates/keld-wv/src/wkwebview/macos_resource_intake.rs:30`.
+Propose 16 MiB of total adapter-owned retained body backing across active requests.
+Admission counts queues, copies and unquiesced retired work before the adapter makes its own copy.
+The producer `Response` and whole-engine allocation stay outside this bound and are measured separately.
+Shared bytes count once. Every additional owned copy is charged.
+The implementation must prove backpressure and pre-copy enforcement at each boundary before it enables the lane.
 
-### 4.7 Failure and native lifetime
+### D-7: Failure and native lifetime
 
-Use host-minted request/registration incarnations tied to the authenticated role and native document. Keep native handles on the
-UI owner. unhandle removes new admission; old work retains its original identity until completion or proven teardown. A local
-cancel revokes delivery, not native completion. If partial response bytes were already delivered, report failed/incomplete
-transfer with that disposition; no rollback or replay. Retain bounded retirement state until the actual native callback/task
-quiesces, and refuse excess work rather than forgetting it.
+Use Host-minted request and registration incarnations tied to the authenticated role and native document.
+Keep native handles on the UI owner.
+`unhandle` stops new admission. Old work keeps its identity until completion or proven teardown.
+A local cancel revokes delivery, not native completion.
+If partial bytes were delivered, report a failed or incomplete transfer. Do not roll back or replay.
+Keep bounded retirement state until the native task quiesces. Refuse excess work rather than forget it.
 
-### 4.8 Migration and platform evidence
+### D-8: Migration and platform evidence
 
-Retain the original Zettlr path transformation as evidence: drive-letter slash stripping and macOS share-path rewriting are not
-silently adopted as Host authority. Record exact raw and mapped cases, and leave UNC/mounted-share policy with the migration
-owner. macOS is the first proposed lane; WebView2/WebKitGTK, custom-origin storage and each privilege need separate native
-receipts. No Wry-to-native rewrite is required by this document. Existing error/schema owners allocate any new categories and
-channels.
+Record the Zettlr path transformation as evidence.
+Drive-letter slash stripping and macOS share-path rewriting do not become Host authority.
+Record exact raw and mapped cases. The migration owner keeps the UNC and mounted-share policy.
+macOS is the first proposed lane.
+WebView2, WebKitGTK, custom-origin storage and each privilege need separate native receipts.
+Existing error and schema owners allocate new categories and channels.
 
 ## 5. Boundaries
 
-Only this proposed spec and its PR/issue metadata change now. Future implementation spans the existing resource adapter, generated
-transport, protocol facade and migrate configuration producer after each owner's approval. Do not change GH473's initial built-in
-resource behavior, other Session APIs, the frozen permission snapshot, shared wire constants, native backend ownership or active
-worktrees incidentally.
+Future implementation spans the resource adapter, generated transport, protocol facade and migrate producer.
+Each part needs its owner's approval.
+Do not change GH-473 built-in resource behavior, other Session APIs, the frozen permission snapshot or wire constants.
 
-## 6. Tasks (ordered vertical slices)
+## 6. Tasks
 
-### T1
+### T-1: Freeze contracts and oracles
 
-- [ ] Approve the static-table amendment, fixed reservation handoff, GH554 reference cases, resource-versus-producer authority
-resolution and bounded transport contract; publish exact rejected inputs before implementation.
+- **Blocked by:** none
+- Approve the static table, the reservation handoff, the task-slot ceiling and the transport contract.
+- Resolve the resource-versus-producer authority question.
+- Land the GH-554 protocol conformance cells before code, and publish the exact rejected inputs.
 
-### T2
+### T-2: One safe-file vertical path
 
-- [ ] Implement one admitted default-Session safe-file vertical path through the shared native adapter, guard and Bun producer,
-with exact bytes/status/MIME plus traversal/foreign-identity controls.
+- **Blocked by:** T-1, B-1, B-2, B-3, B-4
+- Implement one default-Session `safe-file` path through the adapter, guard and Bun producer.
+- Check exact bytes, status and MIME type, with traversal and foreign-identity controls.
 
-### T3
+### T-3: Lifetime and pressure
 
-- [ ] Add unhandle/replacement, held completion, cancellation, generation turnover and aggregate-pressure cases; prove pre-copy
-admission and native retirement separately.
+- **Blocked by:** T-2
+- Add replacement, held completion, cancellation, generation turnover and pressure cases.
+- Prove pre-copy admission and native retirement separately.
 
-### T4
+### T-4: Original application and engine cells
 
-- [ ] Run original Zettlr resource callers on macOS, record outside-workspace breakage and source-specific path transforms, then
-populate privilege/storage/engine cells only from their actual receipts.
+- **Blocked by:** T-3
+- Run the Zettlr resource callers on macOS. Record out-of-workspace breakage and path transforms.
+- Fill privilege, storage and engine cells only from their receipts.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-Map AC1–AC4 to facade, schema and real native-ingress tests; AC5–AC6 to exact-size/credit/retained-owner controls; AC7 to
-original-app rendering and independent outside markers; AC8 to fenced registration/native completion races; AC9–AC10 to the
-per-engine/reference matrix. Use actual binary bytes rather than JSON length as the transfer oracle. A model proves bookkeeping,
-not Wry's earlier copies or native release. Synchronize on callbacks and held owner barriers; deadlines are kill switches. The
-original producer's multiple body copies must appear in the memory census even though arbitrary Bun allocations are not bounded by
-the adapter contract.
+- AC-1, AC-2, AC-3 and AC-4 use facade, schema and real native-ingress tests.
+- AC-5 and AC-6 use exact-size, credit and retained-owner controls.
+- AC-7 uses original-app rendering and independent outside markers.
+- AC-8 uses fenced registration and completion races.
+- AC-9 and AC-10 use the per-engine and reference matrix.
 
-Every negative control changes one named contract fault while a legitimate positive remains reachable. Native and original-app
-tests above are future acceptance, not runs performed here. Documentation validation checks source pins, complete template
-sections, independently falsifiable criteria, bounds and exact published readback. Hosted CI is reported at the actual PR head.
-This GitHub-only session ran no local hooks, just ci, native test or machine closeout. Official upstream GitHub sources were
-retrieved on 2026-11-06. Context7 and other machine evidence are not claimed; the user's source restriction governs this pass.
+Use actual binary bytes, not JSON length, as the transfer oracle.
+A model test proves bookkeeping, not earlier Wry copies or native release.
+Synchronize on callbacks and held barriers. Deadlines are kill switches only.
+Count the producer's multiple body copies in the memory census.
+No test in this spec has run.
 
 ## 8. Review gates triggered
 
-Public API, permission model and wire protocol. Native unsafe/design gates apply to changed binding seams. Configuration changes
-require their owning schema review. No dependency addition is proposed. All referenced draft dependencies require their own exact
-approval.
+Public API, permission model and wire protocol.
+New native unsafe code needs its own gate. Configuration changes need their schema owner's review.
+No dependency addition is proposed.
 
 ## 9. Perf impact
 
-No measured speed or memory improvement. Separate producer allocation, adapter-owned retention, wire buffers, native consumption
-and actual rendered-resource latency. The proposed caps require corpus pressure evidence and explicit approval; they do not
-establish a whole-process heap bound.
+No speed or memory improvement is claimed.
+Measure producer allocation, adapter retention, wire buffers, native consumption and rendered-resource latency separately.
+The proposed caps need corpus pressure evidence and explicit approval. They bound no whole-process heap.
 
-## 10. Open questions and implementation gates
+## 10. Open questions, blockers & unknowns
 
-1. GH471/GH473/configuration owners: approve one static table and the narrow built-in reservation without making general protocol
-support a first-proof dependency.
+### B-1: Scheme table and reservation
 
-2. Filesystem/migration owners: resolve the original raw node:fs producer versus host-enforced read-scope criterion; an unmodified
-Legacy producer cannot be described as broker-contained.
+- **Status:** open
+- **Owner:** GH-471, GH-473 and configuration owners
+- **Impact:** Blocks native registration of app scheme names.
+- **Check:** Approve one static table and the narrow built-in reservation, without making general protocol support a first-proof dependency.
 
-3. Resource/transport owners: approve the response lane, chunk/credit contract, 8 MiB body and 8/32 request plus 16 MiB
-adapter-retention proposals; prove native pre-conversion admission.
+### B-2: Producer read authority
 
-4. GH554/macOS operator: pin duplicate/invalid-input oracle, original resource inventory, custom-scheme storage and privilege
-receipts; Windows/Linux remain unknown.
+- **Status:** open
+- **Owner:** Filesystem and migration owners
+- **Impact:** Blocks the host-enforced read-scope acceptance of the issue.
+- **Check:** Choose a brokered producer path or a narrower claim. An unmodified Legacy producer is not broker-contained.
 
-Independent review and fixes must bind the actual publication revision. Unavailable native proof remains an acceptance gap, not a
-completed feature or an implicit owner decision.
+### B-3: Response lane and limits
+
+- **Status:** open
+- **Owner:** Resource and transport owners
+- **Impact:** Blocks response delivery.
+- **Check:** Approve the chunk and credit contract, the 8 MiB body, the 8 and 32 active requests and the 16 MiB retention. Prove native pre-conversion admission.
+
+### B-4: Reference and conformance cells
+
+- **Status:** open
+- **Owner:** GH-554 owner and the macOS operator
+- **Impact:** Blocks implementation and every compatibility cell.
+- **Check:** Pin duplicate and invalid-input behavior, the original resource inventory, and storage and privilege receipts. Windows and Linux remain unknown.
+
+### U-1: Engine URL normalization
+
+What the engine changes in a custom-scheme URL before the handler sees it is unmeasured.
+The [WHATWG URL Standard](https://url.spec.whatwg.org/) (retrieved 2027-01-02) says:
+"A double-dot URL path segment must be ".." or an ASCII case-insensitive match for ".%2e", "%2e.", or "%2e%2e"."
+INFERRED: the engine can remove dot-dot forms before native ingress, so a dot-dot-only negative control may not turn RED.
+Check: log the native request URL for each AC-3 input on each engine.

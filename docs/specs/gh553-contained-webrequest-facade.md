@@ -1,238 +1,286 @@
 # Spec: Containment-qualified WebRequest registration facade
-Status: draft
-Tracker: GH-553 (#517) · Owner: @0monish (exact approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
-Publication: grouped future documentation; do not merge or implement from this draft.
+
+- Status: draft
+- Tracker: GH-553
+- Owner: Monish Khandelwal (@0monish, exact approval pending)
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 ## 1. Goal & non-goals
 
-Expose the shared default Session and the two draw.io WebRequest registration methods only within the exact
-Host/package/native-policy scope already adopted by the owner. Accepted calls return undefined, retain/invoke no listener, and
-leave real resource containment/CSP with the Host. All other methods remain typed refusals.
+Expose the shared default Session and the two draw.io WebRequest registration methods.
+Accept them only within the Host, package and native-policy scope that the owner adopted.
+Accepted calls return undefined and retain or call no listener.
+Resource containment and CSP stay with the Host. All other WebRequest methods are typed refusals.
 
-Non-goals: No general request interception, callback emulation, listener registry, arbitrary pattern matching, policy parser,
-copied CSP header, new grant, provider resolver, additional Session identity store or broad enablement on other engines. Existing
-scoped local-test approval remains scoped; publication does not approve production.
+Main already has this facade. This draft records its contract and the acceptance that is still open.
+It approves no new code and no production use.
+
+Non-goals:
+
+- No request interception, callback emulation, listener registry or URL pattern matching.
+- No policy parser, copied CSP header, new grant, provider resolver or second Session identity store.
+- No broad enablement on other engines. The scoped local-test approval stays scoped.
 
 ## 2. Spec refs
 
-- [Owning issue GH-553](https://github.com/gyldlab/keld/issues/553).
-- [Current facade exports](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/index.ts).
-- [Architecture 03](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md).
-- [Architecture 04](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/04-electron-compat.md).
-- [Default Session draft](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md).
-- [Containment resource draft](https://github.com/gyldlab/keld/blob/8e8ec354f03e01b15a043d74a361e263967ef496/docs/specs/gh473-macos-resource-origin.md).
+- [Owning issue GH-553](https://github.com/gyldlab/keld/issues/553). Tracker of record under #517.
+- `packages/@keld/electron/src/session.ts:73` holds the admission and registration code.
+- `docs/architecture/03-security.md` and `docs/architecture/04-electron-compat.md`.
+- `docs/specs/gh553-empty-stylesheet-policy.md` adds the second selector, `original-editor-offline-empty-style`.
+- [Default Session draft](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md). It is not on main.
+- [Containment resource draft](https://github.com/gyldlab/keld/blob/8e8ec354f03e01b15a043d74a361e263967ef496/docs/specs/gh473-macos-resource-origin.md). It is not on main.
 - [Initial D1 adoption](https://github.com/gyldlab/keld/issues/553#issuecomment-6561125416).
 - [Scoped selector and pairing adoption](https://github.com/gyldlab/keld/issues/553#issuecomment-6561790580).
 - [Reported native positive and local integration limit](https://github.com/gyldlab/keld/issues/553#issuecomment-6563380170).
 - [Original draw.io registrations](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/src/main/electron.js).
 - [Electron WebRequest oracle](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-request.md).
-- [Electron Session oracle](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/session.md).
+- [Electron WebRequestFilter](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/structures/web-request-filter.md).
 
-Verified source facts and limits: Pinned main exports app and BrowserWindow, not session. Original draw.io registers
-onHeadersReceived without a filter and onBeforeRequest with a file URL filter before later ipcMain registrations. The later D1
-comments adopted original-editor-offline, the H2 policy, trusted Core window-key binding and an exact copied Host/three-provider
-pairing. A subsequent comment reports a real native positive and allows local test integration; final independent mutation and
-complete original-app/workspace acceptance remain open. These reported receipts are not executions performed by this drafting
-session.
+FACT: Main exports `session` (`packages/@keld/electron/src/index.ts:147`).
+FACT: `session.defaultSession` refuses before Ready (`packages/@keld/electron/src/session.ts:145`).
+FACT: A registration needs the native facade boot, Ready, launch-facts schema 5 or 7 and an original resource policy.
+It also reads the live Source (`packages/@keld/electron/src/session.ts:77`).
+FACT: The facade does not check the selector value, so it accepts under both selectors.
+FACT: The six other methods refuse and name GH-553 (`packages/@keld/electron/src/session.ts:96`).
+FACT: Local model tests cover these branches (`packages/@keld/electron/src/session-web-request.recording.test.ts:56`).
+They are not Host or native qualification.
+FACT: The two draw.io conformance cells still expect `fail` (`crates/keld-compat/fixtures/session-corpus/corpus.json:29`).
 
-The design below is proposed where it goes beyond the cited owner's adopted contract. Existing approved scopes stay approved;
-draft publication does not transfer their authority or prove runtime behavior.
+FACT: Original draw.io registers `onHeadersReceived` without a filter and `onBeforeRequest` with a `file://*` filter.
+It does both inside `app.whenReady`, before later `ipcMain` registrations.
+The D1 comments adopted `original-editor-offline`, the H2 policy, a trusted Core window-key binding
+and an exact copied Host and three-provider pairing.
+A later comment reports a real native positive and allows local test integration.
+Independent mutation and full original-app acceptance remain open. This draft ran none of them.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Each negative control changes one named fault while a legitimate positive remains reachable.
 
-Given one admitted Ready generation, when session.defaultSession, a default WebContents.session and supported empty-partition
-access are read, then they use the same shared Session wrapper and webRequest identity. Premature/unbound access refuses instead
-of selecting a fallback profile.
+### AC-1: One shared Session object
 
-Independent negative control: Create a new Session object per getter or expose it before the authenticated Ready source exists.
+- **Given:** A Ready Bun realm.
+- **When:** `session.defaultSession` and its `webRequest` are read more than once.
+- **Then:** Each read returns the same object. A read before Ready refuses instead of selecting a fallback profile.
+- **Negative control:**
+  - **Single fault:** Create a new Session object per getter, or expose it before Ready.
+  - **At-risk precondition:** The test reads before Ready and twice after Ready.
+  - **Expected RED:** Identity differs, or the early read succeeds.
 
-### AC2
+### AC-2: Original registrations advance
 
-Given the exact qualified D1 scope, when original draw.io registers onHeadersReceived(listener) and onBeforeRequest(filter,
-listener), then both return undefined and execution reaches the immediately following recorder statement.
+- **Given:** The exact qualified D1 scope.
+- **When:** Original draw.io registers `onHeadersReceived(listener)` and `onBeforeRequest(filter, listener)`.
+- **Then:** Both return undefined and execution reaches the next recorder statement.
+- **Negative control:**
+  - **Single fault:** Throw from either accepted method.
+  - **At-risk precondition:** The recorder statement follows directly, with no later `ipcMain` dependency.
+  - **Expected RED:** The next-statement witness does not appear.
 
-Independent negative control: Throw from either accepted method; the next-statement witness must fail independently of later
-ipcMain functionality.
+### AC-3: Nothing retained or called
 
-### AC3
+- **Given:** Accepted registrations and the resource and network probe set.
+- **When:** Allowed and denied probes run.
+- **Then:** Listener calls stay zero and the facade keeps no listener or filter. Host policy still decides resource effects.
+- **Negative control:**
+  - **Single fault:** Store or call a listener.
+  - **At-risk precondition:** The listener has a reachable side effect, and a reference witness does not depend on GC timing.
+  - **Expected RED:** The side effect or retained reference appears.
 
-Given accepted registration and the entire owning resource/network probe set, when allowed/denied probes run, then listener
-invocation count stays zero and the facade retains no listener or filter. Actual Host policy still determines resource effects.
+### AC-4: Unqualified lanes refuse
 
-Independent negative control: Store or invoke a listener; use reachable side-effect and retained-reference witnesses that do not
-depend on garbage collection timing.
+- **Given:** No qualified facade facts: no native facade boot, not Ready, wrong schema or no original resource policy.
+- **When:** Either registration is attempted.
+- **Then:** It throws KELD-COMPAT-013. An ended Source throws its own error, such as KELD-IPC-005. INFERRED: a Host or provider pairing failure refuses before those facts exist.
+- **Negative control:**
+  - **Single fault:** Remove one of the facade admission conditions.
+  - **At-risk precondition:** Every other condition is satisfied, with an allowed positive beside it.
+  - **Expected RED:** Registration returns on the unqualified lane.
 
-### AC4
+### AC-5: Six methods refuse
 
-Given missing/malformed policy, unknown selector, mismatched Host or provider bytes, wrong scope, unready/dead source or an
-unqualified engine, when either registration is attempted, then the existing KELD-COMPAT-013 fallback remains and no silent
-acceptance occurs.
+- **Given:** Valid Electron-shaped inputs.
+- **When:** `onBeforeSendHeaders`, `onSendHeaders`, `onResponseStarted`, `onBeforeRedirect`, `onCompleted` or `onErrorOccurred` is called.
+- **Then:** Each throws the typed unsupported error that names GH-553, before any effect.
+- **Negative control:**
+  - **Single fault:** Silently accept `onCompleted`.
+  - **At-risk precondition:** The lane is qualified, so the refusal is not caused by admission.
+  - **Expected RED:** The synchronous outcome test sees a return value.
 
-Independent negative control: Enable on a self-reported metadata flag or ignore one actual provider fingerprint;
-qualification-negative and allowed-positive fixtures must discriminate.
+### AC-6: Strict argument shapes
 
-### AC5
+- **Given:** A qualified lane.
+- **When:** A registration is called with `listener` or null, with or without a filter.
+- **Then:** A function or null is accepted. The filter may hold only an own `urls` string array. Other arity, listener or filter input refuses without running getters or proxies. No pattern becomes a Host grant.
+- **Negative control:**
+  - **Single fault:** Treat any object as a listener, or invoke a filter getter.
+  - **At-risk precondition:** Admission succeeds, so validation is the only guard.
+  - **Expected RED:** The malformed call returns, or the getter count moves.
 
-Given the other six methods, when onBeforeSendHeaders, onSendHeaders, onResponseStarted, onBeforeRedirect, onCompleted or
-onErrorOccurred is called with valid Electron-shaped inputs, then each throws the owning typed unsupported diagnostic before
-effect.
+### AC-7: One diagnostic per accepted call
 
-Independent negative control: Silently accept onCompleted; the direct synchronous outcome test must fail.
+- **Given:** A qualified lane.
+- **When:** A registration with a function or with null returns.
+- **Then:** Exactly one bounded message names the GH-553 method, says the listener is ignored and names the replacing Host policy. Resource probes add no message. A failing diagnostic sink propagates its error.
+- **Negative control:**
+  - **Single fault:** Emit a message per request, or omit the registration message.
+  - **At-risk precondition:** Two registrations run and resource probes repeat.
+  - **Expected RED:** The message count differs from two.
 
-### AC6
+### AC-8: No cached acceptance
 
-Given the approved call shapes, when a callable listener or null is supplied with/without a supported filter, then the no-op shape
-follows the pinned reference/divergence table. Invalid arity/listener/filter inputs refuse atomically. No filter pattern becomes a
-Host grant.
+- **Given:** A qualified registration followed by source death, or a new boot with a changed policy or pairing.
+- **When:** A new registration or resource request occurs.
+- **Then:** No cached acceptance bypasses the current owner checks, and no stale listener runs.
+- **Negative control:**
+  - **Single fault:** Cache one lifetime-wide true value.
+  - **At-risk precondition:** The Source ends after one accepted registration.
+  - **Expected RED:** The second registration returns.
 
-Independent negative control: Treat an arbitrary object as a listener or compile file://* into a permissive authorization rule.
+### AC-9: Original application acceptance
 
-### AC7
-
-Given keld dev and an accepted non-null registration, when the call returns, then exactly one bounded diagnostic names the
-explicit compatibility divergence and replacing Host policy. Null unsubscribe produces no retained state and follows its
-separately pinned diagnostic rule.
-
-Independent negative control: Emit one message per request or omit the registration message; count messages for two registrations
-and repeated real resource probes.
-
-### AC8
-
-Given a qualified registration followed by source death, document retirement or policy/pair mismatch, when a new registration or
-resource request occurs, then no cached facade acceptance bypasses the current owner checks and no stale listener/callback runs.
-
-Independent negative control: Cache one lifetime-wide true boolean or treat prior no-op registration as authorization for a
-changed Host/package.
-
-### AC9
-
-Given the exact original application and qualified native pair, when the no-op facade is composed into its actual
-startup/workflow, then the original registrations advance, allowed local resources and wasm work, and forbidden resource effects
-stay absent under independently load-bearing controls.
-
-Independent negative control: Remove only the real native containment/CSP enforcement while preserving facade acceptance; actual
-effect witnesses must change. A toy next-statement marker alone cannot pass this product criterion.
+- **Given:** The exact original application and qualified native pair.
+- **When:** The facade is part of the actual startup and workflow.
+- **Then:** The original registrations advance, allowed local resources and WASM work, and forbidden resource effects stay absent.
+- **Negative control:**
+  - **Single fault:** Remove only the real native containment or CSP enforcement and keep facade acceptance.
+  - **At-risk precondition:** An allowed counterweight passes, so no earlier guard hides the missing check.
+  - **Expected RED:** A forbidden effect appears. A next-statement marker alone cannot pass this criterion.
 
 ## 4. Design
 
-### 4.1 Shared object, separate owners
+### D-1: Shared object, separate owners
 
-GH553 owns the export and webRequest facade; GH474 owns profile/partition/storage semantics and consumes this one object. Use a
-stable wrapper per authenticated generation and its live Ready source. Do not create a second native store, select a profile from
-app arguments, or implement other Session APIs as success-shaped stubs. Unsupported members identify their own owner.
+GH-553 owns the export and the `webRequest` facade. GH-474 owns profile, partition and storage semantics.
+The Session is one module-level object per Bun realm.
+Do not create a second native store, select a profile from app arguments or add success-shaped stubs.
+Unsupported members name their own owner.
+`webContents.session` and `session.fromPartition('')` are not provided today. GH-474 owns them.
 
-### 4.2 Preserve the adopted D1 contract
+### D-2: Keep the adopted D1 contract
 
-The initial unresolved selector note is superseded by the later scoped adoption: original-editor-offline, H2 and exact
-Host/provider pairing remain with their original owners. Consume the typed verified policy/qualification result through the
-trusted Core window binding. Do not reopen that choice, duplicate its parser/header, or treat this new facade document as approval
-to widen it. A copied version string, file name or JS boolean cannot establish physical qualification.
+The scoped adoption keeps `original-editor-offline`, H2 and exact Host and provider pairing with their owners.
+`docs/specs/gh553-empty-stylesheet-policy.md` separately owns the opt-in second selector.
+The facade consumes the typed verified policy result. It does not repeat the parser or header.
+A copied version string, file name or JavaScript boolean does not prove physical qualification.
 
-### 4.3 Two accepted methods, six refusals
+### D-3: Two accepted methods, six refusals
 
-Only onHeadersReceived and onBeforeRequest can be accepted in the qualified lane. They perform no listener retain/invoke or
-interception and return undefined. The other six always refuse in this tranche. Argument validation is a bounded facade concern
-and is not a security URL-pattern interpreter. Use the original call shapes as mandatory positives; uncommon filter grammar waits
-for the explicit oracle/disposition table rather than permissive coercion.
+Only `onHeadersReceived` and `onBeforeRequest` can be accepted in the qualified lane.
+They keep and call no listener, intercept nothing and return undefined.
+The other six always refuse in this tranche.
+Argument validation is facade hygiene. It is not a security URL-pattern interpreter.
+FACT: Electron's filter also has `excludeUrls` and `types`. This facade refuses them.
 
-### 4.4 Registration and diagnostics
+### D-4: Registration and diagnostics
 
-Accept an optional filter plus callable listener or null only after full shape validation. Null is the unsubscribe shape and
-removes no state because no state is stored. Propose no new diagnostic for null; GH470's reference/divergence record must approve
-that detail. Each accepted non-null dev registration emits one bounded event naming the method, divergence row and policy
-identity. Do not print raw URLs, user paths, request bodies or callback text. The diagnostic path uses existing bounded logging
-and cannot block native policy.
+Validate the full shape before accepting.
+Null is Electron's unsubscribe shape. It removes no state because none is stored, and it records one diagnostic.
+Do not print raw URLs, user paths, request bodies or callback text.
 
-### 4.5 Admission and continued enforcement
+### D-5: Admission and enforcement
 
-The facade consumes the existing qualified-lane receipt; it does not mint or infer one. If unavailable, keep COMPAT-013.
-Host/package/native policy admission precedes actual native response bytes, independent of whether JS registration has occurred.
-Every subsequent operation still passes its real owner. A no-op registration creates no lease over future policy/pair state and
-cannot preserve a stale Ready source.
+The facade consumes the existing launch facts. It does not mint or infer them.
+Host, package and native policy admission happen before native response bytes, with or without a JavaScript registration.
+Each later operation passes its real owner.
+A no-op registration creates no lease over future policy or pairing state.
 
-### 4.6 Original caller and compatibility boundary
+### D-6: Original caller and compatibility limit
 
-Retain draw.io's unmodified registration order and two argument forms. The next-statement witness belongs here; later ipcMain
-registration and whole launch/open/edit/save/close remain with their product owners. The offline H2 scope is an explicit
-divergence from generic Electron networking. Google Fonts, remote media, other document policies and Windows/Linux do not inherit
-acceptance from the local test integration.
+Keep draw.io's registration order and two argument forms.
+Later `ipcMain` registration and launch, open, edit, save and close stay with their product owners.
+The offline H2 scope is an explicit divergence from Electron networking.
+Google Fonts, remote media, other document policies, Windows and Linux do not inherit the local test acceptance.
 
-### 4.7 Retirement and reuse
+### D-7: Retirement
 
-Store no listener/filter closures, so there is no subscription replay across Bun generations. The shared Session's source end
-invalidates its admission state; a fresh generation receives a new authenticated wrapper over the Host-selected profile only
-through existing owners. Reuse central error taxonomy, bounded diagnostics and qualification source. No native callback, transport
-parser, policy table or extra thread is introduced by the no-op methods themselves.
+No listener or filter is stored, so nothing replays across Bun generations.
+A new generation loads a new module and passes admission again.
+The no-op methods add no native callback, transport parser, policy table or thread.
 
 ## 5. Boundaries
 
-Only the new facade specification and related PR/issue metadata change. The existing gh553-verified-csp-admission-d1 native policy
-work, original Host/provider qualification, GH473 adapter and active source owners remain intact. Do not modify their
-implementation or declare unobserved native results. This publication does not change runtime boundaries.
+The facade files are `packages/@keld/electron/src/session.ts` and `session-unsupported.ts`.
+Do not change the Guard CSP catalog, Host and provider qualification or the GH-473 adapter for this facade.
 
-## 6. Tasks (ordered vertical slices)
+## 6. Tasks
 
-### T1
+### T-1: Reconcile the contract
 
-- [ ] Reconcile the exact D1 scope and current native qualification artifacts with GH470/GH474; pin accepted/refused input shapes
-and null-diagnostic behavior before broad activation.
+- **Blocked by:** none
+- Reconcile the D1 scope and qualification artifacts with GH-470 and GH-474.
+- Approve the accepted and refused input shapes and the null diagnostic that main implements.
 
-### T2
+### T-2: Facade and refusals
 
-- [ ] Implement the single Session export and two qualified no-op registration methods with zero retained callbacks, six explicit
-refusals and COMPAT-013 on every unqualified lane.
+- **Blocked by:** T-1
+- The two no-op methods, six refusals and unqualified-lane refusal exist on main.
+- Invert the two conformance cells to the recorded divergence, and record the platform limit.
 
-### T3
+### T-3: Admission controls
 
-- [ ] Run admission invalidation, malformed input, provider/Host mismatch and listener-retention controls; verify each tested
-failure is reachable independently.
+- **Blocked by:** T-2
+- Run admission invalidation, malformed input, Host and provider mismatch and retention controls.
+- Check that each failure is reachable on its own.
 
-### T4
+### T-4: Original application
 
-- [ ] Compose the exact packed candidate into original draw.io, repeat native policy/containment controls and full owner workflow,
-and report local test versus production acceptance separately.
+- **Blocked by:** T-3, B-2, B-4
+- Compose the exact packed candidate into original draw.io. Repeat native policy controls and the full workflow.
+- Report local test acceptance and production acceptance separately.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1–AC2 compare direct facade identity/return/throw and an immediately following original-shape marker. AC3 uses listener side
-effects plus an independent reference census; a GC timeout alone is not a release oracle. AC4/AC8 alter one qualification input or
-source lifetime at a time. AC5 tests all six valid-call refusal cells individually. AC6–AC7 pin malformed shapes and diagnostic
-counts. AC9 uses actual native effects with allowed counterweights so an earlier unrelated guard cannot mask a missing
-CSP/containment check. Report actual Host, package/provider digests, original source and OS/engine identities.
+- AC-1 and AC-2 compare identity, return and throw, and a following original-shape marker.
+- AC-3 uses listener side effects and an independent reference census. A GC timeout is not a release oracle.
+- AC-4 and AC-8 change one admission input or source lifetime at a time.
+- AC-5 tests all six refusal cells. AC-6 and AC-7 pin malformed shapes and message counts.
+- AC-9 uses actual native effects with allowed counterweights.
 
-Every negative control changes one named contract fault while a legitimate positive remains reachable. Native and original-app
-tests above are future acceptance, not runs performed here. Documentation validation checks source pins, complete template
-sections, independently falsifiable criteria, bounds and exact published readback. Hosted CI is reported at the actual PR head.
-This GitHub-only session ran no local hooks, just ci, native test or machine closeout. Official upstream GitHub sources were
-retrieved on 2026-11-06. Context7 and other machine evidence are not claimed; the user's source restriction governs this pass.
+Report actual Host, package and provider digests, original source and OS and engine identities.
+The local model tests named in section 2 are the only facade evidence cited here. This draft ran nothing.
 
 ## 8. Review gates triggered
 
-Public API. Permission-model review applies to the consumed qualification/containment boundary and any future change to it; this
-facade introduces no grant. Unsafe, dependency and wire changes are none in this prose publication. Native prerequisite approvals
-remain independently required.
+Public API. Permission-model review applies to the consumed containment boundary and any change to it.
+The facade adds no grant, unsafe code, dependency or wire change.
 
 ## 9. Perf impact
 
-No performance gain is claimed. The facade retains no listeners and adds only bounded registration diagnostics. Native resource
-costs and Host/provider qualification remain attributable to their existing owners.
+No performance gain is claimed. The facade keeps no listeners and adds bounded registration diagnostics only.
 
-## 10. Open questions and implementation gates
+## 10. Open questions, blockers & unknowns
 
-1. GH470/GH553: approve the bounded argument/disposition table and null-unsubscribe diagnostic rule without claiming generic
-Electron interception.
+### B-1: Argument and divergence table
 
-2. Existing D1/native owners: publish or link the exact current qualified Host/provider/policy artifacts and independently
-load-bearing mutation results; preserve prior local-test-only scope.
+- **Status:** open
+- **Owner:** GH-470 and GH-553 owners
+- **Impact:** Blocks approval and the conformance cell inversion.
+- **Check:** Approve the argument and disposition table and the null rule, without claiming generic interception.
 
-3. GH474/Ready source owner: confirm one Session identity and synchronous pre-Ready/dead-source refusal without constructing a
-fallback store.
+### B-2: Native qualification artifacts
 
-4. Product owner: execute actual original-app acceptance at the packed candidate; other engines/scopes retain typed refusal until
-separately qualified.
+- **Status:** open
+- **Owner:** D1 and native policy owners
+- **Impact:** Blocks production acceptance.
+- **Check:** Publish the exact qualified Host, provider and policy artifacts and independent mutation results. Keep the local-test-only scope.
 
-Independent review and fixes must bind the actual publication revision. Unavailable native proof remains an acceptance gap, not a
-completed feature or an implicit owner decision.
+### B-3: Session identity
+
+- **Status:** open
+- **Owner:** GH-474 owner
+- **Impact:** Blocks profile identity claims and other Session accessors.
+- **Check:** Confirm one Session identity and synchronous refusal before Ready, without a fallback store.
+
+### B-4: Original application acceptance
+
+- **Status:** open
+- **Owner:** Monish Khandelwal (@0monish)
+- **Impact:** Blocks AC-9 and any product claim.
+- **Check:** Run the original app at the packed candidate. Other engines and scopes keep typed refusal.
+
+### Q-1: Is the second selector inside the facade scope?
+
+The facade accepts registration under both offline selectors. The D1 adoption named only `original-editor-offline`.
+Recommendation: accept both, because both are closed offline policies, and record that choice at approval.
