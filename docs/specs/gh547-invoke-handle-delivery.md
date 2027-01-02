@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-547
 - Owner: Monish Khandelwal (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -21,14 +21,14 @@ Qualify Zettlr’s macOS development-stage mount under explicit Legacy. Qualify 
 
 | Status | Source | Decision-bearing fact |
 | --- | --- | --- |
-| FACT | `docs/architecture/02-ipc.md:450` | The architecture maps named invoke/handle onto CALL/REPLY. |
-| FACT | `docs/architecture/03-security.md:8`, `docs/architecture/04-electron-compat.md:63` | Principal isolation and the compatibility facade have separate owners. |
-| FACT | `packages/@keld/electron/src/index.ts:29`, `packages/@keld/api/src/channels.ts:93` | The pinned facade exports app and BrowserWindow. The numeric application dispatcher accepts Echo and rejects other channels. |
-| FACT | `docs/specs/kel142-macos-renderer-bridge-api.md:353`, `docs/specs/gh1095-request-error-codes.md:3` | The existing bridge documents ambiguous API failures. The error-split revision at this main pin is a draft. |
-| FACT | #1365 `packages/@keld/electron/src/ipc-main.ts:99@6a30a4213775ad0c6f3b9d172075296ac78142c4` | The registration candidate owns a private handler map, distinct from EventEmitter listeners. |
-| FACT | #1365 `packages/@keld/electron/src/ipc-main.ts:124@6a30a4213775ad0c6f3b9d172075296ac78142c4` | Its wrapper removes the entry before invoking the user callback. Registration alone delivers nothing. |
-| FACT | #1122 `docs/specs/gh540-compat-ipc.md:367@16b00a2e388449c4525a30913937bc2f6e11c472` | The private numeric invoke adapter explicitly excludes Electron named invokes. |
-| FACT | #1190 `docs/specs/gh544-endpoint-value-codec.md:115@0437c9104077e6a52c9128e4367e91c57937b22a` | Returned Error data and a thrown transport error are distinct. |
+| FACT | `docs/architecture/02-ipc.md:469` | `ipcMain.handle` stores a handler, but nothing calls it. `ipcRenderer.invoke` is planned. |
+| FACT | `docs/architecture/03-security.md:8`, `docs/architecture/04-electron-compat.md:100` | Principal isolation and the compatibility facade have separate owners. |
+| FACT | `packages/@keld/electron/src/preload-runtime.ts:668`, `packages/@keld/api/src/channels.ts:86` | The page facade has named `send` but no `invoke`. The numeric application dispatcher accepts only Echo. |
+| FACT | `docs/specs/kel142-macos-renderer-bridge-api/design-bridge.md:132`, `docs/specs/gh1095-request-error-codes.md:3` | `KELD-API-001` covers handler failure without detail. The approved GH-1095 revision splits request error codes. |
+| FACT | `packages/@keld/electron/src/ipc-main.ts:45` | Main owns a private invoke-handler map, distinct from EventEmitter listeners. |
+| FACT | `packages/@keld/electron/src/ipc-main.ts:70` | The `handleOnce` wrapper removes the entry before it calls the user callback. Registration alone delivers nothing. |
+| FACT | `crates/keld-ipc/src/compat_control.rs:59` | The compat-control carrier (channel 7) has no invoke request or result. Numeric invoke is a separate bridge. |
+| FACT | `docs/specs/gh544-endpoint-value-codec/contract.md:142` | The codec carries `Error` as value data: name, message and optional stack. |
 | FACT | #1191 `docs/specs/gh552-exact-channel-grants-guard.md:136@a73f301cfe7027ad3e1bd700800e9abe60c66bc7` | The trusted native window association selects grants. The page cannot select the grant bucket. |
 | FACT | #1192 `docs/specs/gh542-native-document-dual-world-binding.md:36@c889a0f054b89de9b838a1a3451238cf638f86e2` | Cross-document commit revokes old realm bindings. |
 
@@ -171,7 +171,7 @@ All design paragraphs below propose targets. Do not read a target as a current i
 | #467/#484 exposure | Approved app-world method to request | Page authority substitution. AC-5/AC-6. |
 | #542 native identity | Actual view, document and realm to live binding | Successor receives predecessor's request. AC-6/AC-9. |
 | #541/#552 guard | Binding and exact literal to privileged disposition | Live sender invokes forbidden method. AC-5. |
-| #540/#546 transport | Admitted request to one correlated bounded call | Wrong reply, unbounded retention or duplicate dispatch. AC-9/AC-10. |
+| Compat-control (GH-540, GH-545) and GH-546 transport | Admitted request to one correlated bounded call | Wrong reply, unbounded retention or duplicate dispatch. AC-9/AC-10. |
 | #466 registration | Topic to existing handler or absence | Listener delivery or consumed replacement. AC-1/AC-2/AC-3. |
 | #544 endpoints | Argument list or return value to bounded bytes | Silent unsupported-value conversion. AC-2/AC-4. |
 | KEL-142/GH547 outcomes | Handler outcome to approved single settlement | Text leakage, hidden failure or retry. AC-7/AC-8/AC-9. |
@@ -182,8 +182,8 @@ The scope of `documents-provider` includes multiple commands. An exact topic gra
 
 ### D-2: Reuse the private handler table
 
-FACT: #1365 `packages/@keld/electron/src/ipc-main.ts:109@6a30a4213775ad0c6f3b9d172075296ac78142c4` checks duplicate registration before handler type.
-The candidate includes Keld diagnostics. Byte-for-byte Electron registration-error parity is not established.
+FACT: `packages/@keld/electron/src/ipc-main.ts:57` checks duplicate registration before handler type.
+The registration errors carry Keld diagnostics (`KELD-COMPAT-098`, `KELD-COMPAT-099`). Byte-for-byte Electron registration-error parity is not established.
 
 Use one module-private lookup-and-enter operation at the registration owner. Do not expose the map or a second public dispatch API.
 Look up the handler after validated routing and decoding. Snapshot the selected callable before invocation.
@@ -199,8 +199,8 @@ Do not claim full Electron error compatibility until the relevant rows agree or 
 
 ### D-3: Amend the existing carrier before named dispatch
 
-FACT: The current #540 proposal does not carry an Electron invoke result. Its private numeric `invoke` has different authority and result semantics.
-Consuming the send/event proposal unchanged would lose the handler result or its provenance.
+FACT: The current compat-control carrier does not carry an Electron invoke result. The private numeric `invoke` has different authority and result semantics.
+Reusing the send/event path unchanged would lose the handler result or its provenance.
 
 Require B-1 approval of a versioned named-request and named-terminal amendment inside the canonical carrier.
 Use a Host-allocated transport correlation and the existing authenticated connection. Never treat page request IDs as role, frame or grant authority.
@@ -225,6 +225,7 @@ Check the full return payload before encoding and publication using the approved
 Test oversized and unsupported returns after the handler's sentinel effect. Reject the call without claiming that its effect did not run.
 
 Only accepted eligible main-frame operations can mint application events. Use the existing WebContents wrapper for the verified originating window.
+FACT: `packages/@keld/electron/src/ipc-main.ts:170` refuses `processId` on listener events today; `frameId` is refused too.
 Use opaque framework process/frame identifiers from the approved identity owner. Do not substitute OS process IDs, guessed zeros, URLs or payload fields.
 Read `senderFrame` through the lifetime owner. After observed retirement, return `null`. Never point an old event at a new frame.
 B-3 must settle native input provenance and observable retirement order before integration. A JavaScript type definition cannot supply those inputs.
@@ -280,7 +281,8 @@ The following app sources were retrieved 2026-11-06 at `04128af42b58f7fea3f39f7b
 - [Main handlers](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/documents/index.ts#L270-L301): `case 'get-document':` and `case 'push-updates':` select genuine application operations.
 
 Source inspection does not prove mount, overlapping invokes or document size support. Preserve all failed and unrun attempts.
-A qualified small-payload mechanism test must not qualify a product document above the existing codec ceiling.
+Named `send` already carries up to 8 MiB (GH-545). Numeric `invoke` stays at 4,096 bytes. B-2 must set the named invoke bounds.
+A qualified small-payload mechanism test must not qualify a product document above the qualified ceiling.
 
 ## 5. Boundaries
 
@@ -353,6 +355,7 @@ Exact executable commands belong to the implementation receipts once the fixture
 
 - **Run:** Inspected the cited immutable main, branch, Electron and Zettlr sources through GitHub on 2026-11-06.
 - **n:** One main pin, five referenced candidate PRs, one Electron commit, one Zettlr commit. Zero executions.
+- **Recheck:** 2027-01-02 at `Pin`. Main paths replace the #1365, #1122 and #1190 candidates. #1191 and #1192 remain open.
 - **Environment:** Cloud documentation workspace. No native operator, application, Host, Bun or Electron test process.
 - **Limits:** Facts establish source shape and upstream contracts. No test fixture, native timing or interoperability result is claimed.
 
