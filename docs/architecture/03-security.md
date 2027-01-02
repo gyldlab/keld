@@ -34,8 +34,9 @@ for every privileged call.
 principal field on the wire. KEL-70 supervises the generic child but does not bind its
 accepted link to a role principal. `keld-guard::evaluate` takes a `Principal` and
 default-denies anything other than `AppProcess` (`KELD-GUARD006`) so `app`
-scopes cannot be applied to a webview or plugin by accident. Channel grants
-are not evaluated. Echo dispatch does not call the guard — it is an
+scopes cannot be applied to a webview or plugin by accident. A page's message on
+the Electron-compatible link needs an exact `el:` grant of its window, which
+`RendererChannelQuery` checks (§3). Other page channels have no grant check. Echo dispatch does not call the guard — it is an
 unprivileged demo channel (KEL-30), deliberately not routed through this.
 `keld_ipc::guard_dispatch::dispatch_privileged` (KEL-69) is the sanctioned
 guard-before-handler entry point for a privileged `Call`: it runs
@@ -70,15 +71,20 @@ cannot grant any authority.
 
 ## 2. The manifest: `keld.permissions.jsonc`
 
-One file. Reviewed like a lockfile. Path and URL wildcard rules are scoped
-below; they do not authorize wildcard channel grants.
+One file. Reviewed like a lockfile. Wildcards allowed but linted loudly.
 
-**Approved channel contract, unimplemented:**
-[GH #541](../specs/gh541-channel-grants-navigation/index.md) defines exact incoming `el:`
-literals with no wildcard authority and records the separate delegated approval.
-The example below illustrates the target schema. It is not a runnable product manifest. GH541 section 4.3 supplies the minimal opted-in channel fixture.
-The current evaluator still ignores `windows` and denies non-AppProcess principals.
-Channel grants require the separately approved #552/#542 implementation and evidence.
+**Explicit-profile implementation (KEL-78 / GH #586 and #588):**
+root `profile` in this file is the sole strict/legacy declaration. Omission never
+selects legacy; a declaration is a request, not containment evidence. The
+[profile amendment](../specs/kel78-explicit-legacy-profile/index.md) owns the exact grammar,
+forfeiture, verified admission, and reporting. The parser and guarded macOS primary
+launch enforce the declaration against the same digest-verified permissions bytes:
+renderer/profile boots use schema 3 and facade/profile boots use schema 4. Legacy
+retains authenticated, guarded supervision and prints its forfeiture before entry;
+the known-uncontained macOS path refuses Strict. A matching integrated compiler/host
+pair is required; adding a key to an older installation is not activation. Trusted
+product admission receipts, release/install qualification, other-platform profile
+support and Strict OS containment remain separate acceptance gates.
 
 **v0 parser boundary:** `parse_manifest`, disk `load_manifest`, and MCP permission
 explain accept at most 64 KiB. JSONC block comments must terminate, and decoded object
@@ -94,7 +100,7 @@ manifest decoder.
     "fs":      { "read": ["$APPDATA/**", "$DOCUMENTS/MyApp/**"], "write": ["$APPDATA/**"] },
     "net":     { "connect": ["https://api.myapp.com", "wss://sync.myapp.com"] },
     "shell":   { "open": ["https://docs.myapp.com/**"], "spawn": [{ "cmd": "$RESOURCES/bin/ffmpeg", "args": "reviewed" }] },
-    "system":  ["clipboard.read", "clipboard.write", "notifications", "tray", "global-shortcuts"],
+    "system":  ["dialog", "menu"],         // only these two names work today; see below
     "secrets": ["keychain:myapp/**"],
     // T3 macOS implementation: docs/specs/keld-auth.md. Each entry is a declared
     // issuer literal from that spec's closed v0 provider-profile table — the one
@@ -103,15 +109,26 @@ manifest decoder.
     "auth":    { "begin": ["https://login.microsoftonline.com/common"],
                  "token": ["https://login.microsoftonline.com/common"] }
   },
-  "$keldWindowChannelGrants": 1,
   "windows": {
-    "main":  { "channels": ["el:rendererReq", "el:saveFile"], "web": { "csp": "default" } },
-    "about": { "channels": [], "web": { "csp": "static-only" } }
+    "main":  { "channels": ["el:save-note", "el:open-note"], "web": { "csp": "original-editor-offline" } },
+    "about": { "channels": [] }
   },
   "audit": { "log": "on-deny" }            // or "all" → structured audit trail
 }
 ```
 
+- **`windows` is now checked (GH-1404).** Each `channels` entry is one exact `el:`
+  name; wildcards are refused. `web.csp` accepts only `original-editor-offline` and
+  `original-editor-offline-empty-style`, which also admits style attributes and an empty
+  `<style>` element. The wildcard form and the `default` and
+  `static-only` policies below are targets, not values the parser accepts. Earlier
+  versions ignored this whole block, so a manifest that uses those values now stops
+  with `KELD-GUARD005`. An accepted value is not yet active everywhere: `web.csp` takes
+  effect only for a migrated original app installed on macOS, and `channels` only for
+  the Electron-compatible page link. An ordinary renderer app gets no policy from them.
+- **`app.system` holds only `"dialog"` and `"menu"` today.** Any other or repeated
+  entry denies both, because a mixed list could hide a grant that does nothing.
+  Clipboard, notifications, tray and global shortcuts are targets.
 - **Path and URL scopes** share one vetted-pattern matcher in the host (no regex
   injection). A `/**` suffix grants the node it names plus the hierarchy below it,
   and two rules stop it handing over an **authority** the operator never named.
@@ -180,14 +197,8 @@ manifest decoder.
   which rejects tilde; `validate_windows_package_paths` additionally requires
   Windows NormalizationC components and ordinal case-insensitive whole-path
   uniqueness. Neither lexical rule resolves filesystem aliases.
-- **Schema-declared channels:** a channel's declared native capability set
-  (from `.k.ts` contracts) must be ⊆ the caller's grants. This schema-layer rule
-  does not interpret opaque Electron application payloads. The proposed GH #541 amendment
-  scopes the exact integer opt-in shown above to a deliberately adopted Windows Legacy artifact before interpreting `windows.<w>.channels` literals for incoming
-  Electron message routes, with denial before Bun. A route grant does not grant a
-  native capability; every native operation requested by Bun still requires its
-  own native guard decision. Channel evaluation remains unimplemented until its
-  separately approved implementation passes the required evidence gates.
+- **Channel grants** connect to the schema layer: a channel's declared capability set
+  (from `.k.ts` contracts) must be ⊆ the caller's grants.
 - **Role grants (destination):** a generated role capability record must be a subset of
   the app ceiling by default. Any additional role-specific authority is a separately
   versioned, reviewable manifest change; it cannot arise from an Electron
@@ -217,7 +228,7 @@ manifest decoder.
   deserialization is not that load path; AC13(d) separately owns its defense.
   The T3 macOS implementation supplies the auth channel, Core admission and
   Native runtime handler. Other OS-broker paths remain targets.
-- **CSP injection** by default on every webview (`default` = self + keld:// + declared
+- **CSP injection (destination)** by default on every webview (`default` = self + keld:// + declared
   net hosts; `static-only` = no script eval, no net). Opt-out is a named, linted grant.
 
 ## 3. Zero-config feel: the manifest is generated, not hand-written
@@ -231,11 +242,26 @@ manifest decoder.
   usage against the manifest and prints exact JSON patches ("your app called
   fs.read('~/Library/…'): add `$APPDATA/**` or change the call"). v0 `keld doctor`
   rejects unknown flags (`KELD-CLI-044`, exit 2); `--permissions` is not live.
-- `keld migrate` seeds the manifest from static analysis of Electron API usage
-  (dialog → fs read of chosen paths, etc.). It never seeds a network grant for updater
-  feeds: `autoUpdater` use maps to the host-owned updater (§5), because application
-  permissions cannot grant update authority and application roles cannot write updater
-  metadata (architecture 06). F09-T5 (#581) owns any future trigger capability.
+- **Target, not live:** `keld migrate` classifies Electron API usage and under
+  explicit `--write` consent may seed only reviewed literal grants. A dialog
+  requires the exact `app.system` dialog grant, **not** an inferred fs-read
+  scope for paths the user may later choose. Electron IPC channels require
+  active main-side literals intersected with reviewed, implemented main-bound
+  operation demand by method: `send` → `on`/`once`; `invoke` → `handle`/`handleOnce`
+  only if the invoking facade supports `invoke`. This method-compatible
+  intersection remains separate from the actual Host-owned window/document
+  identity check before dispatch (#541/#552/#542); unsupported or non-main-bound
+  calls seed no grant. `el:*`, wildcard/hostless globs
+  and `$VAR` fs expansion are refused. Updater use does **not** seed a
+  network grant: `autoUpdater` maps to the host-owned updater (§5), because
+  application permissions cannot grant update authority and application roles
+  cannot write updater metadata (architecture 06). F09-T5 (#581) owns any
+  future trigger capability. Static analysis cannot grant OS authority.
+  The first-proof migrator does not generate or edit filesystem scopes.
+  Existing separately approved scopes retain their exact semantics under Legacy,
+  including authenticated scoped Guard enforcement; missing open/save scopes
+  require separate application/fixture manifest-owner work under the existing
+  Guard/FS owners, not inference from dialogs or Legacy selection.
 - CI mode (`keld build --frozen-permissions`) fails on any manifest drift — the
   lockfile discipline, applied to authority.
 

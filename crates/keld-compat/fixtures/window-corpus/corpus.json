@@ -287,6 +287,57 @@
       "test_path": "packages/@keld/electron/src/browser-window.test.ts",
       "test_name": "window.destroy.after-veto-emits-closed: public Destroy requires a Host-created window",
       "negative_control": "Removing close or destroy fails. A combined native veto-then-Destroy case is still needed before compatibility can be scored."
+    },
+    {
+      "operation_id": "window.load-file.app-path",
+      "oracle_id": "electron-v44.4.5.browser-window.load-file",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/browser-window.md#winloadfilefilepath-options",
+        "quote": "Same as `webContents.loadFile`, `filePath` should be a path to an HTML\nfile relative to the root of your application.",
+        "quote_sha256": "sha256:1ed90ba5963357c177ebcba48f6b78a9ff6a4502033a82b8792c29af026bc03b"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-538",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/browser-window.test.ts",
+      "test_name": "window.load-file.app-path: the window and its contents send Electron's file URL to the one load owner",
+      "negative_control": "Resolving the path against the working directory, dropping query, search or hash, or skipping the LoadUrl request fails. The Host refuses a hash today, and no native run loads a page through loadFile yet, so the cell stays fail."
+    },
+    {
+      "operation_id": "window.load-file.outside-entry",
+      "oracle_id": "electron-v44.4.5.browser-window.load-file",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/browser-window.md#winloadfilefilepath-options",
+        "quote": "Returns `Promise<void>` - the promise will resolve when the page has finished loading",
+        "quote_sha256": "sha256:575567e936801d39923861bb33306a907a8f0851a5a84270090352290deaa0cb"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-553",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/browser-window.test.ts",
+      "test_name": "window.load-file.outside-entry: a refused file rejects with KELD-CORE-051",
+      "negative_control": "Resolving a refused load or hiding the Host code fails. Electron loads any readable HTML file. Keld admits only the selected original entry, so the temporary HTML file of Zettlr's PDF export stays refused until GH-553 decides the resource rule."
+    },
+    {
+      "operation_id": "window.reload.current-document",
+      "oracle_id": "electron-v44.4.5.browser-window.reload",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/browser-window.md#winreload",
+        "quote": "Same as `webContents.reload`.",
+        "quote_sha256": "sha256:00cd1b59bf2da41ceda80c21a2bdc85691ab82ca2285864abfb5699ef704cd10"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-538",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/browser-window.test.ts",
+      "test_name": "window.reload.current-document: the window and its contents load the current document again through the one load owner",
+      "negative_control": "Sending nothing, sending the page's fragment, or leaving a refusal unreported fails. Electron keeps the fragment; Keld drops it, because WebKit treats a load of the same address with a fragment as a move inside the page. Electron also ends a pending load, and Keld reports KELD-CORE-050 instead. The cell stays fail."
     }
   ]
 }
