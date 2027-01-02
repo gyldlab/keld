@@ -1,8 +1,13 @@
 # Spec: source-qualified Electron-to-Keld bridge release recipe
-Status: draft
-Linear: GH-583 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
-Publication: grouped future implementation pack; docs only, do not merge.
+
+- Status: draft
+- Tracker: GH-583
+- Owner: @0monish (approval pending)
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
+
+Related tracking: #517.
+Publication: future implementation draft; documentation only. A merge approves no code.
 
 ## 1. Goal & non-goals
 
@@ -18,12 +23,12 @@ platform from a different platform's success, bypassing KEL-53/KEL-254 or public
 ## 2. Spec refs
 
 - [GH-583 platform decisions and parked status](https://github.com/gyldlab/keld/issues/583)
-- [Compatibility architecture bridge direction](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/04-electron-compat.md)
-- [Current distribution/runtime and lifecycle limits](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/06-runtime-and-tooling.md)
-- [KEL-53 admitted activation and mode proof](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel53-full-package-activation.md)
-- [Current production PerUserDirect-only transaction](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-update/src/lib.rs)
-- [Windows installed root and launch identity](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel254-windows-installed-root-boot.md)
-- [Independent local macOS packaging proposal](https://github.com/gyldlab/keld/blob/1e7a32db38e5f9b43614407e7b55086f46f5bdb9/docs/specs/macos-local-app-packaging.md)
+- [Compatibility architecture bridge direction](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/04-electron-compat.md)
+- [Current distribution/runtime and lifecycle limits](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/06-runtime-and-tooling.md)
+- [KEL-53 admitted activation and mode proof](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel53-full-package-activation.md)
+- [Current production PerUserDirect-only transaction](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-update/src/lib.rs)
+- [Windows installed root and launch identity](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel254-windows-installed-root-boot.md)
+- Local macOS packaging: `docs/specs/gh1404-macos-local-app-packaging/index.md`
 - [draw.io Windows x64 config](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/electron-builder-win.json)
 - [draw.io arm64/portable config](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/electron-builder-win-arm64.json)
 - [draw.io Linux/macOS config](https://github.com/jgraph/drawio-desktop/blob/2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e/electron-builder-linux-mac.json)
@@ -36,8 +41,7 @@ platform from a different platform's success, bypassing KEL-53/KEL-254 or public
 - [electron-updater6.8.9 RPM client](https://github.com/electron-userland/electron-builder/blob/bed3a9c421a8a05c49f36a2af5d7ae3598cb1b95/packages/electron-updater/src/RpmUpdater.ts)
 - [electron-updater6.8.9 Pacman client](https://github.com/electron-userland/electron-builder/blob/bed3a9c421a8a05c49f36a2af5d7ae3598cb1b95/packages/electron-updater/src/PacmanUpdater.ts)
 
-Verified source and limits: The pinned draw.io Windows configs request perMachine NSIS and publisherName [JGraph Ltd, draw.io Ltd]; arm64 uses latest-arm64
-and includes portable. Source config is not an inspected installed app-update.yml or published latest.yml. NsisUpdater6.8.9
+Verified source and limits: The pinned draw.io Windows configs request perMachine NSIS, allow a changed installation directory and list publisherName [JGraph Ltd, draw.io Ltd]; x64 also builds MSI. arm64 uses latest-arm64 and includes portable. Source config is not an inspected installed app-update.yml or published latest.yml. NsisUpdater6.8.9
 checks publisherName only when present in configOnDisk and constructs --updated, optional /S, --force-run and /D arguments. It
 consults downloaded isAdminRightsRequired and has explicit elevation fallback. AppImage replaces the old file; Debian/RPM/Pacman
 delegate installation commands through the old client's LinuxUpdater privilege path. No installed release, live feed, Apple
@@ -47,90 +51,128 @@ statements remain required artifact checks rather than newly verified release fa
 All proposed API, schema, ownership and permission changes below are future contracts.
 This documentation PR changes no runtime boundary and approves none of those changes.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+Where a negative control lists alternatives, run one fault per trial.
 
-Every recipe row identifies the exact installed legacy artifact/client version, updater config/manifest, target/architecture,
-installation mode, expected old-client action, Keld artifact identity and current blocked/qualified verdict. Source-only rows
-remain blocked for release.
+### AC-1: Identify every installed client row
 
-Independent negative control: Label a row reachable using only a successful package build or config file; the missing installed-client/manifest receipt blocks
-qualification.
+- **Given:** A recipe row.
+- **When:** The row is marked reachable.
+- **Then:** Every recipe row identifies the exact installed legacy artifact/client version, updater config/manifest,
+  target/architecture, installation mode, expected old-client action, Keld artifact identity and current blocked/qualified
+  verdict. Source-only rows remain blocked for release.
+- **Negative control:**
+  - **Single fault:** Mark a row reachable with only a package build or config file.
+  - **At-risk precondition:** No installed-client or manifest receipt exists.
+  - **Expected RED:** The row qualifies.
 
-### AC2
+### AC-2: Block the per-machine NSIS row
 
-Windows x64 draw.io per-machine NSIS remains blocked until the exact KEL-270 T4d/MachineUacDirect lifecycle terminal artifact
-and prerequisite approval exist. PerUserDirect tests, partial helper slices and local packaging cannot clear that gate.
+- **Given:** The draw.io Windows x64 row.
+- **When:** The row is qualified.
+- **Then:** Windows x64 draw.io per-machine NSIS remains blocked until the exact KEL-270 T4d/MachineUacDirect lifecycle
+  terminal artifact and prerequisite approval exist. PerUserDirect tests, partial helper slices and local packaging cannot
+  clear that gate.
+- **Negative control:**
+  - **Single fault:** Accept a `PerUserDirect` receipt for the row.
+  - **At-risk precondition:** The old install is per-machine.
+  - **Expected RED:** The row is marked reachable.
 
-Independent negative control: Mark Windows x64 reachable with a PerUserDirect receipt or one partial machine helper commit; the required-mode check fails.
+### AC-3: Check the real publisher behavior
 
-### AC3
+- **Given:** The installed `app-update.yml`.
+- **When:** The artifact signature is checked.
+- **Then:** For the actual installed NSIS client, inspect app-update.yml publisherName and downloaded artifact signature
+  behavior. Present names require the exact accepted publisher result; missing names are recorded as a trust gap requiring
+  an owner decision, not treated as equivalent verification.
+- **Negative control:**
+  - **Single fault:** Delete `publisherName` and still assert the same enforced check.
+  - **At-risk precondition:** The old client skips verification without a name.
+  - **Expected RED:** The trust row passes.
 
-For the actual installed NSIS client, inspect app-update.yml publisherName and downloaded artifact signature behavior. Present
-names require the exact accepted publisher result; missing names are recorded as a trust gap requiring an owner decision, not
-treated as equivalent verification.
+### AC-4: Honour the old client's flags
 
-Independent negative control: Sign with a wrong publisher while the config lists a name, or delete publisherName and still assert the same enforced check; the
-trust row fails.
+- **Given:** An old NSIS client that invokes the installer.
+- **When:** The bridge installer runs.
+- **Then:** The bridge installer contract honors the old client's actual --updated, /S, --force-run and /D=<dir>
+  invocation when applicable. Mode, user-chosen root, relaunch identity and prompt behavior have native outcomes and
+  KEL-254 binding evidence.
+- **Negative control:**
+  - **Single fault:** Ignore `/D`.
+  - **At-risk precondition:** The old install uses a user-chosen root.
+  - **Expected RED:** The root check passes.
 
-### AC4
+### AC-5: Check feed metadata with installed config
 
-The bridge installer contract honors the old client's actual --updated, /S, --force-run and /D=<dir> invocation when applicable.
-Mode, user-chosen root, relaunch identity and prompt behavior have native outcomes and KEL-254 binding evidence.
+- **Given:** Published `latest*.yml` and the installed config.
+- **When:** The invocation is predicted.
+- **Then:** Published latest*.yml and the old installed config are checked together for artifact URL/hash/size,
+  architecture/channel and isAdminRightsRequired. The recipe does not infer elevate.exe usage solely from a perMachine
+  source setting.
+- **Negative control:**
+  - **Single fault:** Substitute an arm64 artifact under x64 metadata.
+  - **At-risk precondition:** An x64 client reads the feed.
+  - **Expected RED:** The target oracle accepts it.
 
-Independent negative control: Ignore /D, silently downgrade perMachine to perUser, or claim silent mode suppresses a required UAC consent prompt;
-installation/root/authority checks fail.
+### AC-6: Give MSI and portable explicit rows
 
-### AC5
+- **Given:** MSI and portable installs.
+- **When:** Their routes are recorded.
+- **Then:** MSI and portable rows have explicit ownership dispositions. If MSI-installed clients route to the NSIS bridge,
+  choose approved MSI detection/removal or filtering; portable has no assumed updater route and stays announcement/manual
+  distribution only without a new proven mechanism.
+- **Negative control:**
+  - **Single fault:** Declare portable auto-update from its artifact target name.
+  - **At-risk precondition:** No updater configuration is verified for portable.
+  - **Expected RED:** The row is not blocked.
 
-Published latest*.yml and the old installed config are checked together for artifact URL/hash/size, architecture/channel and
-isAdminRightsRequired. The recipe does not infer elevate.exe usage solely from a perMachine source setting.
+### AC-7: Keep windows-arm64 blocked
 
-Independent negative control: Flip isAdminRightsRequired or substitute an arm64 artifact under x64 metadata; the recorded invocation/target oracle rejects it.
+- **Given:** The `latest-arm64` client.
+- **When:** The row is qualified.
+- **Then:** windows-arm64 remains blocked until Pack/KEL-53 admit that exact target and the old latest-arm64
+  client/manifest path is qualified. A Windows x64 or macOS arm64 result cannot be substituted.
+- **Negative control:**
+  - **Single fault:** Reuse x64 updater receipts.
+  - **At-risk precondition:** The target is arm64.
+  - **Expected RED:** The row qualifies.
 
-### AC6
+### AC-8: Require macOS trust evidence
 
-MSI and portable rows have explicit ownership dispositions. If MSI-installed clients route to the NSIS bridge, choose approved
-MSI detection/removal or filtering; portable has no assumed updater route and stays announcement/manual distribution only
-without a new proven mechanism.
+- **Given:** The installed Squirrel.Mac client.
+- **When:** The macOS row is qualified.
+- **Then:** The macOS row requires the exact installed Squirrel.Mac client, zip/latest-mac.yml path,
+  signing/designated-requirement acceptance and KEL-137/KEL-103 distribution artifacts. Same team/bundle ID is an
+  inference until authoritative/native evidence proves the actual check.
+- **Negative control:**
+  - **Single fault:** Offer a matching bundle ID as the only acceptance proof.
+  - **At-risk precondition:** No designated-requirement receipt exists.
+  - **Expected RED:** The trust row passes.
 
-Independent negative control: Deliver an NSIS bridge to an MSI installation without the approved product-ownership treatment, or declare portable auto-update
-from its artifact target name; the row stays blocked.
+### AC-9: Separate Linux package routes
 
-### AC7
+- **Given:** AppImage and package-managed installs.
+- **When:** Linux rows are recorded.
+- **Then:** Linux rows distinguish AppImage replacement from old-client Debian/RPM/Pacman package-manager installation.
+  Serve bridge packages only under an explicit owner decision with package/privilege/removal evidence; otherwise omit
+  those rows. Snap/Flatpak receive no invented direct updater route.
+- **Negative control:**
+  - **Single fault:** Assign a `dpkg`, `rpm` or `pacman` invocation to a Keld component.
+  - **At-risk precondition:** A package-managed row exists.
+  - **Expected RED:** The authority check passes.
 
-windows-arm64 remains blocked until Pack/KEL-53 admit that exact target and the old latest-arm64 client/manifest path is
-qualified. A Windows x64 or macOS arm64 result cannot be substituted.
+### AC-10: Rehearse before a live change
 
-Independent negative control: Reuse x64 updater receipts or omit latest-arm64 distinction; the target-identity check fails.
-
-### AC8
-
-The macOS row requires the exact installed Squirrel.Mac client, zip/latest-mac.yml path, signing/designated-requirement
-acceptance and KEL-137/KEL-103 distribution artifacts. Same team/bundle ID is an inference until authoritative/native evidence
-proves the actual check.
-
-Independent negative control: Use local ad-hoc DMG success, matching bundle ID alone or unsigned ZIP download as proof of bridge acceptance; the
-distribution/trust row remains blocked.
-
-### AC9
-
-Linux rows distinguish AppImage replacement from old-client Debian/RPM/Pacman package-manager installation. Serve bridge
-packages only under an explicit owner decision with package/privilege/removal evidence; otherwise omit those rows. Snap/Flatpak
-receive no invented direct updater route.
-
-Independent negative control: Assign dpkg/rpm/pacman invocation to a Keld component or claim the AppImage result qualifies package-managed installs;
-authority/target checks fail.
-
-### AC10
-
-A future release rehearsal proves download/verification, old-client action, interruption/failure recovery, correct retained user
-data, installed Keld launch and the supported next-update policy on owned fixtures. Release and rollback plans have exact owner
-approval before any live feed change.
-
-Independent negative control: Treat old-client Promise success as installed Keld proof, hide a stale legacy installation or publish a redirect before
-fixture/signature/mode gates pass; release qualification fails.
+- **Given:** Owned fixtures and a non-production feed.
+- **When:** A release is proposed.
+- **Then:** A future release rehearsal proves download/verification, old-client action, interruption/failure recovery,
+  correct retained user data, installed Keld launch and the supported next-update policy on owned fixtures. Release and
+  rollback plans have exact owner approval before any live feed change.
+- **Negative control:**
+  - **Single fault:** Treat the old client's Promise success as proof of an installed Keld.
+  - **At-risk precondition:** The installer can fail after the old client reports success.
+  - **Expected RED:** Release qualification passes.
 
 ## 4. Design
 
@@ -191,8 +233,7 @@ product/upgrade ownership, user-data retention and rollback, and pick one before
 
 For macOS, obtain the actual installed client's Squirrel.Mac designated requirement and an authoritative explanation/native
 verification receipt for the next artifact. Same developer team and bundle identifier are plausible ingredients, not a
-sufficient verified acceptance claim in this record. PR1407's local ad-hoc macOS packaging has a distinct objective and
-explicitly does not qualify Developer ID/notarized public distribution. Do not substitute a DMG proof for the old updater's ZIP
+sufficient verified acceptance claim in this record. The local ad-hoc macOS packaging has a distinct objective and explicitly does not qualify Developer ID/notarized public distribution. Do not substitute a DMG proof for the old updater's ZIP
 route or conflate its trust check with Keld's package verification.
 
 AppImageUpdater source unlinks/replaces the old file, preserves or changes the filename according to its own rule and may
@@ -222,51 +263,65 @@ publication.
 
 ## 5. Boundaries
 
-The future recipe/evidence ledger belongs to GH-583 and distribution owners; build translation GH-492, installed packaging
-PR1407/KEL-137/KEL-103, KEL-254 and updater KEL-53 retain their owners. No runtime code, installer, updater feed, release asset
+The future recipe/evidence ledger belongs to GH-583 and distribution owners; build translation GH-492, installed packaging GH-1404/KEL-137/KEL-103, KEL-254 and updater KEL-53 retain their owners. No runtime code, installer, updater feed, release asset
 or signing configuration is changed here. Explicit owner packets are required for perMachine alternative, MSI routing and Linux
 packages. Numeric rollout limits and retention/rollback procedures are release decisions after migration proof, not invented
 defaults in this draft.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Collect installed artifacts and decision packets
 
-- [ ] Collect pinned installed-client/config/feed artifacts for each row and reconcile them with the primary source paths. Keep all
+- **Blocked by:** Q-1
+
+Collect pinned installed-client/config/feed artifacts for each row and reconcile them with the primary source paths. Keep all
 rows blocked until artifacts exist; create the perMachine, MSI and Linux decision packets.
 
-### T2
+### T-2: Qualify distribution and trust prerequisites
 
-- [ ] Qualify distribution/trust prerequisites on owned fixtures: Windows T4d/root/publisher, macOS designated requirement/public
+- **Blocked by:** T-1, Q-2, Q-3, Q-4
+
+Qualify distribution/trust prerequisites on owned fixtures: Windows T4d/root/publisher, macOS designated requirement/public
 signing, target admission and package ownership. Do not clear one platform from another's proof.
 
-### T3
+### T-3: Rehearse each route
 
-- [ ] Rehearse each selected bridge route with actual flags, prompt/cancel, interruption and installed-Keld/user-data outcomes. Verify
+- **Blocked by:** T-2, Q-5
+
+Rehearse each selected bridge route with actual flags, prompt/cancel, interruption and installed-Keld/user-data outcomes. Verify
 the next-update policy and write target-specific rollback steps from observed states.
 
-### T4
+### T-4: Review receipts and metadata
 
-- [ ] Independently review source/artifact/native receipts and exact release metadata. Obtain the release owner's approval of any
+- **Blocked by:** T-3, Q-6
+
+Independently review source/artifact/native receipts and exact release metadata. Obtain the release owner's approval of any
 future live publication; keep unsupported/omitted rows visible and do not publish from this docs batch.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 The independent oracle is the already-installed legacy client plus observed native installation state, not the new bridge
 artifact's own success output. Verify actual client/package digests against the pinned source/package reference. Inspect
 app-update.yml and latest*.yml separately; mutate publisher, hash, architecture, mode, /D, signature and admin-rights metadata
 one at a time. Run prompt refusal, interrupted replacement and first-launch failure fixtures only within owned test
 installations. Record parent/child process identity to prove whether the old client, installer or Keld component performed each
-action. Validate installed Keld launch and user-data/profile behavior through their owning specs. No release/native test was run
-during drafting.
+action. Validate installed Keld launch and user-data/profile behavior through their owning specs. No release or native test has run.
+
+| AC | Test | Platform | Single-fault control |
+|---|---|---|---|
+| AC-1 | Check each row against its installed-client and manifest receipts. | all rows | Remove the installed-client receipt. |
+| AC-2 | Check the required mode of the x64 row. | Windows x64 | Supply a `PerUserDirect` receipt. |
+| AC-3 | Run the old client against signed artifacts. | Windows | Sign with a wrong publisher. |
+| AC-4 | Trace the installer arguments and installed root. | Windows | Drop `/D`. |
+| AC-5 | Compare feed metadata with the installed config. | Windows | Flip `isAdminRightsRequired`. |
+| AC-6 | Check product ownership for MSI and portable installs. | Windows | Route an MSI install to NSIS without treatment. |
+| AC-7 | Check target identity. | Windows arm64 | Reuse an x64 receipt. |
+| AC-8 | Update an installed Squirrel.Mac client. | macOS | Offer an ad-hoc signed ZIP. |
+| AC-9 | Trace process ownership of the package install. | Linux | Let a Keld component call `dpkg`. |
+| AC-10 | Interrupt the rehearsal and read the installed state. | each admitted target | Accept the old client's success without a Keld launch. |
 
 Every acceptance criterion has an independently observable outcome and named negative control.
 Record source commit, pinned reference, exact platform/runtime and raw receipt for every claimed result.
-Documentation validation covers immutable source/readback, ten sections, controls and file limits.
-Runtime, native and original-app tests are planned, not executed by this drafting session.
-GitHub documentation CI cannot establish platform acceptance. Local `just ci`, hooks and machine
-closeout were not run: the user restricted this work to GitHub. Official upstream GitHub sources
-were read within that restriction; no Context7 query or external-machine evidence is claimed.
 
 ## 8. Review gates triggered
 
@@ -284,25 +339,36 @@ Documentation has no runtime effect. A future bridge normally transfers a full p
 artifacts; measure actual download/staging/install disk use and outage/relaunch time per target. No delta or memory savings are
 claimed. Retention and cleanup must respect failed/rolled-back installation states and cannot be inferred from source file size.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
 
-1. Release owner: choose which platform rows are worth qualifying after the migration proof; provide exact installed legacy
+### Q-1: Rows worth qualifying
+
+Release owner: choose which platform rows are worth qualifying after the migration proof; provide exact installed legacy
 artifacts and generated updater metadata rather than source-config assumptions.
 
-2. Machine-installation owner: supply full T4d/MachineUacDirect proof for the Windows x64 row, or propose a separately approved
+### Q-2: Per-machine installation
+
+Machine-installation owner: supply full T4d/MachineUacDirect proof for the Windows x64 row, or propose a separately approved
 alternative with explicit stale-install consequences. The existing row stays blocked.
 
-3. Windows owner: resolve MSI detection/removal versus filtering and confirm actual publisherName/isAdminRightsRequired/flags
+### Q-3: MSI and publisher facts
+
+Windows owner: resolve MSI detection/removal versus filtering and confirm actual publisherName/isAdminRightsRequired/flags
 from the installed client and published metadata.
 
-4. macOS distribution owner: provide Apple/Squirrel primary/native designated-requirement evidence and KEL-137/KEL-103
+### Q-4: macOS designated requirement
+
+macOS distribution owner: provide Apple/Squirrel primary/native designated-requirement evidence and KEL-137/KEL-103
 public-distribution artifacts; matching team/bundle ID remains an inference until then.
 
-5. Linux owner: select bridge-only package artifacts or omit package-manager rows; specify package identity, privilege, data
+### Q-5: Linux packages
+
+Linux owner: select bridge-only package artifacts or omit package-manager rows; specify package identity, privilege, data
 retention and rollback. No Keld runtime package-manager path is authorized.
 
-6. Profile/release owners: approve user-data continuity, rollback, next-update policy and exact production publication plan
+### Q-6: Data continuity and publication
+
+Profile/release owners: approve user-data continuity, rollback, next-update policy and exact production publication plan
 after native qualification. No live feed action is included in this draft.
 
-Independent review must refute or fix concrete findings on the published revision. Platform gaps
-remain explicit; no unexecuted acceptance test is reported as passed.
+Platform gaps remain explicit. No unexecuted acceptance test is reported as passed.
