@@ -34,7 +34,7 @@ Non-goals:
 ## 2. Spec refs
 
 - `docs/specs/kel96-no-flag-host-boot.md`: boot descriptor, startup order, quit order.
-- `docs/specs/kel139-macos-product-spine.md`: AC3, AC5 and "Recovery".
+- `docs/specs/kel139-macos-product-spine.md`: KEL-139 AC-3, KEL-139 AC-5 and "Recovery".
 - `docs/specs/gh531-window-registry-close-state-machine.md`: criteria 13 to 15, 20, 30 and 46, §4.c, D6 and §5.
 - `docs/specs/kel78-explicit-legacy-profile/design.md`: §4.4, schemas 3 and 4.
 - `docs/specs/gh1188-windows-window-adapter.md`: Windows admission (T2).
@@ -369,7 +369,7 @@ Proposed KEL-139 text for "Recovery", not landed (B-2):
 > In a facade boot, every surviving native window keeps its identity under GH-531 D6. GH-531 §5 owns its document rule.
 > The old generation is retired, and its file work is drained, before the successor gets `Ready`.
 
-Proposed KEL-139 text for AC3, not landed (B-2):
+Proposed text for KEL-139 AC-3, not landed (B-2):
 
 > In a facade boot, Host `Ready` precedes every window of the first generation. A successor may inherit windows.
 
