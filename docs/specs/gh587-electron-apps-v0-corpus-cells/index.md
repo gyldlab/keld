@@ -4,17 +4,14 @@
 - Tracker: GH-587
 - Owner: @0monish
 - Updated: 2027-01-02
-- Pin: 86de4776a05f14c3de675e325fe4943ea99c2377
+- Pin: 30e640cfe5234cd9ff434abbcce7ab09e0ff6f85
 
-Historical design approval and original header are retained in the [immutable pre-organization source](https://github.com/gyldlab/keld/blob/86de4776a05f14c3de675e325fe4943ea99c2377/docs/specs/gh587-electron-apps-v0-corpus-cells.md) and
-[owner approval receipt](https://github.com/gyldlab/keld/issues/587#issuecomment-6376877459).
+Approval history: the [owner approval of 2026-10-23](https://github.com/gyldlab/keld/issues/587#issuecomment-6376877459) covers the design at commit
+`11b5420b2db43b9813fb46bc6fb91b6279158557`, SHA-256 `8113b8689b8ab570bd9d3142f6b9afbc4453427c41adc67aebff5120efa7652a`. That file had `Status: draft`.
+Commit `86de4776a05f14c3de675e325fe4943ea99c2377` holds the last single-file text, with `Status: approved`.
+Later edits split the file, gave each criterion its required fields and corrected facts about `main`. They have no separate approval. If a rule differs, the approved text governs.
 
-This index records a draft documentation-only reorganization, not new approval or runtime qualification. The Pin is the exact pre-organization branch snapshot, not fresh qualification.
-
-Existing criterion labels C01–C24 map one-to-one to AC-1–AC-24.
-Existing task labels T1–T5 map one-to-one to T-1–T-5.
-The legacy wording and labels remain in the respective parts. This crosswalk is
-organizational only; independent review of the required fields remains pending.
+C01 to C24 of the approved text are AC-1 to AC-24. T1 to T5 are T-1 to T-5.
 
 ## 1. Goal & non-goals
 
@@ -38,15 +35,19 @@ Non-goals:
 
 | Part | Owns | Load when |
 |---|---|---|
-| [references](references.md) | Section 2 | Checking spec references |
-| [acceptance](acceptance.md) | Section 3 | Reviewing existing acceptance wording |
-| [design](design.md) | Section 4 | Reviewing existing design wording |
+| [references](references.md) | Section 2 | Checking owners and sources |
+| [acceptance](acceptance.md) | Section 3 | Writing or reviewing a test |
+| [design](design.md) | Section 4 | Building the receipt, a partition or a cell |
 | [delivery](delivery.md) | Sections 5–7 | Reviewing boundaries, tasks or evidence |
 | [open items](open-items.md) | Sections 9–10 | Reviewing performance or unresolved items |
 
 ## Current blockers
 
-The original open-items section is in [open-items](open-items.md). Its canonical blocker-ID mapping remains pending; this draft does not assert that no blockers remain.
+- B-1
+- B-2
+- B-3
+- B-4
+- B-5
 
 ## 8. Review gates triggered
 
@@ -56,4 +57,3 @@ The original open-items section is in [open-items](open-items.md). Its canonical
 - **Unsafe:** none.
 - **Dependency addition:** none.
 - Additional nonauthor gates: GH-532/GH-566 owner, Electron compatibility first-proof consumer, exact-content spec reviewer; #446 owner is downstream only and not a blocker on drafting this contract.
-

@@ -2,7 +2,7 @@
 
 Part of: [index](index.md)
 
-Owns: original sections 5–7.
+Owns: sections 5 to 7.
 
 ## 5. Boundaries
 
@@ -17,30 +17,42 @@ issue does not edit it.
 
 **Must not touch:** `crates/keld-core/src/app_session.rs`, `crates/keld-host` production startup, `keld-guard`, `keld-ipc`, `crates/keld-compat/src/evidence` scoring/mapping, GH #446 Ready/window work, Guardian #824, Electron shim, updater, permission grammar, CI workflows/router, or any existing active worktree. No real product result or percentage is added by this docs-only revision.
 
-## 6. Tasks: ordered vertical deliverables, no placeholders
+## 6. Tasks
 
+The tasks are ordered vertical deliverables.
 
-### T-1: T1 (existing identifier)
+### T-1: GH-587 specification
 
-- [x] **T1 — GH-587 specification:** publish the exact-content draft here and repair architecture 04 section 6; independently review provenance, kind/denominator semantics and one-owner rules; receive exact-source human spec approval. No product record, new runtime receipt, or merge.
+- **Blocked by:** none
 
-### T-2: T2 (existing identifier)
+Done for the approved text. Publish the exact-content draft here and repair architecture 04 section 6; independently review provenance, kind/denominator semantics and one-owner rules; receive exact-source human spec approval. No product record, new runtime receipt, or merge.
 
-- [ ] **T2 — X02-T5 receipt reader:** following T1 approval, extend the existing `corpus_runs` child-module receipt/record admission, validate actual collector provenance and Host generation identity, and kill forged-output, stale-G1, G2-reset, source-pin, executable-digest and wrong-label controls. Preserve existing harness tests/records. No second scorer.
+### T-2: X02-T5 receipt reader
 
-### T-3: T3 (existing identifier)
+- **Blocked by:** T-1, B-1, B-2
 
-- [ ] **T3 — X02-T4 actual first app run:** reverify both **preselected** draw.io desktop/webapp source pins, full dependency/lockfile closure and exact configured-and-one-behavioral-edit patch/path census; qualify Mac app activation/open/edit/save/unsaved-prompt on real OS with independent effects, pinned active renderer/document generations from GH #541/#552/#542 and immutable
-  evidence, leaving unqualified navigation-generation or uncited app-only claims `unknown` pending their separate owners. Install remains `unknown` until KEL-141 supplies a real distribution. Do not claim cross-platform parity from Mac.
+`main` already refuses a duplicate cell (#1147) and an empty run. The rest is open.
+Following T-1 approval, extend the existing `corpus_runs` child-module receipt/record admission, validate actual collector provenance and Host generation identity, and kill forged-output, stale-G1, G2-reset, source-pin, executable-digest and wrong-label controls. Preserve existing harness tests/records. No second scorer.
 
-### T-4: T4 (existing identifier)
+### T-3: X02-T4 actual first app run
 
-- [ ] **T4 — X02-T6 commit/admit product partition:** only after the receipt reader and honest per-cell observations or explicit `unknown`/red dispositions are qualified, commit the relevant *single-kind* v1 manifest, denominator, named cases and any applicable exact-byte receipts. Add an explicit **new** code-to-scoreboard committed-id consistency and attributable named-reviewer
-  admission gate (whitelist-only, docs-only and reviewer-omission negatives); record the actual GitHub reviewer handle and exact-source approval in the PR. Do not claim a global cross-kind score.
+- **Blocked by:** T-2, B-3, B-4, Q-1
 
-### T-5: T5 (existing identifier)
+Reverify both **preselected** draw.io desktop/webapp source pins, full dependency/lockfile closure and exact configured-and-one-behavioral-edit patch/path census; qualify Mac app activation/open/edit/save/unsaved-prompt on real OS with independent effects, pinned active renderer/document generations from GH #541/#552/#542 and immutable
+evidence, leaving unqualified navigation-generation or uncited app-only claims `unknown` pending their separate owners. Install remains `unknown` until KEL-141 supplies a real distribution. Do not claim cross-platform parity from Mac.
 
-- [ ] **T5 — KEL-141 install + platform qualification:** qualify install against a prebuilt distribution artifact and add Windows/Linux partitions only with their own OS evidence. Product full completion stays blocked otherwise.
+### T-4: X02-T6 commit/admit product partition
+
+- **Blocked by:** T-2, T-3
+
+Only after the receipt reader and honest per-cell observations or explicit `unknown`/red dispositions are qualified, commit the relevant *single-kind* v1 manifest, denominator, named cases and any applicable exact-byte receipts. Add an explicit **new** code-to-scoreboard committed-id consistency and attributable named-reviewer
+admission gate (whitelist-only, docs-only and reviewer-omission negatives); record the actual GitHub reviewer handle and exact-source approval in the PR. Do not claim a global cross-kind score.
+
+### T-5: KEL-141 install + platform qualification
+
+- **Blocked by:** T-4, B-5
+
+Qualify install against a prebuilt distribution artifact and add Windows/Linux partitions only with their own OS evidence. Product full completion stays blocked otherwise.
 
 ## 7. Test plan & evidence
 
@@ -120,7 +132,7 @@ The spec itself has no executable product claims. Future tests are listed by cri
 - Record 15
   - **AC:** C20
   - **Owning test seam:** Docs source checker and review
-  - **Mandatory injected failure / negative control:** Reinsert `gitignored fixtures` or unsupported `--headless --smoke` and require fail
+  - **Mandatory injected failure / negative control:** Reinsert `gitignored fixtures` or an unsupported `--headless --smoke` command and require fail
 
 - Record 16
   - **AC:** C21

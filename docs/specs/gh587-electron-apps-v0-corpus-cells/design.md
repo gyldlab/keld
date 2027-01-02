@@ -2,7 +2,7 @@
 
 Part of: [index](index.md)
 
-Owns: original sections 4.
+Owns: section 4.
 
 ## 4. Design
 
@@ -166,8 +166,8 @@ demonstrated stronger custody/attestation (for example a separately authorized p
 
 ### 4.5 Record mapping, failure, and platform rules
 
-The new X02-T5 reader first authenticates collector provenance **and** rejects an empty receipt cell set, duplicate receipt `CellKey` values, missing/foreign role-or-document generation bindings and actual-observation-time mismatches. These checks are **not yet implemented** by the existing minimal `ProductReceipt { state, cells }` / `Corpus::validate_product_run` pair: `[A,A]` with one
-record A and `[]` with zero records can otherwise slip through the membership loops. GUI cells additionally require the Host-owned WebView identity, navigation/document generation and pinned app page source; no new renderer generation counter is minted by the collector. Only after the reader passes does it construct the existing `ProductReceipt` view and call
+The new X02-T5 reader first authenticates collector provenance **and** rejects an empty receipt cell set, duplicate receipt `CellKey` values, missing/foreign role-or-document generation bindings and actual-observation-time mismatches. `Corpus::validate_product_run` already refuses `[A,A]` with one record A and `[]` with zero records. Provenance, generation binding and
+observation time are **not yet implemented**. GUI cells additionally require the Host-owned WebView identity, navigation/document generation and pinned app page source; no new renderer generation counter is minted by the collector. Only after the reader passes does it construct the existing `ProductReceipt` view and call
 `Corpus::validate_product_run` followed by the KEL-74 scorer. Both `state.required_label()` and `AuthorityProfile::as_str()` remain owned where they are. Records/manifest must match platform, arch, pin, engine, exact manifest digest, operation generation and covered cell set. The new reader must also reject **mixed actual Keld/Bun versions, executable image identities or app source pins
 within one run**, because existing KEL-74 scoring currently compares the manifest digest, authority state and engine identity, not these additional execution identities.
 
@@ -190,6 +190,8 @@ When a target needs `config + 1 edit`, every contributing repository stays at an
 asynchronous close-with-unsaved dialog replacement inside the existing handler, plus the separately declared configuration changes. One content-addressed, committed patch object (immutable git URL + SHA-256) binds an explicit **allowed path-and-hunk census**: every actual modified file is verified against approved configuration paths or the **single** reviewed behavioral edit; a single
 patch container with two unrelated code changes is rejected. Record the exact before/after file identities, dependency lockfile/install resolution and applied-tree SHA-256; an undeclared file, unpinned webapp component or lockfile drift rejects the run. A patch is applied and its effects verified before execution; the source/patch identities are sidecar receipt fields, never substituted
 for the committed corpus manifest digest. If no edit is needed, `patch=null`. A patched run is **not** an unmodified-upstream claim; label it accordingly.
+
+GH-499 and GH-1404 have since approved a wider patch set. Q-1 in [open items](open-items.md) holds that conflict.
 
 X02-T6, not this draft, proposes a product id as committed only through one reviewed code change to `DOCUMENTED_COMMITTED_PRODUCT_CORPORA` in `crates/keld-compat/src/evidence/scoring.rs` **and** a matching documented `docs/engineering/compat-scoreboard.md` entry, along with the committed v1 manifest/denominator, registered live cases, provenance-validated product receipts where product
 runs are claimed, and immutable cell evidence. Its PR must record an **accountable, explicit GitHub reviewer handle**, approval on the **exact admitted manifest/denominator/receipt/source revision**, and the outcome of the independent source-and-OS evidence review; an anonymous “reviewed” flag is not sufficient. **There is no existing automated code-to-scoreboard committed-product
