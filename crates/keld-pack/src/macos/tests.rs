@@ -734,6 +734,14 @@ fn disk_image_is_sized_from_file_lengths_not_from_occupied_blocks() {
         .expect("an image that holds every file at its full length");
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "poll a native command that has no completion event for this state"
+)]
+fn pause(interval: std::time::Duration) {
+    std::thread::sleep(interval);
+}
+
 #[test]
 fn a_failed_image_creation_detaches_the_volume_it_leaves() {
     let directory = tempfile::tempdir().expect("owned image fixture");
@@ -746,8 +754,11 @@ fn a_failed_image_creation_detaches_the_volume_it_leaves() {
     create().expect("first image");
     // A killed `hdiutil create` leaves its image attached at this same path.
     // Attaching the finished image gives that state without a timed kill.
+    let mount = root.join("mounted");
+    fs::create_dir(&mount).expect("mount folder");
     let attached = Command::new("/usr/bin/hdiutil")
-        .args(["attach", "-nomount", "-readonly"])
+        .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
+        .arg(&mount)
         .arg(&image)
         .output()
         .expect("attach fixture image");
@@ -761,9 +772,37 @@ fn a_failed_image_creation_detaches_the_volume_it_leaves() {
     };
     assert!(listed(), "the fixture image must be attached first");
 
-    let failure = create().expect_err("the image already exists");
+    // Spotlight or a malware scan can hold a file of that volume, or its disk device.
+    // A forced detach removes the volume in both cases, but it cannot remove a held device.
+    let device = String::from_utf8_lossy(&attached.stdout)
+        .lines()
+        .find(|line| line.ends_with(mount.to_str().expect("UTF-8 mount path")))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("mounted device")
+        .replace("/dev/disk", "/dev/rdisk");
+    let held_device = File::open(&device).expect("hold the disk device");
+    let held = File::open(mount.join("member")).expect("hold the volume");
+    let mounted = fs::metadata(&mount).expect("mounted volume").dev();
+    let failure = std::thread::scope(|scope| {
+        let creating = scope.spawn(create);
+        while !creating.is_finished()
+            && fs::metadata(&mount).is_ok_and(|current| current.dev() == mounted)
+        {
+            pause(std::time::Duration::from_millis(5));
+        }
+        // The eject follows the unmount at once. It must find the device held.
+        pause(std::time::Duration::from_secs(3));
+        drop(held_device);
+        creating.join().expect("native image creation")
+    })
+    .expect_err("the image already exists");
+    drop(held);
 
     assert!(!listed(), "{failure:?}");
+    assert!(
+        matches!(&failure, DmgCopyFailure::Clean(error) if error.phase == "DMG creation"),
+        "the caller needs the cause, to try a busy creation again: {failure:?}"
+    );
 }
 
 /// Hold the first working volume until the native command finishes. Release
@@ -807,11 +846,7 @@ fn an_image_whose_working_volume_was_busy_is_created_again() {
                     held = Some(file);
                     break;
                 }
-                #[allow(
-                    clippy::disallowed_methods,
-                    reason = "poll the mount only while the bounded native command runs"
-                )]
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                pause(std::time::Duration::from_millis(5));
             }
             let result = creating.join().expect("native image creation");
             // The handle survives until we collect the first result. The

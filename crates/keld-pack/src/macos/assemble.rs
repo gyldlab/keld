@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::fs::{Dir, Mode, OFlags, RenameFlags, openat, renameat_with};
 use sha2::Digest as _;
@@ -1026,6 +1026,9 @@ fn observe_member(
     Ok(())
 }
 
+/// How long one cleanup command may run, and how long a busy one may start again.
+const CLEANUP_LIMIT: Duration = Duration::from_secs(15);
+
 struct MountedImage {
     device: String,
     attached: bool,
@@ -1170,15 +1173,15 @@ fn cleanup_early_attachment(
             };
             match observed.detach() {
                 Ok(_) => DmgCopyFailure::Clean(failure),
-                Err(error) => {
-                    let retry = observed.retry_owned_detach(dmg);
-                    DmgCopyFailure::after_detach_failure(
+                Err(error) => match observed.retry_owned_detach(dmg) {
+                    Ok(()) => DmgCopyFailure::Clean(failure),
+                    retry => DmgCopyFailure::after_detach_failure(
                         &MacosPackError::new("DMG cleanup", format!("{failure}; {error}")),
                         &observed.device,
                         mountpoint,
                         retry,
-                    )
-                }
+                    ),
+                },
             }
         }
         Ok(None) => DmgCopyFailure::Clean(failure),
@@ -1206,18 +1209,32 @@ impl MountedImage {
         // Explicit recovery takes over from Drop. Never retry a device number
         // without confirming it still belongs to the exact backing image.
         self.attached = false;
-        match recover_observed_attachment(dmg)? {
-            None => Ok(()),
-            Some(device) if device == self.device => run_with_timeout(
-                command("/usr/bin/hdiutil").arg("detach").arg(&device),
+        let started = Instant::now();
+        loop {
+            let device = match recover_observed_attachment(dmg)? {
+                None => return Ok(()),
+                Some(device) if device == self.device => device,
+                Some(device) => {
+                    return Err(MacosPackError::new(
+                        "DMG attachment recovery",
+                        format!("backing image now reports a different device {device}"),
+                    ));
+                }
+            };
+            // Another process can hold a file of this private volume, which
+            // `-force` overrides, or its disk device, which only time frees.
+            match run_with_timeout(
+                command("/usr/bin/hdiutil")
+                    .args(["detach", "-force"])
+                    .arg(&device),
                 "DMG bounded error cleanup",
-                Duration::from_secs(15),
-            )
-            .map(|_| ()),
-            Some(device) => Err(MacosPackError::new(
-                "DMG attachment recovery",
-                format!("backing image now reports a different device {device}"),
-            )),
+                CLEANUP_LIMIT,
+            ) {
+                Err(error)
+                    if error.detail.ends_with("Resource busy")
+                        && started.elapsed() < CLEANUP_LIMIT => {}
+                settled => return settled.map(|_| ()),
+            }
         }
     }
 }
