@@ -3,18 +3,27 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import session_closeout as checker
 
 
 class CloseoutTests(unittest.TestCase):
     def setUp(self):
+        local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in local_names:
+            os.environ.pop(name, None)
+        # Fixture repositories must not depend on the operator's Git preferences.
+        os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name).resolve()
@@ -68,6 +77,41 @@ class CloseoutTests(unittest.TestCase):
         with self.assertRaisesRegex(checker.Invalid, message):
             checker.check(self.path)
 
+    def test_fixture_isolates_repository_context_and_restores_environment(self):
+        # All paths belong to disposable fixture storage, never a real checkout.
+        caller = self.repo
+        caller_head = subprocess.check_output(
+            ["git", "-C", str(caller), "rev-parse", "HEAD"], text=True).strip()
+        caller_status = subprocess.check_output(
+            ["git", "-C", str(caller), "status", "--porcelain"], text=True)
+        local_names = subprocess.check_output(
+            ["git", "rev-parse", "--local-env-vars"], text=True).splitlines()
+
+        class Probe(CloseoutTests):
+            def runTest(probe):
+                self.assertNotEqual(probe.repo, caller)
+                self.assertFalse(set(local_names).intersection(os.environ))
+                self.assertEqual(os.environ["KELD_FIXTURE_CONTROL"], "preserved")
+                actual = subprocess.check_output(
+                    ["git", "-C", str(probe.repo), "rev-parse", "--show-toplevel"],
+                    text=True).strip()
+                self.assertEqual(Path(actual).resolve(), probe.repo.resolve())
+
+        with mock.patch.dict(os.environ, {
+                "GIT_DIR": str(caller / ".git"),
+                "GIT_WORK_TREE": str(caller),
+                "GIT_INDEX_FILE": str(caller / ".git" / "index"),
+                "KELD_FIXTURE_CONTROL": "preserved"}):
+            original = dict(os.environ)
+            result = unittest.TestResult()
+            Probe("runTest").run(result)
+            self.assertEqual(dict(os.environ), original)
+            self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(subprocess.check_output(
+            ["git", "-C", str(caller), "rev-parse", "HEAD"], text=True).strip(), caller_head)
+        self.assertEqual(subprocess.check_output(
+            ["git", "-C", str(caller), "status", "--porcelain"], text=True), caller_status)
+
     def test_valid_cli_is_read_only(self):
         self.write()
         before = {str(p): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
@@ -111,6 +155,159 @@ class CloseoutTests(unittest.TestCase):
                                          next_action="Commit changes and rerun verification")
         self.write()
         self.assertEqual(checker.check(self.path), "handoff")
+
+    def test_complete_receipt_refuses_hidden_index_edit(self):
+        tracked = self.repo / "tracked.txt"
+        tracked.write_bytes(b"baseline")
+        self.git("add", "tracked.txt")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-m", "tracked input", "--quiet")
+        self.receipt["head"] = self.git("rev-parse", "HEAD")
+        self.receipt["checks"][0]["source_head"] = self.receipt["head"]
+        self.git("update-index", "--assume-unchanged", "--", "tracked.txt")
+        tracked.write_bytes(b"hidden changed bytes")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+        original = index.read_bytes()
+        self.reject("index flags")
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), b"hidden changed bytes")
+
+    def commit_tracked_fixture(self):
+        tracked = self.repo / "tracked.txt"
+        tracked.write_bytes(b"first\nsecond\n")
+        self.git("add", "tracked.txt")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-m", "tracked input", "--quiet")
+        return tracked, self.git("rev-parse", "HEAD")
+
+    def test_clean_observation_accepts_ordinary_full_index_with_split_preference(self):
+        tracked, head = self.commit_tracked_fixture()
+        self.git("update-index", "--no-split-index")
+        self.git("config", "core.splitIndex", "true")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+        original = index.read_bytes()
+        self.assertFalse(checker.checkout_dirty(self.repo, head, untracked=True))
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), b"first\nsecond\n")
+
+    def test_clean_observation_preserves_refusal_of_real_split_index(self):
+        tracked, head = self.commit_tracked_fixture()
+        self.git("update-index", "--split-index")
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+        original = index.read_bytes()
+        with self.assertRaisesRegex(checker.Invalid, "Ambiguous or locked Git index"):
+            checker.checkout_dirty(self.repo, head, untracked=True)
+        self.assertEqual(index.read_bytes(), original)
+        self.assertEqual(tracked.read_bytes(), b"first\nsecond\n")
+
+    def test_unobservable_checkout_preserves_explicit_noncomplete_handoff(self):
+        original_finding = self.receipt["findings"][0].copy()
+        for failure in (
+            checker.Invalid("Cleanliness unobserved"),
+            OSError("Checkout observation unavailable"),
+            subprocess.TimeoutExpired(["git", "status"], 30),
+            subprocess.CalledProcessError(1, ["git", "status"]),
+        ):
+            with self.subTest(failure=type(failure).__name__):
+                self.receipt["findings"][0] = original_finding.copy()
+                self.receipt["outcome"] = "complete"
+                self.write()
+                with mock.patch.object(checker, "checkout_dirty", side_effect=failure):
+                    with self.assertRaises(type(failure)) as rejected:
+                        checker.check(self.path)
+                    self.assertIs(rejected.exception, failure)
+                    self.receipt["outcome"] = "handoff"
+                    self.reject("Unobservable tracked state requires explicit blocked handoff")
+                    self.receipt["findings"][0].update(
+                        status="blocked", owner="Session owner",
+                        next_action="Verify checkout cleanliness before completion")
+                    self.write()
+                    self.assertEqual(checker.check(self.path), "handoff")
+        # A definite dirty result retains the stricter unfinished-check rule.
+        with mock.patch.object(checker, "checkout_dirty", return_value=True):
+            self.reject("dirty tracked files")
+
+    def test_clean_observation_refuses_replaced_index(self):
+        tracked, head = self.commit_tracked_fixture()
+        index = Path(self.git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+        raw = index.read_bytes()
+        real_run = subprocess.run
+        replaced = False
+
+        def replace_after_status(args, **kw):
+            nonlocal replaced
+            result = real_run(args, **kw)
+            if "status" in args and not replaced:
+                # Same bytes at a different physical index identity.
+                substitute = index.with_name("replacement-index")
+                substitute.write_bytes(raw)
+                os.replace(substitute, index)
+                replaced = True
+            return result
+
+        with mock.patch.object(checker.subprocess, "run", side_effect=replace_after_status):
+            with self.assertRaisesRegex(checker.Invalid, "changed during clean observation"):
+                checker.checkout_dirty(self.repo, head, untracked=True)
+        self.assertTrue(replaced)
+        self.assertEqual(index.read_bytes(), raw)
+        self.assertEqual(tracked.read_bytes(), b"first\nsecond\n")
+
+    def test_clean_observation_refuses_late_hidden_edit(self):
+        tracked, head = self.commit_tracked_fixture()
+        real_run = subprocess.run
+        changed = False
+
+        def edit_after_status(args, **kw):
+            nonlocal changed
+            result = real_run(args, **kw)
+            if "status" in args and not changed:
+                real_run(["git", "-C", str(self.repo), "update-index", "--skip-worktree",
+                          "--", tracked.name], check=True, capture_output=True)
+                tracked.write_bytes(b"retained hidden change")
+                changed = True
+            return result
+
+        with mock.patch.object(checker.subprocess, "run", side_effect=edit_after_status):
+            with self.assertRaisesRegex(checker.Invalid, "index flags"):
+                checker.checkout_dirty(self.repo, head, untracked=True)
+        self.assertTrue(changed)
+        self.assertEqual(tracked.read_bytes(), b"retained hidden change")
+
+    def test_clean_observation_refuses_active_filter_without_executing_it(self):
+        tracked, _ = self.commit_tracked_fixture()
+        (self.repo / ".gitattributes").write_text("tracked.txt filter=external\n", encoding="utf-8")
+        self.git("add", ".gitattributes")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-m", "filter attribute", "--quiet")
+        # Refusal happens before status can invoke any external driver.
+        self.git("config", "filter.external.clean", "this-command-must-not-execute")
+        head = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(checker.Invalid, "External clean filter"):
+            checker.checkout_dirty(self.repo, head, untracked=True)
+        self.assertEqual(tracked.read_bytes(), b"first\nsecond\n")
+
+    def test_clean_observation_refuses_reserved_literal_filter(self):
+        tracked, _ = self.commit_tracked_fixture()
+        (self.repo / ".gitattributes").write_text("tracked.txt filter=unset\n", encoding="utf-8")
+        self.git("add", ".gitattributes")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                 "commit", "-m", "literal filter", "--quiet")
+        self.git("config", "filter.unset.clean", "printf 'first\\nsecond\\n'")
+        tracked.write_bytes(b"changed hidden by filter")
+        head = self.git("rev-parse", "HEAD")
+        with self.assertRaisesRegex(checker.Invalid, "External clean filter"):
+            checker.checkout_dirty(self.repo, head, untracked=True)
+        self.assertEqual(tracked.read_bytes(), b"changed hidden by filter")
+
+    def test_clean_observation_preserves_git_text_conversion(self):
+        tracked, head = self.commit_tracked_fixture()
+        self.git("config", "core.autocrlf", "true")
+        tracked.unlink()  # only the test-created file; force Git to write it
+        self.git("checkout-index", "-u", "--", tracked.name)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertFalse(checker.checkout_dirty(self.repo, head, untracked=True))
+        self.assertEqual(tracked.read_bytes(), b"first\r\nsecond\r\n")
 
     def test_just_receipt_path_is_data_not_shell_source(self):
         just = shutil.which('just')
