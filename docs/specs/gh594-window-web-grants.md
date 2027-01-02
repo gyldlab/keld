@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-594
 - Owner: Monish Khandelwal (@0monish, proposed approval owner)
-- Updated: 2026-11-05
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -13,8 +13,10 @@ Keep application grants, renderer channels, and web permissions separate.
 This draft specifies behavior after B-1 and B-2 close.
 It authorizes no production change.
 
-FACT: Current Guard reads application grants and rejects Webview evaluation.
-See `crates/keld-guard/src/lib.rs:622` and `crates/keld-guard/src/lib.rs:784`.
+FACT: Guard `evaluate` reads application grants and rejects a Webview principal.
+See `crates/keld-guard/src/lib.rs:926` and `crates/keld-guard/src/lib.rs:933`.
+Main also reads `windows.<w>.channels` and `windows.<w>.web.csp` (GH-1404).
+No window web capability exists.
 The media adapter currently supplies generation zero and resource `*`.
 See `crates/keld-wv/src/media.rs:59` and `crates/keld-wv/src/media.rs:63`.
 These facts establish current behavior, not permission support.
@@ -34,20 +36,22 @@ See `docs/architecture/03-security.md:8`, `docs/architecture/03-security.md:75`,
 KEL-102 D9 excludes schema extensions from its earlier approval.
 See `docs/specs/kel102-host-guard-enforcement.md:92`.
 
-FACT: GH552 proposes one windows reader, borrowed Host selection, and separate native/channel queries.
-It also leaves its compatibility opt-in undecided.
-See #1191 `docs/specs/gh552-exact-channel-grants-guard.md:78@a73f301cfe7027ad3e1bd700800e9abe60c66bc7`.
-See #1191 `docs/specs/gh552-exact-channel-grants-guard.md:100@a73f301cfe7027ad3e1bd700800e9abe60c66bc7`.
-This draft consumes that owner after B-1. It does not approve the proposed marker.
+FACT: Main has one windows reader, a borrowed Host selection, and separate native and channel queries.
+See `crates/keld-guard/src/window_csp.rs:59` and `crates/keld-guard/src/renderer_channels.rs:56`.
+The typed dispatch is `crates/keld-ipc/src/guard_dispatch.rs:124`.
+Main applies the `windows` block with no opt-in marker.
+See `docs/architecture/03-security.md:119`.
+This draft extends that owner after B-1.
 
 FACT: Capability names belong to Guard, not a second channel registry.
 See `docs/specs/gh508-kipc-channel-table.md:40`.
 The historical GH594 reference to an X05 capability allocator is superseded by that contract.
 GH508 is not an unresolved whole-issue dependency for this draft.
 
-FACT: The architecture example includes `web.csp` metadata.
-See `docs/architecture/03-security.md:98`.
-Treating every web key as a capability would reject that documented metadata.
+FACT: The reader accepts only `csp` under a window `web` object.
+See `crates/keld-guard/src/window_csp.rs:70`.
+Any other key, including `camera`, fails today with KELD-GUARD005.
+Treating every web key as a capability would reject `csp`.
 D-2 separates metadata from capabilities within the same reader.
 
 ## 3. Acceptance criteria
@@ -60,7 +64,7 @@ For an engine request containing both kinds, require both grants before any comb
 
 ### AC-1: Reject unsupported capability names at policy admission
 
-- **Given:** An approved opted-in window policy and a control fixture with valid camera grants.
+- **Given:** An approved window policy and a control fixture with valid camera grants.
 - **When:** The fixture adds `windows.main.web.hid`.
 - **Then:** The sole loader returns KELD-GUARD005 before Host effects start. The diagnostic names the unsupported key and removal remedy.
 - **Negative control:**
@@ -70,7 +74,7 @@ For an engine request containing both kinds, require both grants before any comb
 
 ### AC-2: Preserve one unambiguous JSONC reader
 
-- **Given:** An opted-in policy repeats camera using literal and escaped-equivalent decoded keys.
+- **Given:** A window policy repeats camera using literal and escaped-equivalent decoded keys.
 - **When:** The retained policy bytes enter the existing loader.
 - **Then:** The existing unique-key decoder rejects the policy. Both channels and web data use that decoded object.
 - **Negative control:**
@@ -120,23 +124,23 @@ For an engine request containing both kinds, require both grants before any comb
   
 ### AC-7: Separate CSP metadata from permission names
 
-- **Given:** An opted-in window contains a known channel, a camera grant, and an approved CSP selector.
+- **Given:** A window contains a known channel, a camera grant, and an approved CSP selector.
 - **When:** The single reader parses the window.
 - **Then:** It retains the three typed values independently. Invalid CSP selectors fail without changing camera or channel authority.
 - **Negative control:**
-  - **Single fault:** Replace selector validation with fallback to the default selector.
+  - **Single fault:** Replace selector validation with fallback to `original-editor-offline`.
   - **At-risk precondition:** All grants are valid and only the selector is invalid.
   - **Expected RED:** The invalid-selector fixture loads instead of failing.
 
 ### AC-8: Preserve legacy admission and deny new authority
 
-- **Given:** A historically accepted policy contains uninterpreted windows metadata without the approved activation discriminator.
+- **Given:** A policy that loads today, with window channels and `web.csp` but no camera key.
 - **When:** The revised loader reads it.
-- **Then:** Existing application behavior remains unchanged. The metadata provides zero web or channel authority.
+- **Then:** Application, channel, and CSP behavior remain unchanged. The window has no camera or microphone authority.
 - **Negative control:**
-  - **Single fault:** Infer activation from the presence of a web object.
-  - **At-risk precondition:** The legacy metadata resembles a valid camera declaration.
-  - **Expected RED:** A formerly inert value grants camera authority.
+  - **Single fault:** Default an absent window camera key to `["*"]`.
+  - **At-risk precondition:** The window has a `web` object, and its identity is current.
+  - **Expected RED:** The window receives camera Allow.
 
 ### AC-9: Keep snapshots and native permission decisions session-scoped
 
@@ -186,7 +190,7 @@ All target rows below are proposals. Existing owners retain authority.
 
 | Atom and owner | Input and output boundary | Failure and independent observable |
 | --- | --- | --- |
-| Schema, Guard with GH552 | Verified bytes to one immutable window table | Ambiguous or unknown keys load. AC-1, AC-2. |
+| Schema, Guard window reader | Verified bytes to one immutable window table | Ambiguous or unknown keys load. AC-1, AC-2. |
 | Authentication, Host and GH542 | Native view/document to current identity | Page data selects an identity. AC-4, AC-6. |
 | Authorization, Guard | Current window plus capability to typed permit | App or another window grants leak. AC-3, AC-4. |
 | Resource, Guard | Engine attribution state to exact scope comparison | An unknown origin becomes an allowed origin. AC-5. |
@@ -202,7 +206,7 @@ Each test supplies valid prerequisites except its one mutated rule.
 ### D-2: Reuse the shared closed window schema
 
 FACT: The existing loader enforces size and unique decoded keys.
-See `crates/keld-guard/src/lib.rs:652` and `crates/keld-guard/src/lib.rs:721`.
+See `crates/keld-guard/src/lib.rs:116` and `crates/keld-guard/src/lib.rs:859`.
 Reuse its 64 KiB ceiling and immutable KEL-102 snapshot.
 Do not copy comment stripping, decode logic, or scope policy into a facade.
 
@@ -212,35 +216,37 @@ Missing grants and empty arrays deny.
 Wrong types, unsupported names, and malformed scopes reject the activated policy.
 
 CSP is a separate typed metadata field inside that same object.
-Its selector vocabulary and effective policy remain GH473/GH552-owned.
+Its closed selector catalog stays in `window_csp.rs`. Effective CSP policy remains GH-473-owned.
 Do not copy CSP text into this permission spec.
 An invalid selector never falls back.
 
-The proposed GH552 opt-in currently covers channels and remains unapproved.
-B-1 requires the owner to approve an activation boundary that also covers web fields.
-Until then, old windows metadata remains inert.
-A new schema flag, different parser, or unconditional reinterpretation is not authorized here.
+Main already applies the `windows` block without an activation marker.
+A manifest with a window camera or microphone key does not load today.
+So the new keys give no authority to a manifest that loads today.
+B-1 requires the owner to approve the two new keys.
+A new schema flag or a different parser is not authorized here.
 
 ### D-3: One evaluator and a narrow web effect
 
 Proposed Rust shape, conditional on B-1 and B-2:
 
 ~~~rust
-struct WebCapabilityQuery<'a, H> {
-    principal: Principal,
-    current_window: BorrowedHostWindowGrants<'a>,
+#[derive(Clone, Copy)]
+struct WebCapabilityQuery<'manifest> {
+    current_window: BorrowedHostWindowGrants<'manifest>,
     capability: WebCapability,
-    on_allow: H,
 }
+#[derive(Clone, Copy)]
 enum WebCapability { Camera, Microphone }
-// H: for<'permit> FnOnce(&'permit WebCapabilityPermit) -> T
-// Use the existing single dispatch_privileged authority boundary.
+// impl GuardQuery for WebCapabilityQuery<'_>: type Permit = WebCapabilityPermit
+// Dispatch through keld_ipc::guard_dispatch::dispatch_privileged_query.
 ~~~
 
-These are design types, not existing exports.
-GH552 owns the shared dispatch interface.
+The web types are design types, not existing exports.
+FACT: `GuardQuery` is sealed in Guard, and dispatch lends each query its own permit type.
+See `crates/keld-guard/src/renderer_channels.rs:118`.
 Guard owns the closed capability vocabulary.
-The implementation defines an opaque, callback-scoped web permit through that approved interface.
+The implementation adds an opaque, callback-scoped web permit to that interface.
 
 The media adapter selects capability from the native permission kind.
 Host state supplies current window and document identity.
@@ -256,7 +262,7 @@ An origin grant never implies an unattributed grant.
 ### D-4: Lifecycle and migration unit
 
 FACT: Current media mapping has a single owner and defaults unknown kinds to denial.
-See `crates/keld-wv/src/media.rs:96` and `crates/keld-wv/src/media.rs:155`.
+See `crates/keld-wv/src/media.rs:96` and `crates/keld-wv/src/media.rs:150`.
 Extend that owner. Do not create one permission table per backend.
 
 Migrate Guard parsing, typed dispatch, native media callers, generated declarations, and diagnostic tests together.
@@ -302,7 +308,7 @@ Rejected alternatives:
 Future implementation owners:
 
 - Guard: existing manifest reader, vocabulary, evaluator, and typed permit.
-- GH552: single windows reader, shared dispatch, and diagnostic interface.
+- GH-552 and GH-1404 code on main: single windows reader, shared dispatch, and diagnostic interface.
 - GH542: native identity and retirement.
 - Media owner: existing `crates/keld-wv/src/media.rs` and approved backend callsites.
 - KEL-135: persisted profile admission and permission retirement.
@@ -319,7 +325,7 @@ Do not edit other owners' active specs or shared generators under this claim.
 
 - **Blocked by:** none
 - This task prepares approvals and upstream evidence. It changes no production behavior.
-- Obtain exact-content approval from the Guard, GH552, and native identity owners.
+- Obtain exact-content approval from the Guard, GH-552, and native identity owners.
 - Update their canonical architecture/API statements in the same approval change.
 - Close B-1 and B-2 using approved contracts and upstream identity evidence.
 - Freeze candidate fixtures for AC-1 through AC-8, AC-11, and AC-12.
@@ -404,13 +410,14 @@ Architecture 01 section 5 remains the budget owner.
 - **Status:** open
 - **Owner:** Monish Khandelwal with the GH552 and KEL-102 owners
 - **Impact:** Blocks schema implementation, public query types, and all positive native web grants.
-- **Check:** Approve one closed windows reader, activation/migration rule, CSP separation, and callback-scoped web permit.
+- **Check:** Approve the `camera` and `microphone` window keys, the web query, and its callback-scoped permit on the existing reader.
 
 ### B-2: Current native document binding
 
 - **Status:** open
 - **Owner:** GH542 native identity owner
 - **Impact:** Blocks effect admission based on numeric IDs or generation-zero media principals.
+- **Current state:** Media uses generation zero (`crates/keld-wv/src/media.rs:63`). The channel query rejects zero (`crates/keld-guard/src/renderer_channels.rs:159`).
 - **Check:** Supply the approved GH542 interface and independent current-document/retirement evidence from its existing owner.
 
 This prerequisite does not require GH594 grants to exist.
@@ -432,7 +439,7 @@ GH594's later AC-4 and AC-6 integration results belong to B-4.
 
 ### U-1: Generated schema integration location
 
-UNKNOWN: The final shared windows generator surface depends on GH552's approved schema decision.
-T-1 must name the existing generator and all consumers before its implementation claim.
+UNKNOWN: Which generated declarations must change. The window reader on main is hand-written.
+T-1 must name each existing generator and consumer before its implementation claim.
 This unknown grants no permission to introduce a parallel schema.
 
