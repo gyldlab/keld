@@ -117,6 +117,17 @@ fn wait_dialog(run: &mut FacadeRun, parent: isize) -> isize {
     }
 }
 
+/// The original call failed with a typed KELD code (for example the
+/// KELD-IPC-022 link close), never an untyped rejection.
+fn assert_typed(value: &Value) {
+    assert!(
+        value["code"]
+            .as_str()
+            .is_some_and(|code| code.starts_with("KELD-")),
+        "untyped failure: {value}"
+    );
+}
+
 /// Physical disappearance: the dialog HWND is destroyed and the Host owns no
 /// other dialog. Returns the time from `since`.
 ///
@@ -128,7 +139,12 @@ fn wait_gone(run: &FacadeRun, hwnd: isize, since: Instant) -> Duration {
     let pid = run.pid();
     loop {
         if !live(hwnd) && dialogs(pid).is_empty() {
-            return since.elapsed();
+            let elapsed = since.elapsed();
+            assert!(
+                elapsed <= CLEANUP_BOUND,
+                "dialog {hwnd} disappeared after {elapsed:?}, beyond {CLEANUP_BOUND:?}"
+            );
+            return elapsed;
         }
         assert!(
             since.elapsed() < CLEANUP_BOUND,
@@ -324,10 +340,9 @@ fn grant_dialog(stage: &Path) {
     fs::write(&policy, DIALOG_POLICY).expect("staged dialog policy");
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(format!(
-            "(Get-FileHash -Algorithm SHA256 -LiteralPath '{}').Hash.ToLower()",
-            policy.display()
-        ))
+        // The path goes through the environment: a quote in it cannot end a literal.
+        .arg("(Get-FileHash -Algorithm SHA256 -LiteralPath $env:KELD_POLICY_PATH).Hash.ToLower()")
+        .env("KELD_POLICY_PATH", &policy)
         .output()
         .expect("hash staged policy");
     assert!(output.status.success(), "policy hash: {output:?}");
@@ -568,17 +583,20 @@ fn windows_t1_role_loss_while_modal_closes_the_dialog() {
     let dialog = open(&mut run, id, parent, "role-loss");
     let visible = settle();
     let old_bun = open_process_for_wait(run.bun_pid, false);
+    // The clock starts before the stimulus: the Host may retire the link
+    // while this test still waits for Bun to exit.
+    let sent = Instant::now();
     run.send("CRASH");
     run.read("CRASHING");
     assert_process_signaled(&old_bun, "crashed Bun generation");
-    let elapsed = wait_gone(&run, dialog, Instant::now());
+    let elapsed = wait_gone(&run, dialog, sent);
     println!(
         "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
         visible.elapsed().as_millis()
     );
     assert!(live(parent), "role loss must not destroy the parent");
     println!(
-        "KELD_GH1189_T1_ROLE_LOSS gone_ms_after_bun_exit={}",
+        "KELD_GH1189_T1_ROLE_LOSS gone_ms_after_crash={}",
         elapsed.as_millis()
     );
 
@@ -672,30 +690,34 @@ fn windows_t1_quit_while_modal_closes_the_dialog_and_exits() {
         "KELD_GH1189_T1_LATENCY visible_to_gone_ms={}",
         visible.elapsed().as_millis()
     );
+    // The fixture reports the original's own outcome before it ends control,
+    // so this reads on past QUIT_ACCEPTED until both are seen. Any typed error
+    // passes, including the KELD-IPC-022 link close.
     let mut original = None;
-    loop {
+    let mut accepted = false;
+    while original.is_none() || !accepted {
         let (kind, value) = run.next();
         match kind.as_str() {
             "OPEN_RESULT" | "OPEN_ERROR" => original = Some((kind, value)),
-            "QUIT_ACCEPTED" => break,
+            "QUIT_ACCEPTED" => accepted = true,
             _ => panic!("unexpected record {kind} {value}"),
         }
     }
+    let (kind, value) = original.expect("original settled");
     println!(
-        "KELD_GH1189_T1_QUIT gone_ms={} original={original:?}",
+        "KELD_GH1189_T1_QUIT gone_ms={} original={kind} {value}",
         elapsed.as_millis()
     );
-    if let Some((kind, value)) = &original {
-        assert_ne!(kind, "OPEN_RESULT", "Quit cleanup became a reply: {value}");
-    }
+    assert_eq!(kind, "OPEN_ERROR", "Quit cleanup became a reply: {value}");
+    assert_typed(&value);
     run.finish_quit();
     dialogs.close();
 }
 
 /// The session's own `WebView2` browser process exits while the dialog is
 /// modal: the dialog closes and the Host ends through its
-/// typed fatal outcome. On 9b755a9 the stop runs only after `Show` returns, so
-/// this case does not exercise `defer_stop`.
+/// typed fatal outcome. A receipt polled under `Show` is held by `defer_stop`
+/// and runs after `Show` returns.
 #[test]
 #[ignore = "GH-1189 T-1 operator receipt: real dialogs on the designated device"]
 fn windows_t1_browser_exit_while_modal_closes_the_dialog() {
@@ -843,12 +865,86 @@ fn windows_t2_save_returns_a_location_without_creating_it_then_cancel() {
     dialogs.close();
 }
 
-/// T-2: the selected group (the first, XML) alone admits a location, never a
-/// union of every group; a Text location under it fails typed, not as a reply;
-/// a name without a suffix gets `.xml`.
+/// T-2 AC-8: Host Quit while Save's overwrite confirmation is open. The
+/// confirmation is a second dialog owned by the Save dialog; cleanup must end
+/// both, and `Show` must return without user input.
 #[test]
 #[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
-fn windows_t2_save_admits_only_the_selected_filter_group() {
+fn windows_t2_quit_while_the_overwrite_confirmation_is_open_closes_both() {
+    let fixture = Dialogs::new();
+    let existing = fixture.file("existing.xml");
+    fs::write(&existing, b"keep").expect("existing file");
+    let mut run = fixture.spawn();
+    let (id, parent) = create(&mut run);
+    let dialog = save(&mut run, id, parent, "overwrite", false);
+    let text = existing
+        .to_str()
+        .expect("UTF-8 sentinel path")
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<u16>>();
+    send(
+        save_file_name_edit(dialog),
+        WM_SETTEXT,
+        text.as_ptr() as isize,
+    );
+    // SAFETY: read-only lookup of a child of the live dialog just observed.
+    let button = unsafe { GetDlgItem(dialog as HWND, IDOK) };
+    assert!(!button.is_null(), "Save button missing");
+    // Posted, not sent: the click runs the confirmation's own modal loop.
+    // SAFETY: a message to the live Save button of the test-owned Host.
+    assert_ne!(unsafe { PostMessageW(button, BM_CLICK, 0, 0) }, 0);
+    let deadline = Instant::now() + PRODUCT_DEADLINE;
+    let confirmation = loop {
+        if let Some(found) = dialogs(run.pid())
+            .into_iter()
+            .find(|found| found.owner == dialog && found.visible)
+        {
+            break found.hwnd;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no overwrite confirmation: {:?}",
+            dialogs(run.pid())
+        );
+        thread::park_timeout(Duration::from_millis(5));
+    };
+    println!("KELD_GH1189_T2_OVERWRITE_VISIBLE dialog={dialog} confirmation={confirmation}");
+    run.retain_descendants();
+    let sent = Instant::now();
+    run.send("QUIT_RAW");
+    let elapsed = wait_gone(&run, dialog, sent);
+    assert!(!live(confirmation), "the confirmation outlived cleanup");
+    // The fixture reports QUIT_ACCEPTED, then the Save outcome before it ends
+    // control, so this reads on past QUIT_ACCEPTED until both are seen.
+    let mut original = None;
+    let mut accepted = false;
+    while original.is_none() || !accepted {
+        let (kind, value) = run.next();
+        match kind.as_str() {
+            "SAVE_RESULT" | "SAVE_ERROR" => original = Some((kind, value)),
+            "QUIT_ACCEPTED" => accepted = true,
+            _ => panic!("unexpected record {kind} {value}"),
+        }
+    }
+    println!(
+        "KELD_GH1189_T2_OVERWRITE_QUIT gone_ms={} original={original:?}",
+        elapsed.as_millis()
+    );
+    let (kind, value) = original.expect("Save outcome");
+    assert_eq!(kind, "SAVE_ERROR", "Quit cleanup became a reply: {value}");
+    assert_typed(&value);
+    assert_eq!(fs::read(&existing).expect("existing file"), b"keep");
+    run.finish_quit();
+    fixture.close();
+}
+
+/// T-2: with the XML group selected, a typed Text name is saved as typed, as
+/// pinned Electron returns whatever the dialog returns (AC-4); a name without
+/// a suffix gets `.xml`.
+#[test]
+#[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
+fn windows_t2_save_returns_a_typed_other_type_name() {
     let dialogs = Dialogs::new();
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
@@ -860,10 +956,8 @@ fn windows_t2_save_admits_only_the_selected_filter_group() {
 
     let text = dialogs.file("grouped.txt");
     let (kind, value) = save_as(&mut run, id, parent, &text, "group-txt", true);
-    assert_eq!(
-        kind, "SAVE_ERROR",
-        "a path outside the group was replied: {value}"
-    );
+    assert_eq!(kind, "SAVE_RESULT", "{value}");
+    assert_eq!(value["filePath"], text.to_str().expect("UTF-8 sentinel"));
 
     // A name typed without a suffix gets the selected group's default
     // extension, as pinned Electron's SetDefaultExtension gives it.
@@ -885,11 +979,11 @@ fn windows_t2_save_admits_only_the_selected_filter_group() {
 }
 
 /// T-2: Open with a filter group and a drive-rooted default path. The dialog
-/// opens in that folder with that name, and a selection outside the selected
-/// group fails typed.
+/// opens in that folder with that name, and a typed selection outside the
+/// selected group is returned as typed, as in pinned Electron (AC-4).
 #[test]
 #[ignore = "GH-1189 T-2 operator receipt: real dialogs on the designated device"]
-fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
+fn windows_t2_open_uses_the_default_path_and_returns_a_typed_other_type_file() {
     let dialogs = Dialogs::new();
     for name in ["hinted.xml", "hinted.txt"] {
         fs::write(dialogs.file(name), name).expect("sentinel file");
@@ -935,9 +1029,10 @@ fn windows_t2_open_uses_the_default_path_and_the_selected_filter_group() {
         "KELD_GH1189_T2_OUTSIDE gone_ms={} {kind} {value}",
         elapsed.as_millis()
     );
+    assert_eq!(kind, "OPEN_RESULT", "{value}");
     assert_eq!(
-        kind, "OPEN_ERROR",
-        "a path outside the group was replied: {value}"
+        value["filePaths"],
+        serde_json::json!([text.to_str().expect("UTF-8 sentinel")])
     );
     super::destroy(&mut run, id);
     quit(run);
@@ -1198,11 +1293,12 @@ fn windows_t3_message_checkbox_returns_its_final_state_both_ways() {
 }
 
 /// T-3 AC-8: the app destroys the parent while the Message is modal. The task
-/// dialog closes first, the original fails typed, and a Message on a new
-/// parent of the same Host returns the clicked index.
+/// dialog is gone within the cleanup bound, the original fails typed, the
+/// parent is destroyed, and a Message on a new parent of the same Host
+/// returns the clicked index. The close order is not observed.
 #[test]
 #[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
-fn windows_t3_parent_destroy_while_message_modal_closes_it_first() {
+fn windows_t3_parent_destroy_while_message_modal_closes_it() {
     let dialogs = Dialogs::new();
     let mut run = dialogs.spawn();
     let (id, parent) = create(&mut run);
@@ -1253,8 +1349,9 @@ fn windows_t3_parent_destroy_while_message_modal_closes_it_first() {
     dialogs.close();
 }
 
-/// T-3 AC-8/AC-10: Host Quit while the Message is modal closes it before its
-/// parent, never as a click, and the Host exits cleanly.
+/// T-3 AC-8/AC-10: Host Quit while the Message is modal. The task dialog is
+/// gone within the cleanup bound, the original fails typed (never a click),
+/// and the Host exits cleanly.
 #[test]
 #[ignore = "GH-1189 T-3 operator receipt: real dialogs on the designated device"]
 fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
@@ -1287,6 +1384,7 @@ fn windows_t3_quit_while_message_modal_closes_it_and_exits() {
         kind, "MESSAGE_ERROR",
         "Quit cleanup became a click: {value}"
     );
+    assert_typed(&value);
     run.finish_quit();
     dialogs.close();
 }
@@ -1682,13 +1780,16 @@ fn windows_t3_role_loss_while_message_modal_closes_it() {
     let (id, parent) = create(&mut run);
     let dialog = message_async(&mut run, id, parent, "role-loss", "drawio");
     let old_bun = open_process_for_wait(run.bun_pid, false);
+    // The clock starts before the stimulus: the Host may retire the link
+    // while this test still waits for Bun to exit.
+    let sent = Instant::now();
     run.send("CRASH");
     run.read("CRASHING");
     assert_process_signaled(&old_bun, "crashed Bun generation");
-    let elapsed = wait_gone(&run, dialog, Instant::now());
+    let elapsed = wait_gone(&run, dialog, sent);
     assert!(live(parent), "role loss must not destroy the parent");
     println!(
-        "KELD_GH1189_T3_ROLE_LOSS gone_ms_after_bun_exit={}",
+        "KELD_GH1189_T3_ROLE_LOSS gone_ms_after_crash={}",
         elapsed.as_millis()
     );
 
@@ -1938,11 +2039,7 @@ fn windows_t3_parent_retired_before_presentation_shows_no_late_message() {
         kind, "MESSAGE_ERROR",
         "a retired request became a click: {value}"
     );
-    assert!(
-        value["code"]
-            .as_str()
-            .is_some_and(|code| code.starts_with("KELD-"))
-    );
+    assert_typed(&value);
     assert_eq!(finished.expect("destroy finished")["closed"], 1);
     assert!(!live(parent), "the parent must be destroyed");
     assert_eq!(self::dialogs(run.pid()), [], "a late panel appeared");

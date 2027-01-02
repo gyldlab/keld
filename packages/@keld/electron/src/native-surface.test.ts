@@ -104,7 +104,7 @@ test("menu.set-application-menu source: void call reports actual missing-link fa
     .map((line) => JSON.parse(line));
   expect(diagnostics).toHaveLength(1);
   expect(diagnostics[0]).toMatchObject({
-    code: "KELD-IPC-007",
+    code: "KELD-CLI-010",
     phase: "pre-send",
     result: "not-sent",
     correlation: null,

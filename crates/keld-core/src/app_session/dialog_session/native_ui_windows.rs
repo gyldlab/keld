@@ -54,9 +54,10 @@ const CLOSE_RETRY: Duration = Duration::from_millis(50);
 /// (40 x 50 ms, two seconds), the loop ends as Fatal, held until `Show`
 /// returns, and no further attempt is sent. Only `Show` returning is proof.
 ///
-/// Accepted limit (L1): `WM_CLOSE` reaches only the dialog window. If a nested
-/// window of the dialog (a confirmation or error box) is open during cleanup,
-/// the dialog may not end within the bound and the session ends as Fatal.
+/// Accepted limit (L1): each attempt also answers No to and closes the
+/// dialog's own visible confirmation or error box (one level). A nested box
+/// that takes neither (an OK-only task dialog without cancellation, say) can
+/// keep the dialog open past the bound, and the session ends as Fatal.
 const CLOSE_ATTEMPTS: u32 = 40;
 
 /// The native Open, Save or Message panel. Production is [`WindowsPanel`];
@@ -266,6 +267,11 @@ impl DialogModalOwner {
                 return self.finish(owner, MacDialogUiOutcome::Failed, None);
             }
         };
+        // Preparation can cross the deadline; the macOS owner checks again here too.
+        if deadline_elapsed(Instant::now(), work.deadline, None) {
+            self.session.expire(owner)?;
+            return self.finish(owner, MacDialogUiOutcome::Dismissed, None);
+        }
         // Show blocks for the whole modal, so the presentation barrier opens
         // before it: a later Cancel gets its reply at once and wakes `service`.
         if !self.session.claim_presentation(owner)? {
@@ -319,6 +325,15 @@ impl DialogModalOwner {
             .and_then(|active| active.cleanup);
         if let Err(error) = &shown {
             eprintln!("{}", app_detail("native dialog", error.to_string()));
+        }
+        // The shared rule: a late answer cannot beat the deadline. Windows has
+        // no callback time, so the return time decides, as on macOS without one.
+        if cleanup.is_none()
+            && shown.is_ok()
+            && deadline_elapsed(Instant::now(), work.deadline, None)
+        {
+            self.session.expire(owner)?;
+            return self.finish(owner, MacDialogUiOutcome::Dismissed, None);
         }
         let (outcome, file_result) = native_outcome(shown, cleanup);
         self.finish(owner, outcome, file_result)

@@ -20,7 +20,7 @@ await assert.rejects(
   result,
   process.env.KELD_NATIVE_WINDOW_FACADE === "1"
     ? /^Error: KELD-COMPAT-012:/
-    : /^Error: KELD-IPC-007:/,
+    : /^Error: KELD-CLI-010:/,
 );
 assert.equal(before, 1);
 console.log("ORIGINAL_HANDOFF_UNQUALIFIED_REFUSAL_OK");

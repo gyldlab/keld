@@ -14,6 +14,7 @@ use windows::Win32::Foundation::{E_ABORT, ERROR_CANCELLED, LPARAM, S_OK, WPARAM}
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree};
 use windows::Win32::System::Ole::IOleWindow;
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Controls::TDM_CLICK_BUTTON;
 use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
@@ -22,9 +23,10 @@ use windows::Win32::UI::Shell::{
     IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW, WM_CLOSE,
+    EnumThreadWindows, GW_OWNER, GetClassNameW, GetWindow, GetWindowThreadProcessId, IDNO,
+    IsWindow, IsWindowVisible, PostMessageW, WM_CLOSE,
 };
-use windows::core::{HRESULT, Interface as _, PCWSTR};
+use windows::core::{BOOL, HRESULT, Interface as _, PCWSTR};
 
 use super::{
     DialogReplyV1, FileDialogFilter, MAX_DIALOG_PATHS, OpenDialogOptions, OpenProperty,
@@ -46,7 +48,7 @@ pub fn supports_hint(default_path: Option<&String>) -> bool {
 
 /// Whether every filter extension is one plain `SetFileTypes` pattern. A
 /// `;`, `?`, `*` (other than the all-files `*`) or whitespace would make the
-/// dialog list files that the group check then refuses, so it gets 010.
+/// dialog list files outside the named extensions, so it gets 010.
 fn supports_filters(filters: &[FileDialogFilter]) -> bool {
     filters
         .iter()
@@ -158,6 +160,22 @@ pub fn hint_parts(path: &Path, is_directory: bool) -> (Option<&Path>, Option<&st
     )
 }
 
+/// Pinned Electron's `IsDirectory` (`file_dialog_win.cc`, Electron 694f458):
+/// an existing path by its type, a missing one by a trailing separator.
+fn hint_is_directory(hint: &str) -> bool {
+    std::fs::metadata(hint).map_or_else(
+        |_| hint.ends_with(['\\', '/']),
+        |metadata| metadata.is_dir(),
+    )
+}
+
+/// The folder spelling `SHCreateItemFromParsingName` accepts: it refuses `/`
+/// separators with `E_INVALIDARG` (`C:/Windows`, observed natively), and a
+/// Windows name cannot contain `/`, so the conversion keeps the same path.
+fn shell_folder(folder: &Path) -> Option<String> {
+    folder.to_str().map(|folder| folder.replace('/', "\\"))
+}
+
 /// The `SetFileTypes` pattern of one group: `*.*` for all files, otherwise
 /// `*.ext` joined with `;`. Extensions are validated by the shared grammar.
 #[must_use]
@@ -191,36 +209,6 @@ fn default_type(filters: &[FileDialogFilter]) -> Option<(u32, &str)> {
 /// picking (as in Electron), so a folder picker gets none.
 const fn installs_file_types(has_filters: bool, picks_folders: bool) -> bool {
     has_filters && !picks_folders
-}
-
-/// The one selected group, from the 1-based `GetFileTypeIndex` value.
-#[must_use]
-pub fn selected_group(one_based: u32) -> Option<usize> {
-    usize::try_from(one_based.checked_sub(1)?).ok()
-}
-
-/// A returned path must match the selected group alone, never a union. Each
-/// extension matches its full [`filter_pattern`] spelling, case-insensitively:
-/// `tar.gz` admits `a.tar.gz` but not `other.gz`. With no groups, any path.
-fn path_in_group(filters: &[FileDialogFilter], group: Option<usize>, path: &str) -> bool {
-    let Some(index) = group else {
-        return filters.is_empty();
-    };
-    let Some(filter) = filters.get(index) else {
-        return false;
-    };
-    if filter.extensions == ["*"] {
-        return true;
-    }
-    let Some(name) = Path::new(path).file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let name = name.to_ascii_lowercase();
-    filter.extensions.iter().any(|extension| {
-        let suffix = format!(".{}", extension.to_ascii_lowercase());
-        name.strip_suffix(&suffix)
-            .is_some_and(|stem| !stem.is_empty())
-    })
 }
 
 /// How a shown dialog ended.
@@ -271,8 +259,6 @@ impl Dialog {
 pub struct WindowsFileDialog {
     // Declared first, so the dialog is released before the filter text.
     dialog: Dialog,
-    filters: Vec<FileDialogFilter>,
-    has_filters: bool,
     /// The filter strings and spec array given to `SetFileTypes`. The SDK
     /// does not say whether it copies them, so they live as long as this
     /// value. A [`WindowsDialogCloser`] clone must not outlive it; Core drops
@@ -322,7 +308,8 @@ impl std::fmt::Debug for WindowsDialogCloser {
 
 /// One dismissal attempt: `IFileDialog::Close`, then `WM_CLOSE` to the dialog
 /// window when it exists. A settled dialog ignores an `S_OK` Close, so the
-/// message is always sent too (Qt does the same). `Ok` means one path was
+/// message is always sent too (Qt does the same). `post` also closes the
+/// windows the dialog owns, such as Save's overwrite confirmation. `Ok` means one path was
 /// delivered, not that the dialog has gone; only `Show` returning proves that.
 fn dismiss<W>(
     close: impl FnOnce() -> bool,
@@ -361,7 +348,14 @@ impl WindowsDialogCloser {
                 unsafe { self.dialog.Close(E_ABORT) }.is_ok()
             },
             || self.dialog_window(),
-            |window| post_close(&window),
+            |window| {
+                // A confirmation the dialog owns runs its own modal loop inside
+                // `Show`; the dialog cannot end before it does.
+                for owned in owned_windows(&window) {
+                    answer_no_and_close(&owned);
+                }
+                post_close(&window)
+            },
         )
     }
 
@@ -408,6 +402,91 @@ pub(super) fn own_live_window(handle: HWND) -> Option<LiveWindow> {
     let owner = unsafe { GetWindowThreadProcessId(handle, None) };
     // SAFETY: as above; reads the calling thread's id only.
     (owner != 0 && owner == unsafe { GetCurrentThreadId() }).then_some(LiveWindow(handle))
+}
+
+/// The dialog class of a confirmation or error box.
+const DIALOG_CLASS: [u16; 6] = [
+    b'#' as u16,
+    b'3' as u16,
+    b'2' as u16,
+    b'7' as u16,
+    b'7' as u16,
+    b'0' as u16,
+];
+
+/// This thread's visible dialog-class windows owned by `dialog`, one level:
+/// the dialog's own confirmation or error box. Hidden helpers (tooltips, IME
+/// windows) it also owns are left alone.
+#[allow(
+    unsafe_code,
+    reason = "GH1189 EnumThreadWindows, GetWindow(GW_OWNER), IsWindowVisible and GetClassNameW on the dialog thread"
+)]
+fn owned_windows(dialog: &LiveWindow) -> Vec<LiveWindow> {
+    unsafe extern "system" fn visit(window: HWND, state: LPARAM) -> BOOL {
+        // SAFETY: `owned_windows` passes one exclusive slot that outlives this
+        // synchronous enumeration; the callback is not retained.
+        let (owner, found) = unsafe { &mut *(state.0 as *mut (HWND, Vec<HWND>)) };
+        // SAFETY: GetWindow and IsWindowVisible take the handle by value and
+        // only read window state; a handle that has gone fails without a
+        // memory access.
+        // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getwindow
+        let eligible = unsafe { GetWindow(window, GW_OWNER) }
+            .is_ok_and(|candidate| candidate == *owner)
+            && unsafe { IsWindowVisible(window) }.as_bool();
+        let mut class = [0_u16; 8];
+        let copied = if eligible {
+            // SAFETY: writes at most `class.len()` UTF-16 units, NUL included,
+            // into this local buffer and returns the count copied.
+            // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-getclassnamew
+            unsafe { GetClassNameW(window, &mut class) }
+        } else {
+            0
+        };
+        if usize::try_from(copied)
+            .is_ok_and(|copied| class.get(..copied) == Some(&DIALOG_CLASS[..]))
+        {
+            found.push(window);
+        }
+        BOOL::from(true)
+    }
+    let mut state = (dialog.0, Vec::new());
+    // SAFETY: enumerates the calling thread's own top-level windows. The
+    // callback is a 'static fn; `state` is a local that outlives the call and
+    // is reached only through the LPARAM during it. The result only says
+    // whether any window was visited, so it is ignored.
+    // https://learn.microsoft.com/windows/win32/api/winuser/nf-winuser-enumthreadwindows
+    let _ = unsafe {
+        EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(visit),
+            LPARAM(std::ptr::from_mut(&mut state) as isize),
+        )
+    };
+    state.1.into_iter().filter_map(own_live_window).collect()
+}
+
+/// Answer No and close: a Save overwrite confirmation is a task dialog with
+/// Yes and No and no Cancel, so it ignores `WM_CLOSE` (observed natively).
+/// `TDM_CLICK_BUTTON` with `IDNO` declines the overwrite; Keld never writes
+/// the file either way. `WM_CLOSE` ends an OK-only box. Each message is
+/// ignored by a window that does not handle it.
+#[allow(
+    unsafe_code,
+    reason = "GH1189 PostMessageW(TDM_CLICK_BUTTON IDNO) to the dialog's own confirmation"
+)]
+fn answer_no_and_close(window: &LiveWindow) {
+    // SAFETY: as for `post_close`: a live window of this thread, a posted
+    // message without pointers (`wParam` is the button id, `lParam` zero).
+    // https://learn.microsoft.com/windows/win32/controls/tdm-click-button
+    let _ = unsafe {
+        PostMessageW(
+            Some(window.0),
+            u32::try_from(TDM_CLICK_BUTTON.0).unwrap_or_default(),
+            WPARAM(usize::try_from(IDNO.0).unwrap_or_default()),
+            LPARAM(0),
+        )
+    };
+    post_close(window);
 }
 
 #[allow(
@@ -557,9 +636,9 @@ impl WindowsFileDialog {
         if let Some(hint) = hint {
             let path = Path::new(hint);
             // UI configuration only: no file is opened and no grant results.
-            let (folder, name) = hint_parts(path, path.is_dir());
-            if let Some(folder) = folder.and_then(Path::to_str) {
-                let folder = wide(folder);
+            let (folder, name) = hint_parts(path, hint_is_directory(hint));
+            if let Some(folder) = folder.and_then(shell_folder) {
+                let folder = wide(&folder);
                 // SAFETY: `folder` is a NUL-terminated buffer that outlives the
                 // call; no bind context. An absent folder fails and is skipped,
                 // as Electron does.
@@ -583,8 +662,6 @@ impl WindowsFileDialog {
         }
         Ok(Self {
             dialog,
-            filters: filters.to_vec(),
-            has_filters,
             _filter_text: text,
             _filter_specs: specs,
             _default_extension: extension,
@@ -627,18 +704,11 @@ impl WindowsFileDialog {
         }
     }
 
-    /// The selection, checked against the one selected filter group.
-    #[allow(unsafe_code, reason = "GH1189 GetFileTypeIndex and Save GetResult")]
+    /// The selection as the dialog returned it, checked only by the shared
+    /// validator: pinned Electron returns a selection outside the selected
+    /// filter group unchanged (`file_dialog_win.cc`, Electron 694f458).
+    #[allow(unsafe_code, reason = "GH1189 Save GetResult")]
     fn accepted(&self) -> Result<DialogReplyV1, IpcError> {
-        let directories = self.dialog.picks_folders();
-        let group = if self.has_filters {
-            // SAFETY: live interface after Show; writes only its returned value.
-            let index = unsafe { self.dialog.base().GetFileTypeIndex() }
-                .map_err(|_| invalid("native filter selection unavailable"))?;
-            Some(selected_group(index).ok_or(invalid("native filter selection is invalid"))?)
-        } else {
-            (!self.filters.is_empty()).then_some(0)
-        };
         let reply = match &self.dialog {
             Dialog::Open { dialog, .. } => DialogReplyV1::Open {
                 canceled: false,
@@ -655,35 +725,9 @@ impl WindowsFileDialog {
                 }
             }
         };
-        check_reply(&self.filters, group, directories, reply)
+        validate_dialog_reply(&reply)?;
+        Ok(reply)
     }
-}
-
-/// Admit a native selection only if the shared validator accepts it (drive-
-/// rooted paths, bounds) and every file path matches the selected group
-/// alone. Folder results have no group: filters do not apply to them.
-fn check_reply(
-    filters: &[FileDialogFilter],
-    group: Option<usize>,
-    directories: bool,
-    reply: DialogReplyV1,
-) -> Result<DialogReplyV1, IpcError> {
-    validate_dialog_reply(&reply)?;
-    let paths: &[String] = match &reply {
-        DialogReplyV1::Open { file_paths, .. } => file_paths,
-        DialogReplyV1::Save { file_path, .. } => std::slice::from_ref(file_path),
-        DialogReplyV1::Message { .. } | DialogReplyV1::Cancel { .. } => &[],
-    };
-    if !directories
-        && paths
-            .iter()
-            .any(|path| !path_in_group(filters, group, path))
-    {
-        return Err(invalid(
-            "native selection is outside the selected filter group",
-        ));
-    }
-    Ok(reply)
 }
 
 #[allow(unsafe_code, reason = "GH1189 IFileOpenDialog result enumeration")]

@@ -1448,8 +1448,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
   // packages, scanners, and required lanes. Freezing consumers is insufficient
   // if a PR can replace the producer bindings with false or Windows-only.
   const routerOutputNames = [
-    "test_focus",
-    "test_proofs",
     "rust",
     "rustfmt",
     "docs",
@@ -1668,9 +1666,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
   inputsMatch(
     mapping(classifier.env, "changes classifier env"),
     {
-      KELD_CI_LOOKUP_TOKEN:
-        "${{ github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository && github.token || '' }}",
-      KELD_CI_PR: "${{ github.event.number || '' }}",
       KELD_CI_EVENT_NAME: "${{ github.event_name }}",
       KELD_CI_BASE_SHA: "${{ github.event.pull_request.base.sha || '' }}",
       KELD_CI_HEAD_SHA:
@@ -1849,11 +1844,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
         "# Only this wrapper publishes receipt status, not its child commands.",
         'readonly receipt_output="$GITHUB_OUTPUT"',
         "unset GITHUB_OUTPUT",
-        'if [[ -n "${KELD_CI_FOCUS:-}" ]]; then',
-        '  "$python_command" -B tools/ci_impact.py run "$receipt_output"',
-        '  echo "receipt_ok=true" >> "$receipt_output"',
-        "  exit 0",
-        "fi",
         'KELD_TIA_HOSTED_INVOCATION="$("$python_command" -B tools/ci_validation_hosted_receipt.py begin)"',
         "export KELD_TIA_HOSTED_INVOCATION",
         "for package in $packages; do",
@@ -1895,12 +1885,6 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     inputsMatch(
       mapping(selected.env, `jobs.check ${name}.env`),
       {
-        ...(name === "test"
-          ? {
-              KELD_CI_FOCUS: "${{ needs.changes.outputs.test_focus }}",
-              KELD_CI_PROOFS: "${{ needs.changes.outputs.test_proofs }}",
-            }
-          : {}),
         KELD_CI_PACKAGES: "${{ needs.changes.outputs.packages }}",
         KELD_CI_UBUNTU_PACKAGES: "${{ needs.changes.outputs.ubuntu_packages }}",
       },
@@ -2282,7 +2266,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     fail(changesContract);
   }
   const routerStepsSha256 =
-    "a0faacfebf87d781643e7b78d5236f0fd2fd65ef82365db9fb5be0bc23b33879";
+    "4c9f3f387189f77a8534f13a6ed550da991c31db53283a87d8c44c73e1adbad3";
   if (
     createHash("sha256")
       .update(JSON.stringify(classifierSteps))
@@ -2298,7 +2282,7 @@ export function checkWorkflowSecurity(source: string, root?: string): void {
     fmt: "7fdff545205cf47383c9394f75f56ab92cf811e1830f864af8c0d052f0f02d76",
     "windows-media":
       "7417214ac799ef2087e0376a3abe970d0c1c5f0b876a8fe1b34758a60a40a9f2",
-    check: "69f1a47069b1d03cd441d435b694a6db8125803adb431ef87b0481bb7cbe5c75",
+    check: "af8099e979b83eb4199da74181b78f5d682009a05ecef284b55caf6199773832",
     "codeql-rust":
       "69450afae9f191ffd42488c4fc89d5d6ff9585263b363e47c7ca42d401722ab6",
     "codeql-javascript-typescript":

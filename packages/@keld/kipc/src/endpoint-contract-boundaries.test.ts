@@ -141,6 +141,71 @@ test("decoded strings keep their BOM and end at their declared length", () => {
     expect(() => codec.decodeEndpointValue(view)).toThrow("KELD-COMPAT-101");
   }
 });
+test("GH-544 literal golden vectors pin byte order, sign and key order", () => {
+  // Derived by hand from the GH-544 tag table. Do not copy encoder output.
+  const error = (stack?: string): Error => {
+    const value = new Error("x");
+    if (stack === undefined) delete value.stack;
+    else value.stack = stack;
+    return value;
+  };
+  const errorHead = [9, 5, 0, 0x45, 0x72, 0x72, 0x6f, 0x72, 1, 0, 0x78];
+  const one = [4, 0, 0, 0, 0, 0, 0, 0xf0, 0x3f];
+  const vectors: [unknown, number[]][] = [
+    [undefined, [0]],
+    [null, [1]],
+    [false, [2]],
+    [true, [3]],
+    [1, one],
+    [-0, [4, 0, 0, 0, 0, 0, 0, 0, 0x80]],
+    ["a", [5, 1, 0, 0x61]],
+    [
+      [null, undefined],
+      [6, 2, 0, 1, 0],
+    ],
+    [{ a: 1 }, [7, 1, 0, 1, 0, 0x61, ...one]],
+    [new Date(0), [8, 0, 0, 0, 0, 0, 0, 0, 0]],
+    [new Date(1), [8, 1, 0, 0, 0, 0, 0, 0, 0]],
+    [new Date(-1), [8, ...Array<number>(8).fill(0xff)]],
+    [{ z: null, aa: true }, [7, 2, 0, 2, 0, 0x61, 0x61, 3, 1, 0, 0x7a, 1]],
+    [
+      { "\u{10000}": true, "\uE000": null },
+      [7, 2, 0, 3, 0, 0xee, 0x80, 0x80, 1, 4, 0, 0xf0, 0x90, 0x80, 0x80, 3],
+    ],
+    [error(), [...errorHead, 0]],
+    [error("z"), [...errorHead, 1, 1, 0, 0x7a]],
+  ];
+  for (const [value, bytes] of vectors) {
+    expect(Array.from(codec.encodeEndpointValue(value))).toEqual(bytes);
+    const decoded = codec.decodeEndpointValue(Uint8Array.from(bytes));
+    if (value instanceof Error) {
+      expect(decoded).toBeInstanceOf(Error);
+      const { name, message, stack } = decoded as Error;
+      expect([name, message, stack]).toEqual(["Error", "x", value.stack]);
+    } else {
+      // toEqual separates -0 from 0 and compares Date times.
+      expect(decoded).toEqual(value);
+    }
+  }
+  const proto = [0x5f, 0x5f, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x5f, 0x5f];
+  for (const [bytes, code] of [
+    [[0xff], "KELD-COMPAT-101"], // unknown tag
+    [[4, 0], "KELD-COMPAT-101"], // truncated number
+    [[0, 0], "KELD-COMPAT-101"], // trailing byte
+    [[7, 1, 0, 9, 0, ...proto, 1], "KELD-COMPAT-101"],
+    // UTF-16 code unit order, then order by length-prefixed key bytes.
+    [
+      [7, 2, 0, 4, 0, 0xf0, 0x90, 0x80, 0x80, 3, 3, 0, 0xee, 0x80, 0x80, 1],
+      "KELD-COMPAT-101",
+    ],
+    [[7, 2, 0, 1, 0, 0x7a, 1, 2, 0, 0x61, 0x61, 3], "KELD-COMPAT-101"],
+    [[10, 1, 0, 0, 0, 0x61], "KELD-COMPAT-101"], // text that tag 5 carries
+    [[6, 0xff, 0xff], "KELD-COMPAT-102"], // count above the node limit
+  ] as const)
+    expect(() => codec.decodeEndpointValue(Uint8Array.from(bytes))).toThrow(
+      code,
+    );
+});
 test("values round-trip while the writer's scratch grows", () => {
   for (let length = 0; length <= 600; length++) {
     const value = ["x".repeat(length), length, "é".repeat(length % 70)];

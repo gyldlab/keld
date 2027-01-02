@@ -1,6 +1,6 @@
 # path	lines	bytes	line_overflow	structure
 docs/specs/gh1091-bun-native-tooling.md	-	-	-	exempt
-docs/specs/gh1095-request-error-codes.md	908	60540	2916	exempt
+docs/specs/gh1095-request-error-codes.md	904	60368	2916	exempt
 docs/specs/gh1149-settled-source-reclamation.md	-	-	1733	exempt
 docs/specs/gh1188-windows-window-adapter.md	1663	235532	75198	exempt
 docs/specs/gh508-kipc-channel-table.md	897	64352	397	exempt
@@ -26,7 +26,7 @@ docs/specs/kel254-windows-installed-root-boot.md	785	61004	1525	exempt
 docs/specs/kel255-linux-test-layout.md	-	-	-	exempt
 docs/specs/kel258-macos-test-layout.md	-	-	6837	exempt
 docs/specs/kel259-windows-test-layout.md	-	-	4457	exempt
-docs/specs/kel53-full-package-activation.md	4010	338047	25734	exempt
+docs/specs/kel53-full-package-activation.md	4010	338020	25734	exempt
 docs/specs/kel53-t4b-windows-task-amendment-draft.md	-	-	-	exempt
 docs/specs/kel53-windows-install-modes-draft.md	-	-	4	exempt
 docs/specs/kel64-macos-startup-attribution.md	-	-	-	exempt
