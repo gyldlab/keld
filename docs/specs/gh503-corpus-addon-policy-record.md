@@ -3,11 +3,11 @@
 - Status: draft
 - Tracker: GH-503
 - Owner: @0monish (exact contract approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Related tracking: #517.
-Publication: grouped future implementation pack; documentation only, do not merge.
+Publication: future implementation draft; documentation only. A merge approves no code.
 
 ## 1. Goal & non-goals
 
@@ -21,21 +21,30 @@ exception applies. The present user request authorizes this future document.
 ## 2. Spec refs
 
 - [Owning issue GH-503](https://github.com/gyldlab/keld/issues/503); current public owner decisions remain authoritative.
-- [KEL-78 policy and profile states](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel78-strict-profile-sandbox.md).
-- [Evidence schema owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel74-compat-evidence-schema.md).
-- [Existing corpus manifest](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-compat/fixtures/app-corpus/corpus.json).
+- [KEL-78 policy and profile states](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel78-strict-profile-sandbox.md).
+- [Evidence schema owner](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel74-compat-evidence-schema.md).
+- Native-module claim fields: `docs/architecture/04-electron-compat.md:247-253`.
+- Corpus manifest owner: `docs/specs/gh566-corpus-manifest-owner.md`.
+- [Existing corpus manifest](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-compat/fixtures/app-corpus/corpus.json).
 - [Zettlr lock](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/yarn.lock).
 - [Zettlr declared dependencies](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/package.json).
 - [Actual raw Nodehun import](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/dictionary/index.ts).
 - [Zettlr bundling rules](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/webpack.rules.js).
 - [Forge preload and fsevents configuration](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/forge.config.js).
-- [Legacy watcher qualification](https://github.com/gyldlab/keld/blob/62653e00c951570565728db1d8527f93e607c935/docs/specs/gh1355-legacy-watcher-qualification.md).
+- [Legacy watcher qualification, unmerged draft](https://github.com/gyldlab/keld/blob/62653e00c951570565728db1d8527f93e607c935/docs/specs/gh1355-legacy-watcher-qualification.md).
 
 Verified source baseline: At the pinned Zettlr revision, the dictionary provider imports nodehun/build/Release/Nodehun.node
 directly; the lock resolves nodehun 3.0.2 and fsevents 2.3.3. package.json declares fsevents as optional. Both chokidar 3.6.0
 and 5.0.0 occur in the lock, while the direct dependency is ^5.0.0. A lock entry, Forge's BUNDLE_FSEVENTS flag and relocation
 comments do not establish that a particular installed app path loads fsevents. This session did not execute an addon or trace
-the bundled import graph.
+the bundled import graph. In the lock, chokidar 3.6.0 has an optional fsevents dependency, and `webpack-dev-server` requests
+that chokidar (INFERRED to be development-only).
+
+FACT, at the Pin: the committed app corpus manifest has no Zettlr or native-addon row
+(`crates/keld-compat/fixtures/app-corpus/corpus.json:1-5`). Architecture 04 section 5 already requires package version,
+platform, Bun revision, native-binary digest, operation, oracle and authority profile. The closed
+`keld.compat.evidence/v1` record has no package or native-binary field
+(`docs/specs/kel74-compat-evidence-schema.md:158-174`).
 
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
@@ -70,9 +79,9 @@ Where a negative control lists alternatives, run one fault per trial.
 - **When:** One decision is recorded.
 - **Then:** It is exactly one of KEL-78's four outcomes and never an in-primary native load.
 - **Negative control:**
-  - **Single fault:** Insert an in-primary Strict outcome; the existing evidence admission/schema owner must reject it.
-  - **At-risk precondition:** Evaluate a candidate decision through the existing evidence consumer.
-  - **Expected RED:** The unsupported outcome is rejected, so it cannot produce a qualifying Strict record.
+  - **Single fault:** Change only the outcome of an admitted record to in-primary Strict.
+  - **At-risk precondition:** After the T-1 extension, the record consumer admits the same record with a valid outcome.
+  - **Expected RED:** The record is admitted with the in-primary outcome.
 
 ### AC-4: Keep an unqualified mechanism as a plan
 
@@ -138,7 +147,8 @@ qualification.
 Use a stable demand identity derived from corpus repository/commit plus resolved package entry and call site. Fields are
 package and locked version; declared-only or resolved-operation demand; corpus/lock/bundle references; chosen policy outcome;
 and per-platform evidence cells. Each cell names OS/architecture, exact Bun revision and executable digest, native artifact
-digest, declared profile, operation, expected observable, actual outcome, receipt and limitations. Unknown fields stay
+digest (selected or attempted, plus loaded for a success), authority profile, operation, oracle, expected observable, actual
+outcome, receipt and limitations. Unknown fields stay
 explicit, not empty strings interpreted as a pass.
 
 ### 4.3 Reuse and safe qualification
@@ -153,7 +163,8 @@ and inspect actual result values or typed refusals, then retirement; loader succ
 Reuse in worker needs KEL-78 T-7 plus that worker's capability and containment qualification. Replacement belongs behind a
 guarded host service with its own approved feature contract. Upstream fix is parked and cannot ship as Strict. Reject/exclude
 remains an honest result. The approved KEL-78 text contains a wider AC-6 sentence and a Strict-qualified design; GH503 does
-not resolve that owner's Legacy interpretation by editing policy. Record the exact profile and keep the ambiguity as an owner
+not resolve that owner's Legacy interpretation by editing policy. The approved explicit Legacy profile does not change
+native-addon policy (`docs/specs/kel78-explicit-legacy-profile/implementation.md:22`). Record the exact profile and keep the ambiguity as an owner
 gate.
 
 ### 4.5 Lifecycle and failure

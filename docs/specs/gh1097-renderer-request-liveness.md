@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-1097
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Program reference: GH-517. Exact contract approval is pending.
-Publication: grouped future implementation pack; documentation only, do not merge.
+Publication: future implementation draft; documentation only. A merge approves no code.
 
 ## 1. Goal & non-goals
 
@@ -21,19 +21,29 @@ loop cannot be promised immediate JavaScript callback execution.
 ## 2. Spec refs
 
 - [Owning issue GH-1097](https://github.com/gyldlab/keld/issues/1097); current public owner decisions remain authoritative.
-- [Current dispatch and pending Echo owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-core/src/app_session.rs).
-- [Current native/page request state](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/macos_bridge.rs).
-- [Request classification draft r2](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh1095-request-error-codes.md).
-- [Existing recovery ownership](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel143-macos-generation-filesystem-recovery.md).
-- [Renderer bridge contract](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel142-macos-renderer-bridge-api.md).
-- [Runtime supervisor](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-runtime/src/lib.rs).
+- [Current dispatch and pending Echo owner](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-core/src/app_session.rs).
+- [Current native/page request state](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-wv/src/wkwebview/macos_bridge.rs).
+- [Approved request classification](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/gh1095-request-error-codes.md).
+- [Existing recovery ownership](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel143-macos-generation-filesystem-recovery.md).
+- [Renderer bridge contract](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel142-macos-renderer-bridge-api/index.md).
+- [Runtime supervisor](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-runtime/src/lib.rs).
 - [Renderer credit-window owner](https://github.com/gyldlab/keld/issues/546).
 - [Restart-ready notification owner](https://github.com/gyldlab/keld/issues/1098).
 
-Verified source baseline: At the source baseline, start_renderer_dispatch waits in recv_timeout polling until reply, stop or
-disconnection; the timeout is a stop-poll interval, not a reply deadline. PrimaryRouterHandle holds one pending_echo for the
-session. BridgeState and the page facade also each hold one pending request. GH1095 r2 is still explicitly draft; its
-proposed WV-012/WV-013 meanings are not inferred to be shipping from the presence of that document.
+Verified source baseline (FACT, at the Pin):
+
+- `wait_renderer_echo_outcome` polls until reply, stop or disconnection (`crates/keld-core/src/app_session.rs:5222-5244`).
+  The timeout is a stop-poll interval, not a reply deadline.
+- The one dispatch thread waits inline, so later renderer requests wait behind it (`:5276-5372`).
+- `PrimaryRouterHandle` holds one `pending_echo` for the session (`:7304`). The native bridge and page facade also each
+  hold one pending request (`crates/keld-wv/src/wkwebview/macos_bridge.rs:283`, `:895`).
+- GH1095 is approved and shipped: `KELD-WV-012` and `KELD-WV-013` exist (`crates/keld-core/src/app_session.rs:5204-5219`).
+  Its S17 row leaves a hung Bun to this spec (`docs/specs/gh1095-request-error-codes.md:323`).
+- The compat path has its own session lanes: one data lane per direction, four control slots and one preflight, with
+  no deadline (`crates/keld-core/src/app_session/compat_router.rs:111-122`). The
+  [issue audit](https://github.com/gyldlab/keld/issues/1097) reports that a frozen page can hold them.
+- macOS can already retire the current generation after an app-link failure
+  (`crates/keld-runtime/src/macos_guardian/guarded_primary.rs:200-224`; `crates/keld-core/src/app_session.rs:6016-6029`).
 
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
@@ -67,7 +77,7 @@ predecessor approval.
 
 - **Given:** The Host attempted a CALL write.
 - **When:** Timeout, navigation or link loss wins the terminal race.
-- **Then:** The result is GH1095's unknown class and the handler execution count for that logical action is at most
+- **Then:** The result is `KELD-WV-013` (GH1095 unknown outcome) and the handler execution count for that logical action is at most
   one across generations.
 - **Negative control:**
   - **Single fault:** Record the dispatch-attempt bit only after a fully successful write, classify a partial-write
@@ -188,9 +198,9 @@ behind another window counts against its bound.
 ### 4.4 Proof-specific terminals
 
 A request denied as invalid/busy/expired before any Host write uses GH1095's applicable not-sent class; absence of an
-admitted generation has its distinct definitely-not-dispatched class. Once any CALL write is attempted, timeout is unknown
-even if the write later fails or the response is absent. Proposed deadline detail uses the existing unknown error carrier,
-not a new literal code. GH1095 r2 exact approval and implementation are dependencies, not silently granted here.
+admitted generation uses `KELD-WV-012`. Other pre-write refusals, including queue expiry with an admitted generation, use
+`KELD-WV-011`. Once any CALL write is attempted, timeout is `KELD-WV-013` even if the write later fails or the response is
+absent. The deadline adds only a detail string, not a new code. The approved GH1095 retry rules then apply unchanged.
 
 ### 4.5 Late results and retained work
 
@@ -204,7 +214,9 @@ identify an old execution.
 
 Proposed fallback on an expired in-flight call is to stop new dispatch to that generation and request retirement through its
 existing Host/supervisor owner, then allow its already approved successor policy. Timeout itself is not a crash signal or
-cleanup receipt. All affected requests retain their own dispatch-proof outcomes; none is replayed. T1 must approve whether
+cleanup receipt. The macOS primitive named in section 2 signals the process group, and the supervisor applies its restart
+policy. INFERRED: repeated timeouts can then trip the crash-loop breaker and end the application. A page can cause those
+timeouts with a slow call. T1 MUST decide that effect before it selects this policy. All affected requests retain their own dispatch-proof outcomes; none is replayed. T1 must approve whether
 this policy or an alternative with equally bounded retained work is used, plus the real retirement bound. Until then the safe
 fallback remains refusal, not falsely qualified liveness.
 
@@ -239,7 +251,7 @@ Keep the listed delivery order and independent review scopes. The draft and sect
 
 - **Blocked by:** none
 
-- [ ] Resolve GH546 tracker/authority and freeze the joint finite capacity/fairness contract, deadline policy, native-delivery assumptions and generation-retirement choice; preserve GH1095 r2 exact approval.
+- [ ] Resolve GH546 tracker/authority and freeze the joint finite capacity/fairness contract, deadline policy, native-delivery assumptions, generation-retirement choice and compat-lane scope; keep the approved GH1095 outcomes.
 
 ### T-2: Deliver one Host request terminal owner
 
@@ -304,8 +316,10 @@ queue/concurrency changes.
 3. Approve bounded generation retirement after an in-flight timeout, or another equally bounded physical-work policy, with
 the existing supervisor owner.
 
-4. Obtain exact GH1095 r2 approval/implementation and native hosted evidence; the current source still has the earlier WV-011
-behavior.
+4. Obtain native hosted evidence for the selected policy.
+
+5. Decide whether this contract also bounds the compat lanes, or name their owner. The acceptance criteria above test only
+`window.keld.invoke`.
 
 Independent review must cover the final published revision. Every remaining owner/native gate stays explicit; this document
 is not a completed feature.

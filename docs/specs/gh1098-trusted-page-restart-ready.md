@@ -3,11 +3,11 @@
 - Status: draft
 - Tracker: GH-1098
 - Owner: @0monish (exact contract approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Related tracking: #517.
-Publication: grouped future implementation pack; documentation only, do not merge.
+Publication: future implementation draft; documentation only. A merge approves no code.
 
 ## 1. Goal & non-goals
 
@@ -21,18 +21,29 @@ trusted-origin definition. The public notification has no arguments or data. Hos
 
 - [Owning issue GH-1098](https://github.com/gyldlab/keld/issues/1098); current public owner decisions remain authoritative.
 - [Owning requirements and direction](https://github.com/gyldlab/keld/issues/1098).
-- [Request classification and resend rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh1095-request-error-codes.md).
-- [Native/page bridge and document lifetime](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/macos_bridge.rs).
-- [Host app-session generation/Ready owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-core/src/app_session.rs).
-- [Generation filesystem recovery](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel143-macos-generation-filesystem-recovery.md).
-- [Renderer bridge invariant](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel142-macos-renderer-bridge-api.md).
-- [Trusted navigation owner](https://github.com/gyldlab/keld/pull/1192).
-- [Secure app origin owner](https://github.com/gyldlab/keld/issues/1090).
+- [Approved request classification and resend rules](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/gh1095-request-error-codes.md).
+- [Native/page bridge and document lifetime](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-wv/src/wkwebview/macos_bridge.rs).
+- [Host app-session generation/Ready owner](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-core/src/app_session.rs).
+- [Generation filesystem recovery](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel143-macos-generation-filesystem-recovery.md).
+- [Renderer bridge invariant](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel142-macos-renderer-bridge-api/index.md).
+- [Trusted navigation spec, open and unmerged](https://github.com/gyldlab/keld/pull/1192).
+- [App page reload and origin, open](https://github.com/gyldlab/keld/issues/1090).
 
 Verified source baseline: The current native bridge owns webview, navigation generation, document nonce and request state.
 Those identifiers are internal authority checks, not a public restart payload. GH1098 records the direction but still
-requires a defined trusted-page predicate and an approved spec. GH1095 r2's resend rules remain a draft dependency at this
-source baseline.
+requires a defined trusted-page predicate and an approved spec.
+
+FACT, at the Pin:
+
+- GH1095 is approved. It names this notification as the future `KELD-WV-012` restart trigger
+  (`docs/specs/gh1095-request-error-codes.md:431-440`).
+- `window.keld` exposes only a frozen `invoke` (`crates/keld-wv/src/wkwebview/macos_bridge.rs:299-300`). It has no
+  listener facility. The approved KEL-142 scope excludes `window.keld.on`
+  (`docs/specs/kel142-macos-renderer-bridge-api/index.md:45`).
+- For original-preload documents, the Host already sends a private route state on app-process retirement and successor
+  subscription (`crates/keld-core/src/app_session/compat_router.rs:816-896`;
+  `packages/@keld/electron/src/preload-runtime.ts:1019-1030`). It is not a public restart notification. Its page-world
+  DOM events are not authority.
 
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
@@ -125,10 +136,10 @@ Where a negative control lists alternatives, run one fault per trial.
 
 - **Given:** Registered, removed, repeated and throwing listeners.
 - **When:** One valid notice is delivered.
-- **Then:** Existing listener semantics are deterministic, removal works and one throwing listener cannot corrupt native ownership or another listener.
+- **Then:** Listener semantics match the approved contract, removal works and one throwing listener cannot corrupt native ownership or another listener.
 - **Negative control:**
   - **Single fault:** Keep removed listeners alive across navigation or abort native delivery cleanup on a user exception.
-  - **At-risk precondition:** Observe the removed and throwing listener cases under the existing facade behavior.
+  - **At-risk precondition:** Observe the removed and throwing listener cases under the approved facade behavior.
   - **Expected RED:** A removed listener call, lost independent callback or missing cleanup fails.
 
 ### AC-10: Keep native evidence scoped to the qualified engine
@@ -162,7 +173,8 @@ for a currently ready replacement, not a permanent promise that the generation w
 Proposed public shape is window.keld.onRestartReady(listener: () => void): () => void. The returned function removes that
 listener. Naming and exact export ownership require public API approval. The callback has zero arguments; no CustomEvent
 detail or generation object is exposed. Existing generated event/transport owners allocate the event kind only after wire
-review; public serialized data is empty. Internal native routing may retain generation/document identity but never copies it
+review; public serialized data is empty. A new `window.keld` member revises the approved KEL-142 surface and needs that
+owner's approval. Internal native routing may retain generation/document identity but never copies it
 into page-visible data.
 
 ### 4.4 Exactly-once eligible delivery
@@ -177,8 +189,8 @@ afterward or a late subscriber receives no replay.
 
 Attach the delivery latch to the existing document record and current replacement generation. Coalesce duplicate observations
 of the same edge; retire state with the generation/document. Do not keep a session-long list of all restarts. Page listeners
-are owned by the current document, use the existing event-listener facility where applicable and are released with it. Freeze
-function identity/descriptor behavior through conformance before introducing a second callback registry.
+are owned by the current document and are released with it. `window.keld` has no listener facility today, so T-1 freezes
+registration, removal, repeat and function-identity behavior before code.
 
 ### 4.6 Request outcomes stay independent
 
@@ -188,7 +200,7 @@ action or application idempotency policy is outside this signal. GH1097 deadline
 
 ### 4.7 Migration and platform seams
 
-Extend the existing native-to-page event path and page facade together after approval. Preserve original document nonce and
+Reuse the existing Host route-state edge where it applies, and extend the page facade together after approval. Preserve original document nonce and
 webview ownership, and make the first-boot exclusion explicit in the same state owner. Any generated wire extension follows
 the common schema/version owner. Do not create a raw page-native endpoint or reclassify untrusted content to make an engine
 pass.
@@ -219,7 +231,7 @@ Ordered, each independently reviewable.
 ### T-3: Integrate the existing listener lifecycle
 
 - **Blocked by:** T-2
-- [ ] Implement listener lifecycle through the existing facade owner and prove original page continuity and unchanged request outcomes.
+- [ ] Implement the approved listener lifecycle in the existing facade owner and prove original page continuity and unchanged request outcomes.
 
 ### T-4: Qualify each supported native engine arm
 

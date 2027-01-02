@@ -3,11 +3,11 @@
 - Status: draft
 - Tracker: GH-571
 - Owner: @0monish (exact contract approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Related tracking: #517.
-Publication: grouped future implementation pack; documentation only, do not merge.
+Publication: future implementation draft; documentation only. A merge approves no code.
 
 ## 1. Goal & non-goals
 
@@ -21,20 +21,34 @@ approval, or whole-Zettlr feature claim. Original preload execution and page pub
 ## 2. Spec refs
 
 - [Owning issue GH-571](https://github.com/gyldlab/keld/issues/571); current public owner decisions remain authoritative.
-- [Host app-facts owner](https://github.com/gyldlab/keld/blob/c2dd2ff53767adf20dc0e91d276310095fe31acf/docs/specs/gh452-app-session-facts.md).
-- [Main-role process mapping owner](https://github.com/gyldlab/keld/blob/9b6b4b495d1e8d060cc8a189ade9cc87c23edd0e/docs/specs/gh570-main-role-process-facts.md).
-- [Existing macOS preload contract](https://github.com/gyldlab/keld/blob/0ad15d8df9897620bcad9c923b9b3f6aa224a982/docs/specs/gh484-macos-app-preload.md).
-- [Preload conformance owner](https://github.com/gyldlab/keld/pull/1165).
-- [Native bridge owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel142-macos-renderer-bridge-api.md).
+- [GH452 app-facts spec, since removed from main](https://github.com/gyldlab/keld/blob/c2dd2ff53767adf20dc0e91d276310095fe31acf/docs/specs/gh452-app-session-facts.md).
+- [GH570 main-role mapping draft, unmerged](https://github.com/gyldlab/keld/blob/9b6b4b495d1e8d060cc8a189ade9cc87c23edd0e/docs/specs/gh570-main-role-process-facts.md).
+- [GH484 macOS preload draft, unmerged](https://github.com/gyldlab/keld/blob/0ad15d8df9897620bcad9c923b9b3f6aa224a982/docs/specs/gh484-macos-app-preload.md).
+- Preload conformance baseline: `crates/keld-compat/fixtures/renderer-preload-corpus/corpus.json`.
+- Current Host launch facts: `crates/keld-core/src/app_session/launch_facts.rs`.
+- Current main-role facts: `packages/@keld/electron/src/process-facts.ts`.
+- Current preload runtime: `packages/@keld/electron/src/preload-runtime.ts`.
+- [Native bridge owner](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/kel142-macos-renderer-bridge-api/index.md).
 - [Actual Zettlr preload](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/common/modules/preload/index.ts).
 - [Actual Forge preload entries](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/forge.config.js).
 - [Pinned Electron process API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/process.md).
 
 Verified source baseline: Zettlr's pinned preload copies platform/version/versions/arch, exports uptime as a function that
 calls process.uptime(), and calls process.getSystemVersion() immediately while building the exported object. Its page
-getSystemVersion property is therefore a string, not the original method. Forge points multiple window entries at the shared
-preload source. That configuration proves source selection, not a verified emitted bundle. GH570 currently scopes main-role
-identity; GH452's partially approved facts do not automatically approve these additional fields.
+getSystemVersion property is therefore a string, not the original method. It also copies env and argv. Forge points
+multiple window entries at the shared preload source. That configuration proves source selection, not a verified emitted
+bundle. GH570 scopes main-role identity; GH452's partially approved facts do not automatically approve these additional
+fields.
+
+FACT, at the Pin:
+
+- The preload facts are only `argv` and `versions` (`packages/@keld/electron/src/types/preload-runtime.ts:1-4`).
+- The preload `process` object adds `type`, `sandboxed`, `contextIsolated` and an empty `env`
+  (`packages/@keld/electron/src/preload-runtime.ts:923-929`). It has no platform, version, arch, uptime or
+  getSystemVersion.
+- `exposeInMainWorld` admits only `process` and a four-method `electron` object (`:851-869`). Zettlr first exposes `ipc`,
+  so this runtime refuses it before `process`. Its `process` shape would also be refused.
+- The preload conformance baseline has no process-fact cell.
 
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
@@ -127,8 +141,8 @@ Where a negative control lists alternatives, run one fault per trial.
 
 ### 4.1 Fact provenance and ownership
 
-GH452 supplies the Host-minted fact transport; GH570 owns Bun/main mapping; GH484 and each engine's preload owner install the
-app-world process object. Add missing field definitions through those owners, not through a GH571-only payload or mirrored
+The existing Host launch-facts owner supplies the fact transport (GH452); GH570 owns Bun/main mapping. GH484 and each
+engine's preload owner install the app-world process object. Add missing field definitions through those owners, not through a GH571-only payload or mirrored
 constants. Keep platform, architecture, runtime version and OS version distinct. In particular process.version is not the app
 version or ELECTRON_VERSION_SHIM; its selected runtime meaning must be frozen with GH570.
 
@@ -241,7 +255,7 @@ per-call IPC or background sampler. No startup-speed claim or measured timing re
 
 ### Q-1: Host facts and exact version semantics
 
-GH452/GH570 owners must approve missing platform/version/arch fields, exact version meaning and their transport without
+The Host launch-facts and GH570 owners must approve missing platform/version/arch fields, exact version meaning and their transport without
 expanding previous partial approvals.
 
 ### Q-2: Clock and suspension qualification
@@ -252,7 +266,8 @@ invent an Electron-compatible clock.
 ### Q-3: Preload registration and publication
 
 GH484/GH467 and platform owners must approve actual Zettlr preload registration/page publication beyond the current
-draw.io subset.
+draw.io subset. Zettlr's other
+exposures, `ipc`, `config` and `getPathForFile`, have their own owners and must also be admitted.
 
 ### Q-4: Emitted bundle and real engine evidence
 

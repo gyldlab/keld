@@ -3,11 +3,11 @@
 - Status: draft
 - Tracker: GH-1103
 - Owner: @0monish (exact contract approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Related tracking: #517.
-Publication: grouped future implementation pack; documentation only, do not merge.
+Publication: future implementation draft; documentation only. A merge approves no code.
 
 ## 1. Goal & non-goals
 
@@ -24,23 +24,27 @@ taxonomy or tooling selection. GH1100 owns the overall catalog, GH1101/1102 the 
 - [Overall contract census owner](https://github.com/gyldlab/keld/issues/1100).
 - [CLI exit-3 and drift owner](https://github.com/gyldlab/keld/issues/1034).
 - [Existing audit input and limitations](https://github.com/gyldlab/keld/issues/1103#issuecomment-6408158087).
-- [Lifecycle payload source](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-ipc/src/lifecycle.rs).
-- [Current TypeScript app consumer](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/api/src/app.ts).
-- [Supervisor events/outcomes and capture](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-runtime/src/lib.rs).
-- [Named-role event owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-runtime/src/role.rs).
-- [Core app-session consumer](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-core/src/app_session.rs).
-- [CLI exit sites](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-cli/src/main.rs).
-- [Host exit sites](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-host/src/main.rs).
-- [Updater-helper exit owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-updater-helper/src/main.rs).
-- [Host role-launcher entry](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-host/src/bin/keld-role-launcher.rs).
-- [Runtime strict-launcher entry](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-runtime/src/bin/keld-linux-strict-launcher.rs).
+- [Lifecycle payload source](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-ipc/src/lifecycle.rs).
+- [Current TypeScript app consumer](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/packages/@keld/api/src/app.ts).
+- [Supervisor events/outcomes and capture](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-runtime/src/lib.rs).
+- [Named-role event owner](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-runtime/src/role.rs).
+- [Core app-session consumer](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-core/src/app_session.rs).
+- [CLI exit sites](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-cli/src/main.rs).
+- [Host exit sites](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-host/src/main.rs).
+- [Updater-helper exit owner](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-updater-helper/src/main.rs).
+- [Host role-launcher entry](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-host/src/bin/keld-role-launcher.rs).
+- [Runtime strict-launcher entry](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-runtime/src/bin/keld-linux-strict-launcher.rs).
+- Guard probe entry: `crates/keld-guard/src/bin/keld-strict-probe.rs:13-20`.
+- Host-authorized exit, draft: `docs/specs/gh523-host-authorized-app-exit.md:127-138`.
+- Handwritten TypeScript lifecycle bytes: `packages/@keld/kipc/src/transport.ts:4046-4052`.
 
-Verified source baseline: Current SupervisorEvent and SupervisorOutcome explicitly warn that Stopped is not proof of clean
-child exit; CrashLedger must be consulted. RoleEvent exposes generation and revocation causes, while OS PID is diagnostic.
-wait_for_outcome has no internal deadline and still contains an unconditional-termination sentence; a healthy long-lived
-child and sufficiently spaced restarts falsify that sentence. The event path uses mpsc::channel, distinct from bounded crash
-history. Two launcher source entries exist and must be classified against shipped package contents rather than assuming every
-src/bin file is delivered.
+Verified source baseline (FACT, at the Pin): SupervisorEvent and SupervisorOutcome warn that Stopped is not proof of clean
+child exit (`crates/keld-runtime/src/lib.rs:531-539`, `:609-612`); CrashLedger must be consulted. RoleEvent exposes generation and revocation causes, while OS PID is diagnostic.
+wait_for_outcome has no internal deadline and still says it always terminates (`:1172-1174`); a healthy long-lived
+child and sufficiently spaced restarts falsify that sentence. The event path uses an unbounded mpsc::channel (`:1043`),
+distinct from bounded crash history. Two launcher sources and one probe source must be classified against shipped package
+contents rather than assuming every src/bin file is delivered. The Windows capture reader returns on a read error without
+reporting it (`:2523`).
 
 The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
 predecessor approval.
@@ -170,8 +174,8 @@ includes default return and exec-replaced child behavior, not only process::exit
 
 Start with kipc LifecycleEvent/Request/Response and Host-to-app projection; SupervisorEvent/Outcome and durable CrashLedger;
 RoleEvent/RevocationCause and generation state; Core app-session phase state; WorkerLink exported STATE consumers; and
-shipped keld, keld-host, updater helper and role launchers. The runtime's separate strict-launcher entry is a discovered
-candidate whose shipped/test-only role must be resolved from build/package sources. This list is a search seed, not a closed
+shipped keld, keld-host, updater helper and role launchers. The runtime's strict launcher and the `keld-strict-probe`
+binary are discovered candidates. Build and package sources must resolve whether they ship. This list is a search seed, not a closed
 universe.
 
 ### 4.4 Terminal claims are conditional
@@ -192,7 +196,7 @@ and panic separately and preserve the existing native failure issue instead of c
 ### 4.6 Process status and exit ownership
 
 GH1034 owns environment-exit 3 and the overloaded CLI diagnostic decision; consume its exact approved result. GH523 owns
-app.exit propagation. A supervisor reason, a serialized error, an updater-helper refusal and the CLI's final OS exit status
+app.exit propagation; its draft decision `#523 D-2` is not yet approved. A supervisor reason, a serialized error, an updater-helper refusal and the CLI's final OS exit status
 are separate facts. Test success/failure/reserved verb/delegated-host failure on the real binary and wait status. Record
 signal behavior per OS without manufacturing a portable signal number or assuming the updater parent's process code equals
 the helper's.
