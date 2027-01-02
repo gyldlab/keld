@@ -8,7 +8,7 @@ Owns: D-8 platform registration, authentication, client lifetime and native cust
 ### D-8: Installed activation, authenticated clients and native custody
 
 PROPOSED: Extend D-5 with the registration and lifecycle contract below.
-Source observations use `413c128e5375df3ffa241809db651bf7fd27e498` unless another source is cited.
+Source observations use the header Pin unless another source is cited.
 Q-1 remains open for its exact peer, CLI authority, profile and lifecycle bindings.
 UNKNOWN: Complete native-trusted descendant custody remains unresolved. B-2 remains open.
 This candidate authorizes no implementation or native qualification.
@@ -32,17 +32,17 @@ Retirement depends on custody and state evidence. It does not mint either result
 #### Existing owners and missing behavior
 
 FACT: `RoleOwner::Primary` and `RoleOwner::AppBound` stop with the host application session.
-Source: `crates/keld-runtime/src/role.rs:248@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `crates/keld-runtime/src/role.rs:253`.
 FACT: The current Mac Guardian cannot contain detached descendants or simultaneous host-and-Guardian death.
-Source: `docs/architecture/06-runtime-and-tooling.md:220@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `docs/architecture/06-runtime-and-tooling.md:262`.
 FACT: Existing Windows peer observation requires separate installed-image authentication and a live protocol challenge.
-Source: `crates/keld-runtime/src/windows_job/process_peer.rs:20@413c128e5375df3ffa241809db651bf7fd27e498`.
-FACT: macOS accepts InitialWindow::None. Windows permits that facade only through a debug test hook. Linux refuses it.
-Sources: `crates/keld-core/src/app_session.rs:2404@413c128e5375df3ffa241809db651bf7fd27e498`,
-`crates/keld-core/src/app_session.rs:1355@413c128e5375df3ffa241809db651bf7fd27e498` and
-`crates/keld-core/src/app_session.rs:3500@413c128e5375df3ffa241809db651bf7fd27e498`.
-FACT: Installed-package selection is a separate Windows boot branch. macOS and Linux use validated development-stage selection.
-Source: `crates/keld-core/src/app_session.rs:1218@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `crates/keld-runtime/src/windows_job/process_peer.rs:20`.
+FACT: macOS and Windows accept InitialWindow::None. Linux refuses it.
+Sources: `crates/keld-core/src/app_session.rs:2741`, `crates/keld-core/src/app_session.rs:4112` and
+`crates/keld-core/src/app_session.rs:1509`.
+FACT: Windows can boot an authenticated installed tree. macOS can boot a sealed local ad-hoc application.
+Both also keep the development stage. Linux uses only the development stage.
+Source: `crates/keld-core/src/app_session.rs:1347`.
 INFERRED: A no-window facade does not establish an installed independent service.
 Reuse Core's validated boot boundary. Q-1 retains the missing installed-platform composition.
 PROPOSED: Extend the canonical runtime with an OS-activated root session. Keep the existing Supervisor beneath that root.
@@ -114,16 +114,16 @@ This first slice proves source composition only when executed. It cannot close n
 
 #### Guard and wire owner bindings
 
-FACT: KELD `36177a7047b4e1165e82685e142a5d3ac498189e` has no managed-service variant in `Principal`.
+FACT: KELD has no managed-service variant in `Principal`.
 Its evaluator rejects non-`AppProcess` principals before matching grants.
 Its `ScopePermit` stores the selected grant index only.
-Sources: `crates/keld-guard/src/lib.rs:136@36177a7047b4e1165e82685e142a5d3ac498189e`,
-`crates/keld-guard/src/lib.rs:180@36177a7047b4e1165e82685e142a5d3ac498189e`,
-`crates/keld-guard/src/lib.rs:784@36177a7047b4e1165e82685e142a5d3ac498189e`.
+Sources: `crates/keld-guard/src/lib.rs:163`,
+`crates/keld-guard/src/lib.rs:207`,
+`crates/keld-guard/src/lib.rs:926`.
 FACT: `VerifiedManifest` retains the digest of the exact parsed bytes.
 Privileged dispatch lends one Guard-minted permit to one handler callback.
-Sources: `crates/keld-guard/src/verified_manifest.rs:15@36177a7047b4e1165e82685e142a5d3ac498189e`,
-`crates/keld-ipc/src/guard_dispatch.rs:48@36177a7047b4e1165e82685e142a5d3ac498189e`.
+Sources: `crates/keld-guard/src/verified_manifest.rs:19`,
+`crates/keld-ipc/src/guard_dispatch.rs:48`.
 
 PROPOSED: Extend these owners for D-9's execution identity after their boundary review.
 Never relabel a service execution as `AppProcess`.
@@ -136,9 +136,9 @@ Execution retirement, revocation, Stop and holds still close release.
 
 FACT: `ReceivePolicy` owns header semantics. Readers own envelope rejection before allocation.
 `read_validated_frame` and the common interruptible reader validate before allocating payload bytes.
-Sources: `crates/keld-ipc/src/receive.rs:3@36177a7047b4e1165e82685e142a5d3ac498189e`,
-`crates/keld-ipc/src/link.rs:240@36177a7047b4e1165e82685e142a5d3ac498189e`,
-`crates/keld-ipc/src/link.rs:714@36177a7047b4e1165e82685e142a5d3ac498189e`.
+Sources: `crates/keld-ipc/src/receive.rs:3`,
+`crates/keld-ipc/src/link.rs:252`,
+`crates/keld-ipc/src/link.rs:753`.
 PROPOSED: Bind service limits to those owning readers before payload allocation.
 Keep channel allocation in `channel_table.rs` and its append-only `channel_allocations.txt`.
 Generate TypeScript through `packages/@keld/kipc/scripts/echo-codegen.ts`. Allocate no ID in this specification.

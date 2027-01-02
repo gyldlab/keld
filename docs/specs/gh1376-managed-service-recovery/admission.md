@@ -32,15 +32,15 @@ Capacity reservation precedes acceptance. Release consumes that reservation.
 #### Existing owners
 
 FACT: Generic HELLO proves token possession and consumes one child connection.
-Source: `docs/architecture/02-ipc.md:249@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `docs/architecture/02-ipc.md:253`.
 FACT: dispatch_privileged lends a callback-only ScopePermit after Guard permits a request.
-Source: `crates/keld-ipc/src/guard_dispatch.rs:48@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `crates/keld-ipc/src/guard_dispatch.rs:48`.
 FACT: Principal has no installed-application identity.
-Source: `crates/keld-guard/src/lib.rs:136@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `crates/keld-guard/src/lib.rs:163`.
 FACT: The bounded generator already emits filesystem and authentication enum bindings and codecs.
-Source: `packages/@keld/kipc/scripts/echo-codegen.ts:1144@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `packages/@keld/kipc/scripts/echo-codegen.ts:2347`.
 FACT: General keld gen and @keld/schema remain unimplemented.
-Source: `docs/architecture/06-runtime-and-tooling.md:503@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `docs/architecture/06-runtime-and-tooling.md:558`.
 PROPOSED: Extend that bounded generator for service DTOs. Retain the canonical TypeScript-first destination.
 Do not add an IDL, permission evaluator, transport owner or outcome journal.
 
@@ -275,7 +275,7 @@ Exclude the admitted artifact and owner generation from that stable identity. Ch
 Use BLAKE3 over the prefix KELD_SERVICE_EFFECT_V1 followed by a zero byte and the canonical postcard tuple.
 Tuple order is schema version 1, stable actor, mode, retained target identity, then the ordered descriptor fields.
 FACT: BLAKE3 already has a workspace pin.
-Source: `Cargo.toml:68@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `Cargo.toml:78`.
 Sort maps by encoded key and reject duplicate keys.
 Secret values remain with the credential owner. Bind only opaque secret versions.
 Exclude volatile attachment, service and writer generations from the stable retry key.
@@ -313,12 +313,21 @@ PROPOSED: The actual effect owner keeps one shared record for the operation, tok
 Reserve that record and its capacity before the core can return a releasable claim.
 Reservation grants no release authority. Bind its opaque reference to the proposed token and immutable input digest.
 A failed claim retires the reservation. An ambiguous commit preserves the original reservation and pending outcome.
+The state owner then resolves that commit from D-10's operation row. It does not wait for a caller's retry or cancellation.
+It reads the row after the interrupted transaction ended, or after a new writer replaced the old writer.
+The effect owner retires the reservation when the row does not hold its token.
+It also retires a Reserved record when the row holds its token but the claimant that received the token is lost.
 The core sends bounded authenticated commit references across IPC. It does not transmit a Rust capability value.
 The effect owner validates the current core writer, committed operation, token, reservation and immutable inputs.
 Only that owner can construct the local CommittedDispatchClaim witness. Wire decoding cannot construct it.
 
 Under the release gate, Reserved changes once to Consumed or Retired.
 Only Reserved-to-Consumed inserts work into the reserved executor queue.
+Retired is final. A later attempt needs a new reservation and a fresh token.
+When DispatchIntent holds the token of a Retired record, the live effect owner issues a NoRelease receipt for that token.
+Its own retained Retired record is the evidence. The state owner commits that receipt through D-10's finish operation.
+The result is CancelledNoEffect when a cancellation retired the record, otherwise FailedNoEffect.
+If the effect owner is lost before that commit, D-10's recover operation records Indeterminate.
 Repeated reserve or consume returns the retained disposition without another insertion.
 Current QueryOutcome authority still governs any retained outcome disclosure.
 Unknown or retired reservation references refuse. Saved intent cannot reconstruct a missing release reservation.
@@ -339,7 +348,7 @@ Allow one pending turnover per service. Freeze new reservations while existing a
 Use a five-second absolute drain deadline. Preserve revocation, Stop, inspection and existing cleanup throughout the attempt.
 
 Retirement requires no Reserved record, queued release, active effect or callback in each retiring owner generation.
-Unused reservations retire only through their existing authoritative refusal path.
+Unused reservations retire only through the one-use record rules above, including an interrupted claim.
 Then close every retiring release gate under the runtime registry order.
 Recheck the drain condition after closure. Apply the existing custody and retirement checks to each affected owner.
 Do not hold the registry lock while waiting for effects, storage or native cleanup.
@@ -364,7 +373,7 @@ Run AC-35 through the actual registry and effect owners, including more than 102
 PROPOSED: Runtime owns the registry of every effect owner capable of releasing the affected execution or causal dependent.
 Registration and closure share one ordered registry revision. D-10 owns persisted causal dependencies and hold intent.
 Begin closure before persisting a new uncertainty or conflict hold.
-Each owner closes its release gate and invalidates unconsumed affected reservations before acknowledging its generation and closure revision.
+Each owner closes its release gate and retires unconsumed affected reservations before acknowledging its generation and closure revision.
 Complete closure requires every capable owner's acknowledgement or approved effective fencing.
 Missing acknowledgement leaves Pending/Unresolved. Persisting conflict evidence does not certify that unreachable release is excluded.
 Keep reached gates closed. Preserve possible effects from earlier consumes and unresolved owners.

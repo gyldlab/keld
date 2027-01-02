@@ -445,6 +445,7 @@ External source references below use that commit. Retrieval date: 2026-11-16.
 - **When:** Closure and enrollment occur in either order, including failed persistence or a missing acknowledgement.
 - **Then:** Acknowledged closure prevents later consume of its unconsumed affected reservations.
   New owners remain non-effectful until current closure and dependency revisions are installed.
+  A DispatchIntent whose reservation closure retired commits FailedNoEffect while its effect owner is live.
   Missing acknowledgement stays Pending/Unresolved. A database hold alone cannot certify exclusion.
   Stale reopen refuses. Unrelated allowed work and independent control progress remain available within capacity.
 - **Negative control:**
@@ -456,10 +457,11 @@ External source references below use that commit. Retrieval date: 2026-11-16.
 ### AC-35: Bounded release records permit safe long-lived progress
 
 - **Given:** Release records fill one effect-owner generation's capacity while the service remains active.
-  The healthy case has only settled work. A separate refusal case retains one Reserved record beside 1023 consumed records.
+  The healthy case has only settled work. A separate refusal case retains one Reserved record with a live claimant beside 1023 consumed records.
 - **When:** Runtime attempts bounded generation turnover, with successful custody retirement or a surviving old owner.
 - **Then:** Proven retirement permits a fresh generation and new authorized work without service reinstallation or old-intent replay.
   Old tokens and reservations cannot release effects. A surviving or unaccounted owner keeps replacement Pending/Unresolved.
+  A Reserved record from an interrupted claim retires without a caller's retry or cancellation. It does not block turnover.
   Turnover stays within its stated concurrent-generation and byte limits. Stop, observation and cleanup remain available.
 - **Negative control:**
   - **Single fault:** Enable the replacement generation before custody proves retirement of the old release capability.

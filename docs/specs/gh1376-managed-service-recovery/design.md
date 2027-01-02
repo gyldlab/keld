@@ -8,9 +8,9 @@ Owns: Runtime ownership, admission, durable outcomes and architectural alternati
 ### D-1: Extend canonical ownership instead of nesting managers
 
 FACT: `RoleOwner` provides Primary and AppBound. Both stop with the host application session.
-References: `crates/keld-runtime/src/role.rs:248` and `crates/keld-runtime/src/registry.rs:187`.
+References: `crates/keld-runtime/src/role.rs:253` and `crates/keld-runtime/src/registry.rs:187`.
 FACT: `RoleRecoveryGate` controls role restart after application readiness.
-Reference: `crates/keld-runtime/src/role.rs:172`.
+Reference: `crates/keld-runtime/src/role.rs:177`.
 INFERRED: That gate does not itself authorize an OpenCode database sweep or prove descendant termination.
 
 FACT: Upstream client management signals a prior process and waits for its PID to stop.

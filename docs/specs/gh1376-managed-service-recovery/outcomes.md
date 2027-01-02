@@ -242,7 +242,7 @@ The selected large-output binding still needs Q-3 approval and actual AC-29 evid
 | Current state | Permitted transition and evidence |
 | --- | --- |
 | Prepared | DispatchIntent after the unique claim; CancelledNoEffect after cancellation before any release claim. |
-| DispatchIntent | A verified known outcome, or Indeterminate after owner loss. |
+| DispatchIntent | A verified known outcome, including D-9's NoRelease receipt for a Retired record, or Indeterminate after owner loss. |
 | Indeterminate | A verified known outcome, or a separately authorized linked attempt. Preserve the old row. |
 | Known terminal outcome | Same-result idempotent query/receipt only. A conflicting receipt returns OutcomeConflict and holds continuation. |
 
@@ -390,7 +390,7 @@ These selected control, output and restore bindings require exact owner review b
 UNKNOWN: Durable schedule-creation admission and cross-execution dependency hooks need the existing core owners' exact binding review.
 Initial checks, fork/import continuation and delayed subagent completion cannot bypass that prerequisite.
 FACT: KEL-53 Slice A requires dataMigration:none and provides no migration hook.
-Source: `docs/specs/kel53-full-package-activation.md:606@413c128e5375df3ffa241809db651bf7fd27e498`.
+Source: `docs/specs/kel53-full-package-activation.md:606`.
 This schema change requires a coordinated migration/compatibility amendment before shipped activation.
 An old binary that ignores outcome tables must not obtain managed write admission.
 Actual core instrumentation, full effect coverage, native durability and product journeys remain unqualified.

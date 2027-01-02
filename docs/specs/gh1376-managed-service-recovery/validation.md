@@ -109,7 +109,7 @@ Keep source versions, host identity, commands, logs and artifact digests with ea
 
 - **Run:** [Prior exact-head evidence](https://github.com/gyldlab/keld/issues/1376#issuecomment-6902783193), `cargo test --offline --locked -p keld-runtime --lib retained_ack:: -- --nocapture --test-threads=1`.
 - **n:** 16 tests passed, including two tests that intentionally demonstrate containment limits.
-- **Environment:** Native macOS, header commit, Bun 1.4.4. Executed 2026-11-15.
+- **Environment:** Native macOS, commit `ec29b7ce2b155a8c98f96036cbb9c54488b5c302`, Bun 1.4.4. Executed 2026-11-15.
 - **Limits:** This is runtime fixture evidence. It does not qualify installed ownership, full descendant containment or this proposed seam.
 
 ### E-2: Proposed seam qualification

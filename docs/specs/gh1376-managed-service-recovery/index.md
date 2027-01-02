@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1376
 - Owner: Amisha, specification author. Existing runtime, security and state owners retain approval authority.
-- Updated: 2026-11-16
-- Pin: ec29b7ce2b155a8c98f96036cbb9c54488b5c302
+- Updated: 2027-01-02
+- Pin: 30e640cfe5234cd9ff434abbcce7ab09e0ff6f85
 
 ## 1. Goal & non-goals
 
@@ -46,4 +46,4 @@ Public API, permission model and wire protocol review apply to the proposed cont
 The exact implementation may also trigger unsafe or dependency review.
 This documentation change admits no dependency, wire field or capability.
 Named owner reviews and human specification approval remain required.
-The specification PR is do-not-merge until its approval conditions are satisfied.
+Merging this draft records it. It approves no implementation and closes no blocker.
