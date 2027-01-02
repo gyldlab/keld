@@ -88,10 +88,10 @@ Governing sources:
 
 ### KEL-96/T1a — compiled boot descriptor contract
 
-1. A valid `keld.boot.json` is a bounded, strict schema-v1 document. Its exact
-   closed fields are `schema`, `name`, `entry`, `renderer`, and `permissions`;
-   `permissions` contains only `file` and `content_sha256`. Duplicate or unknown
-   fields, an unknown schema, non-UTF-8 input, or input over 64 KiB is rejected.
+1. A valid `keld.boot.json` is a strict schema-v1 document. Its fields are
+   `schema`, `name`, `entry`, `renderer`, `permissions`, and optional `auth` and
+   `version`; `permissions` has only `file` and `content_sha256`. Duplicate or
+   unknown fields, an unknown schema, non-UTF-8 or over 64 KiB is rejected.
 2. `permissions.file` is exactly `keld.permissions.jsonc`.
    `permissions.content_sha256` is exactly `sha256:` followed by 64 lowercase
    hexadecimal characters and denotes the SHA-256 digest of the manifest's
@@ -265,10 +265,10 @@ the no-flag host never evaluates TypeScript source.
 }
 ```
 
-The parser rejects duplicate keys rather than accepting first- or last-key
-wins behavior. It rejects unknown fields so schema evolution requires a version
-decision instead of silently dropping authority-relevant data. `name` must be a
-non-empty string. `entry` and `renderer` are relative lexical paths meeting AC3;
+The parser rejects duplicate keys and unknown fields, so a new field requires a
+decision. GH #452 added the optional `version`, 1 to 4096 bytes. Only `keld dev`
+writes it, from a plain string in the config. `name` must be non-empty.
+`entry` and `renderer` are relative lexical paths meeting AC3;
 the host resolves and containment-checks them under the canonical app root
 before use. The host opens the sidecar and renderer with no-follow semantics,
 validates regular-file identity/containment on the opened handles, and consumes

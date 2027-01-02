@@ -263,13 +263,25 @@ impl Drop for SingleflightCase {
             // or peer owner until process exit/backstop instead of calling an
             // emergency HttpOperation Drop a proved normal drain.
             if let Some(owner) = self.owner.take() {
+                #[allow(
+                    clippy::mem_forget,
+                    reason = "retain unproved native owners until the bounded child exits"
+                )]
                 std::mem::forget(owner);
             }
             if let Some(peer) = self.peer.take() {
+                #[allow(
+                    clippy::mem_forget,
+                    reason = "retain unproved native owners until the bounded child exits"
+                )]
                 std::mem::forget(peer);
             }
             // Returned admission witnesses remain retained with unproved
             // native owners until the bounded child's exit/backstop.
+            #[allow(
+                clippy::mem_forget,
+                reason = "retain unproved native owners until the bounded child exits"
+            )]
             std::mem::forget(std::mem::take(&mut self.operations));
             // The original assertion/unwind is already a failure. On a normal
             // unproved Drop, also fail rather than return the child PASS marker.

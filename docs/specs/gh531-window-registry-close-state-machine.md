@@ -1,8 +1,6 @@
 # Spec: first-proof window registry, window wire contract and two-phase close state machine (macOS)
 Status: approved
-Linear: GH-531 (#517) · Owner: @0monish · Updated: 2026-10-07
-
-**Amendment #657:** [GH-446 B-1](gh446-facade-boot-ready/provenance.md) is open. Approved status applies to historical GH-531 content only.
+Linear: GH-531 (#517) · Owner: @0monish · Updated: 2027-01-02
 
 ## 1. Goal & non-goals
 
@@ -30,9 +28,9 @@ Sections 4.a to 4.h map to the ticket's sections (a) to (h).
 Non-goals:
 
 - Linux (F02-T12, parked). Window-channel calls on that host fail with a typed error.
-- Windows, which `docs/specs/gh1188-windows-window-adapter.md` owns. A product build
-  refuses a schema-2 boot until that spec's T2, and a window `Create` answers
-  `KELD-CORE-042` until its T3.
+- Windows native code and its qualification and release gates, owned by
+  `docs/specs/gh1188-windows-window-adapter.md` (Platform notes). This spec stays the
+  sole identity and close-policy owner.
 - Multiple views per window, `BrowserView`, `WebContentsView` (Tier 3).
 - Window-bound roles (KEL-75/T4). This spec only keeps the close transition at which
   KEL-75's `WindowClosing(w)` tombstone is linearized.
@@ -108,14 +106,8 @@ fail. "Owner" is the implementing ticket.
    `new BrowserWindow(opts)` returns, then `win.id` equals the `WindowId` in the host's
    `Created` event for that window, and the `Create` request schema has no identity
    field. *NC:* minting the id in the facade, so the id was never delivered by the host,
-   fails the id-equality assertion. **Host-identity control (GH-446 AC-19):** the
-   fixture advances and retires host registry entries before starting the fresh facade.
-   Its first host-supplied reference (`HostWindowRef` in the facade, `WindowRef` on the
-   wire) has WindowId 41 while the facade's first local allocation would be 1. Assert
-   the host pair in the mirror and subsequent addressed calls, as well as public
-   `win.id`. Substituting the local counter for either host-supplied identity component
-   must fail; coincident counters are not evidence of host ownership. **Snapshot source:** `Created.state` is always
-   the `WindowSnapshot` carried by keld-wv's `WindowBuilt`, read from the built native
+   fails the id-equality assertion. **Snapshot source:** `Created.state` is always the
+   `WindowSnapshot` carried by keld-wv's `WindowBuilt`, read from the built native
    window (with any buffered facts overlaid, §4.e), including when `Create` has `x` and
    `y` as `None`. Given a fake UI port whose `WindowBuilt` snapshot is
    `(x 37, y 91, 800×600, focused, not maximized, not full-screen)` for a `Create` with
@@ -189,14 +181,14 @@ fail. "Owner" is the implementing ticket.
 
 ### (c) Window #1
 
-13. **No host window before the app asks.** A fresh initial RoleInstance with no
-    survivors has zero native windows at Ready; its first `BrowserWindow()` has
-    WindowId 1. Recovered survivors are excluded (criterion 46). *NC:*
-    `CreateInitialWindow` makes the count 1 at Ready and 2 after construction.
-    Owners: F01-T2 (Ready) and F02-T2 (constructor).
+13. **No host window before the app asks.** Given the first generation of a facade boot,
+    when Ready is observed, then the host's native window count is 0. After the first
+    `new BrowserWindow()` it is 1, and that window's WindowId is 1. *NC:* keeping
+    `CreateInitialWindow` for facade boots makes the count 1 at Ready and 2 after the
+    constructor. Owner: F01-T2 (count at Ready); F02-T2 (after construction).
 14. **Registry is live at Ready.** Given a facade boot, when `Create` is sent in the
-    same task that `whenReady()` resolves in, then it succeeds. *NC:* keep the registry
-    unready through the first post-Ready `Create`; it fails with
+    same task that `whenReady()` resolves in, then it succeeds. *NC:* keeping the
+    registry unready after Ready is written makes this first `Create` fail with
     `KELD-CORE-040`. Owner: F02-T2.
     *Before Ready (amended by #657).* `Subscribe` to `window` is accepted before Ready.
     Given a facade boot whose first Ready write has not happened, when a role whose
@@ -222,10 +214,6 @@ fail. "Owner" is the implementing ticket.
     `getPosition()`, `isMaximized()` and `isFullScreen()` reads leave the app-link frame
     counter unchanged in both directions. *NC:* implementing any getter as a host round
     trip fails. Owner: F02-T2.
-    Pre-Ready `getAllWindows()` lists applied facts now; after correlated `Subscribed`,
-    it lists the complete current mirror (20; GH-446 §4.12). Facts are not wrappers.
-    The getter reuses lazy wrappers; no reader, frames or wait. *NC:* a blocked getter
-    or eager wrapper fails. This does not authorize Host `Create`.
 18. **Per-window causal order.** Given the host writes `Bounds(r)` and then
     `CloseRequested` for one window, inside the `'close'` listener `getSize()` and
     `getPosition()` equal `r`. *NC:* dispatching `'close'` before the preceding `Bounds`
@@ -279,10 +267,24 @@ fail. "Owner" is the implementing ticket.
     F06-T5 reuses the admission rule, not this window-specific replay barrier, for
     display and theme facts.
 
-    **Rendererless Init bound (GH-446 AC-15/20):** Schema 2 waits 15 s for
-    `HostInitialized`. Expiry denies Ready/recovery and calls borrowed binary
-    terminal `fn(&HostAppError) -> !` once with `KELD-CORE-037` after bounded cleanup.
-    Main-thread `!Send` owners and unproved stage stay held to exit; exit is no drain receipt.
+    **No unbounded rendererless Init (GH446 AC15/20, 2026-10-25):** A
+    schema-two macOS boot creates no initial native application window.
+    The coordinator has a 15-second absolute bound from entry into Tao's
+    application loop until the genuine `HostInitialized` first-Init event.
+    It cannot rely on Tao proxy commands before `applicationDidFinishLaunching`.
+    On expiry it reports `KELD-CORE-037` with the typed detail "the UI loop did
+    not deliver its first turn within 15 s", refuses Ready/recovery, stops
+    further worker admissions and invokes bounded UI-independent Guardian/role
+    cleanup. It then calls the shipping binary's borrowed
+    `fn(&HostAppError) -> !` terminal exactly once. The blocked main thread
+    retains its `!Send` AppKit, presentation and profile owners until process
+    exit, and an unproved dev stage is not deleted; process exit alone is not
+    evidence of physical cleanup. An actual first Init disarms the deadline,
+    so a healthy windowless app may keep running beyond 15 seconds. A
+    debug-only real Host/Guardian/Bun child test withholds pre-Init, checks
+    one typed terminal entry and no Ready, Bun retirement, a failed Host exit,
+    and retained stage. This separate first-milestone bound does not change
+    the legacy renderer navigation deadline. See approved GH446 D6 / AC15–20.
 
 ### (e) Close state machine (the #419 rules plus PANEL-D19)
 
@@ -370,8 +372,9 @@ fail. "Owner" is the implementing ticket.
       timer. (iv) A window already in `Closing` at the successor's `Subscribe` finishes
       its teardown and is not replayed.
     *NC 1:* replaying the pending `CloseRequested(s)` to a successor fails. *NC 2:*
-    omitting replay leaves the mirror empty after `Subscribed`. *NC 3:* transferring
-    to a different declaration fails: an `app-bound` role's call must get
+    omitting the replay leaves the successor's mirror empty, so `getAllWindows()`
+    returns `[]` and fails. *NC 3:* transferring ownership to a role of a different
+    declaration (an `app-bound` role) fails, because that role's call must get
     `KELD-CORE-043`. *NC 4:* a host that writes `CloseRequested(n)` or any fact to the
     retired link fails (i). *NC 5:* a replay without `pending_close` leaves `n`
     unanswered and A stays `ClosePending(n)` forever, which fails (ii). *NC 6:*
@@ -482,12 +485,13 @@ fail. "Owner" is the implementing ticket.
 
 46. **A successor `Create` adopts before it builds.** Given successor g2 past
     criterion 20's completion barrier, windows 41 and 43 adoptable, 42 claimed by a
-    setter: obtain 41 and 43 wrappers via `getAllWindows()` before construction.
-    Three `Create`s answer `Adopted 41`, `Adopted 43`, `Created 44`; the fake UI port
-    builds one window. The host retired earlier entries; g2's facade counter starts
-    at 1. Each adoption returns the same getter wrapper and keeps the host's
-    `HostWindowRef`/wire `WindowRef` for later calls. All three native identities
-    survive, including claimed 42; retention does not depend on eligibility.
+    setter: three `Create`s answer `Adopted 41`, `Adopted 43`, `Created 44`, and the fake
+    UI port builds exactly one window. The host fixture has advanced and retired its
+    earlier entries, while g2's fresh facade allocation counter would start at 1.
+    Each adopting constructor must return the same replayed facade object, retain its
+    host-supplied `HostWindowRef`/wire `WindowRef`, and address later calls with that
+    pair. The native identities of all three survivors, including already-claimed 42,
+    are unchanged; native retention does not depend on adoption eligibility.
     A `Create` before `Subscribe` answers `ERR 045`, builds nothing. *NC 1:* deleting
     the adoption arm builds on the first `Create`; deleting the 045 check builds before
     `Subscribe`. *NC 2:* minting a facade id or substituting the fresh local allocation
@@ -498,7 +502,7 @@ fail. "Owner" is the implementing ticket.
     suppressing the second legitimate `Create` fails that control. *Falsifier:* a
     native build when that `Create` has an eligible adoptable survivor (with T3's
     renderer-authority matching once T3 lands), or a changed native identity of any
-    survivor. Owner: F02-T2. Native document continuity: GH-446 AC-19.
+    survivor. Owner: F02-T2.
 
 ## 4. Design
 
@@ -677,12 +681,16 @@ pub enum WindowResponse {
     ReplyStale,                          // 6; plus one host diagnostic
     Destroyed,                           // 7; written after the Destroyed EVENT
     Adopted { window: WindowRef },       // 8; a successor Create adopted a transferred window
-                                         // D6/46: clears adoptable; no EVENT or WindowState change
+                                         //    (D6 scope, criterion 46): no EVENT, no state change
                                          //    (amended by #657)
 }
 ```
 
-The `Adopted` row implements GH-531 D-6; recovery integration remains required.
+The `Adopted` row reconciles the existing [GH-657 owner
+approval](https://github.com/gyldlab/keld/pull/657#issuecomment-6371083658),
+technical `a04e1ed889733a64cc33c1b64535e02b4afb0902`, carried by
+`bb43e474577297f0792740676994aa153e5df1dd`. Its D6 behavior still requires the
+approved recovery integration; payload support alone does not complete it.
 
 Every `ERR` is a `CallError` with a registered code (02 §2). This spec reserves the
 next free numbers. FACT (2026-10-07): `origin/main`'s registry ends at
@@ -698,7 +706,7 @@ registers each code in `docs/engineering/keld-error-codes.md` with a fix sentenc
 | `KELD-CORE-039` | a registry counter is exhausted (`WindowId`, `WindowGeneration` or `close_seq`; the detail names it) | F02-T2 |
 | `KELD-CORE-040` | registry not ready | F02-T2 |
 | `KELD-CORE-041` | native create failed (names the failed stage; the keld-wv `WvError` text goes to the host log) | F02-T2 |
-| `KELD-CORE-042` | window calls unsupported on this platform (Linux, F02-T12; Windows until gh1188 T3) | F02-T2 |
+| `KELD-CORE-042` | window calls unsupported on this platform (Linux, F02-T12; an engine that does not provide native managed-window support) | F02-T2 |
 | `KELD-CORE-043` | window not owned by the calling RoleInstance generation | F02-T2 (T1 carries admission check 2; amended by #657) |
 | `KELD-CORE-045` | `window` CALL on a link not subscribed to `window` | F02-T2 (amended by #657) |
  The facade's own
@@ -749,22 +757,17 @@ pattern. The channel constant comes from the X05-T4 generated file. Rejected opt
 
 This spec consumes F01-T2's rule (#446) and adds no adoption shim.
 
-- Fresh facade boot in the initial RoleInstance generation (the declaration F01-T2
-  chooses): the host writes Ready after
+- Facade boot (the declaration F01-T2 chooses): the host writes Ready after
   authenticated `HELLO` and creates no window. The registry is constructed before Ready
   is written (criterion 14). Window #1 is the first `Create`, so its WindowId is 1.
-  Public facade readiness also waits for criterion 20's accepted subscription and
-  complete replay; host Ready alone is not the barrier.
 - Renderer-declared boot: unchanged. The host-created initial window is not entered in
   the registry, no window-channel frame is written, and its `CloseRequested` keeps
   today's teardown and `LastWindowClosed` behaviour (criterion 15).
 - The close path is selected per boot kind, not per window: in one session every
-  window takes one path. The legacy teardown arm is the schema-1 close path, not a
-  temporary adapter. F01-T2 decision (b) keeps `CreateInitialWindow` before Ready for
-  renderer-declared boots (gh446 D2), so the arm stays. Owner: KEL-96, whose §4.5
-  defines schema-1 close and `LastWindowClosed`. Removal condition: an approved spec
-  that registers the schema-1 initial window in this registry or retires schema 1; the
-  arm is deleted in that change. (amended by #657)
+  window takes one path. The legacy teardown arm is the permanent schema-1 path, because
+  those boots keep `CreateInitialWindow` before Ready (GH-446 D-2). Owner: KEL-96 §4.5.
+  Delete the arm only when an approved spec moves those boots onto the registry or
+  retires schema 1. (amended by #657)
 - Ready meaning per RoleInstance generation is F01-T2's. Successor roles (D6, §4.i):
   a retired generation's windows stay alive, and ownership transfers explicitly to the
   recovered successor of the same declared role, which receives a state replay
@@ -858,30 +861,28 @@ channel) and `dispatch` on the same channel's event delivery. The contract:
 5. **Admission.** Facts reach only roles the host admits (criterion 20). For the first
    proof, that is the current primary RoleInstance generation.
 6. **Writes.** Setters are non-blocking `CALL`s, legal in `Open` and in
-   `ClosePending` (T12). The mirror changes only when the host
-   `EVENT` arrives (#449). So `isMaximized()` immediately after `maximize()` may still
-   be false. Inside the `'maximize'` listener it is true.
+   `ClosePending` (T12). The mirror changes only when the host `EVENT` arrives
+   (#449). `isMaximized()` immediately after `maximize()` may still be false.
+   Inside the `'maximize'` listener it is true.
 
 **Q5/Q6 CloseReply settlement is not a speculative setter.** The pending `close_seq`
-bookkeeping is retired only after the one correlated, authenticated Host
-`REPLY ReplyApplied` to the exact `CloseReply(window id, incarnation, seq,
-verdict)` call. A successful Q5/Veto response proves the Host has already moved
-the window from `ClosePending(seq)` to `Open`; Q6/Allow proves it moved to
-`Closing` but **does not** yet prove physical release or `Destroyed`. Do not wait
-for a new, unallocated
-wire `EVENT` to clear the previous pending sequence. The API snapshots the
-primitive window pair, sequence and verdict *before encoding/sending* so a
-mutable caller cannot redirect a delayed acknowledgement. The source clears
-only an exact still-pending pair/sequence; a newer pending close is never
-cleared by an old Q5 reply. The dispatched-fact receipt ledger holds one
-monotonic per-incarnation acknowledged sequence watermark so a pre-applied but
-**not yet dispatched** Created/CloseRequested fact cannot resurrect a settled
-old sequence after the correlated Host reply. Denied/stale/lost replies and
-unrelated setter responses do not clear anything. The next unacknowledged
-`CloseRequested(seq + 1)` still requires its own `'close'`/verdict; neither
-mirror may invent an Allow. This is a bounded client interpretation of the
-existing Q5/Q6 Host reply, not an additional Host authority, second transport,
-new wire event or promise of draw.io Quit compatibility.
+bookkeeping is retired only after the one correlated, authenticated Host `REPLY
+ReplyApplied` to the exact `CloseReply(window id, incarnation, seq, verdict)` call. A
+successful Q5/Veto response proves the Host already moved the window from
+`ClosePending(seq)` to `Open`; Q6/Allow proves it moved to `Closing` but **does not**
+yet prove physical release or `Destroyed`. Do not wait for a new unallocated wire
+`EVENT` to clear the previous pending sequence. The API snapshots the primitive window
+pair, sequence and verdict *before encoding/sending* so a mutable caller cannot redirect
+a delayed acknowledgement. The source clears only an exact still-pending pair/sequence;
+an old Q5 reply never clears a newer pending close. The dispatched-fact receipt
+ledger holds one monotonic per-incarnation acknowledged sequence watermark so a
+pre-applied but **not yet dispatched** Created/CloseRequested fact cannot resurrect a
+settled old sequence after the correlated Host reply. Denied/stale/lost replies and
+unrelated setter responses clear nothing. The next unacknowledged
+`CloseRequested(seq + 1)` still requires its own `'close'`/verdict; neither mirror may
+invent an Allow. This is a bounded client interpretation of the existing Q5/Q6 Host
+reply, not a new Host authority, second transport, new wire event or promise of
+draw.io Quit compatibility.
 
 **Settled Source amendment approved — 2026-10-27:** [GH-1149's public approval
 and scoped claim receipt](https://github.com/gyldlab/keld/issues/1149#issuecomment-6426874535)
@@ -1001,7 +1002,7 @@ test enumerates every pair and asserts its row.
 | P5 | `Open` | `Reply current` | — | impossible: no request pending; classified as `Reply stale` |
 | P6 | `Open` | `Reply stale` | `Open` | `REPLY ReplyStale`, one host diagnostic (T7) |
 | P7 | `Open` | `Setter` | `Open` | `REPLY Accepted`; the fact follows as an `EVENT` (T12) |
-| P8 | `Open` | `Destroy` | `Closing` | `WindowClosing(w)`; teardown command; the `REPLY Destroyed` is deferred to C9 (T8) |
+| P8 | `Open` | `Destroy` | `Closing` | `WindowClosing(w)`; teardown command; the `REPLY Destroyed` is deferred to C9 (T8). At the T11 session budget: ERR 048, unchanged |
 | P9 | `Open` | `Released` | `Open` | one host diagnostic (invariant violation); ignored |
 | P10 | `Open` | `Role loss` | `Open` | no frame; the recovery gap starts; ownership transfers to the recovered successor of the same declared role, with a `Created` replay (criterion 30) (T9) |
 | P11 | `Open` | `Session end` | `Closing` | `WindowClosing(w)`; teardown command; no `CloseRequested` (T10) |
@@ -1017,7 +1018,7 @@ test enumerates every pair and asserts its row.
 | Q6 | `ClosePending(s)` | `Reply current`, `Allow` | `Closing` | `REPLY ReplyApplied`; `WindowClosing(w)`; teardown command (T6) |
 | Q7 | `ClosePending(s)` | `Reply stale` | `ClosePending(s)` | `REPLY ReplyStale`, one host diagnostic (T7) |
 | Q8 | `ClosePending(s)` | `Setter` | `ClosePending(s)` | `REPLY Accepted`; the fact follows as an `EVENT`; `s` stays pending (T12) |
-| Q9 | `ClosePending(s)` | `Destroy` | `Closing` | `s` abandoned; then as the `Open`/`Destroy` row (T8) |
+| Q9 | `ClosePending(s)` | `Destroy` | `Closing` | `s` abandoned; then as the `Open`/`Destroy` row (T8). At the T11 session budget: ERR 048, unchanged |
 | Q10 | `ClosePending(s)` | `Released` | `ClosePending(s)` | one host diagnostic (invariant violation); ignored |
 | Q11 | `ClosePending(s)` | `Role loss` | `Open` | `s` gets the one terminal outcome `Abandoned`; then as the `Open`/`Role loss` row (T9) |
 | Q12 | `ClosePending(s)` | `Session end` | `Closing` | `s` gets the one terminal outcome `Abandoned`; then as the `Open`/`Session end` row (T10) |
@@ -1032,7 +1033,7 @@ test enumerates every pair and asserts its row.
 | C5 | `Closing` | `Reply current` | — | impossible: no request pending in `Closing`; classified as `Reply stale` |
 | C6 | `Closing` | `Reply stale` | `Closing` | `REPLY ReplyStale`, one host diagnostic (T7) |
 | C7 | `Closing` | `Setter` | `Closing` | ERR 038 |
-| C8 | `Closing` | `Destroy` | `Closing` | If fewer than 64 pending Destroy correlations exist for this window, admit one more deferred `REPLY Destroyed`, written at `Released`; at the 64-call Host capacity, refuse this new correlation immediately with correlated nonterminal `ERR KELD-CORE-046`, without appending or changing native state |
+| C8 | `Closing` | `Destroy` | `Closing` | Below both T11 budgets, admit one more deferred `REPLY Destroyed`, written at `Released`; otherwise refuse this correlation with nonterminal ERR 046 (per window, checked first) or ERR 048 (session), without appending or changing native state |
 | C9 | `Closing` | `Released` | `Destroyed` | T11 below |
 | C10 | `Closing` | `Role loss` | `Closing` | nothing; already closing (an earlier `Destroy` reply is not written, because the owner link is retired) |
 | C11 | `Closing` | `Session end` | `Closing` | nothing; already closing |
@@ -1064,16 +1065,16 @@ when a request is pending and the sequence matches, so in every other state it i
 link is live and not retired (after a `Role loss` row nothing is written): `Destroyed`, if a
 `Created` was written for this window; then `LastWindowClosed`, if no live window
 remains and the step is outside a session end; then every **admitted** deferred
-`REPLY Destroyed`, in correlation/admission order. The new bounded Host admission
-budget is **64 outstanding Destroy correlations per window** while `Closing`;
-attempt 65 receives immediate `ERR KELD-CORE-046` on its own correlation (no
-window effects and no reply from `Released`). The fixed number is the
-[accepted per-window admission policy](https://github.com/gyldlab/keld/pull/1181#discussion_r4371478951)
-on PR #1181, distinct from Worker abandonment and Auth quotas. This supersedes
-the original unlimited C8 assumption for a stalled AppKit Release. Acceptance of
-this numeric policy alone establishes neither an application-wide resource/CPU
-budget nor a physical heap/RSS bound, and does not replace cumulative-admission
-or Source-memory qualification.
+`REPLY Destroyed`, in correlation/admission order. The bounded Host admission
+budget is **64 outstanding Destroy correlations per window**; attempt 65 gets
+immediate `ERR KELD-CORE-046` on its own correlation (no effects, no `Released`
+reply), per the [accepted policy](https://github.com/gyldlab/keld/pull/1181#discussion_r4371478951).
+A second budget, **1,024 per session** across all windows, counts a scoped
+original-document Destroy too and, after the per-window check, refuses with `ERR KELD-CORE-048`
+before any state change
+(P8, Q9, C8;
+[GH450 decision](https://github.com/gyldlab/keld/issues/450#issuecomment-6960215226)).
+Neither is a CPU, heap or RSS bound or replaces cumulative or Source-memory qualification.
 *Live* means `Opening`, `Open`, `ClosePending` or `Closing`. An `Opening` window counts
 because its `Create` was admitted before this step, as an Electron constructor returns
 before any later close completes; so the session cannot quit before it opens.
@@ -1293,7 +1294,7 @@ reversible, and each names the observation that reopens it.
   *Falsifier:* the oracle shows the close proceeds, and a first-proof step depends on
   that.
 - **D3. Real-Mac close stimulus = Accessibility click.** Tests press the window's
-  close button through an AX click, the method PANEL-P2's oracle used successfully. No
+  close button through an AX click, as PANEL-P2's oracle did. No
   debug `performClose:` hook and no new `unsafe` are added. *Falsifier:* AX is
   unavailable in the CI or OS lane that runs the real-Mac cells.
 - **D4. Merge only while pending.** Repeat close requests merge only while one is
@@ -1308,7 +1309,7 @@ reversible, and each names the observation that reopens it.
   state (`Created` with `pending_close` for each window in `Open` or `ClosePending`) so
   the successor rebuilds its mirror. The recovery gap holds a pending close, resolves a
   failed recovery through the quit path, and has no timer (§4.e, criterion 30). This
-  slice therefore takes F02-T11's adoption work. *Rejected:* option A, destroying a
+  slice takes F02-T11's adoption work. *Rejected:* option A, destroying a
   retired generation's windows and refusing successors. It is simpler, but facade boots
   would then deviate from the approved KEL-139 AC5 ("recovery keeps the same window and
   document") until KEL-143. Option B keeps one invariant across renderer-declared and
@@ -1320,13 +1321,13 @@ reversible, and each names the observation that reopens it.
   CALLs before `Subscribe` are refused `KELD-CORE-045` (criterion 46). Per window:
   `adoptable` is set at transfer and cleared by adoption, by the owner's first
   window-addressed CALL, or by `Destroyed`. A `Create` adopts the lowest-`WindowId`
-  caller-owned adoptable window. `Adopted` clears that mark without EVENT
-  or native `WindowState` change; else `Create` creates. The constructor returns
-  the wrapper for the replayed Host identity. The app owns navigation. *Falsifier
-  and NCs:* criterion 46. (amended by #657)
-  *Approval history:* the 2026-10-07 owner decision remains historical. The separate
-  2026-10-23 scoped recovery approval (§5) binds only its historical bytes.
-  The current amendment requires GH-446 B-1 (see provenance above).
+  adoptable window owned by the caller, answering `Adopted { window }` with no EVENT
+  and no state change; otherwise it creates. The constructor returns the replayed
+  object. The app owns navigation of adopted windows. *Falsifier and NCs:* criterion
+  46. (amended by #657)
+  *Approval history:* the 2026-10-07 decision stays the historical owner record. The
+  scoped 2026-10-23 amendment in §5 qualifies the schema-2 document guarantee under its
+  own exact-content approval linked above, not the earlier decision.
 - **D5. Channel id.** F02-T2 appends the window-state channel entry under #508's rule
   (draft PR #613). This spec fixes no number. *Falsifier:* #613's approved rule
   assigns ids by a mechanism other than an appended table entry.
@@ -1481,13 +1482,17 @@ there is no `PROTOCOL_VERSION` bump. Review gates: wire protocol and public API.
 
 - macOS: tao 0.35.3's `windowShouldClose:` emits `CloseRequested` and returns `NO`
   (`window_delegate.rs:326-331`, FACT). The veto primitive exists; the change is host
-  policy. tao registers no `applicationShouldTerminate:` (FACT, #419 packet), which is
-  F01-T3's concern.
+  policy. Keld overrides `terminate:` (`macos_termination.rs`): Quit is
+  accepted; any window may refuse.
 - Linux: window `CALL`s answer the unsupported-platform `ERR`. The backend never
   receives the new commands. F02-T12 owns this platform.
-- Windows: `docs/specs/gh1188-windows-window-adapter.md` owns this platform. Until its
-  T3 the same `ERR` answers window `CALL`s, the backend receives none of the new
-  commands, and a test-admitted facade session answers `Subscribe`.
+- Windows: `docs/specs/gh1188-windows-window-adapter.md` owns the native adapter. Its T2
+  admits a schema-2 zero-window Ready boot; its T3 runs this registry's
+  create/fact/close/destroy commands under the Core-minted identity and generation. Tao
+  turns `WM_CLOSE` into `CloseRequested`; only the registry cancels or destroys. The
+  adapter owns HWND/controller retirement and the checked native release witness and its
+  required exact-head acceptance. No Windows-specific wire, facade,
+  registry or close policy.
 
 ### Runtime seam
 
@@ -1508,8 +1513,7 @@ there is no `PROTOCOL_VERSION` bump. Review gates: wire protocol and public API.
   variants. The primary router writes window frames.
 - Generated contracts: the X05-T4 constant for the channel id.
 - Persisted state: none.
-- Temporary adapter: none. The legacy teardown arm is the permanent schema-1 close
-  path (owner KEL-96; removal condition in §4.c; amended by #657).
+- Temporary adapter: none. The legacy teardown arm is permanent (§4.c).
 - Permanent compat facade: `@keld/electron` `BrowserWindow`.
 
 ## 5. Boundaries
@@ -1537,23 +1541,26 @@ there is no `PROTOCOL_VERSION` bump. Review gates: wire protocol and public API.
 - Must not touch: the `WebEngine` trait; frame layout, `PROTOCOL_VERSION`, `HELLO`;
   `keld-guard` evaluation; keld-runtime's `RoleRegistry`; the Windows and Linux
   backends beyond exhaustive-match arms; the workspace `Cargo.toml` (no dependency).
-- **Scoped recovery amendment (#657): GH-446 B-1 pending.**
-  The 2026-10-23 approval binds only the historical candidate.
-  Schema 1 keeps native-window and document identity (KEL-139 AC5).
-  Schema 2 recovery retains every survivor's native identity, claimed or not.
-  Recovery, replay and adoption do not replace its document; authorized page
-  or app navigation keeps its policy. Authentication, RoleInstance generation fencing,
-  navigation ownership and retired FsBroker quiescence remain unchanged.
-  No close or shutdown behavior changes.
-  *Falsifiers:* a survivor is replaced; recovery/replay/adoption replaces a
-  document (GH-446 AC-19); a stale RoleInstance gains authority; or successor Ready
-  or privileged calls precede retired FS quiescence. Historical approval
-  does not cover this successor wording.
-  Implementation acceptance remains required. Compare both survivor documents with ordinary navigation absent; an independent observer ties both nonces to the initial native IDs.
+- **Scoped recovery decision — approved under 2026-10-23 owner delegation,
+  independent review and exact-content approval (GH #446 / PR #657, record above).**
+  Schema 1 retains native-window and document identity under the existing KEL-139
+  AC5 contract. In schema 2, every surviving native window retains its identity across
+  Bun-role recovery, whether adoptable by a constructor, already claimed,
+  or unclaimed. Its document identity is unchanged until the recovered
+  app explicitly navigates it. This scoped amendment to the
+  schema-2 document-continuity guarantee does not relabel the historical KEL-139 or D6
+  approval as approval of the new wording. Authentication, RoleInstance generation
+  fencing, navigation generation ownership, and the retired FsBroker
+  quiescence prerequisite remain unchanged. No close or shutdown behavior changes.
+  *Falsifiers:* an independent native observer finds any surviving window replaced;
+  a document identity changes before the recovered app's explicit navigation; a stale
+  RoleInstance generation gains authority; or successor Ready/privileged calls become
+  observable before retired FS work quiesces. The delegated choice, owning claim and
+  exact-content approval are linked above. Implementation acceptance remains required.
 - Re-slice (amended by #657): the D6 transfer, the `Created` replay at `Subscribe`
   without `pending_close`, `adoptable`, criterion 46, `WindowResponse::Adopted`,
-  `KELD-CORE-045`, and return of the wrapper for the replayed Host identity are T1.
-  The `Created.pending_close` field and its vector, and closes
+  `KELD-CORE-045`, and the constructor returning the replayed object are in this
+  slice's T1. The `Created.pending_close` field and its vector, and closes
   during the recovery gap, are in T2.
 - Architecture sentences changed in this PR
   (`docs/architecture/05-webview-and-native.md` §3, after the module table): one new
@@ -1583,7 +1590,7 @@ there is no `PROTOCOL_VERSION` bump. Review gates: wire protocol and public API.
   `Destroyed` (no veto yet), so criterion 4 is exercisable. Role loss (amended by
   #657): the D6 transfer and `Created` replay at `Subscribe` (criterion 30 without
   `pending_close`); `adoptable`; criterion 46; `WindowResponse::Adopted`;
-  `KELD-CORE-045`; return of the wrapper for the replayed Host identity, with
+  `KELD-CORE-045`; the constructor returning the replayed object, with
   `browser-window-created` and `web-contents-created` once, at adoption; the ▲ cell
   `app.window.adopted-survivor`. Criteria 1–14, 16–17,
   19–20, 41–44 and 46, and criterion 30 without `pending_close`.
@@ -1631,12 +1638,12 @@ Counts, not durations, are the oracle.
 
 - **Wire protocol:** yes. A new app-link channel, payloads and receive-policy rows; no
   `PROTOCOL_VERSION` bump (§4.b).
-  The 2026-10-23 amendment additionally requires named independent wire-order review
+  The 2026-10-23 amendment also requires named independent wire-order review
   of the complete replay before the existing correlated `Subscribed` reply and the
   facade's replay-application barrier (criterion 20, §4.b rule 4), on the exact final
   diff. This refines the window consumer of gh508 criterion 16 / §4.4 step 6 without
   changing its admission rules, idempotence, payloads, discriminants or subscription
-  owner; no new wire variant is added.
+  owner, and adds no wire variant.
 - **Public API:** yes. `@keld/electron` `BrowserWindow`, `WebContents`,
   `BrowserWindowOptions`, `WebPreferences` and the event maps ("Public surface"); the
   `@keld/api` internal mirror; keld-ipc public wire types and the lifecycle
@@ -1646,8 +1653,7 @@ Counts, not durations, are the oracle.
   webview denial kept (§4.g). Listed on the ticket (#531 "Ownership and gates").
 - `unsafe`: none in production. Criterion 28's test, and the fallback path if it
   fails, use keld-wv's existing CFRunLoop allowance and need its review. The native
-  close stimulus is an AX click: no debug `performClose:` hook and no new `unsafe`
-  (D3).
+  close stimulus is D3's AX click, with no new `unsafe`.
 - Dependency: none.
 
 ## 9. Perf impact
@@ -1657,7 +1663,9 @@ measurement. Window #1 now waits for Bun module evaluation and one blocking `Cre
 round trip, so architecture 01 §5 "cold start → first paint" can move for facade boots.
 F01-T2 measures that delta under X05-T1's registered metric. Mirror event volume
 (`move`/`resize` while parked) counts against gh527's ring bound. Its default is open
-there (gh527 §10 Q1).
+(gh527 §10 Q1).
 
 ## 10. Open questions
-None; implementation and native acceptance remain outstanding.
+
+None. The first-draft questions were decided under the orchestrator's
+delegation, and D6 by the owner; all are recorded, with falsifiers, in §4.i.

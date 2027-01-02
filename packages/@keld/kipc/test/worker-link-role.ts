@@ -9,26 +9,27 @@
  * (a listener count, a settled call, a control word); none is a sleep.
  */
 import {
-  Worker,
   isMainThread,
   parentPort,
+  Worker,
   workerData,
 } from "node:worker_threads";
 
 import {
+  COMPAT_CONTROL_CHANNEL,
   ECHO_CHANNEL,
   FrameKind,
+  isCallError,
+  kipcError,
   LIFECYCLE_CHANNEL,
   MAX_FRAME_LEN,
+  parseAppLink,
+  quitAndCloseLink,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_LINK_CONTROL,
   WORKER_LINK_TEST_WORDS,
   WORKER_LIVENESS_WINDOW_MS,
   WorkerLink,
-  isCallError,
-  kipcError,
-  parseAppLink,
-  quitAndCloseLink,
   type WorkerLinkOptions,
   type WorkerReceiveTable,
 } from "../src/transport.ts";
@@ -36,8 +37,9 @@ import {
   openWorkerLinkForTest,
   type WorkerLinkTestHooks,
 } from "../src/test-hooks.ts";
-import { attachMirror, type MirrorSource } from "../../api/src/mirror.ts";
+import { attachMirror } from "../../api/src/mirror.ts";
 import { MIRROR_FACT_MARKER, mirrorRetention } from "./mirror-retention.ts";
+import type { MirrorSource } from "../../api/src/types/link.ts";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -211,6 +213,42 @@ function awaitWord(
 
 function nextTask(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+// Actual existing ring counters, not a consumer-supplied physical-release flag.
+async function afterRingRelease(): Promise<void> {
+  const { link, control } = await open();
+  let count = 0;
+  let resolve: () => void = () => undefined;
+  const receipt = new Promise<void>((done) => {
+    resolve = done;
+  });
+  link.onEventAfterRingRelease(LIFECYCLE_CHANNEL, () => {
+    count += 1;
+    report("ring-before-receipt", word(control, WORKER_LINK_CONTROL.R_RECS));
+    report(
+      "ring-nested",
+      decoder.decode(
+        link.callBlocking(ECHO_CHANNEL, text("ring-nested"), 30_000),
+      ),
+    );
+    return () => {
+      report("ring-after-receipt", word(control, WORKER_LINK_CONTROL.R_RECS));
+      report("ring-bytes-released", word(control, WORKER_LINK_CONTROL.R_BYTES));
+      resolve();
+    };
+  });
+  report(
+    "ring-first",
+    decoder.decode(await link.call(ECHO_CHANNEL, text("after-ring"), 30_000)),
+  );
+  await receipt;
+  report("ring-dispatch-count", count);
+  report(
+    "ring-healthy",
+    decoder.decode(await link.call(ECHO_CHANNEL, text("ring-healthy"), 30_000)),
+  );
+  link.close();
 }
 
 // Criteria 1, 2, 3 and 9: the #418 arm-B load during one park.
@@ -661,6 +699,89 @@ function overflow(bound: "bytes" | "records"): () => Promise<void> {
   };
 }
 
+// GH-545: a document-sized compat EVENT travels beside the default 1 MiB ring.
+function detachedEvent(parked: boolean): () => Promise<void> {
+  return async () => {
+    const { link, control } = await open({
+      receive: {
+        eventChannels: [LIFECYCLE_CHANNEL, COMPAT_CONTROL_CHANNEL],
+        callReceivers: [],
+      },
+    });
+    const events = collector(parked ? 1 : 5);
+    let exact = true;
+    const check = (payload: Uint8Array): number => {
+      const seq = seqOf(payload);
+      for (let i = 4; i < payload.length; i += 1)
+        if (payload[i] !== ((seq + i) & 0xff)) exact = false;
+      return seq;
+    };
+    // The app reads this channel twice: state first, delivery later.
+    const applied: number[] = [];
+    link.setStateApplier(COMPAT_CONTROL_CHANNEL, (payload) => {
+      applied.push(check(payload));
+    });
+    const accept = (payload: Uint8Array): void => {
+      const seq = check(payload);
+      report(`detached-${seq}-bytes`, payload.length);
+      events.accept(seq);
+    };
+    link.onEvent(LIFECYCLE_CHANNEL, accept);
+    link.onEvent(COMPAT_CONTROL_CHANNEL, accept);
+    if (parked) {
+      expectThrow("call", () =>
+        link.callBlocking(ECHO_CHANNEL, text("detached"), 30_000),
+      );
+      await events.all;
+      await nextTask();
+    } else {
+      await link.call(ECHO_CHANNEL, text("detached"), 30_000);
+      while (events.seqs.length < 4) await nextTask();
+      report("detached-ring", word(control, WORKER_LINK_CONTROL.W_BYTES));
+      // Released: the next document is admitted on the same link. It is applied
+      // inside this blocking call and delivered only after it.
+      link.callBlocking(ECHO_CHANNEL, text("again"), 30_000);
+      report("detached-applied", applied.join());
+      report("detached-early", events.seqs.length);
+      await events.all;
+      report("detached-exact", exact);
+      link.close();
+    }
+    reportOrder("detached", events.seqs);
+  };
+}
+
+// GH-545: the ring counters pass 2^31 between two documents. An ordinary record
+// follows the first one, then every counter moves as that much traffic would.
+async function detachedWrap(): Promise<void> {
+  const { link, control } = await open({
+    receive: {
+      eventChannels: [LIFECYCLE_CHANNEL, COMPAT_CONTROL_CHANNEL],
+      callReceivers: [],
+    },
+  });
+  const events = collector(3);
+  const accept = (payload: Uint8Array): void => events.accept(seqOf(payload));
+  link.onEvent(LIFECYCLE_CHANNEL, accept);
+  link.onEvent(COMPAT_CONTROL_CHANNEL, accept);
+  await link.call(ECHO_CHANNEL, text("first"), 30_000);
+  while (events.seqs.length < 1) await nextTask();
+  await nextTask();
+  await link.call(ECHO_CHANNEL, text("between"), 30_000);
+  while (events.seqs.length < 2) await nextTask();
+  await nextTask();
+  for (const at of [
+    WORKER_LINK_CONTROL.W_BYTES,
+    WORKER_LINK_CONTROL.A_BYTES,
+    WORKER_LINK_CONTROL.R_BYTES,
+  ])
+    Atomics.add(control, at, (2 ** 31) | 0);
+  await link.call(ECHO_CHANNEL, text("second"), 30_000);
+  await events.all;
+  link.close();
+  reportOrder("detached", events.seqs);
+}
+
 // Criterion 11: a second open in the realm, and a second connect to the locator.
 // `connectAgain` false is the Windows "second-open" case (#528 T5): the host
 // itself proves the OS refuses a second client of the busy pipe, because
@@ -829,6 +950,31 @@ async function replySlot(): Promise<void> {
   );
   await events.all;
   reportOrder("slot", events.seqs);
+}
+
+// GH-1710: an idle link has no timer; a parked call has the heartbeat.
+async function heartbeatOnlyWhileParked(): Promise<void> {
+  const { link, control } = await open();
+  const beats = () => word(control, WORKER_LINK_CONTROL.HEARTBEAT);
+  const idleBeats = async (): Promise<number> => {
+    const before = beats();
+    await Bun.sleep(5 * WORKER_HEARTBEAT_INTERVAL_MS);
+    return beats() - before;
+  };
+  report("before-call", await idleBeats());
+  const start = beats();
+  expectThrow("call", () =>
+    link.callBlocking(
+      ECHO_CHANNEL,
+      text("held"),
+      20 * WORKER_HEARTBEAT_INTERVAL_MS,
+    ),
+  );
+  report("beats-while-parked", beats() - start > 1);
+  // The Worker handles the abandon message in one of its next turns.
+  await Bun.sleep(WORKER_HEARTBEAT_INTERVAL_MS);
+  report("after-call", await idleBeats());
+  link.close();
 }
 
 async function replySlotOversize(): Promise<void> {
@@ -1505,10 +1651,27 @@ async function onEndReport(): Promise<void> {
   report("uncaught", uncaught);
 }
 
+// GH-1095 AT-B2 then AT-B1 (spec §4.5, criterion 9): the host reads one
+// async CALL and closes the link, so that call rejects with KELD-IPC-022; a
+// call made after the end is refused with the same code before it is posted.
+// One code for "the host read it" and "never sent" means KELD-IPC-022 can
+// never mean "not sent".
+async function unknownAfterEnd(): Promise<void> {
+  const { link } = await open();
+  await expectReject(
+    "pending",
+    link.call(ECHO_CHANNEL, text("pending-at-close"), 30_000),
+  );
+  await expectReject(
+    "after-end",
+    link.call(ECHO_CHANNEL, text("after-end"), 1_000),
+  );
+}
+
 // GH-528 T3 (#636 gate review): the role's Quit is its last call, and it never
 // parks (PANEL-P2). The link closes the moment the REPLY settles, so a call
-// still pending then rejects with KELD-IPC-022 (which callers treat as the
-// host drain's 024) and the host reads EOF at once.
+// still pending then rejects with KELD-IPC-022 (outcome unknown, GH-1095
+// §4.5) and the host reads EOF at once.
 async function quitClose(): Promise<void> {
   const { link } = await open();
   const log: string[] = [];
@@ -1571,10 +1734,12 @@ async function wedgedKick(): Promise<void> {
 }
 
 const SCENARIOS: Record<string, () => Promise<void>> = {
+  "after-ring-release": afterRingRelease,
   "t2-blocking-call": t2BlockingCall,
   "t2-worker-dies": t2WorkerDies,
   "on-end": onEndReport,
   "quit-close": quitClose,
+  "gh1095-unknown-after-end": unknownAfterEnd,
   "t3-quit-close": t3QuitClose,
   "wedged-kick": wedgedKick,
   "expiry-after-close": expiryAfterClose,
@@ -1599,6 +1764,9 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
   "worker-throw": workerFault("throw"),
   "worker-exit": workerFault("exit"),
   "worker-wedge": workerFault("wedge"),
+  "detached-event": detachedEvent(false),
+  "detached-second": detachedEvent(true),
+  "detached-wrap": detachedWrap,
   "overflow-bytes": overflow("bytes"),
   "overflow-records": overflow("records"),
   "second-link": () => secondLink(true),
@@ -1608,6 +1776,7 @@ const SCENARIOS: Record<string, () => Promise<void>> = {
   deadlines,
   "inbound-violation": inboundViolation,
   "liveness-close-race": livenessCloseRace,
+  "heartbeat-only-while-parked": heartbeatOnlyWhileParked,
   "reply-slot": replySlot,
   "reply-slot-oversize": replySlotOversize,
   "claim-stall": claimStall,

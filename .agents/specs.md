@@ -96,6 +96,10 @@ A relative link stays in `docs/`, `.agents/` or a `.md` file, through no symlink
 code instead.
 Label every factual claim FACT, INFERRED or UNKNOWN.
 
+State each fact, number and rule in one place, and refer to its ID elsewhere. For anything
+with a lifetime, add one table of states against events. Include crash, restart, cancel,
+timeout and full queue where they can occur. Each cell names the result.
+
 ## Authoring checklist
 
 Review the whole spec at the exact head before push, not the diff. Fix the whole
