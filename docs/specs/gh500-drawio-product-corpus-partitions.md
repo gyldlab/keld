@@ -5,9 +5,9 @@ Historical human approval: [GH #500 exact-source implementation approval](https:
 - Tracker: GH-500
 - Owner: @0monish
 - Updated: 2027-01-02
-- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
+- Pin: f7b67f4850193e5e1ef453104e2d2fe41eef4b6c
 Disposition: OPEN / DRAFT. Merging this file records the draft and approves no code. The original technical approval is source-pinned. No product runtime, executable receipt, scored draw.io result or committed product registry entry is authorized by this proposal.
-Basis: `origin/main` at the Pin. GH-587's approved contract is the design authority. Its spec PR #1146 is open, so that contract is not on main. [GH-500 handoff](https://github.com/gyldlab/keld/issues/500#issuecomment-6381951609).
+Basis: `origin/main` at the Pin. GH-587's approved contract is the design authority. Its spec is on main as a draft in `docs/specs/gh587-electron-apps-v0-corpus-cells/` (#1146). [GH-500 handoff](https://github.com/gyldlab/keld/issues/500#issuecomment-6381951609).
 
 ## 1. Goal & non-goals
 
@@ -47,7 +47,7 @@ Non-goals:
   `crates/keld-compat/fixtures/window-corpus/{corpus.json,denominator.json}` demonstrates the v1
   JSON structure but is a **showcase**, not the draw.io product corpus.
 - FACT: `README.md:28` reports a trial-packed draw.io that opens, edits, saves and reopens on one Mac. That is not a corpus record.
-- FACT: Open draft [#1168](https://github.com/gyldlab/keld/pull/1168) holds shape tests for these partitions. They are not on main.
+- FACT: Open PRs [#1168](https://github.com/gyldlab/keld/pull/1168) and [#1399](https://github.com/gyldlab/keld/pull/1399) hold shape tests for these partitions. The tests are not on main and do not meet T-1.
 - Pinned two-source closure: `jgraph/drawio-desktop@2edf9fb97eff9bd94bdda33abfe1ee9e7f7bb55e`
   contains the actual `drawio` gitlink to
   `jgraph/drawio@24b76c2cbd55d88e354042e8d329a2e4708972bc`; both version 31.7.0. Upstream
