@@ -1151,7 +1151,9 @@ describe("original preload runtime only", () => {
       };
       // The object counts as one. Each entry counts as one key and one value.
       const withEntries = (count: number) =>
-        Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${i}`, i]));
+        Object.fromEntries(
+          Array.from({ length: count }, (_, i) => [`k${i}`, i]),
+        );
       expect(() => page.sendMessage(withEntries(128))).toThrow(
         "key bound exceeded",
       );
