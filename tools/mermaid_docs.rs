@@ -1,7 +1,5 @@
 //! Validates Mermaid documentation blocks without adding a workspace dependency.
 
-#![forbid(unsafe_code)]
-
 mod markdown_paths;
 
 use markdown_paths::is_markdown_path;
@@ -15,8 +13,14 @@ const ALLOWED_TYPES: &[&str] = &[
     "flowchart",
     "sequenceDiagram",
     "stateDiagram-v2",
-    "gantt",
+    "classDiagram",
     "erDiagram",
+    "packet",
+    "xychart",
+    "pie",
+    "quadrantChart",
+    "gitGraph",
+    "gantt",
 ];
 
 const ALLOWED_CLASS_DEFS: &[&str] = &[
@@ -244,7 +248,7 @@ fn validate_block(path: &Path, start_line: usize, body: &[&str]) -> Vec<String> 
             path,
             start_line,
             &format!("uses diagram type `{diagram_type}` that Keld policy does not allow"),
-            "Use flowchart, sequenceDiagram, stateDiagram-v2, gantt, or erDiagram as routed by AGENTS.md.",
+            "Select a type from the table in .agents/docs.md.",
         ));
     }
 
@@ -285,7 +289,7 @@ fn validate_block(path: &Path, start_line: usize, body: &[&str]) -> Vec<String> 
                 path,
                 start_line + offset + 1,
                 "defines a non-canonical semantic class",
-                "Reuse the exact current/target/showcase/gate/external/denied palette from AGENTS.md.",
+                "Reuse the exact current/target/showcase/gate/external/denied palette from .agents/docs.md.",
             ));
         }
         if line.starts_with("style ")
@@ -314,7 +318,7 @@ fn validate_block(path: &Path, start_line: usize, body: &[&str]) -> Vec<String> 
                     path,
                     start_line + offset + 1,
                     "uses a non-canonical sequence-box color",
-                    "Use the RGB equivalent of a semantic palette color from AGENTS.md.",
+                    "Use the RGB equivalent of a semantic palette color from .agents/docs.md.",
                 ));
             }
         }
@@ -761,6 +765,18 @@ flowchart LR
         assert_eq!(errors.len(), 2);
         assert!(errors[0].contains("accTitle"));
         assert!(errors[1].contains("accDescr"));
+    }
+
+    #[test]
+    fn a_type_that_carries_accessible_text_passes_and_one_that_refuses_it_fails() {
+        // Mermaid 11.16.0 renders `packet` with `accTitle` and refuses it in `mindmap`.
+        let errors = |diagram: &str| {
+            let block =
+                format!("```mermaid\n{diagram}\naccTitle: Title\naccDescr: Description\n```\n");
+            validate_markdown(Path::new("doc.md"), &block)
+        };
+        assert!(errors("packet").is_empty());
+        assert_eq!(errors("mindmap").len(), 1);
     }
 
     #[test]

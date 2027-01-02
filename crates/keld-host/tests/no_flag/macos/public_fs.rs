@@ -1,11 +1,12 @@
 //! KEL-140 stock producer/public API proof. Native execution belongs to ROOT.
 //! No authority boundary change; no pending native-effect or cancellation claim.
 use crate::support::EVENT_DEADLINE;
-use crate::support::control::wait_child_output;
+use crate::support::control::{wait_child_output, wait_child_output_observing};
 use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::{
     NativeWindowObserver, await_same_native_windows, native_windows,
 };
+use crate::support::output_summary::output_summary;
 use crate::support::process::{
     await_process_gone, kill_pid, parent_process, process_exists, process_group,
 };
@@ -25,6 +26,10 @@ mod application_link;
 mod component;
 #[path = "public_fs/descendant_quit.rs"]
 mod descendant_quit;
+#[path = "public_fs/facade_profile_recovery.rs"]
+mod facade_profile_recovery;
+#[path = "public_fs/facade_profile_recovery_fixture.rs"]
+mod facade_profile_recovery_fixture;
 #[path = "public_fs/observer.rs"]
 mod observer;
 #[path = "public_fs/outcomes.rs"]
@@ -35,21 +40,28 @@ mod policy_startup;
 mod preclick;
 #[path = "public_fs/process_image.rs"]
 mod process_image;
+#[path = "public_fs/profile_admission.rs"]
+mod profile_admission;
 #[path = "public_fs/project.rs"]
 mod project;
+#[path = "public_fs/quit_body_receipt.rs"]
+mod quit_body_receipt;
+#[path = "public_fs/quit_phase.rs"]
+mod quit_phase;
 #[path = "public_fs/retirement.rs"]
 mod retirement;
 use application_link::assert_single_application_link;
 use observer::{Observation, RecoveryCommand, RecoveryPhase};
 use outcomes::{
     assert_component_outcomes, assert_component_trace, assert_handler_attribution,
-    assert_natural_outcomes, assert_page_outcomes,
+    assert_natural_outcomes, assert_page_outcomes, framed_bun_jsonl,
 };
 use process_image::process_image_path;
 use project::{
     CONTENT, Exercise, Policy, PreparedLaunch, PublicFsProject, RECOVERY_AFTER_CONTENT, SENTINEL,
     TITLE,
 };
+use quit_body_receipt::QuitBodyReceipt;
 
 #[derive(Clone, Copy, Debug)]
 struct ProcessFamily {
@@ -66,11 +78,27 @@ struct LaunchEvidence {
     window: Vec<u32>,
     retired_family: Option<ProcessFamily>,
     recovery_boot: Option<RecoveryBoot>,
+    recovery_policy_edit: RecoveryPolicyEdit,
+    // Test-owned Host stderr; never a GH-587 admission receipt.
+    profile_diagnostics: Option<String>,
 }
 
 struct RecoveryBoot {
     pid: u32,
     app_link: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowEvidence {
+    Native,
+    CaptureFree,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RecoveryPolicyEdit {
+    #[default]
+    None,
+    ReplaceProjectAndStageAfterG1,
 }
 
 #[test]
@@ -120,7 +148,10 @@ fn renderer_public_fs_recovers_same_document_after_real_bun_loss() {
 fn renderer_pending_public_fs_call_rejects_once_and_rebinds_replaced_root() {
     let fixture = PublicFsProject::new(Policy::Narrow);
     let recovered = run_launch(&fixture, 0, Exercise::RendererPendingRecovery);
-    let relaunched = run_launch(&fixture, 1, Exercise::PublicAppComponent);
+    // Bind before shipping Host spawn; only the second ordinary app is armed.
+    let mut receipt = QuitBodyReceipt::arm();
+    let relaunched =
+        run_launch_with_quit_body_receipt(&fixture, 1, Exercise::PublicAppComponent, &mut receipt);
     let document = |evidence: &LaunchEvidence| {
         evidence
             .reports
@@ -151,13 +182,102 @@ fn run_launch(fixture: &PublicFsProject, launch: usize, exercise: Exercise) -> L
     run_launch_with_descendant_quit(fixture, launch, exercise, None)
 }
 
+fn wait_public_host_with_phase(
+    child: std::process::Child,
+    observer: &Observation,
+    observation_succeeded: bool,
+    body_receipt: Option<&mut QuitBodyReceipt>,
+) -> Output {
+    // This deadline is captured before the original Host wait. Its native
+    // receipt callback only runs while that same Child remains under custody.
+    if let Some(receipt) = body_receipt {
+        let deadline = Instant::now() + EVENT_DEADLINE;
+        public_host_wait(child, observer).public_with_poll(observation_succeeded, || {
+            receipt.poll(deadline);
+            receipt.stage()
+        })
+    } else {
+        public_host_wait(child, observer).public(observation_succeeded)
+    }
+}
+
+// Keep the existing Child waiter as the only owner of the output deadline.
+fn public_host_wait(
+    child: std::process::Child,
+    observer: &Observation,
+) -> quit_phase::Wait<'_, impl FnOnce(&mut dyn FnMut()) -> Output, impl FnMut(&str)> {
+    quit_phase::Wait::new(
+        &observer.quit_progress,
+        move |observe: &mut dyn FnMut()| {
+            wait_child_output_observing(child, EVENT_DEADLINE, observe)
+        },
+        |line: &str| {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
+        },
+    )
+}
+
 fn run_launch_with_descendant_quit(
     fixture: &PublicFsProject,
     launch: usize,
     exercise: Exercise,
-    mut descendant: Option<&mut descendant_quit::DescendantQuit>,
+    descendant: Option<&mut descendant_quit::DescendantQuit>,
 ) -> LaunchEvidence {
-    let observer = if matches!(
+    run_launch_with_controls(
+        fixture,
+        launch,
+        exercise,
+        descendant,
+        RecoveryPolicyEdit::None,
+        WindowEvidence::Native,
+        None,
+    )
+}
+
+fn run_launch_with_quit_body_receipt(
+    fixture: &PublicFsProject,
+    launch: usize,
+    exercise: Exercise,
+    receipt: &mut QuitBodyReceipt,
+) -> LaunchEvidence {
+    let evidence = run_launch_with_controls(
+        fixture,
+        launch,
+        exercise,
+        None,
+        RecoveryPolicyEdit::None,
+        WindowEvidence::Native,
+        Some(&mut *receipt),
+    );
+    // A callsite that accidentally stops passing the armed receipt must not pass.
+    receipt.assert_verified();
+    evidence
+}
+
+fn run_legacy_recovery_after_policy_replacement(fixture: &PublicFsProject) -> LaunchEvidence {
+    run_launch_with_controls(
+        fixture,
+        0,
+        Exercise::RendererRecovery,
+        None,
+        RecoveryPolicyEdit::ReplaceProjectAndStageAfterG1,
+        WindowEvidence::CaptureFree,
+        None,
+    )
+}
+
+fn run_launch_with_controls(
+    fixture: &PublicFsProject,
+    launch: usize,
+    exercise: Exercise,
+    mut descendant: Option<&mut descendant_quit::DescendantQuit>,
+    recovery_policy_edit: RecoveryPolicyEdit,
+    window_evidence: WindowEvidence,
+    mut body_receipt: Option<&mut QuitBodyReceipt>,
+) -> LaunchEvidence {
+    assert_recovery_test_scope(exercise, recovery_policy_edit, window_evidence);
+    let mut observer = if matches!(
         exercise,
         Exercise::RendererRecovery | Exercise::RendererPendingRecovery
     ) {
@@ -165,56 +285,40 @@ fn run_launch_with_descendant_quit(
     } else {
         Observation::bind()
     };
-    let prepared = match exercise {
-        Exercise::RendererPointer => fixture.prepare(launch, observer.port),
-        Exercise::RendererRecovery => fixture.prepare_recovery(launch, observer.port),
-        Exercise::RendererPendingRecovery => {
-            fixture.prepare_pending_recovery(launch, observer.port)
-        }
-        Exercise::PublicAppComponent => fixture.prepare_component(launch, observer.port),
-        Exercise::PublicAppNaturalCases => fixture.prepare_natural(launch, observer.port),
-        Exercise::PublicAppRetirement => fixture.prepare_retirement(launch, observer.port),
-        Exercise::RendererNativeJoint => fixture.prepare_native_joint(launch, observer.port),
-    };
+    let prepared = prepare_public_fs_launch(
+        fixture,
+        launch,
+        exercise,
+        observer.port,
+        body_receipt.as_deref(),
+    );
     let stage = &prepared.stage;
-    if exercise != Exercise::RendererPointer {
-        assert!(
-            matches!(fs::symlink_metadata(&prepared.target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
-            "component target must be absent before host spawn"
-        );
-    }
-    let mut presentation = NativeWindowObserver::arm_for_title(&fixture.census, TITLE);
+    let mut presentation = (window_evidence == WindowEvidence::Native)
+        .then(|| NativeWindowObserver::arm_for_title(&fixture.census, TITLE));
     let mut cleanup = spawn_shipping_host(stage);
     let host = cleanup.cli.as_mut().expect("host custody");
     let host_pid = host.id();
     let _lease = host.stdin.take().expect("retain dev lease until host exit");
-    let mut evidence = LaunchEvidence::default();
+    let mut evidence = LaunchEvidence {
+        recovery_policy_edit,
+        ..LaunchEvidence::default()
+    };
     let observation_result = catch_unwind(AssertUnwindSafe(|| {
         observe_launch(
             &observer,
             &mut cleanup,
-            &mut presentation,
+            presentation.as_mut(),
             &mut evidence,
             fixture,
             &prepared,
             host_pid,
         );
-        if let Some(descendant) = descendant.as_deref_mut() {
-            assert_eq!(exercise, Exercise::PublicAppComponent);
-            descendant.arm(
-                evidence
-                    .family
-                    .expect("independently attributed product family"),
-            );
-        }
-        eprintln!(
-            "KELD_KEL140_PUBLIC_WITNESS policy={:?} launch={launch} host={host_pid} window={:?} identities={:?} policy_sha256={} host_sha256={} reports={:?} exercise={exercise:?}",
-            fixture.policy,
-            evidence.window,
-            evidence.family,
-            prepared.digest,
-            prepared.host_digest,
-            evidence.reports,
+        record_public_fs_witness(
+            fixture,
+            &evidence,
+            descendant.as_deref_mut(),
+            exercise,
+            launch,
         );
     }));
     if observation_result.is_err() {
@@ -235,36 +339,211 @@ fn run_launch_with_descendant_quit(
             descendant.observe_cooperative_exit_and_guardian_reap();
         }
     }));
-    let output = wait_child_output(
+    let output = wait_public_host_with_phase(
         cleanup.cli.take().expect("capture host before unwind"),
-        EVENT_DEADLINE,
+        &observer,
+        observation_result.is_ok() && descendant_result.is_ok(),
+        body_receipt.as_deref_mut(),
     );
     eprintln!(
-        "KELD_KEL140_PUBLIC_DIAGNOSTICS policy={:?} launch={launch} click={:?} reports={:?} host_output={output:?}",
-        fixture.policy, evidence.click, evidence.reports,
+        "KELD_KEL140_PUBLIC_DIAGNOSTICS policy={:?} launch={launch} click_seen={} report_count={} {}",
+        fixture.policy,
+        evidence.click.is_some(),
+        evidence.reports.len(),
+        output_summary(&output),
     );
-    if let Err(failure) = observation_result {
+    if let Err(failure) = observation_result.and(descendant_result) {
         resume_unwind(failure);
     }
-    if let Err(failure) = descendant_result {
-        resume_unwind(failure);
+    // Require the independent Bun-authored *native* receipt, not the
+    // observer's response-written phase or an untrusted Host log string.
+    if body_receipt.is_some() {
+        // The observer stores the phase after writing the response.
+        observer.stop_and_join();
+        quit_body_receipt::assert_http_and_body_receipts(
+            observer
+                .quit_progress
+                .load(std::sync::atomic::Ordering::Acquire),
+            body_receipt.as_deref(),
+        );
     }
-    assert_product_quit(&output, &evidence, stage.root(), host_pid, exercise);
+    assert_product_quit_with_window_evidence(
+        &output,
+        &evidence,
+        stage.root(),
+        host_pid,
+        exercise,
+        window_evidence,
+    );
+    evidence.capture_profile_diagnostics(fixture, &output);
     if exercise == Exercise::PublicAppRetirement {
         retirement::assert_after_quit(&output, &evidence, &prepared.target);
     }
     cleanup.bun_group = None;
-    eprintln!(
-        "KELD_KEL140_PUBLIC_CLEANUP launch={launch} exact_stage={} family_gone=true window_gone=true fixture_drop_pending=true",
-        stage.root().display(),
-    );
+    report_public_fs_cleanup(launch, stage.root(), window_evidence);
     evidence
+}
+
+fn report_public_fs_cleanup(launch: usize, stage_root: &Path, window_evidence: WindowEvidence) {
+    let window_gone = match window_evidence {
+        WindowEvidence::Native => "true",
+        WindowEvidence::CaptureFree => "unobserved",
+    };
+    eprintln!(
+        "KELD_KEL140_PUBLIC_CLEANUP launch={launch} stage_gone={} family_gone=true window_gone={window_gone} fixture_drop_pending=true",
+        !stage_root.exists(),
+    );
+}
+
+fn record_public_fs_witness(
+    fixture: &PublicFsProject,
+    evidence: &LaunchEvidence,
+    descendant: Option<&mut descendant_quit::DescendantQuit>,
+    exercise: Exercise,
+    launch: usize,
+) {
+    if let Some(descendant) = descendant {
+        assert_eq!(exercise, Exercise::PublicAppComponent);
+        descendant.arm(
+            evidence
+                .family
+                .expect("independently attributed product family"),
+        );
+    }
+    eprintln!(
+        "KELD_KEL140_PUBLIC_WITNESS policy={:?} launch={launch} windows={} family_attested={} reports={} exercise={exercise:?}",
+        fixture.policy,
+        evidence.window.len(),
+        evidence.family.is_some(),
+        evidence.reports.len(),
+    );
+}
+
+// Diagnostic values must never echo untrusted report data or a local app-link.
+fn observation_stage(report: &Value) -> &'static str {
+    match report["phase"].as_str() {
+        Some("app-ready") => "app-ready",
+        Some("page-ready") => "page-ready",
+        Some("page-click-start") => "page-click-start",
+        Some("app-result") => "app-result",
+        Some("page-result") => "page-result",
+        Some("recovery-app-boot") => "recovery-app-boot",
+        Some("recovery-handler-pending") => "recovery-handler-pending",
+        Some("recovery-before") => "recovery-before",
+        Some("recovery-pending") => "recovery-pending",
+        Some("recovery-after") => "recovery-after",
+        _ => "unexpected",
+    }
+}
+
+#[test]
+fn observation_stage_withholds_private_values() {
+    const PRIVATE: &str = "PRIVATE_FIXTURE_VALUE_DO_NOT_LOG";
+    for (report, expected) in [
+        (json!({"phase":"page-ready","token":PRIVATE}), "page-ready"),
+        (json!({"phase":PRIVATE}), "unexpected"),
+        (json!({"phase": {"token": PRIVATE}}), "unexpected"),
+    ] {
+        let stage = observation_stage(&report);
+        assert!(
+            stage == expected && !stage.contains(PRIVATE),
+            "fixed observation stage"
+        );
+    }
+}
+
+fn assert_recovery_test_scope(
+    exercise: Exercise,
+    edit: RecoveryPolicyEdit,
+    window_evidence: WindowEvidence,
+) {
+    assert!(
+        (window_evidence == WindowEvidence::Native && edit == RecoveryPolicyEdit::None)
+            || (window_evidence == WindowEvidence::CaptureFree
+                && exercise == Exercise::RendererRecovery
+                && edit == RecoveryPolicyEdit::ReplaceProjectAndStageAfterG1),
+        "capture-free observation is allowed only for the named hostile-policy recovery case"
+    );
+}
+
+#[test]
+fn capture_free_window_evidence_is_exclusive_to_hostile_recovery() {
+    for (exercise, edit, window) in [
+        (
+            Exercise::RendererPointer,
+            RecoveryPolicyEdit::None,
+            WindowEvidence::CaptureFree,
+        ),
+        (
+            Exercise::RendererRecovery,
+            RecoveryPolicyEdit::None,
+            WindowEvidence::CaptureFree,
+        ),
+        (
+            Exercise::RendererRecovery,
+            RecoveryPolicyEdit::ReplaceProjectAndStageAfterG1,
+            WindowEvidence::Native,
+        ),
+        (
+            Exercise::PublicAppComponent,
+            RecoveryPolicyEdit::ReplaceProjectAndStageAfterG1,
+            WindowEvidence::CaptureFree,
+        ),
+    ] {
+        assert!(
+            catch_unwind(|| assert_recovery_test_scope(exercise, edit, window)).is_err(),
+            "unapproved capture-free or policy-swap launch mode was accepted"
+        );
+    }
+    assert_recovery_test_scope(
+        Exercise::RendererRecovery,
+        RecoveryPolicyEdit::ReplaceProjectAndStageAfterG1,
+        WindowEvidence::CaptureFree,
+    );
+    assert_recovery_test_scope(
+        Exercise::PublicAppComponent,
+        RecoveryPolicyEdit::None,
+        WindowEvidence::Native,
+    );
+}
+
+fn prepare_public_fs_launch(
+    fixture: &PublicFsProject,
+    launch: usize,
+    exercise: Exercise,
+    port: u16,
+    body_receipt: Option<&QuitBodyReceipt>,
+) -> PreparedLaunch {
+    let prepared = match exercise {
+        Exercise::RendererPointer => fixture.prepare(launch, port),
+        Exercise::RendererRecovery => fixture.prepare_recovery(launch, port),
+        Exercise::RendererPendingRecovery => fixture.prepare_pending_recovery(launch, port),
+        Exercise::PublicAppComponent => match body_receipt {
+            Some(receipt) => fixture.prepare_component_with_quit_body_receipt(
+                launch,
+                port,
+                receipt.port(),
+                receipt.token(),
+            ),
+            None => fixture.prepare_component(launch, port),
+        },
+        Exercise::PublicAppNaturalCases => fixture.prepare_natural(launch, port),
+        Exercise::PublicAppRetirement => fixture.prepare_retirement(launch, port),
+        Exercise::RendererNativeJoint => fixture.prepare_native_joint(launch, port),
+    };
+    if exercise != Exercise::RendererPointer {
+        assert!(
+            matches!(fs::symlink_metadata(&prepared.target), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+            "component target must be absent before host spawn"
+        );
+    }
+    prepared
 }
 
 fn observe_launch(
     observer: &Observation,
     cleanup: &mut ShippingLaunchCleanup,
-    presentation: &mut NativeWindowObserver,
+    presentation: Option<&mut NativeWindowObserver>,
     evidence: &mut LaunchEvidence,
     fixture: &PublicFsProject,
     prepared: &PreparedLaunch,
@@ -288,8 +567,18 @@ fn observe_launch(
         ready["initial"],
         json!({"bridge":true,"frozen":true,"nativeHidden":true})
     );
-    evidence.window = presentation.expect_initial(host_pid, "kel140-public-fs");
-    assert_eq!(evidence.window.len(), 1);
+    if let Some(presentation) = presentation {
+        evidence.window = presentation.expect_initial(host_pid, "kel140-public-fs");
+        assert_eq!(evidence.window.len(), 1);
+    } else {
+        assert_eq!(prepared.exercise, Exercise::RendererRecovery);
+        assert_eq!(
+            evidence.recovery_policy_edit,
+            RecoveryPolicyEdit::ReplaceProjectAndStageAfterG1
+        );
+        // This path makes no native-window presentation claim. Every existing
+        // full-GUI entry retains the prearmed CoreGraphics observer above.
+    }
     match prepared.exercise {
         Exercise::RendererPointer => {
             observe_pointer_actions(observer, evidence, fixture, prepared, host_pid);
@@ -335,8 +624,14 @@ fn record_recovery_boot(mut report: Value, journal: &mut Vec<Value>) -> Recovery
         .expect("boot report object")
         .remove("appLink");
     report["endpoint"] = json!(endpoint);
-    assert_eq!(report["phase"], "recovery-app-boot", "{report:?}");
-    eprintln!("KELD_KEL140_RECOVERY_BOOT {report}");
+    assert!(
+        report["phase"] == "recovery-app-boot",
+        "expected recovery app boot"
+    );
+    eprintln!(
+        "KELD_KEL140_RECOVERY_BOOT stage={}",
+        observation_stage(&report)
+    );
     journal.push(report);
     boot
 }
@@ -433,7 +728,7 @@ fn await_recovery_after_loss(
                         boot = Some(generation_boot);
                     }
                 }
-                _ => panic!("unexpected pending recovery observation: {report}"),
+                _ => panic!("unexpected pending recovery observation"),
             }
         }
         (
@@ -458,19 +753,8 @@ fn observe_recovery_actions(
     prepared: &PreparedLaunch,
     host_pid: u32,
 ) {
-    let first_boot = evidence.recovery_boot.take().expect("G1 fixture boot");
-    let first = evidence.family.expect("OS-attributed G1 family");
-    assert_eq!(first_boot.pid, first.bun);
-    let initial_document = evidence
-        .reports
-        .iter()
-        .find(|report| report["phase"] == "page-ready")
-        .expect("actual original document")
-        .clone();
+    let (first_boot, first, initial_document) = observed_original_recovery(evidence, prepared);
     let recovery = prepared.recovery.as_ref().expect("owned recovery targets");
-    assert!(matches!(fs::symlink_metadata(&recovery.after), Err(error)
-        if error.kind() == std::io::ErrorKind::NotFound));
-    assert_eq!(fs::read(&recovery.witness).expect("empty witness"), b"");
 
     let retired_root = observe_recovery_before_loss(
         observer,
@@ -480,6 +764,9 @@ fn observe_recovery_actions(
         first.bun,
         &initial_document,
     );
+    if evidence.recovery_policy_edit == RecoveryPolicyEdit::ReplaceProjectAndStageAfterG1 {
+        fixture.replace_recovery_project_and_staged_policy(prepared);
+    }
     assert!(evidence.click.is_none(), "recovery has no input action");
     let expected_bun_image = fs::canonicalize(process_image_path(first.bun))
         .expect("independently attributed G1 Bun image");
@@ -509,13 +796,17 @@ fn observe_recovery_actions(
     // Until every independent census above passes, fallback cleanup retains
     // only the already-attributed G1 group. Ordinary HTTP data grants no custody.
     cleanup.bun_group = Some(successor_boot.pid);
-    assert_retired_credentials(&first_boot.app_link, &successor_boot.app_link, prepared);
+    assert_retired_credentials(
+        &first_boot.app_link,
+        &successor_boot.app_link,
+        &prepared.stage,
+    );
     observer.send_recovery_command(RecoveryCommand::Admit(successor_boot.pid));
     let ready = observer
         .reports
         .recv_timeout(EVENT_DEADLINE)
         .expect("G2 public whenReady returned after fresh host admission");
-    assert_eq!(ready["phase"], "app-ready", "{ready}");
+    assert!(ready["phase"] == "app-ready", "expected recovery app-ready");
     assert_eq!(pid(&ready, "pid"), successor_boot.pid);
     let successor = ProcessFamily {
         bun: successor_boot.pid,
@@ -530,11 +821,13 @@ fn observe_recovery_actions(
     await_process_gone(first.bun);
     await_process_gone(first.descendant);
     assert!(process_exists(host_pid) && process_exists(first.guardian));
-    assert_eq!(
-        await_same_native_windows(host_pid, TITLE, &evidence.window),
-        evidence.window,
-        "actual Bun loss replaced the original native window"
-    );
+    if !evidence.window.is_empty() {
+        assert_eq!(
+            await_same_native_windows(host_pid, TITLE, &evidence.window),
+            evidence.window,
+            "actual Bun loss replaced the original native window"
+        );
+    }
 
     assert_collected_recovery_terminals(evidence, &initial_document, &settled_reports, boot_count);
 
@@ -548,10 +841,12 @@ fn observe_recovery_actions(
         prepared,
     );
     assert_recovery_replacement_files(prepared, retired_root.as_deref());
-    assert_eq!(
-        await_same_native_windows(host_pid, TITLE, &evidence.window),
-        evidence.window
-    );
+    if !evidence.window.is_empty() {
+        assert_eq!(
+            await_same_native_windows(host_pid, TITLE, &evidence.window),
+            evidence.window
+        );
+    }
     assert_eq!(
         evidence
             .reports
@@ -566,6 +861,26 @@ fn observe_recovery_actions(
         "KELD_KEL140_RECOVERY_CONSUMER host={host_pid} window={:?} first_bun={} second_bun={} input_actions=0 completed_witness=[1,2] interrupted_effect_acceptance=false blocked_syscall_acceptance=false full_kel143_acceptance=false",
         evidence.window, first.bun, successor.bun,
     );
+}
+
+fn observed_original_recovery(
+    evidence: &mut LaunchEvidence,
+    prepared: &PreparedLaunch,
+) -> (RecoveryBoot, ProcessFamily, Value) {
+    let first_boot = evidence.recovery_boot.take().expect("G1 fixture boot");
+    let first = evidence.family.expect("OS-attributed G1 family");
+    assert_eq!(first_boot.pid, first.bun);
+    let initial_document = evidence
+        .reports
+        .iter()
+        .find(|report| report["phase"] == "page-ready")
+        .expect("actual original document")
+        .clone();
+    let recovery = prepared.recovery.as_ref().expect("owned recovery targets");
+    assert!(matches!(fs::symlink_metadata(&recovery.after), Err(error)
+        if error.kind() == std::io::ErrorKind::NotFound));
+    assert_eq!(fs::read(&recovery.witness).expect("empty witness"), b"");
+    (first_boot, first, initial_document)
 }
 
 /// Independent old/new-root effects remain separate from reported G2 success.
@@ -651,7 +966,11 @@ fn assert_bun_cleanup_custody(
     );
 }
 
-fn assert_retired_credentials(old_link: &str, successor_link: &str, prepared: &PreparedLaunch) {
+fn assert_retired_credentials(
+    old_link: &str,
+    successor_link: &str,
+    stage: &keld_cli::boot::DevBootStage,
+) -> Output {
     const PROBE: &str = r#"
 const { parseAppLink, WriteQueue, DrainSignal, FrameKind, HANDSHAKE_CHANNEL, withIoDeadline } =
   await import(process.env.KELD_RECOVERY_PROBE_TRANSPORT);
@@ -679,7 +998,7 @@ try {
 "#;
     let (old_endpoint, old_token) = old_link.rsplit_once('#').expect("G1 bootstrap");
     let (endpoint, token) = successor_link.rsplit_once('#').expect("G2 bootstrap");
-    assert_ne!(old_endpoint, endpoint, "fresh endpoint");
+    assert!(old_endpoint != endpoint, "fresh endpoint");
     assert!(old_token != token, "fresh possession token");
     assert!(
         UnixStream::connect(old_endpoint).is_err(),
@@ -691,7 +1010,7 @@ try {
         .args(["-e", PROBE])
         .env(
             "KELD_RECOVERY_PROBE_TRANSPORT",
-            prepared.stage.root().join("src/kipc-transport.ts"),
+            stage.root().join("src/kipc-transport.ts"),
         )
         .env("KELD_RECOVERY_PROBE_OLD", old_link)
         .env("KELD_RECOVERY_PROBE_FRESH", successor_link)
@@ -702,9 +1021,14 @@ try {
     let output = wait_child_output(probe, EVENT_DEADLINE);
     assert!(
         output.status.success(),
-        "server-side stale-token refusal failed: {output:?}"
+        "server-side stale-token refusal failed: {}",
+        output_summary(&output)
     );
-    assert_eq!(output.stdout, b"RETIRED_TOKEN_SERVER_EOF_NO_REPLY\n");
+    assert!(
+        output.stdout == b"RETIRED_TOKEN_SERVER_EOF_NO_REPLY\n",
+        "exact stale-token refusal receipt"
+    );
+    output
 }
 
 fn await_recovery_page(
@@ -716,12 +1040,14 @@ fn await_recovery_page(
         .reports
         .recv_timeout(EVENT_DEADLINE)
         .expect("actual recovery renderer outcome");
-    assert_eq!(
-        report["phase"],
-        format!("recovery-{}", phase.as_str()),
-        "{report}"
+    assert!(
+        report["phase"] == format!("recovery-{}", phase.as_str()),
+        "unexpected recovery page stage"
     );
-    eprintln!("KELD_KEL140_RECOVERY_PAGE {report}");
+    eprintln!(
+        "KELD_KEL140_RECOVERY_PAGE stage={}",
+        observation_stage(&report)
+    );
     evidence.reports.push(report.clone());
     report
 }
@@ -752,7 +1078,7 @@ fn assert_pending_recovery_rejection(report: &Value, initial_document: &Value) {
     assert_eq!(
         report["outcomes"][2],
         json!({"action":"recovery-pending","name":"Error",
-        "error":"KELD-WV-011: application link ended before the renderer reply","code":null})
+        "error":"KELD-WV-013: application link ended before the renderer reply","code":"KELD-WV-013"})
     );
     let terminals = report["terminals"]
         .as_array()
@@ -764,7 +1090,7 @@ fn assert_pending_recovery_rejection(report: &Value, initial_document: &Value) {
     assert_eq!(
         old,
         [
-            &json!({"nonce":request["nonce"],"ok":false,"code":"KELD-WV-011",
+            &json!({"nonce":request["nonce"],"ok":false,"code":"KELD-WV-013",
         "detail":"application link ended before the renderer reply"})
         ]
     );
@@ -786,7 +1112,7 @@ fn assert_recovery_phase(
     prepared: &PreparedLaunch,
 ) {
     for key in ["documentNonce", "javascriptToken", "initial"] {
-        assert_eq!(initial_document[key], report[key], "same renderer {key}");
+        assert!(initial_document[key] == report[key], "same renderer {key}");
     }
     for key in ["documentNonce", "javascriptToken"] {
         let value = report[key].as_str().expect("renderer-created identity");
@@ -888,7 +1214,10 @@ fn observe_component_actions(
             .reports
             .recv_timeout(EVENT_DEADLINE)
             .expect("actual public-main FS result");
-        eprintln!("KELD_KEL140_OBSERVATION {result}");
+        eprintln!(
+            "KELD_KEL140_OBSERVATION stage={}",
+            observation_stage(&result)
+        );
         evidence.reports.push(result);
     }
     assert!(
@@ -981,7 +1310,10 @@ fn await_ready(
             .reports
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("app Ready and installed page listener observations");
-        eprintln!("KELD_KEL140_OBSERVATION {report}");
+        eprintln!(
+            "KELD_KEL140_OBSERVATION stage={}",
+            observation_stage(&report)
+        );
         // Retain the observation before any identity assertion can unwind.
         evidence.reports.push(report.clone());
         if report["phase"] == "app-ready" {
@@ -1003,7 +1335,7 @@ fn await_ready(
             report["phase"] == "app-ready"
                 || report["phase"] == "page-ready"
                 || (exercise != Exercise::RendererPointer && report["phase"] == "app-result"),
-            "{report}"
+            "unexpected ready observation phase"
         );
     }
 }
@@ -1030,22 +1362,14 @@ fn assert_app_identity(
     assert_eq!(parent_process(descendant), bun);
     assert_eq!(process_group(bun), bun);
     assert_eq!(process_group(descendant), bun);
-    let executable = Command::new("/bin/ps")
-        .args(["-p", &bun.to_string(), "-o", "comm="])
-        .output()
-        .expect("process display diagnostic");
-    eprintln!("KELD_KEL140_PROCESS_DISPLAY pid={bun} ps_output={executable:?}");
     let image = process_image_path(bun);
-    eprintln!(
-        "KELD_KEL140_PROCESS_IMAGE_MATCH pid={bun} kernel_image={} reported_image={}",
-        image.display(),
-        report["executable"]
+    assert!(
+        fs::canonicalize(&image).expect("kernel Bun image")
+            == fs::canonicalize(report["executable"].as_str().expect("app executable"))
+                .expect("reported Bun image"),
+        "kernel and reported Bun image differ"
     );
-    assert_eq!(
-        fs::canonicalize(&image).expect("kernel Bun image"),
-        fs::canonicalize(report["executable"].as_str().expect("app executable"))
-            .expect("reported Bun image")
-    );
+    eprintln!("KELD_KEL140_PROCESS_IMAGE_MATCH matched=true");
     assert_single_application_link(
         host_pid,
         bun,
@@ -1060,7 +1384,25 @@ fn assert_product_quit(
     host_pid: u32,
     exercise: Exercise,
 ) {
-    assert!(output.status.success(), "{output:?}");
+    assert_product_quit_with_window_evidence(
+        output,
+        evidence,
+        stage_root,
+        host_pid,
+        exercise,
+        WindowEvidence::Native,
+    );
+}
+
+fn assert_product_quit_with_window_evidence(
+    output: &Output,
+    evidence: &LaunchEvidence,
+    stage_root: &Path,
+    host_pid: u32,
+    exercise: Exercise,
+    window_evidence: WindowEvidence,
+) {
+    assert!(output.status.success(), "{}", output_summary(output));
     let stderr = std::str::from_utf8(&output.stderr).expect("host diagnostic UTF-8");
     let expected_calls = match exercise {
         Exercise::RendererPointer | Exercise::RendererNativeJoint => 3,
@@ -1075,9 +1417,16 @@ fn assert_product_quit(
         "KELD_KEL142_KIPC_CALL webview=",
         "KELD_KEL140_PUBLIC_HANDLER ",
     ] {
-        assert_eq!(stderr.matches(marker).count(), expected_calls, "{stderr}");
+        assert_eq!(
+            stderr.matches(marker).count(),
+            expected_calls,
+            "missing or duplicate {marker} receipt"
+        );
     }
-    assert!(stderr.contains("KELD_KEL142_BIND webview="), "{stderr}");
+    assert!(
+        stderr.contains("KELD_KEL142_BIND webview="),
+        "missing bind receipt"
+    );
     let quit_calls = if matches!(
         exercise,
         Exercise::RendererRecovery
@@ -1092,7 +1441,7 @@ fn assert_product_quit(
         stderr.contains(&format!(
             "KELD_KEL140_PUBLIC_QUIT_REQUEST calls={quit_calls}"
         )),
-        "{stderr}"
+        "missing correlated Quit receipt"
     );
     let ProcessFamily {
         bun,
@@ -1122,7 +1471,14 @@ fn assert_product_quit(
     for process in [host_pid, bun, descendant, guardian] {
         await_process_gone(process);
     }
-    assert_eq!(native_windows(host_pid, TITLE).len(), 0);
+    if window_evidence == WindowEvidence::Native {
+        assert_eq!(native_windows(host_pid, TITLE).len(), 0);
+    } else {
+        assert!(
+            evidence.window.is_empty(),
+            "capture-free acceptance cannot claim window absence"
+        );
+    }
     assert!(
         matches!(fs::symlink_metadata(stage_root), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
         "product Quit retained exact stage before fixture destruction: {}",
@@ -1138,16 +1494,8 @@ fn assert_recovery_trace(stderr: &str, evidence: &LaunchEvidence) {
         .iter()
         .find(|report| report["phase"] == "recovery-after")
         .expect("same document's completed G2 calls");
-    let handlers: Vec<Value> = stderr
-        .lines()
-        .filter_map(|line| line.strip_prefix("KELD_KEL140_PUBLIC_HANDLER "))
-        .map(|line| serde_json::from_str(line).expect("actual recovery handler trace"))
-        .collect();
-    let outcomes: Vec<Value> = stderr
-        .lines()
-        .filter_map(|line| line.strip_prefix("KELD_KEL140_PUBLIC_OUTCOME "))
-        .map(|line| serde_json::from_str(line).expect("actual recovery public FS trace"))
-        .collect();
+    let handlers = framed_bun_jsonl(stderr, "KELD_KEL140_PUBLIC_HANDLER ");
+    let outcomes = framed_bun_jsonl(stderr, "KELD_KEL140_PUBLIC_OUTCOME ");
     let pending = result["requests"][2]["action"] == "recovery-pending";
     assert_eq!(
         handlers.len(),
@@ -1239,7 +1587,7 @@ impl JointReportJournal {
         } else {
             assert!(
                 JOINT_REPORT_PHASES.contains(&phase),
-                "unexpected joint report: {report}"
+                "unexpected joint report phase"
             );
             assert!(
                 self.phases.insert(phase.to_owned()),
@@ -1498,7 +1846,10 @@ fn kel143_staged_public_fs_fixture_producer() {
         "consumer retained stage before producer fallback"
     );
     while let Ok(report) = observation.reports.try_recv() {
-        eprintln!("KELD_KEL143_STAGED_FIXTURE_OBSERVATION {report}");
+        eprintln!(
+            "KELD_KEL143_STAGED_FIXTURE_OBSERVATION stage={}",
+            observation_stage(&report)
+        );
     }
     drop(observation);
     println!(
@@ -1588,13 +1939,24 @@ fn staged_fixture_identity(path: &Path) -> Value {
 }
 
 fn spawn_shipping_host(stage: &keld_cli::boot::DevBootStage) -> ShippingLaunchCleanup {
+    spawn_shipping_host_with_stderr(stage, Stdio::piped())
+}
+
+fn spawn_shipping_host_with_stderr(
+    stage: &keld_cli::boot::DevBootStage,
+    stderr: Stdio,
+) -> ShippingLaunchCleanup {
     let child = Command::new(stage.host())
         .current_dir(stage.root())
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(
+            keld_core::app_session::DEV_STAGE_ID_ENV,
+            crate::dev_stage_id(stage.root()),
+        )
         .env("KELD_KEL142_ACCEPTANCE_REPORT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(stderr)
         .spawn()
         .expect("launch staged shipping no-flag host");
     ShippingLaunchCleanup::new(child)

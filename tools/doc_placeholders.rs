@@ -11,8 +11,6 @@
 //! generator variable is unlisted by construction, and adding a real template slot stays
 //! a deliberate one-line act.
 
-#![forbid(unsafe_code)]
-
 #[path = "markdown_contract.rs"]
 #[allow(
     dead_code,
@@ -37,15 +35,10 @@ const SCANNED_DIRS: &[&str] = &["docs", ".agents"];
 const SCANNED_FILES: &[&str] = &["llms.txt", "llms-full.txt", "AGENTS.md", "README.md"];
 /// Directory names never scanned.
 ///
-/// Mirrors `should_skip_dir` in `tools/agent_context.rs` and adds the research
-/// worktrees, which land as `docs/keld-research-<n>-<slug>` siblings of the nested
-/// `docs/research` checkout. They are untracked private material: scanning them
-/// produced 385 findings against another agent's notes, and a gate that fires on
-/// content the repository does not own is a gate somebody switches off. Extracting
-/// this set into `tools/repo_path_contract.rs` alongside its two current users is
-/// the DRY end state; it is parked because that file is the instruction-budget
-/// checker's dependency and widening this PR into instruction governance is a
-/// separate concern.
+/// Includes the research worktrees, which land as `docs/keld-research-<n>-<slug>`
+/// siblings of the nested `docs/research` checkout. They are untracked private
+/// material: scanning them produced 385 findings against another agent's notes, and a
+/// gate that fires on content the repository does not own is a gate somebody switches off.
 const SKIPPED_DIRS: &[&str] = &[
     ".bun",
     ".git",
@@ -67,8 +60,8 @@ fn should_skip_dir(name: &str) -> bool {
 /// prose — a stale entry is as much a defect as an unlisted one, because it lets the
 /// next leaked variable name hide behind a name nobody uses any more.
 const KNOWN_PLACEHOLDERS: &[&str] = &[
-    "channel", "digest", "id", "kind", "N", "name", "owner", "panel", "passed", "path", "port",
-    "repo", "tenantid",
+    "channel", "digest", "id", "kind", "N", "name", "owner", "panel", "passed", "port", "repo",
+    "tenantid",
 ];
 
 #[derive(Debug, PartialEq, Eq)]

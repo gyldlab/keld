@@ -18,10 +18,13 @@ use std::sync::atomic::AtomicU8;
 #[cfg(windows)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "macos")]
+use macos_wake::{Wake, WakingSender};
 
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle as _;
@@ -32,6 +35,8 @@ use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 pub mod linux_strict;
 #[cfg(target_os = "macos")]
 pub mod macos_guardian;
+#[cfg(target_os = "macos")]
+mod macos_wake;
 #[cfg(any(unix, windows))]
 pub mod primary;
 #[cfg(unix)]
@@ -46,7 +51,8 @@ pub mod windows_job;
 pub mod windows_lpac;
 
 /// How often the supervisor thread polls a running child for exit, and the
-/// granularity at which `shutdown()` is observed.
+/// granularity at which `shutdown()` is observed. On macOS the kernel reports both;
+/// there the supervisor polls only during role admission and a started child exit.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Base delay before the first restart after a crash; doubles per
@@ -216,15 +222,20 @@ impl std::fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
+fn clone_runtime_io_error(source: &std::io::Error) -> std::io::Error {
+    match source.raw_os_error() {
+        Some(errno) => std::io::Error::from_raw_os_error(errno),
+        None => std::io::Error::new(source.kind(), source.to_string()),
+    }
+}
+
 impl Clone for RuntimeError {
     fn clone(&self) -> Self {
         match self {
-            Self::Spawn(source) => {
-                Self::Spawn(std::io::Error::new(source.kind(), source.to_string()))
-            }
+            Self::Spawn(source) => Self::Spawn(clone_runtime_io_error(source)),
             Self::Lifecycle { phase, source } => Self::Lifecycle {
                 phase,
-                source: std::io::Error::new(source.kind(), source.to_string()),
+                source: clone_runtime_io_error(source),
             },
             Self::CrashLoop {
                 crashes,
@@ -253,19 +264,234 @@ impl Clone for RuntimeError {
             } => Self::GuardianExited {
                 group_pid: *group_pid,
                 exit_code: *exit_code,
-                cleanup_error: cleanup_error
-                    .as_ref()
-                    .map(|source| std::io::Error::new(source.kind(), source.to_string())),
+                cleanup_error: cleanup_error.as_ref().map(clone_runtime_io_error),
             },
         }
     }
 }
 
-mod captured_output;
-pub use captured_output::{
-    CAPTURE_COMPACTION_SLACK_BYTES, CAPTURE_HEAD_BYTES, CAPTURE_MAX_RETAINED_BYTES,
-    CAPTURE_RETENTION_BYTES, CAPTURE_TAIL_BYTES, CapturedOutput,
-};
+/// Bytes retained from the **start** of each stream, never evicted.
+///
+/// A child announces itself early — ready markers, link banners, the first
+/// error — and the host forwards what the supervisor retained. A pure sliding
+/// tail would let a later flood evict exactly the lines a supervisor exists to
+/// report, so the head is pinned and only the middle is elided (KEL-134).
+pub const CAPTURE_HEAD_BYTES: usize = 64 * 1024;
+
+/// Bytes retained from the **end** of each stream, sliding as output arrives.
+///
+/// The tail carries the most recent output, which is what the stderr tail
+/// carried by a crash diagnostic needs.
+pub const CAPTURE_TAIL_BYTES: usize = 192 * 1024;
+
+/// Bytes retained per stream once compaction has run: head plus tail.
+///
+/// A supervised child is untrusted and may print without bound. Retaining
+/// every byte let one faulty or hostile generation exhaust the host while
+/// crash isolation was supposed to keep the window alive (KEL-134).
+pub const CAPTURE_RETENTION_BYTES: usize = CAPTURE_HEAD_BYTES + CAPTURE_TAIL_BYTES;
+
+/// Slack allowed above [`CAPTURE_RETENTION_BYTES`] before compaction runs.
+///
+/// Compaction moves the retained tail, so compacting on every 4 KiB read would
+/// move the whole retained region per read. Draining only once the buffer
+/// exceeds retention *plus* this slack bounds that to one move per `SLACK`
+/// bytes written, while keeping the steady-state ceiling fixed and the hot
+/// path allocation-free.
+pub const CAPTURE_COMPACTION_SLACK_BYTES: usize = 64 * 1024;
+
+/// Hard ceiling on bytes retained per stream at any instant.
+pub const CAPTURE_MAX_RETAINED_BYTES: usize =
+    CAPTURE_RETENTION_BYTES + CAPTURE_COMPACTION_SLACK_BYTES;
+
+/// Stdout/stderr captured from the currently or most-recently supervised child.
+///
+/// `stdout` and `stderr` are **bounded transcripts**, not whole streams: at
+/// most [`CAPTURE_MAX_RETAINED_BYTES`] per stream is retained, as a pinned
+/// head of [`CAPTURE_HEAD_BYTES`] followed by a sliding tail. Only the middle
+/// is elided. Text wholly inside the pinned head survives later floods, but
+/// arbitrary markers may be dropped. Use [`Supervisor::start_with_stdout_markers`]
+/// for diagnostic markers whose first observation must survive elision.
+///
+/// The `*_total_bytes` counters record everything the child wrote and never
+/// reset across restart generations, so an ordering fact taken from them stays
+/// comparable for the life of the supervisor. `*_dropped_bytes` states how
+/// much of the middle was elided, so a consumer can tell "nothing was printed"
+/// from "it was dropped" (KEL-134).
+///
+/// Once `*_dropped_bytes` is non-zero the retained bytes after the head are no
+/// longer at their stream offsets; use the counters, not string indices, for
+/// ordering.
+#[derive(Debug, Default, Clone)]
+pub struct CapturedOutput {
+    /// Retained stdout across every spawn attempt: pinned head, elided middle,
+    /// sliding tail. Bounded by [`CAPTURE_MAX_RETAINED_BYTES`]; see
+    /// [`Self::stdout_dropped_bytes`].
+    pub stdout: String,
+    /// Retained stderr across every spawn attempt: pinned head, elided middle,
+    /// sliding tail. Bounded by [`CAPTURE_MAX_RETAINED_BYTES`]; see
+    /// [`Self::stderr_dropped_bytes`].
+    pub stderr: String,
+    /// Total stdout bytes written by every generation, including bytes no
+    /// longer retained. Never reset by a restart; monotonic non-decreasing.
+    pub stdout_total_bytes: usize,
+    /// Total stderr bytes written by every generation, including bytes no
+    /// longer retained. Never reset by a restart; monotonic non-decreasing.
+    pub stderr_total_bytes: usize,
+    /// Stdout bytes elided from the middle to honour the retention bound.
+    /// Invariant while the child writes valid UTF-8:
+    /// `stdout_total_bytes - stdout_dropped_bytes + stdout_separator_bytes == stdout.len()`.
+    pub stdout_dropped_bytes: usize,
+    /// Stderr bytes elided from the middle to honour the retention bound.
+    /// Invariant while the child writes valid UTF-8:
+    /// `stderr_total_bytes - stderr_dropped_bytes + stderr_separator_bytes == stderr.len()`.
+    pub stderr_dropped_bytes: usize,
+    /// `\n` separators inserted into `stdout` at an elision whose span held no
+    /// newline, so two line fragments cannot merge into one apparent line.
+    pub stdout_separator_bytes: usize,
+    /// `\n` separators inserted into `stderr` at an elision whose span held no
+    /// newline, so two line fragments cannot merge into one apparent line.
+    pub stderr_separator_bytes: usize,
+}
+
+impl CapturedOutput {
+    fn tail(s: &str, max_chars: usize) -> String {
+        let char_count = s.chars().count();
+        let skip = char_count.saturating_sub(max_chars);
+        s.chars().skip(skip).collect()
+    }
+
+    pub(crate) fn stderr_tail(&self, max_chars: usize) -> String {
+        Self::tail(&self.stderr, max_chars)
+    }
+
+    /// Appends `chunk`, counts `raw_len` bytes against the total, and elides
+    /// the middle within [`CAPTURE_MAX_RETAINED_BYTES`] once the buffer exceeds
+    /// that ceiling. Line-boundary preservation may consume compaction slack.
+    ///
+    /// `raw_len` is the byte count the child actually wrote. It is passed
+    /// separately because `chunk` has already been through
+    /// `String::from_utf8_lossy`, which expands each invalid byte into a
+    /// three-byte replacement character; counting the decoded length would
+    /// overstate every ordering offset the ledger publishes.
+    ///
+    /// Both cut points land on a **line** boundary where one exists in range,
+    /// so the pinned head never has its trailing partial line concatenated
+    /// onto the tail's leading partial line — that would render a line the
+    /// child never printed.
+    ///
+    /// Output with no newline in range (a single very long line, or `\r`-only
+    /// progress output) has no line structure to cut on. There the cut falls
+    /// back to a UTF-8 character boundary and a single `\n` separator is
+    /// inserted, so the two fragments still cannot merge into one apparent
+    /// line. Separator bytes are counted in `separators` and are the only
+    /// reason `stream.len()` can exceed `total - dropped`.
+    ///
+    /// The pinned head is never evicted, so output a child printed before a
+    /// flood still reaches the host.
+    fn append(
+        stream: &mut String,
+        total: &mut usize,
+        dropped: &mut usize,
+        separators: &mut usize,
+        chunk: &str,
+        raw_len: usize,
+    ) {
+        *total = total.saturating_add(raw_len);
+        stream.push_str(chunk);
+        if stream.len() <= CAPTURE_MAX_RETAINED_BYTES {
+            return;
+        }
+        let (head_end, head_is_line_aligned) = Self::head_cut(stream);
+        let tail_start = Self::tail_cut(stream);
+        // The head search is capped at MAX - TAIL. Since compaction only
+        // runs above MAX, tail_cut starts strictly after that cap; these cuts
+        // cannot overlap. A line-free head falls back to its UTF-8 boundary.
+        stream.drain(head_end..tail_start);
+        *dropped = dropped.saturating_add(tail_start - head_end);
+        if !head_is_line_aligned {
+            stream.insert(head_end, '\n');
+            *separators = separators.saturating_add(1);
+        }
+    }
+
+    /// End of the pinned head, and whether it lands just after a newline.
+    ///
+    /// The character boundary is resolved *before* slicing: `CAPTURE_HEAD_BYTES`
+    /// can land inside a multi-byte character, and slicing there panics.
+    fn head_cut(stream: &str) -> (usize, bool) {
+        let from = Self::boundary_at_or_after(stream, CAPTURE_HEAD_BYTES);
+        let limit = CAPTURE_MAX_RETAINED_BYTES - CAPTURE_TAIL_BYTES;
+        // Search bytes so the upper bound need not be a UTF-8 boundary. A
+        // newline is ASCII; its following byte is always a character boundary.
+        stream.as_bytes()[from..limit]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or((from, false), |offset| (from + offset + 1, true))
+    }
+
+    /// Start of the sliding tail: the byte after the first nonterminal newline
+    /// at or after the tail window, else the character boundary there. Same boundary-first
+    /// rule as [`Self::head_cut`].
+    fn tail_cut(stream: &str) -> usize {
+        let from =
+            Self::boundary_at_or_after(stream, stream.len().saturating_sub(CAPTURE_TAIL_BYTES));
+        stream[from..]
+            .find('\n')
+            // Cutting after an EOF newline would discard the entire recent
+            // tail. Preserve its character-aligned suffix in that case.
+            .filter(|offset| from + offset + 1 < stream.len())
+            .map_or(from, |offset| from + offset + 1)
+    }
+
+    /// Smallest UTF-8 character boundary at or after `index`, clamped to the
+    /// end of `stream`.
+    fn boundary_at_or_after(stream: &str, index: usize) -> usize {
+        if index >= stream.len() {
+            return stream.len();
+        }
+        let mut boundary = index;
+        while boundary < stream.len() && !stream.is_char_boundary(boundary) {
+            boundary += 1;
+        }
+        boundary
+    }
+
+    /// One line naming how much output was elided, for a consumer that renders
+    /// the transcript to a human. `None` when nothing was dropped.
+    #[must_use]
+    pub fn elision_notice(dropped: usize) -> Option<String> {
+        (dropped > 0).then(|| {
+            format!("[keld: {dropped} bytes of child output elided between the retained head and tail (KELD-RUNTIME capture bound)]\n")
+        })
+    }
+
+    /// Records a captured chunk against the stream `is_stdout` selects.
+    ///
+    /// `raw_len` is the number of bytes read from the child, before lossy
+    /// UTF-8 decoding.
+    fn push_chunk(&mut self, chunk: &str, raw_len: usize, is_stdout: bool) {
+        if is_stdout {
+            Self::append(
+                &mut self.stdout,
+                &mut self.stdout_total_bytes,
+                &mut self.stdout_dropped_bytes,
+                &mut self.stdout_separator_bytes,
+                chunk,
+                raw_len,
+            );
+        } else {
+            Self::append(
+                &mut self.stderr,
+                &mut self.stderr_total_bytes,
+                &mut self.stderr_dropped_bytes,
+                &mut self.stderr_separator_bytes,
+                chunk,
+                raw_len,
+            );
+        }
+    }
+}
 
 /// One observable step in a supervised child's lifecycle. Tests await these
 /// via [`Supervisor::recv_event`] instead of sleep-polling process state.
@@ -412,6 +638,12 @@ pub(crate) enum RevocationCause {
 
 /// Host-owned authority that is invalidated with one prepared child attempt.
 pub(crate) trait GenerationLease: Send + 'static {
+    /// Binds the retained process before `Spawned`, admission, or capture publication.
+    /// An error uses this supervisor's existing revoke/kill/reap path.
+    fn bind_child(&mut self, _child: &Child) -> Result<(), RuntimeError> {
+        Ok(())
+    }
+
     /// Records that the prepared child became observable to the supervisor.
     fn child_spawned(&mut self, _pid: u32, _attempt: u32) -> Result<(), RuntimeError> {
         Ok(())
@@ -420,6 +652,12 @@ pub(crate) trait GenerationLease: Send + 'static {
     /// Checks nonblocking lease-side state while the child is still running.
     fn poll(&mut self) -> Result<(), RuntimeError> {
         Ok(())
+    }
+
+    /// Whether [`Self::poll`] still has a result to wait for.
+    #[cfg(target_os = "macos")]
+    fn needs_poll(&self) -> bool {
+        false
     }
 
     #[cfg(test)]
@@ -529,6 +767,28 @@ fn shutdown_was_accepted(state: &AtomicBool) -> bool {
     state.load(Ordering::Acquire)
 }
 
+/// Returns the supervisor thread after its first child started, or joins it.
+fn await_startup(
+    thread: JoinHandle<()>,
+    startup_rx: &Receiver<Result<(), RuntimeError>>,
+) -> Result<JoinHandle<()>, RuntimeError> {
+    let error = match startup_rx.recv() {
+        Ok(Ok(())) => return Ok(thread),
+        Ok(Err(error)) => error,
+        Err(_) => RuntimeError::Lifecycle {
+            phase: "supervisor startup",
+            source: std::io::Error::other("supervisor worker ended before startup result"),
+        },
+    };
+    let _ = thread.join();
+    Err(error)
+}
+
+#[cfg(target_os = "macos")]
+type EventSender = WakingSender<SupervisorEvent>;
+#[cfg(not(target_os = "macos"))]
+type EventSender = mpsc::Sender<SupervisorEvent>;
+
 /// Supervises one Bun (or other) child process: spawns it, captures its
 /// stdout/stderr, and restarts it on crash (non-zero exit) up to a
 /// [`RestartPolicy`] before giving up with a typed [`RuntimeError::CrashLoop`].
@@ -552,6 +812,12 @@ pub struct Supervisor {
     shutdown: Arc<AtomicBool>,
     #[cfg(any(target_os = "linux", windows))]
     restart_attempt: Arc<AtomicU32>,
+    /// Wakes the supervisor thread.
+    #[cfg(target_os = "macos")]
+    wake: Arc<Wake>,
+    /// Wakes the thread that receives events.
+    #[cfg(target_os = "macos")]
+    events_wake: Arc<Wake>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -775,6 +1041,18 @@ impl Supervisor {
         P: ChildPreparer,
     {
         let (events_tx, events_rx) = mpsc::channel();
+        #[cfg(target_os = "macos")]
+        let (wake, events_wake) = Wake::new()
+            .and_then(|wake| Ok((wake, Wake::new()?)))
+            .map_err(|source| RuntimeError::Lifecycle {
+                phase: "supervisor wake",
+                source,
+            })?;
+        #[cfg(target_os = "macos")]
+        let events_tx = WakingSender {
+            sender: events_tx,
+            wake: Arc::clone(&events_wake),
+        };
         let (preparer_tx, preparer_rx) = mpsc::sync_channel::<P>(0);
         let (startup_tx, startup_rx) = mpsc::sync_channel::<Result<(), RuntimeError>>(0);
         let output = Arc::new(Mutex::new(capture));
@@ -795,6 +1073,8 @@ impl Supervisor {
             let accepted_shutdown = Arc::clone(&accepted_shutdown);
             let shutdown = Arc::clone(&shutdown);
             let restart_attempt = Arc::clone(&restart_attempt);
+            #[cfg(target_os = "macos")]
+            let wake = Arc::clone(&wake);
             thread::Builder::new()
                 .name("keld-runtime-supervisor".to_owned())
                 .spawn(move || {
@@ -828,6 +1108,8 @@ impl Supervisor {
                         &accepted_shutdown,
                         &shutdown,
                         &restart_attempt,
+                        #[cfg(target_os = "macos")]
+                        &wake,
                     );
                 })
                 .map_err(RuntimeError::Spawn)?
@@ -839,20 +1121,7 @@ impl Supervisor {
                 phase: "supervisor startup handoff",
                 source: std::io::Error::other("supervisor worker exited before preparation"),
             })?;
-        match startup_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => {
-                let _ = thread.join();
-                return Err(error);
-            }
-            Err(_) => {
-                let _ = thread.join();
-                return Err(RuntimeError::Lifecycle {
-                    phase: "supervisor startup",
-                    source: std::io::Error::other("supervisor worker ended before startup result"),
-                });
-            }
-        }
+        let thread = await_startup(thread, &startup_rx)?;
 
         Ok(Self {
             events_rx,
@@ -866,6 +1135,10 @@ impl Supervisor {
             shutdown,
             #[cfg(any(target_os = "linux", windows))]
             restart_attempt,
+            #[cfg(target_os = "macos")]
+            wake,
+            #[cfg(target_os = "macos")]
+            events_wake,
             thread: Some(thread),
         })
     }
@@ -874,6 +1147,21 @@ impl Supervisor {
     #[must_use]
     pub fn recv_event(&self, timeout: Duration) -> Option<SupervisorEvent> {
         self.events_rx.recv_timeout(timeout).ok()
+    }
+
+    /// Blocks until the next lifecycle event, or until `reader` has data or its end
+    /// of file. `None` tells the caller to read.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn recv_event_or_readable(
+        &self,
+        reader: &impl std::os::fd::AsFd,
+    ) -> std::io::Result<Option<SupervisorEvent>> {
+        if let Ok(event) = self.events_rx.try_recv() {
+            return Ok(Some(event));
+        }
+        self.events_wake.watch_readable(reader)?;
+        self.events_wake.wait(None)?;
+        Ok(self.events_rx.try_recv().ok())
     }
 
     /// Blocks until supervision reaches a terminal state:
@@ -1046,6 +1334,8 @@ impl Supervisor {
     /// (or drop the `Supervisor`) to join it.
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        self.wake.notify();
     }
 
     /// Requests host-owned revoke/kill/reap/restart of the named child attempt.
@@ -1108,14 +1398,20 @@ fn cleanup_error_by_priority(
     revocation_error.or(capture_error).or(primary_error)
 }
 
-#[allow(clippy::too_many_arguments)] // internal worker; grouping into a struct would not reduce coupling
-#[allow(clippy::too_many_lines)] // one lifecycle state machine keeps lease/child ownership transitions contiguous
+#[allow(
+    clippy::too_many_arguments,
+    reason = "internal worker; grouping into a struct would not reduce coupling"
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one lifecycle state machine keeps lease/child ownership transitions contiguous"
+)]
 fn supervise<P>(
     policy: RestartPolicy,
     mut preparer: P,
     mut child: Child,
     mut lease: P::Lease,
-    events_tx: &Sender<SupervisorEvent>,
+    events_tx: &EventSender,
     output: &Arc<Mutex<CaptureState>>,
     current_pid: &Arc<Mutex<Option<u32>>>,
     crash_loop_error: &Arc<Mutex<Option<RuntimeError>>>,
@@ -1124,6 +1420,7 @@ fn supervise<P>(
     accepted_shutdown: &Arc<AtomicBool>,
     shutdown: &Arc<AtomicBool>,
     restart_attempt: &Arc<AtomicU32>,
+    #[cfg(target_os = "macos")] wake: &Wake,
 ) where
     P: ChildPreparer,
 {
@@ -1131,7 +1428,10 @@ fn supervise<P>(
     let mut attempt: u32 = 1;
     loop {
         let pid = child.id();
-        if let Err(error) = lease.child_spawned(pid, attempt) {
+        if let Err(error) = lease
+            .bind_child(&child)
+            .and_then(|()| lease.child_spawned(pid, attempt))
+        {
             let terminal =
                 match lease.revoke_with_child(RevocationCause::AdmissionFailed, &mut child) {
                     Ok(()) => error,
@@ -1177,40 +1477,44 @@ fn supervise<P>(
                 return;
             }
         };
-        let wait =
-            match wait_or_shutdown(&mut child, &mut lease, shutdown, restart_attempt, attempt) {
-                Ok(wait) => wait,
-                Err(error) => {
-                    let primary_error = RuntimeError::Lifecycle {
-                        phase: "child wait",
-                        source: error,
-                    };
-                    #[cfg(test)]
-                    let injected_capture_error = lease.injected_capture_retirement_failure();
-                    #[cfg(not(test))]
-                    let injected_capture_error = None;
-                    let revocation_error = lease
-                        .revoke_with_child(RevocationCause::WaitFailed, &mut child)
-                        .err();
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let capture_error = capture_finish_error(
-                        finish_capture_threads_after_direct_child(capture_threads),
-                    )
-                    .or(injected_capture_error);
-                    let terminal = cleanup_error_by_priority(
-                        Some(primary_error),
-                        revocation_error,
-                        capture_error,
-                    );
-                    *current_pid.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                    *terminal_error
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner) = terminal;
-                    let _ = events_tx.send(SupervisorEvent::Failed { attempt });
-                    return;
-                }
-            };
+        let wait = match wait_or_shutdown(
+            &mut child,
+            &mut lease,
+            shutdown,
+            restart_attempt,
+            attempt,
+            #[cfg(target_os = "macos")]
+            wake,
+        ) {
+            Ok(wait) => wait,
+            Err(error) => {
+                let primary_error = RuntimeError::Lifecycle {
+                    phase: "child wait",
+                    source: error,
+                };
+                #[cfg(test)]
+                let injected_capture_error = lease.injected_capture_retirement_failure();
+                #[cfg(not(test))]
+                let injected_capture_error = None;
+                let revocation_error = lease
+                    .revoke_with_child(RevocationCause::WaitFailed, &mut child)
+                    .err();
+                let _ = child.kill();
+                let _ = child.wait();
+                let capture_error = capture_finish_error(
+                    finish_capture_threads_after_direct_child(capture_threads),
+                )
+                .or(injected_capture_error);
+                let terminal =
+                    cleanup_error_by_priority(Some(primary_error), revocation_error, capture_error);
+                *current_pid.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                *terminal_error
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = terminal;
+                let _ = events_tx.send(SupervisorEvent::Failed { attempt });
+                return;
+            }
+        };
         if let WaitResult::LeaseFailed(error) = wait {
             #[cfg(test)]
             let injected_capture_error = lease.injected_capture_retirement_failure();
@@ -1544,7 +1848,10 @@ struct CaptureStartError {
     threads: CaptureThreads,
 }
 
-#[allow(clippy::too_many_lines)] // one transaction must return every partial thread/handle/budget when the second capture spawn fails
+#[allow(
+    clippy::too_many_lines,
+    reason = "one transaction must return every partial thread/handle/budget when the second capture spawn fails"
+)]
 fn start_capture_threads(
     child: &mut Child,
     output: &Arc<Mutex<CaptureState>>,
@@ -1864,7 +2171,7 @@ impl Drop for CaptureHandleRetirement {
     }
 }
 
-/// Polls `child` for exit, honoring `shutdown`. Returns `true` if it killed
+/// Waits for `child` to exit, honoring `shutdown`. Returns `true` if it killed
 /// the child because `shutdown` was requested (caller must not treat this as
 /// a crash), `false` if the child exited on its own.
 enum WaitResult {
@@ -1880,10 +2187,13 @@ fn wait_or_shutdown<L>(
     shutdown: &Arc<AtomicBool>,
     restart_attempt: &Arc<AtomicU32>,
     attempt: u32,
+    #[cfg(target_os = "macos")] wake: &Wake,
 ) -> Result<WaitResult, std::io::Error>
 where
     L: GenerationLease,
 {
+    #[cfg(target_os = "macos")]
+    let mut exit_watched = wake.watch_exit(child.id())?;
     loop {
         match child.try_wait() {
             Ok(None) => {
@@ -1914,6 +2224,20 @@ where
                 if let Err(error) = lease.poll() {
                     return Ok(WaitResult::LeaseFailed(error));
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    // No signal tells that a status is ready after the exit report, or
+                    // that the lease has its result, so only these two states poll.
+                    let poll = !exit_watched || lease.needs_poll();
+                    if wake.wait(poll.then_some(POLL_INTERVAL))? == Some(child.id()) {
+                        exit_watched = false;
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "supervisor poll: every pass rechecks child exit, stop and restart"
+                )]
                 thread::sleep(POLL_INTERVAL);
             }
             Ok(Some(status)) => return Ok(WaitResult::Exited(status)),
@@ -1949,6 +2273,10 @@ fn wait_for_self_termination(child: &mut Child) -> Option<std::process::ExitStat
                 if Instant::now() >= deadline {
                     return None;
                 }
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "bounded poll: every pass checks an explicit deadline"
+                )]
                 thread::sleep(POLL_INTERVAL);
             }
             Err(_) => return None,
@@ -2207,7 +2535,10 @@ fn spawn_capture_thread(
 }
 
 #[cfg(windows)]
-#[allow(unsafe_code)] // read-only availability query on a live borrowed pipe handle
+#[allow(
+    unsafe_code,
+    reason = "read-only availability query on a live borrowed pipe handle"
+)]
 fn peek_pipe_available_handle(handle: usize) -> std::io::Result<u32> {
     let handle = std::ptr::with_exposed_provenance_mut(handle);
     let mut available = 0_u32;
@@ -2251,6 +2582,10 @@ fn wait_backoff_or_stop(
         let Some(remaining) = delay.checked_sub(elapsed) else {
             return stop_was_requested(shutdown, accepted_shutdown);
         };
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "backoff wait: every pass rechecks stop and the remaining delay"
+        )]
         thread::sleep(remaining.min(POLL_INTERVAL));
     }
 }
@@ -2258,6 +2593,7 @@ fn wait_backoff_or_stop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[cfg(windows)]
     use std::io::Write as _;
     #[cfg(windows)]
@@ -2271,6 +2607,39 @@ mod tests {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
+
+    #[test]
+    fn runtime_error_clone_preserves_native_diagnostic() {
+        let native = || std::io::Error::from_raw_os_error(22);
+        let errors = [
+            RuntimeError::Spawn(native()),
+            RuntimeError::Lifecycle {
+                phase: "child wait",
+                source: native(),
+            },
+            RuntimeError::GuardianExited {
+                group_pid: 1,
+                exit_code: None,
+                cleanup_error: Some(native()),
+            },
+        ];
+        for error in errors {
+            let (RuntimeError::Spawn(cloned_source)
+            | RuntimeError::Lifecycle {
+                source: cloned_source,
+                ..
+            }
+            | RuntimeError::GuardianExited {
+                cleanup_error: Some(cloned_source),
+                ..
+            }) = error.clone()
+            else {
+                panic!("cloned runtime diagnostic lost its source");
+            };
+            assert_eq!(cloned_source.raw_os_error(), Some(22));
+            assert_eq!(cloned_source.kind(), native().kind());
+        }
+    }
 
     #[test]
     fn stdout_markers_match_raw_splits_overlap_and_keep_first_end() {
@@ -2402,6 +2771,60 @@ mod tests {
                 .expect("child exited")
                 .stdout_len
                 >= 10
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    struct PollCountPreparer(Arc<AtomicU32>);
+
+    #[cfg(target_os = "macos")]
+    impl GenerationLease for PollCountPreparer {
+        fn poll(&mut self) -> Result<(), RuntimeError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn revoke(self, _cause: RevocationCause) -> Result<(), RuntimeError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl ChildPreparer for PollCountPreparer {
+        type Lease = Self;
+
+        fn prepare(&mut self, _attempt: u32) -> Result<PreparedChild<Self>, RuntimeError> {
+            let mut command = Command::new("/bin/sleep");
+            command.arg("60");
+            Ok(PreparedChild {
+                command: PreparedCommand::Direct(command),
+                lease: Self(Arc::clone(&self.0)),
+            })
+        }
+    }
+
+    /// GH-1710: each pass of the supervisor polls the lease once.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_idle_supervisor_does_not_wake() {
+        let passes = Arc::new(AtomicU32::new(0));
+        let supervisor = Supervisor::start_prepared(
+            RestartPolicy::default(),
+            PollCountPreparer(Arc::clone(&passes)),
+        )
+        .expect("spawn idle child");
+        assert!(matches!(
+            supervisor.recv_event(Duration::from_secs(10)),
+            Some(SupervisorEvent::Started { .. })
+        ));
+        assert_eq!(supervisor.recv_event(Duration::from_millis(500)), None);
+        let idle = passes.load(Ordering::SeqCst);
+        let began = Instant::now();
+        drop(supervisor);
+        assert!(idle <= 1, "the idle supervisor made {idle} passes");
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "shutdown was lost"
         );
     }
 
@@ -3444,7 +3867,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // test-only observation of an exact fixture PID
+    #[allow(unsafe_code, reason = "test-only observation of an exact fixture PID")]
     fn open_observed_process(pid: u32, description: &str) -> ObservedTestProcess {
         // SAFETY: the PID came from this test's live fixture. A non-null result
         // is one fresh owning handle, converted exactly once below.
@@ -3462,7 +3885,10 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[allow(unsafe_code)] // read-only wait on a live test-owned process handle
+    #[allow(
+        unsafe_code,
+        reason = "read-only wait on a live test-owned process handle"
+    )]
     fn process_wait_result(process: &ObservedTestProcess, timeout_ms: u32) -> u32 {
         // SAFETY: the borrowed raw handle remains live for this call.
         unsafe { WaitForSingleObject(process.handle.as_raw_handle().cast(), timeout_ms) }
@@ -3702,7 +4128,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     impl ObservedUnixProcess {
-        #[allow(unsafe_code)] // test-only EVFILT_PROC registration contains no borrowed file descriptor
+        #[allow(
+            unsafe_code,
+            reason = "test-only EVFILT_PROC registration contains no borrowed file descriptor"
+        )]
         fn new(pid: u32) -> std::io::Result<Self> {
             let raw_pid = i32::try_from(pid)
                 .map_err(|_| std::io::Error::other("descendant PID exceeds i32"))?;
@@ -3732,7 +4161,10 @@ mod tests {
             Ok(Self { queue })
         }
 
-        #[allow(unsafe_code)] // test-only wait on the owned kqueue registered in `new`
+        #[allow(
+            unsafe_code,
+            reason = "test-only wait on the owned kqueue registered in `new`"
+        )]
         fn wait_for_exit(&self) -> std::io::Result<()> {
             let mut event_storage =
                 [std::mem::MaybeUninit::<rustix::event::kqueue::Event>::uninit()];
@@ -4701,6 +5133,324 @@ mod tests {
             .expect("the all-termination view must retain the latest crash");
         assert_eq!(termination.exit_code, Some(3));
         assert_eq!(termination.stdout_len, ledger.stdout_len_at_last_crash);
+    }
+
+    /// KEL-225: pin the public ceiling *value*. Boundedness tests compare
+    /// retained length to [`CAPTURE_MAX_RETAINED_BYTES`] and size fixtures from
+    /// the same symbols, so scaling the constants used to stay green. This
+    /// literal cannot track the production definition.
+    #[test]
+    fn capture_max_retained_bytes_is_the_documented_host_ceiling() {
+        assert_eq!(
+            CAPTURE_MAX_RETAINED_BYTES, 327_680,
+            "CAPTURE_MAX_RETAINED_BYTES is the host-memory budget for one \
+             untrusted child stream: 64 KiB pinned head + 192 KiB sliding tail \
+             + 64 KiB compaction slack (KEL-134). Changing the public CAPTURE_* \
+             constants is a contract change and must be an explicit decision; \
+             the self-referential `<= CAPTURE_MAX_RETAINED_BYTES` assertions \
+             still pass if the ceiling is silently doubled"
+        );
+    }
+
+    /// KEL-134 storage bound, isolated from process spawning.
+    ///
+    /// This is the negative control for the retention cap: raising
+    /// `CAPTURE_RETENTION_BYTES`, or deleting the compaction branch in
+    /// `CapturedOutput::append`, makes the ceiling assertions below fail
+    /// deterministically on every OS row.
+    #[test]
+    fn bounded_capture_keeps_a_fixed_tail_and_counts_every_byte() {
+        let mut captured = CapturedOutput::default();
+        let chunk = "x".repeat(4096);
+        let chunks = (CAPTURE_MAX_RETAINED_BYTES / chunk.len()) * 4;
+        for _ in 0..chunks {
+            captured.push_chunk(&chunk, chunk.len(), true);
+            captured.push_chunk(&chunk, chunk.len(), false);
+        }
+        let written = chunk.len() * chunks;
+
+        assert!(
+            captured.stdout.len() <= CAPTURE_MAX_RETAINED_BYTES,
+            "retained stdout must never exceed the documented ceiling: {} > {}",
+            captured.stdout.len(),
+            CAPTURE_MAX_RETAINED_BYTES
+        );
+        assert!(
+            captured.stderr.len() <= CAPTURE_MAX_RETAINED_BYTES,
+            "retained stderr must never exceed the documented ceiling: {} > {}",
+            captured.stderr.len(),
+            CAPTURE_MAX_RETAINED_BYTES
+        );
+        assert_eq!(
+            captured.stdout_total_bytes, written,
+            "every written byte must be counted even when it is not retained"
+        );
+        assert_eq!(captured.stderr_total_bytes, written);
+        assert!(
+            captured.stdout_dropped_bytes > 0,
+            "dropping output must be disclosed, not silent"
+        );
+        assert_eq!(
+            captured.stdout_total_bytes - captured.stdout_dropped_bytes
+                + captured.stdout_separator_bytes,
+            captured.stdout.len(),
+            "total, dropped, separators and retained must describe one stream"
+        );
+        assert_eq!(
+            captured.stderr_total_bytes - captured.stderr_dropped_bytes
+                + captured.stderr_separator_bytes,
+            captured.stderr.len()
+        );
+        assert!(
+            captured.stdout.len() >= CAPTURE_RETENTION_BYTES,
+            "compaction must keep the retention target, not empty the tail"
+        );
+    }
+
+    #[test]
+    fn capture_late_newline_cannot_defeat_the_retention_ceiling() {
+        for is_stdout in [true, false] {
+            let mut captured = CapturedOutput::default();
+            let chunk = "x".repeat(4096);
+            for _ in 0..(CAPTURE_MAX_RETAINED_BYTES / chunk.len()) {
+                captured.push_chunk(&chunk, chunk.len(), is_stdout);
+            }
+            let terminated = format!("{}\n", "y".repeat(4095));
+            for _ in 0..100 {
+                captured.push_chunk(&terminated, terminated.len(), is_stdout);
+                let (stream, total, dropped, separators) = if is_stdout {
+                    (
+                        &captured.stdout,
+                        captured.stdout_total_bytes,
+                        captured.stdout_dropped_bytes,
+                        captured.stdout_separator_bytes,
+                    )
+                } else {
+                    (
+                        &captured.stderr,
+                        captured.stderr_total_bytes,
+                        captured.stderr_dropped_bytes,
+                        captured.stderr_separator_bytes,
+                    )
+                };
+                assert!(
+                    stream.len() <= CAPTURE_MAX_RETAINED_BYTES,
+                    "retained {} exceeds {}",
+                    stream.len(),
+                    CAPTURE_MAX_RETAINED_BYTES
+                );
+                assert_eq!(total - dropped + separators, stream.len());
+                assert!(stream.starts_with(&"x".repeat(CAPTURE_HEAD_BYTES)));
+                assert!(stream.ends_with(&terminated));
+                assert!(dropped > 0);
+            }
+        }
+    }
+
+    /// Splicing the head's trailing partial line onto the tail's leading
+    /// partial line would render a line the child never printed. Every
+    /// retained line must be one the child actually wrote.
+    #[test]
+    fn elision_never_fabricates_a_line() {
+        let mut captured = CapturedOutput::default();
+        // Distinct, self-identifying lines: any concatenation of two halves is
+        // detectable because a well-formed line has exactly one "|end" marker.
+        let mut written = 0_usize;
+        for index in 0..40_000 {
+            let line = format!("line-{index:06}-payload|end\n");
+            let raw_len = line.len();
+            written += raw_len;
+            captured.push_chunk(&line, raw_len, true);
+        }
+        assert!(captured.stdout_dropped_bytes > 0, "the test must elide");
+        for line in captured.stdout.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            assert_eq!(
+                line.matches("|end").count(),
+                1,
+                "a spliced line was fabricated: {line:?}"
+            );
+            assert!(
+                line.starts_with("line-") && line.ends_with("|end"),
+                "retained line is not one the child wrote: {line:?}"
+            );
+        }
+        assert_eq!(
+            captured.stdout_total_bytes, written,
+            "the total must equal what this test actually wrote, or the \
+             accounting under test is being measured against a fiction"
+        );
+        assert_eq!(
+            captured.stdout_total_bytes - captured.stdout_dropped_bytes
+                + captured.stdout_separator_bytes,
+            captured.stdout.len(),
+            "total, dropped, separators and retained must describe one stream"
+        );
+    }
+
+    /// Output with no newline in range has no line structure to cut on, so the
+    /// character-boundary fallback would splice two fragments into one
+    /// apparent line. A separator must keep them distinct. The realistic
+    /// trigger is a single huge `console.log(JSON.stringify(...))`.
+    #[test]
+    fn newline_free_output_is_separated_rather_than_spliced() {
+        let mut captured = CapturedOutput::default();
+        // One continuous line, far larger than the retained region.
+        let head_mark = "HEADSTART";
+        captured.push_chunk(head_mark, head_mark.len(), true);
+        let chunk = "a".repeat(4096);
+        for _ in 0..((CAPTURE_MAX_RETAINED_BYTES / chunk.len()) * 4) {
+            captured.push_chunk(&chunk, chunk.len(), true);
+        }
+        assert!(captured.stdout_dropped_bytes > 0, "the test must elide");
+        assert!(
+            captured.stdout_separator_bytes > 0,
+            "a newline-free elision must insert a separator: {captured:?}"
+        );
+        assert!(
+            captured.stdout.len() <= CAPTURE_MAX_RETAINED_BYTES,
+            "separators must not defeat the ceiling: {}",
+            captured.stdout.len()
+        );
+        assert!(
+            captured.stdout.starts_with(head_mark),
+            "the pinned head must survive"
+        );
+        assert_eq!(
+            captured.stdout_total_bytes - captured.stdout_dropped_bytes
+                + captured.stdout_separator_bytes,
+            captured.stdout.len(),
+            "separators are the only slack in the invariant"
+        );
+    }
+
+    /// `\r`-only progress output has no `\n` at all, so it takes the same
+    /// fallback path.
+    #[test]
+    fn carriage_return_only_output_is_separated_rather_than_spliced() {
+        let mut captured = CapturedOutput::default();
+        let chunk = "progress\r".repeat(456);
+        for _ in 0..((CAPTURE_MAX_RETAINED_BYTES / chunk.len()) * 4) {
+            captured.push_chunk(&chunk, chunk.len(), true);
+        }
+        assert!(captured.stdout_dropped_bytes > 0, "the test must elide");
+        assert!(
+            captured.stdout_separator_bytes > 0,
+            "\\r is not a line terminator for this cut: {captured:?}"
+        );
+        assert!(
+            captured.stdout.contains('\n'),
+            "the separator must be present"
+        );
+    }
+
+    /// A single line longer than the retained region must not defeat the
+    /// memory ceiling. This exercises the `tail_start <= head_end` guard's
+    /// neighbourhood, which is otherwise unreachable.
+    #[test]
+    fn one_enormous_line_still_respects_the_ceiling() {
+        let mut captured = CapturedOutput::default();
+        let chunk = "z".repeat(4096);
+        for _ in 0..((CAPTURE_MAX_RETAINED_BYTES / chunk.len()) * 16) {
+            captured.push_chunk(&chunk, chunk.len(), true);
+        }
+        // No newline was ever written, so every compaction took the fallback.
+        assert!(
+            captured.stdout.len() <= CAPTURE_MAX_RETAINED_BYTES,
+            "a newline-free flood must not grow without bound: {} retained after {} written",
+            captured.stdout.len(),
+            captured.stdout_total_bytes
+        );
+        assert!(
+            captured.stdout_total_bytes > CAPTURE_MAX_RETAINED_BYTES * 8,
+            "the test must actually flood"
+        );
+    }
+
+    /// The total counts bytes the child wrote, not the length of the lossy
+    /// UTF-8 decoding. An invalid byte expands to a three-byte replacement
+    /// character, which would otherwise inflate every published offset.
+    #[test]
+    fn totals_count_raw_bytes_not_lossy_decoded_length() {
+        let mut captured = CapturedOutput::default();
+        let decoded = String::from_utf8_lossy(&[0xff, 0xfe, 0xfd]).into_owned();
+        assert!(
+            decoded.len() > 3,
+            "precondition: lossy decoding must expand these bytes"
+        );
+        captured.push_chunk(&decoded, 3, true);
+        assert_eq!(
+            captured.stdout_total_bytes, 3,
+            "the child wrote three bytes, whatever the decoding cost"
+        );
+    }
+
+    /// A child announces itself before it floods. `keld-host` forwards the
+    /// retained transcript, so evicting the pinned head would lose the ready
+    /// marker that `no_flag_macos`/`no_flag_linux` assert is forwarded after
+    /// the fixture writes 1 MiB of noise.
+    #[test]
+    fn bounded_capture_pins_the_head_against_a_later_flood() {
+        let mut captured = CapturedOutput::default();
+        let marker = "KELD_EARLY_MARKER\n";
+        captured.push_chunk(marker, marker.len(), true);
+        let noise = "x".repeat(4096);
+        for _ in 0..((CAPTURE_MAX_RETAINED_BYTES / noise.len()) * 8) {
+            captured.push_chunk(&noise, noise.len(), true);
+        }
+        assert!(
+            captured.stdout_dropped_bytes > 0,
+            "the flood must have forced an elision, or this proves nothing"
+        );
+        assert!(
+            captured.stdout.starts_with(marker),
+            "the pinned head must survive an arbitrarily long later flood"
+        );
+        assert!(
+            captured.stdout.len() <= CAPTURE_MAX_RETAINED_BYTES,
+            "pinning the head must not defeat the ceiling: {}",
+            captured.stdout.len()
+        );
+        assert!(
+            captured.stdout.ends_with('x'),
+            "the sliding tail must still carry the most recent output"
+        );
+    }
+
+    /// The retained transcript is a `String`, so a cut that split a multi-byte
+    /// character would be unrepresentable. Both cuts must land on boundaries,
+    /// and the drop count must equal the bytes removed.
+    #[test]
+    fn bounded_capture_cuts_on_a_utf8_character_boundary() {
+        let mut captured = CapturedOutput::default();
+        // Three-byte characters do not align with the byte overflow.
+        let chunk = "\u{20ac}".repeat(4096);
+        let chunks = (CAPTURE_MAX_RETAINED_BYTES / chunk.len()) * 4;
+        for _ in 0..chunks {
+            captured.push_chunk(&chunk, chunk.len(), true);
+        }
+        assert!(captured.stdout_dropped_bytes > 0, "the test must truncate");
+        assert!(
+            captured
+                .stdout
+                .chars()
+                .all(|c| c == '\u{20ac}' || c == '\n'),
+            "a boundary-splitting cut would leave replacement characters; the \
+             only newline permitted is the inserted elision separator"
+        );
+        assert_eq!(
+            captured.stdout.matches('\n').count(),
+            captured.stdout_separator_bytes,
+            "this input has no newlines of its own, so every newline must be an \
+             accounted separator"
+        );
+        assert_eq!(
+            captured.stdout_total_bytes - captured.stdout_dropped_bytes
+                + captured.stdout_separator_bytes,
+            captured.stdout.len()
+        );
     }
 
     /// A hostile or faulty child that prints without bound must not grow the

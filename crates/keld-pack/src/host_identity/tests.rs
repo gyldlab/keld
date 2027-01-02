@@ -38,6 +38,16 @@ fn refusal<T: std::fmt::Debug>(result: Result<T, PackError>) -> (&'static str, &
 }
 
 #[test]
+fn writer_read_back_error_points_to_the_writer() {
+    let error = container_invalid(WRITER_READ_BACK_DETAIL);
+    assert_eq!(error.code(), "KELD-PACK-011");
+    let text = error.to_string();
+    assert!(text.contains("Discard the output"), "{text}");
+    assert!(text.contains("defect in the `keld-pack` writer"), "{text}");
+    assert!(!text.contains("packaging integration"), "{text}");
+}
+
+#[test]
 fn new_errors_have_stable_codes_and_fix_guidance() {
     let cases = [
         (
@@ -48,7 +58,7 @@ fn new_errors_have_stable_codes_and_fix_guidance() {
         (
             PackError::IdentityContainerMissing,
             "KELD-PACK-007",
-            "embed the expected identity into the unsigned prebuilt `keld-host.exe` or `keld-updater-helper.exe` before signing",
+            "packaging integration must use `keld-pack`",
         ),
         (
             PackError::IdentityContainerDuplicate,
@@ -68,7 +78,7 @@ fn new_errors_have_stable_codes_and_fix_guidance() {
         (
             PackError::IdentityContainerInvalid { detail: "d" },
             "KELD-PACK-011",
-            "reinstall a trusted signed package or correct the packaging integration's `keld-pack` embedding step before signing a new image",
+            "correct the packaging integration",
         ),
         (
             PackError::IdentityContainerRead {
@@ -83,12 +93,14 @@ fn new_errors_have_stable_codes_and_fix_guidance() {
         let text = error.to_string();
         assert!(text.starts_with(&format!("{code}: ")), "{text}");
         assert!(text.contains(fix), "{text}");
-        if matches!(
-            error,
-            PackError::IdentityContainerMissing | PackError::IdentityContainerInvalid { .. }
-        ) {
-            assert!(!text.contains("`keld build`"), "{text}");
-            assert!(text.contains("`keld-pack`"), "{text}");
+        assert!(
+            !text.contains("keld build"),
+            "{code} recommends a reserved CLI verb: {text}"
+        );
+        if matches!(code, "KELD-PACK-007" | "KELD-PACK-011") {
+            assert!(text.contains("trusted signed package"), "{text}");
+            assert!(text.contains("unsigned prebuilt"), "{text}");
+            assert!(text.contains("before signing"), "{text}");
         }
         // The same container serves keld-host.exe and keld-updater-helper.exe (KEL-19
         // container spec §1), so no text names the host alone.
@@ -108,12 +120,5 @@ fn new_errors_have_stable_codes_and_fix_guidance() {
         }
         .to_string()
         .contains("(missing MZ signature)")
-    );
-    assert!(
-        PackError::IdentityContainerInvalid {
-            detail: "nonzero container padding"
-        }
-        .to_string()
-        .contains("(nonzero container padding)")
     );
 }

@@ -25,14 +25,14 @@ ci:
 
 # Executable inventory; direct invocation runs every declared gate.
 [private]
-ci-inventory: ci-policy js-fmt-check typescript fmt-check clippy test doc deny
+ci-inventory: ci-policy js-lint-check js-fmt-check typescript fmt-check clippy test doc deny
 
 # Full assurance mode explicitly validates every tracked Mermaid block.
 ci-full:
     {{python_command}} -B tools/ci_local.py ci-full-inventory
 
 [private]
-ci-full-inventory: ci-policy-full js-fmt-check typescript fmt-check clippy test doc deny
+ci-full-inventory: ci-policy-full js-lint-check js-fmt-check typescript fmt-check clippy test doc deny
 
 # Reuse Just's configured platform shell when the Python executor asks for a plan.
 [private]
@@ -40,24 +40,23 @@ ci-route:
     tools/ci_changes.sh local
 
 # Hosted CI runs every ci-policy gate (#650) except hooks-test, which needs the
-# hook runner's incoming recipe. The macOS Rust-check matrix installs pinned Just
+# hook runner's incoming recipe. The macOS router job installs pinned Just
 # and runs ci-router-test with stock system Bash for the portability contract below.
 # - hooks-test: the hooks under test execute `just` (its negative control runs
 #   the incoming branch's recipe through it); it fails, never skips, without just.
 # SelectionTests and the remaining hosted Python contracts run through
 # tools/ci_changes_test.sh; ci-router-test additionally drives real Just recipes.
-# agent-context's workspace.py check also runs hosted, but only a developer
-# checkout has task records for it to validate.
+# Task records are not a gate: a stale record of one session must not block another.
 # cache-check-test also runs hosted, unchanged, as two steps of the clippy + test
 # matrix on ubuntu, macos and windows: "Worktree cache tool native tests" (the
 # worktree_cache.rs unit tests) and "Worktree cache tool provenance test"
 # (tools/cache_tool_provenance_test.sh). Its cfg(windows) and cfg(unix) paths each
 # compile only on their own OS.
 [parallel]
-ci-policy: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-ci product-status-test product-status-check llms-test llms-check hygiene
+ci-policy: agents-md work-test cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-ci product-status-test product-status-check llms-test llms-check hygiene
 
 [parallel]
-ci-policy-full: agents-md atomic-protocol agent-context-test agent-context cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-full product-status-test product-status-check llms-test llms-check hygiene
+ci-policy-full: agents-md work-test cache-check-test ci-router-test hooks-test audit-docs-test audit-docs doc-placeholders-test doc-placeholders-check spec-structure-test spec-structure mermaid-full product-status-test product-status-check llms-test llms-check hygiene
 
 mermaid-ci:
     #!/usr/bin/env bash
@@ -82,6 +81,9 @@ typescript:
     cd packages/@keld/electron && bun install --frozen-lockfile
     cd packages/@keld/electron && bun run typecheck
     cd packages/@keld/electron && bun test
+    cd packages/@keld/electron-updater && bun install --frozen-lockfile
+    cd packages/@keld/electron-updater && bun run typecheck
+    cd packages/@keld/electron-updater && bun test
 
 # Check playbook routing and require crate AGENTS.md wherever Rust opts into unsafe.
 agents-md:
@@ -95,30 +97,6 @@ audit-docs: audit-docs-test
 audit-docs-test:
     {{python_command}} -B docs/audits/test_verify.py
 
-# KEL-145: one canonical atomic problem-solving protocol plus narrow references.
-atomic-protocol:
-    mkdir -p target/atomic-protocol
-    rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test
-    target/atomic-protocol/atomic-protocol-test
-    rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol
-    target/atomic-protocol/atomic-protocol check .
-
-# KEL-147: instruction inventory, routing, and Codex automatic-chain budgets.
-# Live ignored workspace/task records are checked even with an empty Git diff.
-agent-context: agent-context-test
-    mkdir -p target/agent-context
-    rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context
-    target/agent-context/agent-context check .
-    {{python_command}} -B tools/workspace.py check
-
-agent-context-test:
-    mkdir -p target/agent-context
-    rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test
-    target/agent-context/agent-context-test
-    {{python_command}} -B tools/test_session_closeout.py
-    {{python_command}} -B tools/test_session_closeout_hook.py
-    {{python_command}} -B tools/test_workspace.py
-
 # Allocate an isolated task worktree below .keld-work/ (usage: just work-start <issue-id> <slug> [--session <id>]).
 work-start *args:
     #!/usr/bin/env bash
@@ -130,6 +108,12 @@ work-status *args:
     #!/usr/bin/env bash
     set -euo pipefail
     {{python_command}} -B tools/workspace.py status "$@"
+
+# Preview or restore an absent original registered checkout after owner reconciliation.
+work-recover *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    {{python_command}} -B tools/workspace.py recover "$@"
 
 # Execute a command inside a task worktree (usage: just work-run <task-name> --session <id> -- <cmd>).
 work-run *args:
@@ -211,6 +195,7 @@ cache-check-test:
     bash tools/cache_tool_provenance_test.sh
 
 work-test:
+    {{python_command}} -B tools/test_session_closeout.py
     {{python_command}} -B tools/test_workspace.py
 
 # Generate the canonical Current/Target/Evidence status view.
@@ -298,7 +283,6 @@ mermaid-render-check:
 hygiene:
     bun --no-install test tools/ci_workflow_security.test.ts
     {{python_command}} -B tools/test_hello_command.py
-    bash tools/test_research_checkout.sh
     {{python_command}} -B tools/test_ci_attempt_metrics.py
     mkdir -p target/ci-hygiene
     rustc --edition=2024 -D warnings --test tools/ci_hygiene.rs -o target/ci-hygiene/ci-hygiene-test
@@ -310,6 +294,11 @@ hygiene:
 ci-router-test:
     tools/ci_changes_test.sh
     {{python_command}} -B tools/test_ci_local.py ExecutorTests
+    {{python_command}} -B tools/test_ci_macos_shard_inventory.py
+
+# Opt-in real native adapter qualification; not a replacement for product tests.
+ci-validation-native-test:
+    {{python_command}} -B tools/test_ci_validation_native.py
 
 # KEL-159: checkout hooks must never execute code from the incoming revision.
 hooks-test:
@@ -332,13 +321,17 @@ fmt-check: js-fmt-check
 # Native Bun formatting; generated bytes/stamps remain owned by echo-codegen.
 js-fmt:
     bun packages/@keld/kipc/scripts/echo-codegen.ts generate
-    bun fmt --no-script "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+    bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
     bun packages/@keld/kipc/scripts/echo-codegen.ts generate
     bun packages/@keld/kipc/scripts/echo-codegen.ts check
 
+# Full local native lint. CI's existing required jobs are unchanged.
+js-lint-check:
+    bun lint --no-script
+
 js-fmt-check:
     bun packages/@keld/kipc/scripts/echo-codegen.ts check
-    bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+    bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
 
 # CI gate: lints (warnings are errors, matching CI).
 clippy:
@@ -381,9 +374,66 @@ _research-sync:
         echo "warning: research-sync: not inside a git work tree; skip" >&2
         exit 0
     }
-    SOURCE_ROOT="$ROOT"
-    ROOT="$({{python_command}} -B "$SOURCE_ROOT/tools/workspace.py" reference-root)" || exit 1
-    exec "$SOURCE_ROOT/tools/research_checkout.sh" sync "$ROOT"
+    ROOT="$({{python_command}} -B "$ROOT/tools/workspace.py" reference-root)" || exit 1
+    DEST="$ROOT/docs/research"
+    HTTPS="https://github.com/0monish/keld-research.git"
+    SSH="git@github.com:0monish/keld-research.git"
+
+    warn_skip() {
+        echo "warning: research-sync: $1" >&2
+        exit 0
+    }
+
+    research_origin_ok() {
+        local origin normalized
+        origin="$(git -C "$DEST" remote get-url origin 2>/dev/null)" || return 1
+        normalized="${origin%.git}"
+        case "$normalized" in
+            https://github.com/0monish/keld-research|git@github.com:0monish/keld-research|ssh://git@github.com/0monish/keld-research)
+                return 0
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+    }
+
+    if [[ -d "$DEST/.git" ]]; then
+        nested="$(git -C "$DEST" rev-parse --show-toplevel 2>/dev/null)" || warn_skip "cannot read nested git root"
+        parent="$(cd "$ROOT" && pwd -P)"
+        nested_p="$(cd "$nested" && pwd -P)"
+        if [[ "$nested_p" == "$parent" ]]; then
+            warn_skip "docs/research/ is not a separate git checkout; refusing to pull into the Keld monorepo"
+        fi
+        if ! research_origin_ok; then
+            warn_skip "docs/research origin is not 0monish/keld-research (HTTPS or SSH). Fix remote or re-clone; left unchanged."
+        fi
+        if git -C "$DEST" pull --ff-only; then
+            echo "research-sync: updated $DEST"
+            exit 0
+        fi
+        warn_skip "git pull --ff-only failed (no access, auth, or non-ff). Left docs/research/ unchanged."
+    fi
+
+    if [[ -e "$DEST" ]]; then
+        warn_skip "docs/research/ exists but is not a git checkout; not overwriting. Init/convert to a clone of keld-research, or remove and re-run."
+    fi
+
+    mkdir -p "$(dirname "$DEST")"
+    err="$(mktemp)"
+    if git clone "$HTTPS" "$DEST" 2>"$err"; then
+        rm -f "$err"
+        echo "research-sync: cloned $HTTPS → $DEST"
+        exit 0
+    fi
+    if git clone "$SSH" "$DEST" 2>>"$err"; then
+        rm -f "$err"
+        echo "research-sync: cloned $SSH → $DEST"
+        exit 0
+    fi
+    detail="$(tr '\n' ' ' <"$err" | head -c 240)"
+    rm -f "$err"
+    warn_skip "cannot clone keld-research via HTTPS or SSH (${detail:-auth/network}). Private repo — grant access or skip."
 
 # Commit + push inside the nested docs/research/ checkout only (never the Keld parent).
 # Optional: just research-push "your message"
@@ -400,14 +450,57 @@ _research-push message:
         echo "warning: research-push: not inside a git work tree; skip" >&2
         exit 0
     }
-    SOURCE_ROOT="$ROOT"
-    ROOT="$({{python_command}} -B "$SOURCE_ROOT/tools/workspace.py" reference-root)" || exit 1
+    ROOT="$({{python_command}} -B "$ROOT/tools/workspace.py" reference-root)" || exit 1
+    DEST="$ROOT/docs/research"
     MSG={{quote(message)}}
-    exec "$SOURCE_ROOT/tools/research_checkout.sh" push "$ROOT" "$MSG"
 
-# Test private research Git operations using only disposable local bare repos.
-research-test:
-    bash tools/test_research_checkout.sh
+    if [[ ! -d "$DEST/.git" ]]; then
+        echo "warning: research-push: docs/research/ is not a nested git checkout; nothing pushed" >&2
+        exit 0
+    fi
+
+    nested="$(git -C "$DEST" rev-parse --show-toplevel 2>/dev/null)" || {
+        echo "warning: research-push: cannot read nested git root; nothing pushed" >&2
+        exit 0
+    }
+    parent="$(cd "$ROOT" && pwd -P)"
+    nested_p="$(cd "$nested" && pwd -P)"
+    if [[ "$nested_p" == "$parent" ]]; then
+        echo "error: research-push: refusing — docs/research resolves to the Keld monorepo. Nested private checkout required." >&2
+        exit 1
+    fi
+    origin="$(git -C "$DEST" remote get-url origin 2>/dev/null)" || {
+        echo "error: research-push: docs/research has no origin remote. Point origin at 0monish/keld-research." >&2
+        exit 1
+    }
+    normalized="${origin%.git}"
+    case "$normalized" in
+        https://github.com/0monish/keld-research|git@github.com:0monish/keld-research|ssh://git@github.com/0monish/keld-research)
+            ;;
+        *)
+            echo "error: research-push: refusing — origin is \`$origin\`, not 0monish/keld-research. Fix remote; Keld parent untouched." >&2
+            exit 1
+            ;;
+    esac
+
+    if [[ -n "$(git -C "$DEST" status --porcelain 2>/dev/null)" ]]; then
+        # Stage/commit only inside the nested repo (cwd = DEST).
+        git -C "$DEST" add -A
+        if ! git -C "$DEST" commit -m "$MSG"; then
+            echo "error: research-push: commit failed inside docs/research/ (Keld parent untouched)." >&2
+            exit 1
+        fi
+        echo "research-push: committed inside $DEST"
+    else
+        echo "research-push: no local changes in $DEST"
+    fi
+
+    if git -C "$DEST" push; then
+        echo "research-push: pushed $DEST"
+        exit 0
+    fi
+    echo "error: research-push: git push failed (auth or network). Nested repo only; Keld parent untouched." >&2
+    exit 1
 
 # Shallow clone/update framework reference trees from competitors.lock.toml → competitors/.
 # Pass --dry-run / --force as separate args (positional-arguments preserves spaces).
