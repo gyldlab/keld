@@ -1,6 +1,12 @@
 # Spec: app-declared sendSync reply mirrors
-Status: draft
-Linear: GH-1375 (#517) · Owner: Monish Khandelwal · Updated: 2026-11-06
+
+- Status: draft
+- Tracker: GH-1375
+- Owner: Monish Khandelwal (approval pending)
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
+
+Linear: GH-1375 (#517)
 
 ## 1. Goal & non-goals
 
@@ -17,11 +23,12 @@ This draft supplies the missing contract and blockers; it is not approval or pro
 - [GH1375](https://github.com/gyldlab/keld/issues/1375) owns the mirror proposal and declared divergence.
 - [GH548 decision](https://github.com/gyldlab/keld/issues/548#issuecomment-6556349025) keeps undeclared channels on typed synchronous failure.
 - [GH549 decision](https://github.com/gyldlab/keld/issues/549#issuecomment-6556337180) separates unsubscribe, mirrored local return and computed citation shapes.
-- [Architecture 02](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/02-ipc.md) §§1,5,7 governs existing carriage and lifetime.
-- [Architecture 03](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md) governs default-deny host authority.
-- [Architecture 04](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/04-electron-compat.md) §§3,4 describes app quirks and honest divergence.
-- [Current bridge](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/macos_bridge.rs) has no mirror or qualified first-script seed mechanism.
-- [GH540 contract](https://github.com/gyldlab/keld/blob/16b00a2e388449c4525a30913937bc2f6e11c472/docs/specs/gh540-compat-ipc.md) owns quotas, document routing, physical release and ordered invalidation.
+- [Architecture 02](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/02-ipc.md) §§1,5,7 governs existing carriage and lifetime.
+- [Architecture 03](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/03-security.md) governs default-deny host authority.
+- [Architecture 04](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/04-electron-compat.md) §§3,4 describes app quirks and honest divergence.
+- [Current bridge](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-wv/src/wkwebview/macos_bridge.rs) carries named Send and events but no mirror or qualified first-script seed mechanism.
+  The [original preload runtime](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/packages/@keld/electron/src/preload-runtime.ts) has no sendSync.
+- [GH540 contract](https://github.com/gyldlab/keld/blob/16b00a2e388449c4525a30913937bc2f6e11c472/docs/specs/gh540-compat-ipc.md) is a draft that did not land; [GH-545](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/gh545-document-sized-messages.md) (implementing) owns the shipped value limit and queues.
 - [GH542 binding](https://github.com/gyldlab/keld/blob/c889a0f054b89de9b838a1a3451238cf638f86e2/docs/specs/gh542-native-document-dual-world-binding.md) owns host-authenticated document identity.
 - [GH467 publication](https://github.com/gyldlab/keld/blob/b8b15392cce51fbf848f5a47841250100df7535f/docs/specs/gh467-contextbridge-ipcrenderer.md) remains gated on secure first-inline publication.
 - [Electron v44.4.5 sendSync](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/ipc-renderer.md) is the synchronous-reply reference.
@@ -34,73 +41,137 @@ Source correction: the provider broadcasts command: update with a changed option
 It does not push the complete configuration snapshot. The store re-fetches it. A mirror therefore needs an authoritative
 refresh capture before forwarding the invalidation; copying that event payload cannot implement this feature.
 
-GH541/GH552 own exact channel grants; GH543 delivery; GH545 larger payload evidence; GH399 same-task cross-world return;
+GH541/GH552 own exact channel grants; GH543 delivery; GH545 payload limits (8 MiB per value at this pin); GH399 same-task cross-world return;
 GH592 may propose declarations but is optional for a hand-authored artifact.
 No pending predecessor approval or architecture amendment is transferred by this draft.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
 ### AC-1: Declaration selects behavior without granting authority
 
-Only an exact, validated app declaration selects a mirror. The guard never reads that declaration.
-Undeclared, disabled, unsupported or unavailable channels throw synchronously under GH548.
-Similar-prefix channels, page-forged declarations and unapproved argument shapes cannot select another snapshot.
+- **Given:** an app declaration set
+- **When:** the page calls sendSync
+- **Then:** Only an exact, validated app declaration selects a mirror. The guard never reads that declaration.
+  Undeclared, disabled, unsupported or unavailable channels throw synchronously under GH548. Similar-prefix
+  channels, page-forged declarations and unapproved argument shapes cannot select another snapshot.
+- **Negative control:**
+  - **Single fault:** Permit prefix declaration match.
+  - **At-risk precondition:** A similar-prefix channel is declared.
+  - **Expected RED:** The undeclared call selects a snapshot or causes a privileged effect.
 
 ### AC-2: The first page script sees an authoritative seed
 
-The unmodified preload and config store construct synchronously from a snapshot captured from the actual main listener's returnValue.
-An independent main-side value/digest and first-inline page result are deep-equal.
-The capture uses the approved host-minted sender/document policy and only declared channels.
-No fake committed senderFrame, page-provided snapshot or async Promise can satisfy this criterion.
+- **Given:** a declared channel with a real main listener
+- **When:** the first page script reads the store
+- **Then:** The unmodified preload and config store construct synchronously from a snapshot captured from the
+  actual main listener's returnValue. An independent main-side value/digest and first-inline page result are
+  deep-equal. The capture uses the approved host-minted sender/document policy and only declared channels. No fake
+  committed senderFrame, page-provided snapshot or async Promise can satisfy this criterion.
+- **Negative control:**
+  - **Single fault:** Seed from page-supplied data.
+  - **At-risk precondition:** The page also offers its own snapshot data.
+  - **Expected RED:** The first-inline digest differs from the main-side digest.
 
 ### AC-3: Invalidation refresh precedes application listeners
 
-Change a main-side config value, emit config-provider update, then read inside the first page event listener.
-The read sees an authoritative snapshot captured for that admitted refresh, never the update payload or the previous value.
-Two refreshes retain their logical order; an old delayed capture cannot overwrite a newer snapshot.
-The existing event payload is still delivered unchanged after the mirror state is applied.
+- **Given:** a mirror with a seeded value
+- **When:** main changes it and emits config-provider update
+- **Then:** Change a main-side config value, emit config-provider update, then read inside the first page event
+  listener. The read sees an authoritative snapshot captured for that admitted refresh, never the update payload or
+  the previous value. Two refreshes retain their logical order; an old delayed capture cannot overwrite a newer
+  snapshot. The existing event payload is still delivered unchanged after the mirror state is applied.
+- **Negative control:**
+  - **Single fault:** Dispatch event before mirror apply.
+  - **At-risk precondition:** Two refreshes are in flight with held completion barriers.
+  - **Expected RED:** The first listener reads stale state, or an old capture overwrites a newer one.
 
 ### AC-4: Reads remain synchronous and local
 
-An admitted get-config read returns the selected snapshot or property in the same task.
-No native call, host request, filesystem read or Promise is created by that read.
-Snapshot objects follow the approved value-copy policy; mutation of one returned object cannot silently rewrite authoritative mirror state.
+- **Given:** an admitted get-config read
+- **When:** the page reads it
+- **Then:** An admitted get-config read returns the selected snapshot or property in the same task. No native call,
+  host request, filesystem read or Promise is created by that read. Snapshot objects follow the approved value-copy
+  policy; mutation of one returned object cannot silently rewrite authoritative mirror state.
+- **Negative control:**
+  - **Single fault:** Return a Promise or shared mutable snapshot.
+  - **At-risk precondition:** A host-call counter is observed.
+  - **Expected RED:** The read returns a Promise, calls the host or mutates mirror state.
 
 ### AC-5: Write-through remains ordinary guarded IPC
 
-An approved set-config-single pattern sends its original arguments through the normal el:config-provider route.
-The main listener sees the actual write only if the grant passes. The local optimistic value is a declared divergence, not success evidence.
-A later authoritative refresh reconciles the mirror. Denial, failure or retirement cannot leave an optimistic overlay labeled confirmed.
+- **Given:** a declared write pattern
+- **When:** the page calls set-config-single
+- **Then:** An approved set-config-single pattern sends its original arguments through the normal
+  el:config-provider route. The main listener sees the actual write only if the grant passes. The local optimistic
+  value is a declared divergence, not success evidence. A later authoritative refresh reconciles the mirror.
+  Denial, failure or retirement cannot leave an optimistic overlay labeled confirmed.
+- **Negative control:**
+  - **Single fault:** Treat quirk as an el: grant.
+  - **At-risk precondition:** The el: grant for the channel is absent.
+  - **Expected RED:** The main handler runs or the overlay is labeled confirmed.
 
 ### AC-6: Missing or oversize seed fails before a false-ready page
 
-No listener, capture exception, unsupported value, absent identity barrier or oversize snapshot prevents mirror readiness.
-The system produces the approved bounded diagnostic and does not start the page with a fabricated empty/default config.
-It neither truncates nor silently drops the update while promising mirror-before-listener behavior.
+- **Given:** no listener, a capture exception, an unsupported value or an oversize snapshot
+- **When:** the window starts
+- **Then:** No listener, capture exception, unsupported value, absent identity barrier or oversize snapshot
+  prevents mirror readiness. The system produces the approved bounded diagnostic and does not start the page with a
+  fabricated empty/default config. It neither truncates nor silently drops the update while promising
+  mirror-before-listener behavior.
+- **Negative control:**
+  - **Single fault:** Truncate oversize snapshot and mark ready.
+  - **At-risk precondition:** The snapshot is one byte above the limit.
+  - **Expected RED:** The page starts with a default or truncated config.
 
 ### AC-7: Retirement prevents stale state and callbacks
 
-Navigate, destroy, revoke the role or close the link during seed/refresh/write.
-Old captures, queued events and optimistic overlays cannot mutate the successor mirror.
-Physical buffers remain charged until the owning queue proves release; logical invalidation alone is not a refund.
+- **Given:** a seed, refresh or write in flight
+- **When:** the document or role retires
+- **Then:** Navigate, destroy, revoke the role or close the link during seed/refresh/write. Old captures, queued
+  events and optimistic overlays cannot mutate the successor mirror. Physical buffers remain charged until the
+  owning queue proves release; logical invalidation alone is not a refund.
+- **Negative control:**
+  - **Single fault:** Install delayed old seed into successor.
+  - **At-risk precondition:** A delayed old capture completes after the successor exists.
+  - **Expected RED:** The successor mirror changes or charge drops early.
 
 ### AC-8: Staleness and optimistic return values are separate cells
 
-Qualify the observed interval between a main change and its admitted refresh as a declared staleness divergence.
-Separately record optimistic write return and unmodified preload return behavior.
-The preload config.set discards the sendSync result; the store's setConfigValue returns it. Do not claim both return true to their caller.
+- **Given:** the unmodified preload and store
+- **When:** config.set and setConfigValue run
+- **Then:** Qualify the observed interval between a main change and its admitted refresh as a declared staleness
+  divergence. Separately record optimistic write return and unmodified preload return behavior. The preload
+  config.set discards the sendSync result; the store's setConfigValue returns it. Do not claim both return true to
+  their caller.
+- **Negative control:**
+  - **Single fault:** Manufacture true from preload's void wrapper.
+  - **At-risk precondition:** Both return positions are observed.
+  - **Expected RED:** The two results are reported as the same.
 
 ### AC-9: Computed synchronous citation channels stay unsupported
 
-The pinned citeproc-provider get-citation-sync shape has no declared cacheable snapshot rule.
-It fails synchronously with an explicit asynchronous migration fix.
-A working configuration mirror cannot qualify computed citation results or workflows that exercise them.
+- **Given:** the citeproc-provider get-citation-sync shape
+- **When:** it is called
+- **Then:** The pinned citeproc-provider get-citation-sync shape has no declared cacheable snapshot rule. It fails
+  synchronously with an explicit asynchronous migration fix. A working configuration mirror cannot qualify computed
+  citation results or workflows that exercise them.
+- **Negative control:**
+  - **Single fault:** Reuse unrelated cached value.
+  - **At-risk precondition:** A configuration mirror is ready.
+  - **Expected RED:** The call returns a value instead of failing.
 
 ### AC-10: Capacity and authorization controls independently fail
 
-A denied write reaches no main handler even when its mirror declaration and payload are valid.
-A valid granted path works. A maximum admitted snapshot works, while maximum-plus-one fails before excess framework retention.
-All snapshot, pending refresh and optimistic-write state stays within approved per-document and aggregate budgets.
+- **Given:** a valid mirror declaration
+- **When:** a denied write and a maximum-plus-one snapshot are tried
+- **Then:** A denied write reaches no main handler even when its mirror declaration and payload are valid. A valid
+  granted path works. A maximum admitted snapshot works, while maximum-plus-one fails before excess framework
+  retention. All snapshot, pending refresh and optimistic-write state stays within approved per-document and
+  aggregate budgets.
+- **Negative control:**
+  - **Single fault:** Treat quirk as an el: grant.
+  - **At-risk precondition:** The declaration and payload are otherwise valid.
+  - **Expected RED:** The denied handler runs or the oversize snapshot is retained.
 
 ## 4. Design
 
@@ -182,9 +253,11 @@ Keep permission checks in the guard and lifecycle/physical charges in their exis
 Do not implement a synchronous carrier, arbitrary citation cache, separate native link, app-specific Zettlr handler replacement,
 migration write mode or a new product scoring denominator. This PR edits only this specification.
 
-## 6. Tasks (each ≈ one PR; ordered; no placeholders — vertical slices only)
+## 6. Tasks
 
 ### T-1: Approve declaration, seed identity and capture semantics
+
+- **Blocked by:** none
 
 Build failing fixtures around the real pinned listener and first-inline store.
 Select a qualified identity/publication policy and precise returnValue capture rules for AC-1/AC-2/AC-6.
@@ -192,25 +265,33 @@ No mirror runtime may be enabled while that decision remains open.
 
 ### T-2: Seed and read a bounded authoritative snapshot
 
+- **Blocked by:** T-1
+
 Implement the approved barrier and bounded value/copy contract in existing owners.
 Prove first-script equality, synchronous local reads and typed oversize/unavailable failure for AC-2/AC-4/AC-6/AC-10.
 
 ### T-3: Apply ordered authoritative refreshes
+
+- **Blocked by:** T-2
 
 Connect actual invalidation events to main capture and mirror-before-listener delivery.
 Prove AC-3/AC-7 using reordered capture completion, navigation and independent native release barriers.
 
 ### T-4: Add guarded optimistic write reconciliation
 
+- **Blocked by:** T-2
+
 Implement only the approved write grammar and bounded overlay lifecycle.
 Prove AC-5/AC-8/AC-10 with denial, delayed refresh and overlapping update controls; preserve preload/store return differences.
 
 ### T-5: Publish narrow native compatibility evidence
 
+- **Blocked by:** T-2, T-3, T-4
+
 Qualify macOS first-script seed, update order, staleness and unsupported citation cells for AC-8/AC-9.
 Record actual source/runtime/profile/grants and retain other engines or workflows as unknown.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
 | Criteria | Independent witness | Single mutation that must fail |
 | --- | --- | --- |
@@ -241,7 +322,7 @@ Local reads avoid a new host request but snapshot capture, copies and refreshes 
 Measure full config size, peak overlap, refresh frequency and retained overlays before choosing limits.
 No latency claim or memory ceiling is made without the approved profile and actual owner census.
 
-## 10. Open questions
+## 10. Open questions, blockers & unknowns
 
 - GH1375/GH542/GH484 owners: resolve real senderFrame identity versus pre-load seeding and demonstrate a first-script barrier.
 - API owner: approve finite declaration/key grammar and multi-listener/returnValue capture policy.
