@@ -43,12 +43,12 @@ FACT: Shared documents remain separate approval inputs:
 - Navigation owner: #1192 `docs/specs/gh542-native-document-dual-world-binding.md:69@c889a0f054b89de9b838a1a3451238cf638f86e2`.
 - Exact grants: #1123 `docs/specs/gh541-channel-grants-navigation.md:190@3b879e40ff33aaf1b27ef49153f5e97aeb50cc68`.
 - Codec owner: `docs/specs/gh544-endpoint-value-codec/index.md:11`.
-- Transport: `crates/keld-ipc/src/compat_control.rs:59` and `docs/specs/gh545-document-sized-messages.md:3`.
+- Transport: `crates/keld-ipc/src/compat_control.rs:59` and `docs/specs/gh545-document-sized-messages.md:11`.
 
 FACT: Related macOS drafts are on main. They do not approve Linux behavior.
 
 - Load completion: `docs/specs/gh459-macos-webcontents-navigation.md:11`.
-- Evaluation envelope, caps and lifetime: `docs/specs/gh462-completion-backed-evaluation.md:177`.
+- Evaluation envelope, caps and lifetime: `docs/specs/gh462-completion-backed-evaluation.md:176`.
 - Navigation vocabulary: `docs/specs/gh538-macos-navigation-vocabulary.md:11`.
 
 FACT: [GH-459](https://github.com/gyldlab/keld/issues/459) owns facade load events.
