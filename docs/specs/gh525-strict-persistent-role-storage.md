@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-525
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Program reference: GH-517. Exact contract approval is pending.
-Publication: grouped future implementation pack; documentation only, do not merge.
+Publication: documentation only. Merging this draft approves no implementation.
 
 ## 1. Goal & non-goals
 
@@ -15,28 +15,32 @@ system denies access outside that role's reviewed authority. Keep stable applica
 webview profile storage.
 
 No import of existing Electron data, automatic migration/deletion, node:fs proxy, new app.fs.* grant, browser-profile
-relocation or new claim of Strict qualification. The issue remains parked for implementation; the user has authorized this
-future specification only.
+relocation or new claim of Strict qualification. `userData` is never an `app.fs.*` grant scope. The issue remains parked
+for implementation.
 
 ## 2. Spec refs
 
 - [Owning issue GH-525](https://github.com/gyldlab/keld/issues/525); current public owner decisions remain authoritative.
-- [KEL-78 role containment owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel78-strict-profile-sandbox.md).
-- [Current Linux role-root validation and mount](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-runtime/src/linux_strict.rs).
-- [Runtime boundary rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-runtime/AGENTS.md).
-- [Validated identity and browser-store owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel135-persistent-profile-identity.md).
+- KEL-78 role containment owner: `docs/specs/kel78-strict-profile-sandbox.md`.
+- Current Linux role-root validation and mount: `crates/keld-runtime/src/linux_strict.rs:109-135`.
+- Runtime boundary rules: `crates/keld-runtime/AGENTS.md`.
+- Validated identity and browser-store owner: `docs/specs/kel135-persistent-profile-identity.md`.
 - [Host app-facts owner](https://github.com/gyldlab/keld/blob/c2dd2ff53767adf20dc0e91d276310095fe31acf/docs/specs/gh452-app-session-facts.md).
 - [App path overrides](https://github.com/gyldlab/keld/blob/2b5a4f978d84ebd7ddcbda3fb1c69c8a602bb731/docs/specs/gh522-app-path-overrides.md).
 - [Explicit Linux profile qualification](https://github.com/gyldlab/keld/blob/62653e00c951570565728db1d8527f93e607c935/docs/specs/gh1128-linux-profile-qualification.md).
 - [Explicit Windows profile qualification](https://github.com/gyldlab/keld/blob/62653e00c951570565728db1d8527f93e607c935/docs/specs/gh1187-windows-profile-qualification.md).
 
 Verified source baseline: KEL-78 owns reviewed role-private storage and forbids using a broker grant as proof of raw syscall
-containment. Current LinuxStrictProfile validates a role_root and bind-mounts it at /app; that existing mount is not evidence
-of persistence across stage cleanup. KEL-135 separately owns Host-selected webview stores and validated app identity. GH522
-path overrides do not move those stores. No real persistent-role-root probe ran in this session.
+containment. FACT: LinuxStrictProfile validates a role_root and bind-mounts it at /app
+(`crates/keld-runtime/src/linux_strict.rs:375-378`). The no-flag host puts that root at `.keld-primary` inside the launch
+stage (`crates/keld-core/src/app_session.rs:4674`), so it is not persistent storage. FACT: the Host `userData` fact on main
+is macOS application-support plus the app name (`crates/keld-core/src/app_session/launch_facts.rs:417-429`). It is a
+Legacy-style path, and apps with the same name share it. The Host delivers no `logs` path. KEL-135 separately owns
+Host-selected webview stores and validated app identity. GH522 path overrides do not move those stores. No real
+persistent-role-root probe exists.
 
-The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
-predecessor approval.
+The proposed contract below is future work. It changes no runtime boundary and grants no implementation or predecessor
+approval.
 
 ## 3. Acceptance criteria
 
@@ -157,8 +161,10 @@ macOS candidate: the actually admitted signed role's OS-provided private contain
 application-support area and logs inside that same private authority. Windows candidate: a Host-validated per-user
 LocalAppData Keld role-data namespace, with a dedicated app/role leaf whose ACL admits only the approved Host and role
 identities. Linux candidate: a Host-validated absolute per-user data root with the same stable namespace, mounted at an
-approved private child path. These are candidate selectors, not verified APIs or current qualified locations; T-1 must name
-exact native selectors, leaf encoding and child-visible paths in the KEL-78 amendment.
+approved private child path. The current Linux validator requires a current-user directory with mode `0o700` beneath an
+owner-private parent (`crates/keld-runtime/src/linux_strict.rs:114-117`). These are candidate selectors, not verified APIs
+or current qualified locations; T-1 must name exact native selectors, leaf encoding and child-visible paths in the KEL-78
+amendment.
 
 ### 4.3 Persist data independently of /app staging
 
@@ -174,7 +180,8 @@ Before spawning the role, the Host creates or opens only the approved identity-b
 filesystem owner. Validate ancestors, actual owner/ACL/mode and an identity/version marker where the platform contract uses
 one. Refuse collisions and hostile replacement before exposing the root. Pass the child-visible path through GH452/GH570 fact
 ownership only after profile admission. If preparation fails, no partial path fact claims usable storage and no broad
-fallback is selected.
+fallback is selected. The role can write everything inside its root. The Host MUST NOT trust a marker, link or file there
+to admit an identity or to choose another path.
 
 ### 4.5 Raw access is the positive control
 
@@ -202,9 +209,6 @@ forfeits containment. No user's existing data is moved, imported or erased by ge
 Future implementation is a coordinated KEL-78 storage/profile amendment with the existing identity/filesystem/facts and
 migration owners. This document owns requirements and handoff, not a second sandbox implementation. No change to KEL135
 stores, permission schema, OS default roots or another role's custody.
-
-This publication changes only `docs/specs/gh525-strict-persistent-role-storage.md` and related grouped-PR/issue handoffs.
-Shared architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
 ## 6. Tasks
 
@@ -241,16 +245,7 @@ AC-3 and AC-7 record identity and content across stage deletion and clean relaun
 separate role declarations. AC-5 forces path replacement before native admission. AC-6 independently inspects the frozen
 profile and store identity. AC-8 observes owned process/handle retirement without deleting persistent data. AC-9 compares exact
 profile-specific report output. AC-10 checks the attached evidence for each exact package/runtime/profile tuple.
-All native runs remain unperformed.
-
-Each acceptance criterion has its own observable and negative control above. Documentation verification covers all ten
-sections, source-versus-proposal wording, file limits and exact GitHub readback. GitHub CI belongs to the exact published
-head. Native/runtime/conformance/OS outcomes remain unrun until the implementing owner executes them; green documentation
-checks do not prove those outcomes.
-
-The user restricted this session to GitHub. Local `just ci`, hooks and machine session-closeout were not run. Official
-immutable upstream GitHub sources are used where relevant; Context7 was not used under that source restriction. No
-external-machine or native receipt is fabricated.
+All native runs remain unperformed. A documentation check proves no native, runtime or OS outcome.
 
 ## 8. Review gates triggered
 
@@ -270,7 +265,8 @@ existing filesystem owner; do not claim performance or OS containment from this 
 The following questions block implementation.
 
 1. Approve a KEL-78 amendment naming exact persistent per-user selectors, identity encoding and child-visible layout for
-every supported OS.
+every supported OS. State what a dev or unsigned boot does. KEL-135 gives webview stores no persistent identity there
+(`docs/specs/kel135-persistent-profile-identity.md:236`). State which validated identity Linux uses.
 
 2. Resolve current Linux /app staging versus persistent submount ownership, including stage-cleanup safety; qualify macOS
 container and Windows LPAC ACL behavior separately.
@@ -282,6 +278,3 @@ Confirm that a later admitted relaunch reads the marker written before the confl
 
 4. Keep implementation parked until scheduled and attach real raw-access/relaunch/isolation evidence before any Strict
 support claim.
-
-Independent review must cover the final published revision. Every remaining owner/native gate stays explicit; this document
-is not a completed feature.

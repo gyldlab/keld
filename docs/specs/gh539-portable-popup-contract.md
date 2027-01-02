@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-539
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Program reference: GH-517. Exact contract approval is pending.
-Publication: grouped future implementation pack; documentation only, do not merge.
+Publication: documentation only. Merging this draft approves no implementation.
 
 ## 1. Goal & non-goals
 
@@ -21,16 +21,19 @@ remains the shared popup-policy owner.
 
 - [Owning issue GH-539](https://github.com/gyldlab/keld/issues/539); current public owner decisions remain authoritative.
 - [Shared popup handler and policy owner](https://github.com/gyldlab/keld/issues/461#issuecomment-6026134489).
-- [Current explicit Windows rejection](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/webview2/guarded_navigation.rs).
-- [Current Windows engine](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/webview2/mod.rs).
-- [Current Linux engine](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/webkitgtk/mod.rs).
-- [Native boundary rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/AGENTS.md).
-- [Linux navigation/evaluation contract](https://github.com/gyldlab/keld/blob/aaafcbfe69e29ff5ca68bdc9093eea1af85f40cc/docs/specs/gh1126-linux-webcontents-navigation-eval.md).
+- Current explicit Windows rejection: `crates/keld-wv/src/webview2/guarded_navigation.rs:141-157`.
+- Current Linux engine: `crates/keld-wv/src/webkitgtk/mod.rs`.
+- Native boundary rules: `crates/keld-wv/AGENTS.md:18`.
+- Linux navigation/evaluation contract (draft): `docs/specs/gh1126-linux-webcontents-navigation-eval.md:231`.
 - [Windows navigation/evaluation contract](https://github.com/gyldlab/keld/blob/aa00b50ecafa7454bc950f7f8487cc28a68df186/docs/specs/gh1185-windows-file-origin.md).
-- [Shared Host window identity](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh531-window-registry-close-state-machine.md).
+- Shared Host window identity: `docs/specs/gh531-window-registry-close-state-machine.md`.
 - [Electron setWindowOpenHandler and did-create-window](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/web-contents.md).
 - [Electron child option inheritance](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/window-open.md).
 - [Electron created-child lifetime implementation](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/lib/browser/guest-window-manager.ts).
+- [WebView2 NewWindowRequested arguments](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2newwindowrequestedeventargs),
+  retrieved 2027-01-02.
+- WebKitGTK [`create`](https://webkitgtk.org/reference/webkit2gtk/stable/signal.WebView.create.html) and
+  [`decide-policy`](https://webkitgtk.org/reference/webkit2gtk/stable/signal.WebView.decide-policy.html) signals, retrieved 2027-01-02.
 
 Verified source baseline: Current Windows GuardInstalled construction installs a NewWindowRequested handler that sets
 Handled(true) without a NewWindow; Keld's source records this as deny-all. It does not invoke a Bun application handler.
@@ -38,8 +41,12 @@ GH1126's first Linux slice explicitly excludes popup creation; GH1185 retains de
 from its navigation premise. An engine showing no extra window therefore does not prove the target handler or allowed-child
 path.
 
-The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
-predecessor approval.
+FACT: Keld's Linux backend installs no popup handler (`crates/keld-wv/src/webkitgtk/mod.rs`).
+FACT, documented and not measured: Windows deny does not give the page `null`. Microsoft says: "If set to `TRUE` and no
+`NewWindow` is set for `window.open`, the opened `WindowProxy` is for a testing window object and no window loads."
+
+The proposed contract below is future work. It changes no runtime boundary and grants no implementation or predecessor
+approval.
 
 ## 3. Acceptance criteria
 
@@ -80,10 +87,13 @@ Each binary criterion becomes a test. Apply only one fault per negative trial.
 - **Given:** A fully qualified about:blank allow.
 - **When:** A child is created.
 - **Then:** One Host-owned child uses the shared approved inherited webPreferences behavior, allowed non-web option overrides and zero inherited el: grants.
+  The child has Keld's permission, navigation and popup handlers before it loads content.
 - **Negative control:**
-  - **Single fault:** Apply override webPreferences to about:blank or copy the opener's channel grants.
-  - **At-risk precondition:** Use different inherited and override values. Check a denied child channel call separately.
-  - **Expected RED:** The inheritance/grant controls must independently fail.
+  - **Single fault:** In separate trials: apply override webPreferences to about:blank, copy the opener's channel grants, or
+    omit the child's permission handler.
+  - **At-risk precondition:** Use different inherited and override values. Check a denied child channel call and a denied child
+    permission request separately.
+  - **Expected RED:** The inheritance, grant and permission controls must independently fail.
 
 ### AC-5: Roll back incomplete child creation
 
@@ -109,11 +119,13 @@ Each binary criterion becomes a test. Apply only one fault per negative trial.
 
 - **Given:** The approved per-engine decision/pending limit.
 - **When:** The limit or deadline is exceeded.
-- **Then:** Refuse before new reservations and retain native resources until their completion/release is proven.
+- **Then:** Refuse before new reservations and retain native resources until their completion/release is proven. Each refusal is
+  explicit to the engine before release.
 - **Negative control:**
-  - **Single fault:** Drop accounting on caller rejection while a native deferral or callback still retains the popup request.
-  - **At-risk precondition:** Keep a native request live past caller rejection. Observe the reservation independently.
-  - **Expected RED:** The reservation count falls before release.
+  - **Single fault:** In separate trials: drop accounting on caller rejection while a native request is retained, or release the
+    request without an explicit refusal.
+  - **At-risk precondition:** Keep a native request live past caller rejection. Observe the reservation and window census independently.
+  - **Expected RED:** The reservation count falls before release, or the engine default opens a window.
 
 ### AC-8: Verify actual popup linkage and ordering
 
@@ -173,19 +185,26 @@ fail-closed behavior on partial handler installation. Linux must qualify the act
 install it through the existing media/construction owner. Do not assume an absent handler or default return is a complete
 intercepted handler path. Malformed/optional native fields must be handled without panics before an app handler is called.
 
+Both engines have a default that allows. WebView2 opens a popup when `Handled` stays `FALSE` and no `NewWindow` is set. Set
+`Handled` before a deferral or a fallible step. WebKitGTK applies `use` when a retained policy decision is released without a
+choice. Call `ignore` before that release.
+
 ### 4.3 Timing feasibility is a blocking contract
 
 The shared policy asks for an app handler before native child admission; that handler runs in Bun, while the native callback
 has platform-specific return/deferral requirements. T-1 must qualify a supported bounded deferral or an owner-approved
 synchronous arrangement for each engine. No blocking UI wait, undocumented nested event loop, forged early handler result or
-speculative unregistered child is allowed. If a correct route cannot be proved, retain deny-all with an explicit unsupported
+speculative unregistered child is allowed. Documented inputs for T-1: a deferred WebView2 request already gives the opener a
+`WindowProxy` for an un-navigated window. WebKitGTK `create` must return the view or `NULL` from the signal handler;
+`decide-policy` can decide later. Whether `window.open` reaches `decide-policy` first is UNKNOWN. If a correct route cannot be proved, retain deny-all with an explicit unsupported
 handler/allow row; do not label that as full compatibility.
 
 ### 4.4 Native child creation and linkage
 
 After current-document checks and the final guard-and-app decision, the Host mints one child through the existing window
 owner and uses the engine's required related-view/controller configuration. Application URL/features/options remain untrusted
-input. about:blank uses the shared approved inheritance rule; it does not clone channel grants. Only after native ownership
+input. A WebView2 `NewWindow` must use the opener's environment and profile and must not have navigated. about:blank uses the
+shared approved inheritance rule; it does not clone channel grants. Only after native ownership
 commits may did-create-window be emitted. The real page's WindowProxy and opener semantics need an independent per-engine
 oracle, not an inference from a new visible window.
 
@@ -208,7 +227,8 @@ a replacement document.
 
 Keep Windows deny-all as the fallback until the new shared contract and native route are approved. Treat Linux native
 relation/return semantics as unqualified until actual engine evidence. Do not edit GH1185's no-opener proof premise silently:
-any allowed child must enter its native document/resource contract through an explicit owner amendment. Migrate the actual
+any allowed child must enter its native document/resource contract through an explicit owner amendment. The per-engine
+contract states what `window.open` returns on deny, and records a difference from Electron as a divergence. Migrate the actual
 handler, Host creation, facade events and per-engine conformance cells together. No shim-only supported result.
 
 ### 4.8 Already-created child and opener lifetime
@@ -235,9 +255,6 @@ source-only event semantics are not a per-engine native pass.
 Future changes are confined to shared-policy projection, the existing Windows/Linux native popup hooks and current
 Host/facade child creation owners. Native navigation/eval, profile stores, grants, schema allocation and permanent Electron
 facades retain their owners. No raw page-native endpoint or broadened grant is introduced.
-
-This publication changes only `docs/specs/gh539-portable-popup-contract.md` and related grouped-PR/issue handoffs. Shared
-architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
 ## 6. Tasks
 
@@ -273,19 +290,12 @@ AC-1 observes a harmless real guarded side effect from the original handler whil
 native decision, native object counts, Host registry and events separately. AC-4 uses literal expected option values and a
 real denied child channel call. AC-5 faults every native creation handoff. AC-6 forces old-response delivery after
 navigation/destruction. AC-7 counts retained native objects beyond caller retirement. AC-8 observes the actual page WindowProxy
-plus a linked child operation. AC-9 separates model and engine results. All native execution is unrun in this session. AC-10 and AC-11
+plus a linked child operation. AC-9 separates model and engine results. All native execution is unrun. AC-10 and AC-11
 use an already-created child, then separately retire the opener or child and observe native/registry objects plus
 relationship registrations. The pending-decision stale fixture cannot substitute for these lifetime tests; default and
 outlivesOpener arms remain separately gated.
 
-Each acceptance criterion has its own observable and negative control above. Documentation verification covers all ten
-sections, source-versus-proposal wording, file limits and exact GitHub readback. GitHub CI belongs to the exact published
-head. Native/runtime/conformance/OS outcomes remain unrun until the implementing owner executes them; green documentation
-checks do not prove those outcomes.
-
-The user restricted this session to GitHub. Local `just ci`, hooks and machine session-closeout were not run. Official
-immutable upstream GitHub sources are used where relevant; Context7 was not used under that source restriction. No
-external-machine or native receipt is fabricated.
+A documentation check proves no native, runtime or OS outcome.
 
 ## 8. Review gates triggered
 
@@ -319,6 +329,3 @@ publishing support.
 5. GH461/GH531 and platform owners must approve the created-child relationship, exact native opener-retirement signal and
 source destroy-versus-close-veto behavior. outlivesOpener:true stays unsupported until independent child
 ownership/survival/cleanup are qualified.
-
-Independent review must cover the final published revision. Every remaining owner/native gate stays explicit; this document
-is not a completed feature.

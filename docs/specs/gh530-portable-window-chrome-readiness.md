@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-530
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Program reference: GH-517. Exact contract approval is pending.
-Publication: grouped future implementation pack; documentation only, do not merge.
+Publication: documentation only. Merging this draft approves no implementation.
 
 ## 1. Goal & non-goals
 
@@ -22,14 +22,17 @@ chrome tiering and hidden-source decisions.
 
 - [Owning issue GH-530](https://github.com/gyldlab/keld/issues/530); current public owner decisions remain authoritative.
 - [Linux adapter scope and residual boundary](https://github.com/gyldlab/keld/issues/1125).
-- [Windows window adapter](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh1188-windows-window-adapter.md).
-- [Merged Windows managed-window integration](https://github.com/gyldlab/keld/pull/1403); [current Windows product status](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/docs/engineering/product-status.md#L54) remains Partial.
+- Windows window adapter: `docs/specs/gh1188-windows-window-adapter.md`.
+- Approved Linux window adapter: `docs/specs/gh1125-linux-window-adapter.md:28-32` excludes chrome and hidden paint.
+- Windows managed windows (PR #1403): `docs/engineering/product-status.md:54` records them as Partial.
   This is not qualification of the residual chrome or hidden-readiness scope.
 - [Chrome decision and source gaps](https://github.com/gyldlab/keld/issues/395#issuecomment-6022075165).
 - [Hidden-paint experiment owner](https://github.com/gyldlab/keld/issues/394).
-- [Shared hidden-readiness correction](https://github.com/gyldlab/keld/blob/d110221dae48df373ea7a57368c3b09a08aedf6d/docs/specs/gh535-hidden-window-readiness.md).
-- [Current WebView2 implementation](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/webview2/mod.rs).
-- [Current GTK3/Wry implementation](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/webkitgtk/mod.rs).
+- macOS hidden readiness (GH-535, draft): `docs/specs/gh535-hidden-window-readiness.md`.
+- macOS chrome (GH-456): `docs/specs/gh456-macos-window-chrome.md:85` keeps Windows and Linux overlay rows `unknown`.
+- Window option triage: `docs/specs/gh531-window-registry-close-state-machine.md:1221-1228`.
+- Current WebView2 window build: `crates/keld-wv/src/webview2/view_build.rs:93-98`.
+- Current GTK3/Wry window build: `crates/keld-wv/src/webkitgtk/mod.rs:529`.
 - [Electron window options](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/structures/base-window-options.md).
 - [Electron readiness and overlay method](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/browser-window.md).
 - [Real Zettlr chrome consumer](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/service-providers/windows/set-window-chrome.ts).
@@ -41,8 +44,13 @@ Electron says ready-to-show never fires with paintWhenInitiallyHidden:false. The
 a GTK4 destination is not current implementation. The old GH395 packet's SDK/runtime/frameless claims still need current
 native qualification before tiering.
 
-The proposed contract below is future work. This publication changes no runtime boundary and grants no implementation or
-predecessor approval.
+FACT: a managed Windows window is built hidden, then always shown after navigation starts
+(`crates/keld-wv/src/webview2/view_build.rs:95` and `:332-333`). The facade options have no `show` or
+`paintWhenInitiallyHidden` (`packages/@keld/electron/src/types/browser-window.ts:2`). The Linux managed BrowserWindow
+adapter of GH-1125 has no implementation in `crates/keld-wv/src/webkitgtk`.
+
+The proposed contract below is future work. It changes no runtime boundary and grants no implementation or predecessor
+approval.
 
 ## 3. Acceptance criteria
 
@@ -50,7 +58,8 @@ predecessor approval.
 
 - **Given:** The approved per-engine option table.
 - **When:** The caller requests `frame`, `titleBarStyle` or `titleBarOverlay`.
-- **Then:** Each supported combination produces its specified native state. Unsupported combinations fail before partial success.
+- **Then:** Each supported combination produces its specified native state. Each unsupported combination gets the one outcome in
+  that table, a refusal or a recorded divergence with a diagnostic. Neither reports success.
 - **Negative control:**
   - **Single fault:** Accept every option into the JS mirror while leaving the decorated native window unchanged.
   - **At-risk precondition:** Use an approved option combination that requires a native change.
@@ -126,6 +135,7 @@ under the frozen mapping.
 - **Given:** A selected load-finished or rendering-opportunity fallback.
 - **When:** Evidence is published.
 - **Then:** It records the exact timing divergence. It does not infer a composited-frame or benchmark first-paint PASS.
+  A load-finished conformance cell is a `fail` with `intentional_divergence`, as in GH-535 AC-6.
 - **Negative control:**
   - **Single fault:** Label double `requestAnimationFrame` or load-finished as a measured composited frame in separate trials.
   - **At-risk precondition:** Use fallback observations that contain no composited-frame measurement.
@@ -153,7 +163,9 @@ replaced by this document.
 ### 4.2 Honest per-engine option table
 
 Freeze frame, hidden title style, overlay enablement, color, symbolColor, height, drag/no-drag regions and runtime changes
-separately. Evaluate each combination against the exact SDK/runtime/backend. A platform capability that supports drag does
+separately. Evaluate each combination against the exact SDK/runtime/backend. Zettlr sets `frame: false` with an overlay, so
+a refusal of that combination stops its window construction. Until the table is approved, GH-531 triage accepts these
+fields with one diagnostic. A platform capability that supports drag does
 not prove caption-button or Window Controls Overlay API/CSS parity. If only a subset is possible, approve a typed divergence
 with exact supported fields. Do not advertise Tier 1 from a frameless native window alone.
 
@@ -173,7 +185,8 @@ existing no-flash, focus and native handle-release rules during failed construct
 
 ### 4.5 Readiness source and one lifetime latch
 
-GH394 selects a qualified mechanism or an explicit timing divergence for each engine. Reuse the existing trusted
+GH394 selects a qualified mechanism or an explicit timing divergence for each engine. The latch, disabled-painting and
+source-binding rules match GH-535. Reuse the existing trusted
 native/document seam; do not create a page-authenticated paint reporter. Double requestAnimationFrame is a
 rendering-opportunity observation, not a composited-frame measurement. paintWhenInitiallyHidden:false suppresses
 ready-to-show. The one-shot latch belongs to Host window lifetime, survives navigation and is destroyed with the window. An
@@ -198,9 +211,6 @@ experiment ran in this session.
 Future work belongs in the existing Windows/Linux native adapters, shared captured options/facade rows and GH395/GH394
 approved sources. Do not edit macOS owners, shared close state, profile policy or scored first-paint definitions. No new
 native dependency or unsafe scope is authorized by this draft.
-
-This publication changes only `docs/specs/gh530-portable-window-chrome-readiness.md` and related grouped-PR/issue handoffs.
-Shared architecture, policy, generated contracts, implementations and other owners' documents are not edited.
 
 ## 6. Tasks
 
@@ -239,14 +249,7 @@ construction. AC-5 and AC-6 independently vary hidden-paint policy and explicit 
 reporter across navigation/destruction. AC-8 distinguishes source classes. AC-9 requires actual compositor/OS evidence; no fake
 signal or cross-platform transfer is accepted.
 
-Each acceptance criterion has its own observable and negative control above. Documentation verification covers all ten
-sections, source-versus-proposal wording, file limits and exact GitHub readback. GitHub CI belongs to the exact published
-head. Native/runtime/conformance/OS outcomes remain unrun until the implementing owner executes them; green documentation
-checks do not prove those outcomes.
-
-The user restricted this session to GitHub. Local `just ci`, hooks and machine session-closeout were not run. Official
-immutable upstream GitHub sources are used where relevant; Context7 was not used under that source restriction. No
-external-machine or native receipt is fabricated.
+No native run exists. A documentation check proves no native, runtime or OS outcome.
 
 ## 8. Review gates triggered
 
@@ -276,7 +279,4 @@ paintWhenInitiallyHidden:false exception.
 
 4. Qualify real Windows and Linux X11/Wayland behavior, including controls/accessibility and no-flash creation, without
 inferring results from macOS.
-
-Independent review must cover the final published revision. Every remaining owner/native gate stays explicit; this document
-is not a completed feature.
 
