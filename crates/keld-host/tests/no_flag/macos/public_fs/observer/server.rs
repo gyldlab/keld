@@ -31,7 +31,10 @@ impl Observation {
                 .reports
                 .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
                 .expect("actual page FS outcomes");
-            eprintln!("KELD_KEL140_OBSERVATION {report}");
+            eprintln!(
+                "KELD_KEL140_OBSERVATION stage={}",
+                crate::public_fs::observation_stage(&report)
+            );
             let click_start = report["phase"] == "page-click-start";
             journal.push(report);
             if click_start && !started {
@@ -277,7 +280,7 @@ impl ObserverServer {
                         self.send.send(report).expect("pending handler observation");
                     }
                 }
-                None => panic!("unexpected public FS observation route {path}"),
+                None => panic!("unexpected public FS observation route"),
             },
         }
     }

@@ -11,7 +11,10 @@
 
 // SAFETY policy: the LSA query and the release of its buffer are confined to this
 // module; callers receive copied values only.
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "reviewed Windows logon-session boundary described in the module proof above"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::fmt;

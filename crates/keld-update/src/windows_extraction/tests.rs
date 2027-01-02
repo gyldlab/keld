@@ -1,6 +1,9 @@
 //! Real Windows filesystem acceptance for the T3b extraction boundary.
 
-#![allow(unsafe_code)] // test-only Win32 mapping fixtures with local proofs
+#![allow(
+    unsafe_code,
+    reason = "test-only Win32 mapping fixtures with local proofs"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::fs::{self, File, OpenOptions};
@@ -50,7 +53,15 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let temp = tempfile::tempdir().expect("isolated extraction fixture");
+        Self::from_temp(
+            crate::tests::native_windows::native_install_tempdir()
+                .expect("isolated native extraction fixture"),
+        )
+    }
+
+    // The caller owns the location/principal choice; construction does not query
+    // a user-profile environment variable for an operator-supplied system root.
+    fn from_temp(temp: TempDir) -> Self {
         let mut identity = expected_identity();
         identity.install_mode = DirectInstallMode::PerUserDirect;
         identity.install_root = temp.path().join("install");
@@ -331,7 +342,8 @@ fn machine_copy_refuses_an_ordinary_process_before_readback() {
 #[ignore = "requires the reviewed operator helper to run this exact selector as LocalSystem"]
 fn system_copy_seals_before_final_writer_flush() {
     keld_guard::require_windows_system_token().expect("actual SYSTEM copy qualification");
-    let fixture = Fixture::new();
+    let fixture =
+        Fixture::from_temp(tempfile::tempdir().expect("isolated SYSTEM extraction fixture"));
     let source_path = fixture.source(b"payload");
     let mut source = open_source(&source_path).expect("locked source");
     let parent = cap_std::fs::Dir::open_ambient_dir(fixture.versions(), ambient_authority())
@@ -611,7 +623,15 @@ fn lpac_stage_mutation_child() {
 
 #[test]
 fn real_lpac_role_cannot_mutate_released_protected_stage() {
-    let fixture = Fixture::new();
+    // This per-user fixture exercises the real role in its ordinary Windows
+    // user environment. Do not inherit the workspace runner's scratch choice.
+    // Keep the private control and protected stage together in one fixture;
+    // extraction still performs its normal volume and protection admission.
+    let local =
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("current Windows LocalAppData"));
+    let fixture = Fixture::from_temp(
+        tempfile::tempdir_in(local).expect("isolated per-user extraction fixture"),
+    );
     let source = fixture.source(GOLDEN_TAR);
     let receipt = fixture.receipt(GOLDEN_TAR);
     let mut root = fixture
@@ -647,4 +667,17 @@ fn real_lpac_role_cannot_mutate_released_protected_stage() {
         &File::open(stage_path.join("tree/nest/one")).expect("protected file"),
     )
     .expect("file ACL unchanged");
+
+    // Explicitly verify physical cleanup instead of relying on TempDir's
+    // implicit Drop, which cannot report a failed Windows directory removal.
+    drop(stage_dir);
+    let fixture_path = fixture.temp.path().to_owned();
+    fixture
+        .temp
+        .close()
+        .expect("remove the per-user LPAC fixture after handle release");
+    assert!(
+        !fixture_path.exists(),
+        "LPAC fixture directory remains after successful cleanup"
+    );
 }
