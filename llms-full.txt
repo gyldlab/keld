@@ -2521,14 +2521,41 @@ workarounds.
 
 ## 6. Migration corpus (measurement harness)
 
-`corpus/` (separate repo, gitignored fixtures): electron-quick-start, a tray app, a
-multi-window editor, an sqlite app, a protocol-handler app, plus community submissions.
-Planned corpus CI will run an actual staged/installed application on named OS
+The proposed first-proof product family `electron-apps-v0` includes a pinned
+upstream Electron application (draw.io first), then other reviewed apps.
+Candidates are electron-quick-start, a tray app, a multi-window editor, an
+sqlite app, a protocol-handler app, and community submissions. App
+source is checked out by immutable commit with a recorded, content-addressed
+patch when necessary; source checkout and a developer-stage run are not
+installed-distribution evidence. Product manifests, denominators and receipt
+records belong in committed, registered `crates/keld-compat/fixtures/` corpora,
+not in a separate or untracked store. The authoritative record digest is
+SHA-256 of the exact committed corpus manifest bytes, not the app/Host/Bun
+executable digest (GH-532 rule 5).
+
+One `keld.compat.corpus/v1` manifest and KEL-74 denominator each have one
+`kind` (KEL-74 also supports `full_feature`). **For this proposed first-proof
+family**, the selected kinds are `install`, `activation`, and
+`primary_workflow`. The family uses separately admitted single-kind product
+partitions; a report grouping is not a mixed-kind scorer or a source of an
+aggregate percentage. Install stays `unknown` until KEL-141 proves a real
+prebuilt distribution. App activation, open, edit, save and dirty-close prompt
+require actual OS/app observations and Host-origin authenticated generation
+evidence (GH-587); emitted app text cannot establish admission or a workflow.
+The GH-532/566 validators reject nonempty product records without the X02-T5
+trusted product receipt reader. X02-T6 registers a product corpus id in both
+the code registry and scoreboard documentation only after its committed
+denominator, receipts and negative controls are independently qualified.
+
+Planned corpus CI will run an actual staged or installed application on named OS
 lanes with Host/UI/file evidence and a committed corpus ID before publishing
-operation results. `keld migrate` is currently reserved and
-`keld dev --headless --smoke` is not a live CLI contract; neither may be
-listed as a passing CI command or a compatibility-score trend. An evidenced
-compatibility regression is a P1.
+operation results. No such CI run exists today: `keld migrate` is reserved,
+`keld build` makes only a local macOS arm64 app, and `keld dev` has no headless
+or smoke mode. None of these may be listed as a passing CI command or a
+compatibility-score trend. An evidenced compatibility regression is a P1;
+missing, unqualified or dev-only evidence stays `unknown`. The proposed
+collector, operation oracles and owner boundaries are in the draft
+[GH-587 spec](../specs/gh587-electron-apps-v0-corpus-cells/index.md).
 
 ## 7. Updater bridge (the trap every migrator hits)
 
