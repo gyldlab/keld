@@ -10,37 +10,40 @@ import { describe, expect, test } from "bun:test";
 
 import {
   ALLOCATED_CHANNELS,
-  AUTH_CHANNEL,
+  type AllocatedChannel,
   APP_LINK_IO_DEADLINE_MS,
+  AUTH_CHANNEL,
+  COMPAT_CONTROL_CHANNEL,
+  connectKipcSocket,
+  decodeHeader,
+  decodePostcardStringAt,
+  decodeVarint,
+  DIALOG_CHANNEL,
   DrainSignal,
   ECHO_CHANNEL,
-  FLAG_RAW,
-  FS_CHANNEL,
-  FrameKind,
-  FrameReader,
-  HANDSHAKE_CHANNEL,
-  HEADER_LEN,
-  LIFECYCLE_CHANNEL,
-  MAX_FRAME_LEN,
-  MAX_PENDING_CHUNKS,
-  PROTOCOL_VERSION,
-  RECEIVE_POLICIES,
-  WINDOW_CHANNEL,
-  WriteQueue,
-  connectKipcSocket,
-  decodePostcardStringAt,
-  decodeHeader,
-  decodeVarint,
   echoReplyWaiter,
   encodeHeader,
   eventReceiver,
+  FLAG_RAW,
+  FrameKind,
+  FrameReader,
+  FS_CHANNEL,
+  HANDSHAKE_CHANNEL,
+  HEADER_LEN,
   isAllocatedChannel,
   kipcError,
+  LIFECYCLE_CHANNEL,
   lifecycleReplyWaiter,
+  MAX_FRAME_LEN,
+  MAX_PENDING_CHUNKS,
+  MENU_CHANNEL,
+  PROTOCOL_VERSION,
+  RECEIVE_POLICIES,
   replyWaiter,
   validateReceivedHeader,
+  WINDOW_CHANNEL,
   withIoDeadline,
-  type AllocatedChannel,
+  WriteQueue,
 } from "./transport.ts";
 
 const REPO_ROOT = join(import.meta.dir, "../../../..");
@@ -265,6 +268,9 @@ describe("GH-527 receive policy mirrors", () => {
       LIFECYCLE_CHANNEL,
       AUTH_CHANNEL,
       WINDOW_CHANNEL,
+      DIALOG_CHANNEL,
+      COMPAT_CONTROL_CHANNEL,
+      MENU_CHANNEL,
     ]);
     for (const channel of [
       ECHO_CHANNEL,
@@ -272,16 +278,19 @@ describe("GH-527 receive policy mirrors", () => {
       LIFECYCLE_CHANNEL,
       AUTH_CHANNEL,
       WINDOW_CHANNEL,
+      DIALOG_CHANNEL,
+      COMPAT_CONTROL_CHANNEL,
+      MENU_CHANNEL,
     ]) {
       expect(isAllocatedChannel(channel)).toBe(true);
     }
-    for (const unallocated of [HANDSHAKE_CHANNEL, 6, 9, 0xffff, 2.5, -1]) {
+    for (const unallocated of [HANDSHAKE_CHANNEL, 9, 0xffff, 2.5, -1]) {
       expect(isAllocatedChannel(unallocated)).toBe(false);
     }
     // Type-level negative control: if `replyWaiter` widened its parameter to
     // `number`, this directive would be unused and `bun run typecheck` fails.
-    // @ts-expect-error 6 is not an allocated channel
-    expect(() => replyWaiter(6, 7)).toThrow(
+    // @ts-expect-error 9 is not an allocated channel
+    expect(() => replyWaiter(9, 7)).toThrow(
       "KELD-IPC-005: channel is not allocated by the channel table",
     );
     for (const unallocated of [9, 0xffff]) {
@@ -953,7 +962,9 @@ describe("DrainSignal / WriteQueue", () => {
         1,
         new Uint8Array(MAX_FRAME_LEN + 1),
       ),
-    ).rejects.toThrow("KELD-IPC-004");
+    ).rejects.toThrow(
+      /KELD-IPC-004: .*Shrink the payload to fit one frame\. App-link has no bulk transport\./,
+    );
     expect(writes).toBe(0);
     await expect(
       queue.writeFrame(FrameKind.Ping, 0, 0, 2, new Uint8Array()),
@@ -1068,6 +1079,88 @@ describe("deadline leftover I/O", () => {
       }
     } finally {
       Bun.connect = originalConnect;
+    }
+  });
+});
+
+// Limits are selected from the canonical generated channel, before any body read.
+test("compat EVENT headers cap one document and terminal headers cap4KiB", () => {
+  const event = eventReceiver(COMPAT_CONTROL_CHANNEL);
+  const reply = replyWaiter(COMPAT_CONTROL_CHANNEL, 73);
+  for (const [policy, kind, corr, limit] of [
+    [event, FrameKind.Event, 0, 8_400_896],
+    [reply, FrameKind.Reply, 73, 4096],
+    [reply, FrameKind.Err, 73, 4096],
+  ] as const) {
+    const header = {
+      kind,
+      flags: 0,
+      channel: COMPAT_CONTROL_CHANNEL,
+      corr,
+      len: limit,
+    };
+    expect(validateReceivedHeader(policy, header)).toEqual(header);
+    expect(() =>
+      validateReceivedHeader(policy, { ...header, len: limit + 1 }),
+    ).toThrow("KELD-IPC-004");
+  }
+  expect(() => eventReceiver(MENU_CHANNEL)).toThrow("KELD-IPC-005");
+});
+
+test("an ordinary compat event survives a split at the body boundary", async () => {
+  const reader = new FrameReader();
+  const retained = reader.readFrame();
+  // Ordinary DocumentRetired event with webview 1 and navigation 2.
+  const payload = Uint8Array.of(1, 1, 2);
+  const frame = encodeFrame(
+    FrameKind.Event,
+    COMPAT_CONTROL_CHANNEL,
+    0,
+    payload,
+  );
+  reader.push(frame.subarray(0, HEADER_LEN));
+  reader.push(frame.subarray(HEADER_LEN));
+  const fact = await retained;
+  expect(fact.header.channel).toBe(COMPAT_CONTROL_CHANNEL);
+  expect(fact.payload).toEqual(payload);
+});
+
+// GH-1095 AT-13a, Bun half (characterisation): a CALL frame that a failed
+// host write left partial is never dispatched on its own, but bytes that
+// later complete it make the reader dispatch it as one whole frame. So a
+// failed write proves "not dispatched" only if no later writer can complete
+// the frame on that stream, which is why spec §4.2 keeps S9 outcome unknown.
+describe("FrameReader completes a partial frame (GH-1095)", () => {
+  test("a CALL split at each host failure boundary dispatches only once complete", async () => {
+    const payload = new Uint8Array(4_096).fill(0x70);
+    const frame = encodeFrame(FrameKind.Call, ECHO_CHANNEL, 9, payload);
+    for (const k of [1, HEADER_LEN - 1, HEADER_LEN, frame.length - 1]) {
+      const reader = new FrameReader();
+      const decoded: Array<{
+        kind: number;
+        corr: number;
+        payload: Uint8Array;
+      }> = [];
+      const read = reader.readFrame().then((value) => {
+        decoded.push({
+          kind: value.header.kind,
+          corr: value.header.corr,
+          payload: value.payload,
+        });
+      });
+      reader.push(frame.subarray(0, k));
+      // Let any (wrong) early resolution run before the observation.
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(decoded).toEqual([]);
+      expect(reader.bufferedBytes()).toBe(k);
+      reader.push(frame.subarray(k));
+      await read;
+      expect(decoded.length).toBe(1);
+      expect(decoded[0]?.kind).toBe(FrameKind.Call);
+      expect(decoded[0]?.corr).toBe(9);
+      expect(decoded[0]?.payload).toEqual(payload);
+      expect(reader.bufferedBytes()).toBe(0);
     }
   });
 });
