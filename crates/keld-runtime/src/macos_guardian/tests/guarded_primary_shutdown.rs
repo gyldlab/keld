@@ -19,6 +19,7 @@ struct PersistentPrimaryFixture {
     primary: GuardedPrimary,
     stderr: File,
     stage_root: std::path::PathBuf,
+    primary_principal: Option<crate::primary::RolePrincipal>,
 }
 
 impl PersistentPrimaryFixture {
@@ -67,6 +68,7 @@ impl PersistentPrimaryFixture {
             primary,
             stderr,
             stage_root: stage,
+            primary_principal: None,
         }
     }
 
@@ -84,6 +86,7 @@ impl PersistentPrimaryFixture {
             assert!(Instant::now() < deadline, "actual G1 Bound deadline");
         };
         assert_eq!(bound.attempt(), 1);
+        self.primary_principal = Some(bound.principal());
         let pid = self
             .primary
             .group_pid()
@@ -109,6 +112,7 @@ impl PersistentPrimaryFixture {
     fn await_cleared(&mut self) {
         let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
         let mut revoked = false;
+        let mut physically_drained = false;
         loop {
             self.primary
                 .poll_fatal()
@@ -118,6 +122,16 @@ impl PersistentPrimaryFixture {
                     GuardedPrimaryUpdate::Role(RoleEvent::Revoked { attempt: 1, .. }) => {
                         revoked = true;
                     }
+                    GuardedPrimaryUpdate::Role(RoleEvent::ProcessDrained { retirement }) => {
+                        assert!(revoked, "logical revoke must precede physical proof");
+                        assert_eq!(retirement.attempt(), 1);
+                        assert_eq!(Some(retirement.principal()), self.primary_principal);
+                        assert!(
+                            !physically_drained,
+                            "one native proof for the old generation"
+                        );
+                        physically_drained = true;
+                    }
                     GuardedPrimaryUpdate::Bound(bound) => {
                         panic!("closed permit bound G{}", bound.attempt())
                     }
@@ -125,7 +139,11 @@ impl PersistentPrimaryFixture {
                 }
             }
             let recovery = lock_recovery(&self.primary.recovery_decision);
-            if revoked && recovery.cleared_attempt == Some(1) && recovery.expected_attempt == 2 {
+            if revoked
+                && physically_drained
+                && recovery.cleared_attempt == Some(1)
+                && recovery.expected_attempt == 2
+            {
                 assert!(recovery.release_attempt.is_none());
                 break;
             }
@@ -281,6 +299,7 @@ fn poll_fatal_rejects_owned_guardian_zero_even_after_shutdown_attribution() {
         current_generation: Arc::new(Mutex::new(None)),
         recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
         updates_rx,
+        changes: std::sync::Arc::default(),
         worker: None,
         shutdown_attributed: true,
         shutdown_failed: false,
@@ -317,6 +336,67 @@ fn poll_fatal_rejects_owned_guardian_zero_even_after_shutdown_attribution() {
             .try_wait()
             .expect("already-reaped status retained")
             .is_some()
+    );
+}
+
+// The control stream of a dying guardian ends before the OS reports its exit.
+#[test]
+fn poll_fatal_names_the_guardian_exit_that_closed_the_control_stream() {
+    for kind in [
+        io::ErrorKind::UnexpectedEof,
+        io::ErrorKind::BrokenPipe,
+        io::ErrorKind::ConnectionReset,
+    ] {
+        assert_guardian_exit_is_named(kind);
+    }
+}
+
+fn assert_guardian_exit_is_named(kind: io::ErrorKind) {
+    let worker = thread::spawn(move || {
+        Err(lifecycle_error(
+            "macOS guardian generation control read",
+            io::Error::from(kind),
+        ))
+    });
+    while !worker.is_finished() {
+        thread::yield_now();
+    }
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "sleep 0.5; exit 7"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("guardian stand-in that exits late");
+    let writer = child.stdin.take().expect("owned liveness writer");
+    let ack = child.stdout.take().expect("owned acknowledgment reader");
+    let (_tx, updates_rx) = mpsc::channel();
+    let mut primary = GuardedPrimary {
+        child,
+        liveness_writer: Some(writer),
+        quit_ack_reader: ack,
+        current_generation: Arc::new(Mutex::new(None)),
+        recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
+        updates_rx,
+        changes: std::sync::Arc::default(),
+        worker: Some(worker),
+        shutdown_attributed: false,
+        shutdown_failed: false,
+        orderly_acknowledged: false,
+        shutdown_sent: None,
+        #[cfg(test)]
+        shutdown_denial_fence: None,
+    };
+    let error = primary.poll_fatal().expect_err("a dead guardian is fatal");
+    assert!(
+        matches!(
+            error,
+            RuntimeError::GuardianExited {
+                exit_code: Some(7),
+                ..
+            }
+        ),
+        "the closed stream hid the guardian exit: {error}"
     );
 }
 
@@ -363,6 +443,7 @@ fn shutdown_worker_error_reaps_registered_group_after_zero_guardian_exit() {
         current_generation: Arc::clone(&current_generation),
         recovery_decision: Arc::new(Mutex::new(RecoveryState::new())),
         updates_rx,
+        changes: std::sync::Arc::default(),
         worker: Some(thread::spawn(|| {
             Err(lifecycle_error(
                 "test generation worker failure",
