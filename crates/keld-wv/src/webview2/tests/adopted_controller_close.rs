@@ -40,7 +40,7 @@ fn an_adopted_close_error_refuses_release_after_normal_credit() {
     record_adopted_close_result(Err(E_FAIL.into()), Some(&weak));
 
     let closed = Cell::new(false);
-    assert!(release.poll_host_receipts_with(|| {
+    assert!(release.poll_host_receipts_with(false, || {
         assert!(!closed.replace(true));
         release.arm();
     }));

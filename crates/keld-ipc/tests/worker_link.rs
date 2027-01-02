@@ -274,10 +274,20 @@ fn start_with_link(scenario: &str) -> (BootstrapStream, Role, String) {
             panic!("role did not authenticate: {}", output.diagnostics());
         }
     };
+    #[cfg(unix)]
+    if scenario == "second-link" {
+        let (endpoint, _) = keld_ipc::parse_app_link(&link).expect("parse the role's app link");
+        let metadata = std::fs::symlink_metadata(endpoint);
+        assert!(
+            matches!(metadata, Err(ref error) if error.kind() == std::io::ErrorKind::NotFound),
+            "admission must remove the locator before listener drop: {metadata:?}"
+        );
+    }
     peer_fact(
         stream.set_app_link_deadlines(Some(APP_LINK_IO_DEADLINE)),
         "host app-link deadlines",
     );
+    drop(listener);
     (stream, role, link)
 }
 
@@ -845,6 +855,32 @@ fn criterion5_close_without_err_throws_022_and_keeps_prior_records() {
     );
 }
 
+/// GH-1095 AT-B2 and AT-B1 (spec §4.5, criterion 9): `WorkerLink.call`
+/// rejects with `KELD-IPC-022` both for a CALL the host read before it
+/// closed the link and for a call made after that end, which the role
+/// refuses before posting. The same code covers "the host read it" and
+/// "never sent", so it is outcome unknown. Control: a REPLY published before
+/// the close settles the call with that reply instead
+/// (`review_reply_published_before_the_close_wins`).
+#[test]
+fn gh1095_ipc_022_is_one_code_for_a_read_call_and_an_unsent_call() {
+    let (mut stream, role) = start("gh1095-unknown-after-end");
+    read_call_named(&mut stream, "pending-at-close");
+    stream.shutdown_app_link().expect("host closes the link");
+    drop(stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("pending-code", "KELD-IPC-022"),
+            ("pending-returned", "false"),
+            ("after-end-code", "KELD-IPC-022"),
+            ("after-end-returned", "false"),
+            ("done", "true"),
+        ],
+    );
+}
+
 /// GH-528 T3: `WorkerLink.onEnd` reports the host's close once, as
 /// `KELD-IPC-022`, after the EVENTs that preceded it reached their listener. A
 /// listener added after the end still runs, a removed one never does, and a
@@ -1164,8 +1200,9 @@ fn second_unreleased_document_fails_closed_with_026() {
 ///
 /// The role-visible code, `KELD-IPC-005` for the second `open`, is asserted
 /// on every OS. How the OS refuses the second connect is per OS (#528 T5):
-/// - Unix: the bootstrap listener unlinks its one-use socket path once it
-///   has accepted, so the role's second connect fails at once with `ENOENT`.
+/// - Unix: the role can attempt the second connect while the listener is
+///   closing, so the OS refuses with `ENOENT` or `ECONNREFUSED`. After host
+///   admission completes, the locator must be unlinked and return `NotFound`.
 /// - Windows: the pipe has one instance (`nMaxInstances` is 1), and that
 ///   instance is the connected first link. So `CreateFileW` refuses any other
 ///   client at once with `ERROR_PIPE_BUSY` (231). The host opens the pipe
@@ -1192,25 +1229,38 @@ fn criterion11_second_open_and_second_connect_are_refused() {
             .expect_err("the consumed pipe must refuse a second client");
         assert_eq!(refused.raw_os_error(), Some(ERROR_PIPE_BUSY), "{refused}");
     }
-    #[cfg(not(windows))]
-    let _ = link;
+    #[cfg(unix)]
+    {
+        let (endpoint, _) = keld_ipc::parse_app_link(&link).expect("parse the role's app link");
+        let error = std::os::unix::net::UnixStream::connect(endpoint)
+            .expect_err("the admitted locator must be unlinked");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+    }
     let call = read_call_named(&mut stream, "still-up");
     host_reply(&mut stream, call, b"first-link-up");
     let output = role.finish();
-    let mut expected = vec![
+    let expected = [
         ("second-open", "KELD-IPC-005"),
         ("first-link", "first-link-up"),
         ("done", "true"),
     ];
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         assert!(
             !output.report().contains_key("second-connect"),
             "the Windows role makes no raw second connect: {}",
             output.diagnostics()
         );
-    } else {
-        expected.push(("second-connect", "refused:ENOENT"));
     }
+    #[cfg(unix)]
+    assert!(
+        matches!(
+            output.report().get("second-connect").map(String::as_str),
+            Some("refused:ENOENT" | "refused:ECONNREFUSED")
+        ),
+        "second-connect: {}",
+        output.diagnostics()
+    );
     expect_report(&output, &expected);
 }
 

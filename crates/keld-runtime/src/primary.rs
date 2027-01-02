@@ -5,7 +5,7 @@
 //! wrapping a second restart loop around [`crate::Supervisor`].
 
 pub use crate::role::{
-    BUN_OPTIONS_ENV, BoundRoleGeneration as BoundPrimaryGeneration,
+    BUN_PRELOAD_ENV, BoundRoleGeneration as BoundPrimaryGeneration,
     RoleConfig as PrimaryRoleConfig, RoleEvent as PrimaryRoleEvent, RoleGeneration, RoleOwner,
     RolePrincipal, RoleProcessDrained, RoleRecoveryGate as PrimaryRecoveryGate,
     RoleRevocationCause as PrimaryRoleRevocationCause, RoleSupervisor as PrimaryRoleSupervisor,

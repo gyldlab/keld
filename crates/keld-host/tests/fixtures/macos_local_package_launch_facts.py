@@ -189,7 +189,7 @@ def verify_facts(app: Path, roles: list[smoke.ProcessFact], witness: dict[str, o
         "electronVersion": json.loads((Path(app_root) / "node_modules/@keld/electron/package.json").read_text())["version"],
         "execPath": bun_path, "argv": [bun_path, entry],
         "defaultDescriptor": {"value": True, "writable": False, "enumerable": True, "configurable": False},
-        "resourcesDescriptor": {"value": resources, "writable": False, "enumerable": True, "configurable": False},
+        "resourcesDescriptor": {"value": resources, "writable": False, "enumerable": True, "configurable": True},
     }
     smoke.require(early == expected_early, f"first dependency facts differ from native identity/layout: {early}")
     smoke.require(facts.get("entry") == entry and facts.get("expected") == {

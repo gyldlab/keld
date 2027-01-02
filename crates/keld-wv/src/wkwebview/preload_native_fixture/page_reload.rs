@@ -75,10 +75,15 @@ impl PreloadFixture<'_> {
                     return Err(failure("page history replaced the document"));
                 }
                 self.navigation.finished = false;
-                // A page step after the Host's own replaces it inside `WebKit`.
+                // A page step after the Host's own replaces it inside `WebKit`. A click
+                // navigates at once; `location.reload()` waits for a timer, which the
+                // Host's load can beat.
                 self.platform
                     .command(native, &self.events, load(id, 3, &self.query)?)?;
-                script(self, "location.reload()")?;
+                script(
+                    self,
+                    "Object.assign(document.createElement('a'), { href: 'index.html?other' }).click()",
+                )?;
                 self.progress.stage = 4;
             }
             // `WebKit` lost the load without a callback, so only the owner can end it.
@@ -88,7 +93,7 @@ impl PreloadFixture<'_> {
                 self.progress.stage = 5;
             }
             4 if self.navigation.finished => {
-                return Err(failure("the page's reload no longer replaces a Host load"));
+                return Err(failure("the page's link no longer replaces a Host load"));
             }
             // A download leaves the page in place, yet it drops the load as well.
             5 if self.navigation.commits == 3 && ready => {

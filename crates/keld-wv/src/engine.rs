@@ -278,14 +278,17 @@ pub enum AppWindowCommand {
     MacAuthWake,
     /// Wake the existing macOS Tao main service for a guarded native dialog.
     /// The actual bounded request/cancel custody stays in Core/Native; the
-    /// command contains no caller-minted window pointer or payload.
-    #[cfg(target_os = "macos")]
+    /// command contains no caller-minted window pointer or payload. Windows
+    /// (GH-1189 T-1) reuses it for its test-gated STA modal owner.
+    #[cfg(any(target_os = "macos", windows))]
     MacDialogWake,
 }
 
-/// Physical `AppKit` Message outcome observed on the macOS UI owner. The
-/// original request's authenticated correlation and nonce remain Core-owned.
-#[cfg(target_os = "macos")]
+/// Physical native dialog outcome observed on the UI owner: `AppKit` on macOS,
+/// the test-gated Common Item Dialog on Windows (GH-1189). The original
+/// request's authenticated correlation and nonce remain Core-owned. The `Mac`
+/// prefix predates Windows use.
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MacDialogUiOutcome {
     /// A real native button click and observed checkbox state.
@@ -325,7 +328,8 @@ pub enum AppWindowEvent {
         observed_at: Instant,
     },
     /// Complete actual `AppKit` sample, or explicit unavailable result.
-    /// Sent from genuine Init before `HostInitialized`; never a user-supplied fact.
+    /// Sent from genuine Init before `HostInitialized`, then after each OS appearance or
+    /// display change; never a user-supplied fact.
     #[cfg(target_os = "macos")]
     DesktopObserved {
         /// An owned native observation, with no platform handles retained.
@@ -427,23 +431,24 @@ pub enum AppWindowEvent {
     },
     /// The owned native begin call returned. An already-admitted Cancel can
     /// now receive its reply; this fact does not imply physical sheet drain.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     MacDialogPresentationReturned {
         /// Original authenticated Host generation attempt.
         attempt: u32,
         /// Original nonzero nonce, not a new authority handle.
         nonce: u64,
     },
-    /// `AppKit` reported a physically drained Message sheet (or a refused
-    /// presentation that never created one). The Core custody owner decides
+    /// The native owner reported a physically drained dialog (or a refused
+    /// presentation that never created one): `AppKit` on macOS, the Common
+    /// Item Dialog on Windows. The Core custody owner decides
     /// whether the original correlation is still live and which reply to send.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     MacDialogFinished {
         /// Original authenticated Host generation attempt.
         attempt: u32,
         /// Original nonzero nonce, not a new authority handle.
         nonce: u64,
-        /// `AppKit`-owned primitive outcome after its callback/physical drain.
+        /// Native primitive outcome after its callback/physical drain.
         outcome: MacDialogUiOutcome,
     },
 }

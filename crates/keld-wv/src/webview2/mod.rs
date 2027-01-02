@@ -50,6 +50,8 @@
 mod abnormal_stop;
 mod activation_observer;
 mod browser_instance;
+#[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+mod callback_depth;
 mod managed_app;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
 mod managed_test_control;
@@ -66,7 +68,8 @@ pub use managed_test_control::{
     TEST_WINDOWS_PAGE_READBACK_ENV, TEST_WINDOWS_WITHHOLD_LATER_GENERATION_RECEIPT_ENV,
 };
 
-use activation_observer::{ActivationObserver, EngineEventLoop};
+use activation_observer::{ActivationObserver, EngineEventLoop, ModalEntry};
+pub use activation_observer::{ModalParent, NativeModalOwner};
 use browser_instance::{BrowserBinding, BrowserExitReceipt, browser_exit_receipt};
 #[cfg(test)]
 use browser_instance::{BrowserExitSource, BrowserInstance};
@@ -168,6 +171,35 @@ use crate::profile::{
     RecordedProcessObservation, WebProfileSelection, next_windows_lifecycle_action,
 };
 
+/// Only numeric, bounded Evergreen versions can appear in startup diagnostics.
+/// A preflight is owned by the engine that queried it, not by the process:
+/// another engine may observe a newer installed Evergreen version.
+fn gh814_validated_preflight_version(version: &str) -> Option<String> {
+    if version.is_empty()
+        || version.len() > 64
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+    {
+        None
+    } else {
+        Some(version.to_owned())
+    }
+}
+
+/// Capture one engine's loader version before starting any `WebView2` launch.
+fn gh814_engine_preflight_version() -> Result<Option<String>, WvError> {
+    runtime_version().map(|version| gh814_validated_preflight_version(&version))
+}
+
+#[cfg(test)]
+fn gh814_assert_runtime_probe_is_not_late() {
+    assert!(
+        std::env::var_os("KELD_GH814_FORBID_LATE_RUNTIME_PROBE").is_none(),
+        "GH814: unbounded loader version probe reached after the launch deadline"
+    );
+}
+
 /// Returns the installed `WebView2` Evergreen runtime version.
 ///
 /// This is the detection path Microsoft documents. We deliberately do not read
@@ -183,6 +215,12 @@ pub fn runtime_version() -> Result<String, WvError> {
     use webview2_com::Microsoft::Web::WebView2::Win32::GetAvailableCoreWebView2BrowserVersionString;
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::core::{PCWSTR, PWSTR};
+
+    #[cfg(all(feature = "media-acceptance", test))]
+    media_acceptance::gh814_record_runtime_probe();
+
+    #[cfg(test)]
+    gh814_assert_runtime_probe_is_not_late();
 
     let mut version = PWSTR::null();
     // SAFETY: `PCWSTR::null()` selects the installed Evergreen runtime (the
@@ -384,6 +422,53 @@ pub const WEBVIEW2_STARTUP_BOUND: Duration = EXCLUSIVE_UDF_PROBE_BOUND
     .saturating_add(crate::INITIAL_NAVIGATION_DEADLINE);
 
 const LAUNCH_DEADLINE_EXPIRED: &str = "the WebView2 launch deadline expired before environment, controller, or saved-permission setup completed";
+/// Preserve the public KELD-WV-009 category while identifying which COM
+/// completion missed its own unchanged launch deadline.
+#[derive(Clone, Copy)]
+enum WebView2LaunchPhase {
+    Environment,
+    Controller,
+}
+
+impl WebView2LaunchPhase {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Environment => "environment",
+            Self::Controller => "controller",
+        }
+    }
+
+    const fn timeout_context(self) -> &'static str {
+        match self {
+            Self::Environment => {
+                "the WebView2 launch deadline expired before environment, controller, or saved-permission setup completed; phase=environment"
+            }
+            Self::Controller => {
+                "the WebView2 launch deadline expired before environment, controller, or saved-permission setup completed; phase=controller"
+            }
+        }
+    }
+}
+
+/// Cold COM completion-channel observation. The capture timestamp is taken
+/// when the `WebView2` callback executes, immediately before its channel send.
+/// It does not claim the earlier, unobservable OS/COM event-queue time.
+struct LaunchCallback<T> {
+    captured_at: Instant,
+    captured_on_thread: std::thread::ThreadId,
+    value: T,
+}
+
+impl<T> LaunchCallback<T> {
+    fn captured(value: T) -> Self {
+        Self {
+            captured_at: Instant::now(),
+            captured_on_thread: std::thread::current().id(),
+            value,
+        }
+    }
+}
+
 const MESSAGE_WAIT_FAILED: &str = "the Win32 message wait failed while waiting for WebView2";
 const MESSAGE_PUMP_QUIT: &str = "WM_QUIT reached the profile wait before WebView2 completed";
 const BROWSER_EXIT_WAKE_UNREGISTERED: &str = "the browser-exit wake could not be registered, so the release barrier could not observe the browser's exit";
@@ -647,6 +732,112 @@ fn wait_for_launch_with_message_pump_until<T>(
             Err(TryRecvError::Empty) => {}
         }
         pump_message_or_handle(None, milliseconds_until(deadline)?)?;
+    }
+}
+
+/// The environment/controller launch wait: the same absolute deadline as
+/// [`wait_for_launch_with_message_pump_until`], plus GH-814 failure-only
+/// telemetry naming the phase that missed it.
+fn wait_for_launch_callback_until<T>(
+    receiver: &Receiver<LaunchCallback<T>>,
+    deadline: Instant,
+    phase: WebView2LaunchPhase,
+    phase_started: Instant,
+    launch_call_returned_at: Instant,
+    preflight_runtime_version: Option<&str>,
+) -> Result<T, WvError> {
+    // Only compare thread identity with the thread running the COM pump.
+    // A match is not an independent proof of the OS apartment type.
+    let pump_thread = std::thread::current().id();
+    let mut last_pump_returned_at: Option<Instant> = None;
+    loop {
+        let observed_at = Instant::now();
+        if observed_at >= deadline {
+            // Bounded, non-sensitive failure-only telemetry. The stable typed
+            // error remains KELD-WV-009; a queued completion is inspected
+            // only for evidence and can NEVER rescue an expired launch.
+            let (callback_channel_state, callback_captured_ms, callback_thread_relation) =
+                match receiver.try_recv() {
+                    Ok(callback) => (
+                        if callback.captured_at < deadline {
+                            "captured_before_deadline"
+                        } else {
+                            "captured_at_or_after_deadline"
+                        },
+                        Some(
+                            callback
+                                .captured_at
+                                .saturating_duration_since(phase_started)
+                                .as_millis(),
+                        ),
+                        if callback.captured_on_thread == pump_thread {
+                            "matches_pump"
+                        } else {
+                            "different_thread"
+                        },
+                    ),
+                    Err(TryRecvError::Empty) => ("not_observed", None, "not_observed"),
+                    Err(TryRecvError::Disconnected) => {
+                        ("sender_disconnected", None, "not_observed")
+                    }
+                };
+            let callback_captured_ms = callback_captured_ms
+                .map_or_else(|| String::from("none"), |elapsed| elapsed.to_string());
+            let pump_returned_ms = last_pump_returned_at.map_or_else(
+                || String::from("none"),
+                |at| {
+                    at.saturating_duration_since(phase_started)
+                        .as_millis()
+                        .to_string()
+                },
+            );
+            let elapsed_ms = observed_at
+                .saturating_duration_since(phase_started)
+                .as_millis();
+            // The synchronous COM launch may consume the deadline before
+            // this thread can pump a single message. Distinguish that from
+            // an asynchronous completion that did not arrive after a quick
+            // launch return. Both still fail with the original WV-009.
+            let launch_call_returned_ms = launch_call_returned_at
+                .saturating_duration_since(phase_started)
+                .as_millis()
+                .min(u128::from(u16::MAX));
+            let launch_call_deadline_state = if launch_call_returned_at < deadline {
+                "returned_before_deadline"
+            } else {
+                "returned_at_or_after_deadline"
+            };
+            let remaining_ms = deadline
+                .saturating_duration_since(phase_started)
+                .as_millis();
+            // The deadline already expired. This is a caller-owned preflight
+            // value from this exact engine, not a first-ever process cache.
+            // Never query the loader synchronously here: it could block the
+            // typed WV-009 and prevent the Host's original failure cleanup.
+            let runtime = preflight_runtime_version.unwrap_or("unavailable");
+            // Best effort: `eprintln!` panics on a failed write, and a panic
+            // aborts release builds before the typed WV-009 can return.
+            let _ = writeln!(
+                std::io::stderr(),
+                "KELD_GH814_WEBVIEW2_LAUNCH_TIMEOUT phase={} elapsed_ms={elapsed_ms} remaining_ms_at_phase_start={remaining_ms} launch_call_returned_ms={launch_call_returned_ms} launch_call_deadline_state={launch_call_deadline_state} callback_channel_state={callback_channel_state} callback_captured_ms={callback_captured_ms} callback_thread_relation={callback_thread_relation} pump_returned_ms={pump_returned_ms} pump_observed_ms={elapsed_ms} loader_runtime_version={runtime}",
+                phase.name(),
+            );
+            #[cfg(all(feature = "media-acceptance", test))]
+            media_acceptance::observe_com_phase("launch-deadline-expired");
+            return Err(profile_failure_with(
+                ProfileErrorKind::LifecycleUnproven,
+                phase.timeout_context(),
+            ));
+        }
+        match receiver.try_recv() {
+            Ok(callback) => return Ok(callback.value),
+            Err(TryRecvError::Disconnected) => {
+                return Err(profile_failure(ProfileErrorKind::LifecycleUnproven));
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        pump_message_or_handle(None, milliseconds_until(deadline)?)?;
+        last_pump_returned_at = Some(Instant::now());
     }
 }
 
@@ -1471,18 +1662,25 @@ fn dacl_has_untrusted_access(dacl: &Acl, current_user_sid: &str) -> bool {
 /// model).
 fn create_environment_for_profile(
     profile: &SelectedWindowsProfile,
+    preflight_runtime_version: Option<&str>,
 ) -> Result<ICoreWebView2Environment, WvError> {
-    create_environment_for_profile_with_options(profile, CoreWebView2EnvironmentOptions::default())
+    create_environment_for_profile_with_options(
+        profile,
+        CoreWebView2EnvironmentOptions::default(),
+        preflight_runtime_version,
+    )
 }
 
 fn create_environment_for_profile_with_options(
     profile: &SelectedWindowsProfile,
     options: CoreWebView2EnvironmentOptions,
+    preflight_runtime_version: Option<&str>,
 ) -> Result<ICoreWebView2Environment, WvError> {
     create_environment_for_profile_with_options_until(
         profile,
         options,
         Instant::now() + PROFILE_LAUNCH_DEADLINE,
+        preflight_runtime_version,
     )
 }
 
@@ -1490,12 +1688,37 @@ fn create_environment_for_profile_with_options_until(
     profile: &SelectedWindowsProfile,
     options: CoreWebView2EnvironmentOptions,
     deadline: Instant,
+    preflight_runtime_version: Option<&str>,
 ) -> Result<ICoreWebView2Environment, WvError> {
+    #[cfg(all(feature = "media-acceptance", test))]
+    if media_acceptance::gh814_force_fixture_environment_timeout() {
+        // Test-only deterministic failure at the ACTUAL fixture-to-environment
+        // argument boundary, before COM or profile browser creation. Exercise
+        // the original native typed deadline telemetry with the version
+        // received by this function. No production deadline is modified.
+        let (_sender, receiver) = mpsc::channel::<LaunchCallback<()>>();
+        let expired = Instant::now();
+        return match wait_for_launch_callback_until(
+            &receiver,
+            expired,
+            WebView2LaunchPhase::Environment,
+            expired,
+            expired,
+            preflight_runtime_version,
+        ) {
+            Err(error) => Err(error),
+            Ok(()) => Err(profile_failure(ProfileErrorKind::LifecycleUnproven)),
+        };
+    }
     // SAFETY: options is private and unpublished. The pinned implementation
     // exposes the documented EnvironmentOptions2 exclusive-UDF property.
     unsafe { options.set_exclusive_user_data_folder_access(true) };
-    let environment =
-        create_environment_with_options_until(&profile.plan.user_data_dir, options, deadline)?;
+    let environment = create_environment_with_options_until(
+        &profile.plan.user_data_dir,
+        options,
+        deadline,
+        preflight_runtime_version,
+    )?;
     let actual = environment_user_data_folder(&environment)?;
     same_directory_as_handle(&actual, &profile.user_data_handle)?;
     validate_profile_acl(&profile.user_data_handle)?;
@@ -1650,6 +1873,8 @@ fn observe_profile_browser_exit(
     let sender = Arc::downgrade(&tx);
     let mut token = 0_i64;
     let handler = BrowserProcessExitedEventHandler::create(Box::new(move |_, args| {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let _callback = callback_depth::Callback::enter();
         let args = args.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
         let mut pid = 0_u32;
         let mut kind = COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_NORMAL;
@@ -1715,6 +1940,7 @@ fn create_environment_with_options(
         directory,
         options,
         Instant::now() + PROFILE_LAUNCH_DEADLINE,
+        None,
     )
 }
 
@@ -1722,7 +1948,9 @@ fn create_environment_with_options_until(
     directory: &std::path::Path,
     options: CoreWebView2EnvironmentOptions,
     deadline: Instant,
+    preflight_runtime_version: Option<&str>,
 ) -> Result<ICoreWebView2Environment, WvError> {
+    let phase_started = Instant::now();
     let user_data = HSTRING::from(directory.as_os_str());
     let (tx, rx) = mpsc::channel();
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -1739,17 +1967,27 @@ fn create_environment_with_options_until(
             &ICoreWebView2EnvironmentOptions::from(options),
             &CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
                 move |result, environment| {
+                    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                    let _callback = callback_depth::Callback::enter();
                     let environment = result
                         .and(environment.ok_or_else(|| windows::core::Error::from(E_POINTER)));
-                    tx.send(environment)
+                    tx.send(LaunchCallback::captured(environment))
                         .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
                 },
             )),
         )
     };
+    let launch_call_returned_at = Instant::now();
     launched.map_err(|error| environment_creation_error("launch", &error))?;
 
-    let environment = wait_for_launch_with_message_pump_until(&rx, deadline)?;
+    let environment = wait_for_launch_callback_until(
+        &rx,
+        deadline,
+        WebView2LaunchPhase::Environment,
+        phase_started,
+        launch_call_returned_at,
+        preflight_runtime_version,
+    )?;
     environment.map_err(|error| environment_creation_error("completion", &error))
 }
 
@@ -1771,8 +2009,9 @@ fn create_controller(
     environment: &ICoreWebView2Environment,
     hwnd: HWND,
     deadline: Instant,
+    preflight_runtime_version: Option<&str>,
 ) -> Result<ICoreWebView2Controller, WvError> {
-    create_controller_observed_until(environment, hwnd, deadline)
+    create_controller_observed_until(environment, hwnd, deadline, preflight_runtime_version)
         .map_err(ControllerCreationError::into_wv_error)
 }
 
@@ -1820,9 +2059,16 @@ fn create_controller_for_build(
     hwnd: HWND,
     deadline: Instant,
     managed_release: Option<std::rc::Weak<ProfileReleaseWait>>,
+    preflight_runtime_version: Option<&str>,
 ) -> Result<controller_custody::PendingController, WvError> {
-    create_controller_owned_until(environment, hwnd, deadline, managed_release)
-        .map_err(ControllerCreationError::into_wv_error)
+    create_controller_owned_until(
+        environment,
+        hwnd,
+        deadline,
+        managed_release,
+        preflight_runtime_version,
+    )
+    .map_err(ControllerCreationError::into_wv_error)
 }
 
 /// Existing hello/probe callers retain their raw-controller and error contracts.
@@ -1830,8 +2076,9 @@ fn create_controller_observed_until(
     environment: &ICoreWebView2Environment,
     hwnd: HWND,
     deadline: Instant,
+    preflight_runtime_version: Option<&str>,
 ) -> Result<ICoreWebView2Controller, ControllerCreationError> {
-    create_controller_owned_until(environment, hwnd, deadline, None)?
+    create_controller_owned_until(environment, hwnd, deadline, None, preflight_runtime_version)?
         .adopt()
         .map_err(ControllerCreationError::Pump)
 }
@@ -1841,8 +2088,10 @@ fn create_controller_owned_until(
     hwnd: HWND,
     deadline: Instant,
     managed_release: Option<std::rc::Weak<ProfileReleaseWait>>,
+    preflight_runtime_version: Option<&str>,
 ) -> Result<controller_custody::PendingController, ControllerCreationError> {
     check_launch_deadline(deadline).map_err(ControllerCreationError::Pump)?;
+    let phase_started = Instant::now();
     let (tx, rx) = mpsc::channel();
     let callback_release = managed_release.clone();
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -1858,6 +2107,8 @@ fn create_controller_owned_until(
             hwnd,
             &CreateCoreWebView2ControllerCompletedHandler::create(Box::new(
                 move |result, controller| {
+                    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+                    let _callback = callback_depth::Callback::enter();
                     #[cfg(all(feature = "media-acceptance", test))]
                     media_acceptance::observe_com_phase("controller-callback-enter");
                     let controller = controller_custody::completion(
@@ -1865,16 +2116,24 @@ fn create_controller_owned_until(
                         controller,
                         callback_release.clone(),
                     );
-                    tx.send(controller)
+                    tx.send(LaunchCallback::captured(controller))
                         .map_err(|_| windows::core::Error::from(E_UNEXPECTED))
                 },
             )),
         )
     };
+    let launch_call_returned_at = Instant::now();
     #[cfg(all(feature = "media-acceptance", test))]
     media_acceptance::observe_com_phase("controller-call-returned");
     launched.map_err(ControllerCreationError::Windows)?;
-    let waited = wait_for_launch_with_message_pump_until(&rx, deadline);
+    let waited = wait_for_launch_callback_until(
+        &rx,
+        deadline,
+        WebView2LaunchPhase::Controller,
+        phase_started,
+        launch_call_returned_at,
+        preflight_runtime_version,
+    );
     controller_custody::finish_wait(waited, rx, || {
         // A successful native request still owns a completion obligation even
         // when this wait ends before its callback. Do not let an unbound
@@ -2038,6 +2297,7 @@ fn prove_exclusive_udf_released_on_hwnd(
         profile,
         CoreWebView2EnvironmentOptions::default(),
         launch_deadline,
+        None,
     ) {
         Ok(environment) => environment,
         Err(error) => return ExclusiveUdfRelease::Unproven(error),
@@ -2075,11 +2335,12 @@ fn probe_exclusive_udf_with_observer(
     receiver: Receiver<BrowserExitReceipt>,
     launch_deadline: Instant,
 ) -> ExclusiveUdfRelease {
-    let controller = match create_controller_observed_until(environment, window, launch_deadline) {
-        Ok(controller) => controller,
-        Err(error) if error.is_invalid_state() => return ExclusiveUdfRelease::Busy,
-        Err(error) => return ExclusiveUdfRelease::Unproven(error.into_wv_error()),
-    };
+    let controller =
+        match create_controller_observed_until(environment, window, launch_deadline, None) {
+            Ok(controller) => controller,
+            Err(error) if error.is_invalid_state() => return ExclusiveUdfRelease::Busy,
+            Err(error) => return ExclusiveUdfRelease::Unproven(error.into_wv_error()),
+        };
     // SAFETY: the controller was created on this STA for the live recovery
     // window. No navigation or content is created by this probe.
     let webview = unsafe { controller.CoreWebView2() }.ok();
@@ -2378,6 +2639,8 @@ fn install_app_navigation_handler(
     let dom_diagnostic = Arc::clone(&diagnostic);
     let dom_registration_diagnostic = Arc::clone(&diagnostic);
     let handler = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let _callback = callback_depth::Callback::enter();
         let (completion, web_error, navigation_id) = if let Some(args) = args {
             let mut succeeded = BOOL::default();
             let result =
@@ -2431,6 +2694,8 @@ fn install_app_navigation_handler(
     // Observe the first real NavigationStarting callback before any content
     // is dispatched. Do not read or emit its URL, origin, or frame content.
     let starting_handler = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let _callback = callback_depth::Callback::enter();
         let navigation_id = if let Some(args) = args {
             let mut id = 0_u64;
             // SAFETY: NavigationStarting supplies live event-local COM args on
@@ -2459,6 +2724,8 @@ fn install_app_navigation_handler(
     // parsed on the browser process from subsequent image/resource completion.
     // It must never add a new startup failure, permission, or COM authority.
     let dom_handler = DOMContentLoadedEventHandler::create(Box::new(move |_, args| {
+        #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+        let _callback = callback_depth::Callback::enter();
         let navigation_id = if let Some(args) = args {
             let mut id = 0_u64;
             // SAFETY: WebView2 supplies event-local COM args on the owning
@@ -2980,7 +3247,7 @@ impl ProfileReleaseWait {
         views: &mut BTreeMap<u32, View>,
         stop: Option<&PersistentStopTransition>,
     ) -> bool {
-        self.poll_host_receipts_with(|| {
+        self.poll_host_receipts_with(false, || {
             commit_profile_stop(stop);
             views.clear();
             self.arm();
@@ -2989,15 +3256,25 @@ impl ProfileReleaseWait {
 
     /// Keep the existing first-fault decision while each native owner performs
     /// its ordered stop reaction before arming this same release barrier.
-    fn poll_host_receipts_with(&self, on_fault: impl FnOnce()) -> bool {
+    /// `presenting`: a native modal is on the stack (GH-1189).
+    fn poll_host_receipts_with(&self, presenting: bool, on_fault: impl FnOnce()) -> bool {
         self.poll();
         if self.fault().is_none() {
             return false;
         }
-        if !self.abnormal_stop.defer(self.fault()) {
+        if !self.abnormal_stop_claims(presenting) {
             on_fault();
         }
         true
+    }
+
+    /// Whether the abnormal boundary ends this dispatch pass. Never while a
+    /// native modal presents: its owner holds the stop until `Show` returns
+    /// (`stop_app_views`), and an Exit set under `Show` is sticky in Tao
+    /// 0.37.2 (`runner.rs` `call_event_handler`), which would end the modal's
+    /// Close retries and deadline service.
+    fn abnormal_stop_claims(&self, presenting: bool) -> bool {
+        !presenting && self.abnormal_stop.defer(self.fault())
     }
 
     /// The next instant the barrier must be re-judged: the post-exit grace
@@ -3208,6 +3485,10 @@ pub struct WebView2Engine {
     /// One environment per engine: every webview shares its profile directory
     /// and browser process (`learn.microsoft.com`, `WebView2` process model).
     environment: ICoreWebView2Environment,
+    /// Successful loader preflight owned by this engine's launch generation.
+    /// A subsequent engine may have a newer Evergreen version. Never reuse
+    /// this as a claim about the browser DLL that was actually loaded.
+    diagnostic_runtime_version: Option<String>,
     /// Retained validated directory handles and native exclusive lease.
     profile: Option<SelectedWindowsProfile>,
     browser_exit: Option<Receiver<BrowserExitReceipt>>,
@@ -3232,6 +3513,8 @@ pub struct WebView2Engine {
     page_readback: Option<managed_test_control::PageReadback>,
     /// The loop hook owns no native resources; its managed binding is weak.
     activation_observer: Rc<ActivationObserver>,
+    /// GH-1189 T-1 modal-entry slot run by the same outer message hook.
+    modal_entry: Rc<ModalEntry>,
     /// Present until the run loop starts; consumed by `run_until_closed`.
     event_loop: Option<EventLoop<WindowsLoopEvent>>,
     /// Last field: all owned COM interfaces and windows drop before this count.
@@ -3290,7 +3573,7 @@ impl WebView2Engine {
     pub fn new(selection: WebProfileSelection) -> Result<Self, WvError> {
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         t2_test_observation::begin();
-        runtime_version()?;
+        let preflight_runtime_version = gh814_engine_preflight_version()?;
         let profile_root = known_local_app_data()?;
         let selected = prepare_profile_before_event_loop(&profile_root, selection);
         #[cfg(feature = "profile-test-root")]
@@ -3306,7 +3589,8 @@ impl WebView2Engine {
         let mut builder = EventLoopBuilder::<WindowsLoopEvent>::with_user_event();
         builder.with_dpi_aware(false);
         let event_loop = EngineEventLoop::build(&mut builder);
-        let environment_result = create_environment_for_profile(&profile);
+        let environment_result =
+            create_environment_for_profile(&profile, preflight_runtime_version.as_deref());
         #[cfg(feature = "profile-test-root")]
         if let Err(error) = &environment_result {
             eprintln!("KELD_PROFILE_TEST_ENVIRONMENT_FAILED {error}");
@@ -3314,7 +3598,9 @@ impl WebView2Engine {
         let environment = environment_result?;
         #[cfg(feature = "profile-test-root")]
         println!("KELD_PROFILE_TEST_ENVIRONMENT_READY");
-        Self::from_selected_environment(com, event_loop, environment, profile)
+        let mut engine = Self::from_selected_environment(com, event_loop, environment, profile)?;
+        engine.diagnostic_runtime_version = preflight_runtime_version;
+        Ok(engine)
     }
 
     /// Creates the explicit owner-private profile used by unsigned dev hosts.
@@ -3357,12 +3643,15 @@ impl WebView2Engine {
         let EngineEventLoop {
             native: event_loop,
             observer: activation_observer,
+            modal: modal_entry,
         } = event_loop;
         Self {
             activation_observer,
+            modal_entry,
             _com: com,
             event_loop: Some(event_loop),
             environment,
+            diagnostic_runtime_version: None,
             profile: None,
             browser_exit: None,
             browser_exit_sender: Weak::new(),
@@ -3629,6 +3918,13 @@ impl WebView2Engine {
         result
     }
 
+    /// Installs Core's native dialog owner (GH-1189 T-1, test-gated by Core)
+    /// before [`Self::run_app_until_quit`]. A facade loop enters its modal only
+    /// from the outer message hook and holds App commands while it presents.
+    pub fn install_native_modal_owner(&mut self, owner: Rc<dyn NativeModalOwner>) {
+        self.modal_entry.install(owner);
+    }
+
     /// Runs the Windows UI loop until Quit or a fatal app-session command.
     ///
     /// Commands cross tao's [`EventLoopProxy`], so I/O threads never mutate
@@ -3733,6 +4029,7 @@ impl WebView2Engine {
                 environment: self.environment.clone(),
                 next_id: self.next_id,
                 saved_permissions_reconciled: self.saved_permissions_reconciled,
+                diagnostic_runtime_version: self.diagnostic_runtime_version.clone(),
             },
             events.clone(),
             proxy.clone(),
@@ -3742,8 +4039,14 @@ impl WebView2Engine {
             self.managed_test_control.take(),
         )));
         if facade {
+            self.modal_entry.attach(
+                &managed,
+                proxy.clone(),
+                modal_stopping(Arc::clone(&terminal_intent), Rc::downgrade(&release)),
+            )?;
             self.activation_observer.attach(&managed, &release, proxy)?;
         }
+        let modal_in_loop = Rc::clone(&self.modal_entry);
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
         let mut page_readback = self.page_readback.take();
         #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -3762,6 +4065,15 @@ impl WebView2Engine {
             // The hook runs only between outer message dispatches. This is the
             // existing sole mutable owner for each backend callback.
             let mut managed = managed.borrow_mut();
+            // A native modal entered from the outer hook re-enters here. Service
+            // it first and hold App commands until it returns (GH-1189 T-1).
+            let stopping = exit_requested || terminal_intent_in_loop.load(Ordering::Acquire)
+                || release_in_loop.fault().is_some();
+            let Some(event) = modal_in_loop.admit(event, &|view| managed.has_view(view), stopping)
+            else {
+                modal_in_loop.schedule(control_flow);
+                return;
+            };
             #[cfg(all(feature = "media-acceptance", test))]
             let native_probe_point = media_acceptance::host_window_probe::Point::capture(&event);
             if first_loop_turn {
@@ -3775,14 +4087,14 @@ impl WebView2Engine {
             {
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
 
             // Failure-first release owner remains authoritative. A normal
             // receipt never conceals an abnormal receipt arriving behind it.
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -3799,7 +4111,7 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             // U7 consumes on a later callback through the real staging owner.
@@ -3808,7 +4120,7 @@ impl WebView2Engine {
             managed.consume_deferred_destroyed();
             managed.expire(&release_in_loop, Instant::now());
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -3821,7 +4133,9 @@ impl WebView2Engine {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
-            if managed.exit_ready(exit_requested, release_in_loop.exit_ready()) {
+            if app_exit_ready(modal_in_loop.presenting(),
+                managed.exit_ready(exit_requested, release_in_loop.exit_ready()))
+            {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
@@ -3833,7 +4147,7 @@ impl WebView2Engine {
             let initial_renderer = crate::engine::initial_renderer_pending(facade, exit_requested);
             if navigation_failed.load(Ordering::Acquire) && initial_renderer {
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             *control_flow = ControlFlow::Wait;
@@ -3846,7 +4160,7 @@ impl WebView2Engine {
                         .deadline_elapsed();
                     navigation_timed_out_in_loop.store(true, Ordering::Release);
                     stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                        &release_in_loop, &fatal_in_loop);
+                        &release_in_loop, &fatal_in_loop, &modal_in_loop);
                     exit_requested = true;
                 } else if !exit_requested {
                     *control_flow = ControlFlow::WaitUntil(navigation_deadline);
@@ -3871,7 +4185,7 @@ impl WebView2Engine {
                         fatal_in_loop.store(true, Ordering::Release);
                     }
                     stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                        &release_in_loop, &fatal_in_loop);
+                        &release_in_loop, &fatal_in_loop, &modal_in_loop);
                     // Read the real barrier transition: dequeuing Quit alone
                     // cannot claim that its release barrier was armed.
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -3889,13 +4203,16 @@ impl WebView2Engine {
                     } else {
                         refused_in_loop.store(true, Ordering::Release);
                         stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                            &release_in_loop, &fatal_in_loop);
+                            &release_in_loop, &fatal_in_loop, &modal_in_loop);
                         exit_requested = true;
                         Ok(())
                     }
                 }
                 Event::UserEvent(WindowsLoopEvent::DeferredBuildWake) => {
-                    managed.deferred_wake(target, &release_in_loop, ending)
+                    // A build pumps messages, so under `Show` it would delay
+                    // Cancel and Quit. It stays queued until `Show` returns.
+                    managed.deferred_wake(target, &release_in_loop,
+                        ending || modal_in_loop.presenting())
                 }
                 Event::UserEvent(WindowsLoopEvent::ControllerFocus(id)) => {
                     managed.controller_focus(id)
@@ -3926,10 +4243,10 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_NATIVE_OWNER_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
-            if release_in_loop.abnormal_stop.defer(release_in_loop.fault()) {
+            if release_in_loop.abnormal_stop_claims(modal_in_loop.presenting()) {
                 managed.fence_abnormal_event(
                     None, &fatal_in_loop,
                     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
@@ -3954,11 +4271,11 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_PAGE_READBACK_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
             if poll_app_receipts(&mut views, &mut managed, stop_in_loop.as_ref(),
-                &release_in_loop, &fatal_in_loop)
+                &release_in_loop, &fatal_in_loop, &modal_in_loop)
             {
                 exit_requested = true;
             }
@@ -3971,13 +4288,16 @@ impl WebView2Engine {
                 *control_flow = ControlFlow::Exit;
                 return;
             }
-            if managed.exit_ready(exit_requested, release_in_loop.exit_ready()) {
+            if app_exit_ready(modal_in_loop.presenting(),
+                managed.exit_ready(exit_requested, release_in_loop.exit_ready()))
+            {
                 *control_flow = ControlFlow::Exit;
             } else {
                 release_in_loop.schedule(control_flow);
                 managed.schedule(control_flow,
                     exit_requested || terminal_intent_in_loop.load(Ordering::Acquire)
-                        || release_in_loop.fault().is_some());
+                        || release_in_loop.fault().is_some() || modal_in_loop.presenting());
+                modal_in_loop.schedule(control_flow);
                 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
                 if let Some(deadline) = page_readback.as_ref()
                     .and_then(managed_test_control::PageReadback::next_deadline)
@@ -3997,7 +4317,7 @@ impl WebView2Engine {
                 eprintln!("KELD_WV_DEFERRED_DESTROYED_FAILED {error}");
                 fatal_in_loop.store(true, Ordering::Release);
                 stop_app_views(&mut views, &mut managed, stop_in_loop.as_ref(),
-                    &release_in_loop, &fatal_in_loop);
+                    &release_in_loop, &fatal_in_loop, &modal_in_loop);
                 exit_requested = true;
             }
         });
@@ -4057,6 +4377,29 @@ const fn initial_navigation_failure_is_fatal(initial_ready: bool) -> bool {
     !initial_ready
 }
 
+/// The app loop sets Exit only once no native modal presents. Tao keeps an
+/// Exit set under `Show` (`runner.rs` `call_event_handler`), which would drop
+/// the modal's Close retries and deadline service. The held terminal command
+/// ends the loop after `Show` returns.
+const fn app_exit_ready(presenting: bool, managed_and_barrier_ready: bool) -> bool {
+    !presenting && managed_and_barrier_ready
+}
+
+/// The modal entry's stop test: the loop handler's, less its local exit flag.
+/// The other stops run `stop_app_views`, which closes the parents in the same
+/// dispatch. Weak: the release wait must be solely owned when the loop returns.
+fn modal_stopping(
+    intent: Arc<AtomicBool>,
+    release: std::rc::Weak<ProfileReleaseWait>,
+) -> Box<dyn Fn() -> bool> {
+    Box::new(move || {
+        intent.load(Ordering::Acquire)
+            || release
+                .upgrade()
+                .is_some_and(|release| release.fault().is_some())
+    })
+}
+
 /// Managed and renderer views close before the existing barrier is armed.
 fn stop_app_views(
     views: &mut BTreeMap<u32, View>,
@@ -4064,7 +4407,12 @@ fn stop_app_views(
     stop: Option<&PersistentStopTransition>,
     release: &ProfileReleaseWait,
     fatal: &AtomicBool,
+    modal: &ModalEntry,
 ) {
+    // A native modal's parent must outlive its `Show` (GH-1189 T-1).
+    if modal.defer_stop(fatal.load(Ordering::Acquire)) {
+        return;
+    }
     // Terminal and operation-error callers use this same owner. They must
     // not bypass the abnormal receipt's native-stack boundary.
     if release.abnormal_stop.defer(release.fault()) {
@@ -4089,9 +4437,10 @@ fn poll_app_receipts(
     stop: Option<&PersistentStopTransition>,
     release: &ProfileReleaseWait,
     fatal: &AtomicBool,
+    modal: &ModalEntry,
 ) -> bool {
-    release.poll_host_receipts_with(|| {
-        stop_app_views(views, managed, stop, release, fatal);
+    release.poll_host_receipts_with(modal.presenting(), || {
+        stop_app_views(views, managed, stop, release, fatal, modal);
     })
 }
 
@@ -4249,6 +4598,7 @@ impl WebEngine for WebView2Engine {
             environment: self.environment.clone(),
             next_id: self.next_id,
             saved_permissions_reconciled: self.saved_permissions_reconciled,
+            diagnostic_runtime_version: self.diagnostic_runtime_version.clone(),
         };
         let result = builder.build(
             event_loop,
@@ -4371,11 +4721,11 @@ mod tests {
         PROFILE_MARKER, ProfileReleaseFault, ProfileReleaseWait, ReleaseSite, SavedPermission,
         WebView2Engine, app_window_slot_available, dacl_has_untrusted_access,
         initial_navigation_failure_is_fatal, initialize_com_sta, initialize_process_dpi_awareness,
-        open_browser_process, prepare_windows_profile_at, profile_failure, profile_failure_with,
-        prove_exclusive_udf_released, purge_persistent_profile_at, runtime_version,
-        saved_media_permission_needs_deny, scavenge_ephemeral_profiles,
-        try_scavenge_ephemeral_profile, wait_for_browser_exit,
-        wait_for_launch_with_message_pump_until, webview2_permission_state, windows_profile_plan,
+        modal_stopping, open_browser_process, prepare_windows_profile_at, profile_failure,
+        profile_failure_with, prove_exclusive_udf_released, purge_persistent_profile_at,
+        runtime_version, saved_media_permission_needs_deny, scavenge_ephemeral_profiles,
+        try_scavenge_ephemeral_profile, wait_for_browser_exit, webview2_permission_state,
+        windows_profile_plan,
     };
     use crate::error::WvError;
     use crate::profile::{
@@ -4504,23 +4854,239 @@ mod tests {
     }
 
     #[test]
-    fn real_controller_launch_deadline_keeps_its_profile_failure_kind() {
-        let (_sender, receiver) = std::sync::mpsc::channel::<()>();
-        let observed =
-            super::wait_for_launch_with_message_pump_until(&receiver, std::time::Instant::now())
-                .expect_err("a deadline that already elapsed must refuse before pumping messages");
-        let error = super::ControllerCreationError::Pump(observed).into_wv_error();
-        let WvError::ProfileSelection(profile) = error else {
-            panic!("the real pump deadline must preserve its typed profile error: {error}");
-        };
-        assert_eq!(profile.kind(), ProfileErrorKind::LifecycleUnproven);
-        let message = profile.to_string();
-        assert!(message.contains("KELD-WV-009"), "{message}");
-        assert!(
-            message.contains(super::LAUNCH_DEADLINE_EXPIRED),
-            "{message}"
+    fn real_launch_deadline_reports_exact_com_phase_and_preserves_error_kind() {
+        use super::{LaunchCallback, WebView2LaunchPhase};
+
+        for (phase, expected, unexpected) in [
+            (
+                WebView2LaunchPhase::Environment,
+                "phase=environment",
+                "phase=controller",
+            ),
+            (
+                WebView2LaunchPhase::Controller,
+                "phase=controller",
+                "phase=environment",
+            ),
+        ] {
+            let (_sender, receiver) = std::sync::mpsc::channel::<LaunchCallback<()>>();
+            let started = std::time::Instant::now();
+            let observed = super::wait_for_launch_callback_until(
+                &receiver, started, phase, started, started, None,
+            )
+            .expect_err("an expired COM launch must refuse before pumping messages");
+            let error = super::ControllerCreationError::Pump(observed).into_wv_error();
+            let WvError::ProfileSelection(profile) = error else {
+                panic!("the real pump deadline must retain its typed profile error: {error}");
+            };
+            assert_eq!(profile.kind(), ProfileErrorKind::LifecycleUnproven);
+            let message = profile.to_string();
+            assert!(message.contains("KELD-WV-009"), "{message}");
+            assert!(
+                message.contains(super::LAUNCH_DEADLINE_EXPIRED),
+                "{message}"
+            );
+            assert!(message.contains(expected), "{message}");
+            assert!(!message.contains(unexpected), "{message}");
+            assert!(!message.contains("KELD-WV-008"), "{message}");
+        }
+
+        // A successfully completed asynchronous COM callback remains accepted
+        // before the same deadline; the diagnostic path cannot invent failure.
+        let (sender, receiver) = std::sync::mpsc::channel::<LaunchCallback<u32>>();
+        sender
+            .send(LaunchCallback::captured(17))
+            .expect("queue callback before deadline");
+        let started = std::time::Instant::now();
+        assert_eq!(
+            super::wait_for_launch_callback_until(
+                &receiver,
+                started + std::time::Duration::from_secs(1),
+                WebView2LaunchPhase::Controller,
+                started,
+                started,
+                None,
+            )
+            .expect("ready callback before deadline"),
+            17,
         );
-        assert!(!message.contains("KELD-WV-008"), "{message}");
+    }
+
+    /// Exercise consecutive simulated engine versions or the real Evergreen
+    /// preflight in the test child's own process and unchanged native waiter.
+    fn gh814_generation_timeout_oracle(phase: super::WebView2LaunchPhase) -> bool {
+        use super::LaunchCallback;
+        let Some(scenario) = std::env::var("KELD_GH814_GENERATION_ORACLE").ok() else {
+            return false;
+        };
+        // Two consecutive generations share one physical Windows process but
+        // receive distinct preflight versions. No Evergreen upgrade is needed:
+        // the injected version values isolate the handoff from the OS runtime.
+        let preflights = match scenario.as_str() {
+            "two" => ["111.1.1.1", "222.2.2.2"]
+                .into_iter()
+                .map(super::gh814_validated_preflight_version)
+                .collect::<Vec<_>>(),
+            "real" => {
+                let preflight = super::gh814_engine_preflight_version()
+                    .expect("real Windows Evergreen preflight");
+                // The parent compares against this receipt, not its own query.
+                eprintln!(
+                    "KELD_GH814_CHILD_PREFLIGHT version={}",
+                    preflight.as_deref().unwrap_or("unavailable")
+                );
+                vec![preflight]
+            }
+            _ => panic!("unknown test-owned generation oracle"),
+        };
+        for preflight in preflights {
+            let (_sender, receiver) = std::sync::mpsc::channel::<LaunchCallback<()>>();
+            let started = std::time::Instant::now();
+            let fault = super::wait_for_launch_callback_until(
+                &receiver,
+                started,
+                phase,
+                started,
+                started,
+                preflight.as_deref(),
+            )
+            .expect_err("each expired generation must refuse the original launch");
+            assert!(fault.to_string().contains("KELD-WV-009"), "{fault}");
+        }
+        true
+    }
+
+    /// Captures the actual emitted timeout line in a separate test process.
+    /// Merely preserving typed metadata would not satisfy this contract.
+    #[test]
+    fn gh814_launch_timeout_log_child() {
+        use super::LaunchCallback;
+        let Ok(label) = std::env::var("KELD_GH814_LAUNCH_LOG_PHASE") else {
+            return;
+        };
+        let phase = match label.as_str() {
+            "environment" => super::WebView2LaunchPhase::Environment,
+            "controller" => super::WebView2LaunchPhase::Controller,
+            _ => panic!("unknown test-owned launch phase"),
+        };
+        if gh814_generation_timeout_oracle(phase) {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel::<LaunchCallback<()>>();
+        // Both artificial callback times are already in the past when the
+        // waiter runs. This tests ordering without relying on a timed sleep,
+        // a live WebView2 environment or an assumed COM queue timestamp.
+        let started = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("test monotonic clock must support one second of history");
+        let case = std::env::var("KELD_GH814_CALLBACK_QUEUE_CASE")
+            .unwrap_or_else(|_| String::from("none"));
+        let deadline = if case == "none" {
+            started
+        } else {
+            started + std::time::Duration::from_millis(500)
+        };
+        // Synthetic timestamps test the emitted distinction without sleeping
+        // or extending any production deadline.
+        let launch_call_returned_at = match std::env::var("KELD_GH814_LAUNCH_CALL_CASE").as_deref()
+        {
+            Ok("before") | Err(_) => started + std::time::Duration::from_millis(100),
+            Ok("at") => started + std::time::Duration::from_millis(500),
+            Ok("after") => started + std::time::Duration::from_millis(600),
+            Ok(_) => panic!("unknown test-owned synchronous launch case"),
+        };
+        match case.as_str() {
+            "before" => sender
+                .send(LaunchCallback {
+                    captured_at: started + std::time::Duration::from_millis(250),
+                    captured_on_thread: std::thread::current().id(),
+                    value: (),
+                })
+                .expect("queue synthetic pre-deadline callback"),
+            "after" => sender
+                .send(LaunchCallback {
+                    captured_at: started + std::time::Duration::from_millis(750),
+                    captured_on_thread: std::thread::current().id(),
+                    value: (),
+                })
+                .expect("queue synthetic late callback"),
+            "foreign_before" => {
+                std::thread::spawn(move || {
+                    sender
+                        .send(LaunchCallback {
+                            captured_at: started + std::time::Duration::from_millis(250),
+                            captured_on_thread: std::thread::current().id(),
+                            value: (),
+                        })
+                        .expect("queue cross-thread pre-deadline callback");
+                })
+                .join()
+                .expect("capture and send on an independent real thread");
+            }
+            "disconnected" => drop(sender),
+            "none" => {}
+            _ => panic!("unknown test-owned callback case"),
+        }
+        let failure = super::wait_for_launch_callback_until(
+            &receiver,
+            deadline,
+            phase,
+            started,
+            launch_call_returned_at,
+            None,
+        )
+        .expect_err("expired native launch must fail even with a callback");
+        assert!(
+            failure.to_string().contains("KELD-WV-009"),
+            "original lifecycle failure category changed"
+        );
+    }
+
+    #[test]
+    fn gh814_launch_timeout_emits_exact_phase_and_bounded_runtime() {
+        for (phase, unexpected) in [
+            ("environment", "phase=controller"),
+            ("controller", "phase=environment"),
+        ] {
+            let output = std::process::Command::new(
+                std::env::current_exe().expect("current keld-wv test executable"),
+            )
+            .args([
+                "--exact",
+                "webview2::tests::gh814_launch_timeout_log_child",
+                "--nocapture",
+            ])
+            .env("KELD_GH814_LAUNCH_LOG_PHASE", phase)
+            .output()
+            .expect("launch isolated WebView2 diagnostic child");
+            assert!(
+                output.status.success(),
+                "the test-owned child must preserve typed WV-009: {output:?}"
+            );
+            let stderr = String::from_utf8(output.stderr).expect("UTF-8 phase diagnostic");
+            let emitted = stderr
+                .lines()
+                .find(|line| line.contains("KELD_GH814_WEBVIEW2_LAUNCH_TIMEOUT"))
+                .expect("real emitted timeout diagnostic");
+            assert!(emitted.contains(&format!("phase={phase}")), "{emitted}");
+            assert!(!emitted.contains(unexpected), "{emitted}");
+            assert!(emitted.contains("elapsed_ms="), "{emitted}");
+            assert!(
+                emitted.contains("remaining_ms_at_phase_start=0"),
+                "{emitted}"
+            );
+            let runtime = emitted
+                .split_once("loader_runtime_version=")
+                .expect("bounded Evergreen loader version")
+                .1;
+            assert!(
+                !runtime.is_empty()
+                    && runtime.len() <= 64
+                    && (runtime == "unavailable"
+                        || runtime.bytes().all(|b| b.is_ascii_digit() || b == b'.')),
+                "unbounded or unrecognized version: {emitted}"
+            );
+        }
     }
 
     #[test]
@@ -5106,6 +5672,33 @@ mod tests {
         release.arm();
         assert!(release.observed.get());
         assert_eq!(release.fault(), None);
+    }
+
+    #[test]
+    fn the_modal_entry_stops_on_a_release_fault_without_terminal_intent() {
+        let release = std::rc::Rc::new(ProfileReleaseWait::with_bounds(
+            None,
+            test_binding(),
+            None,
+            ReleaseSite::Host,
+            std::time::Duration::from_hours(1),
+            std::time::Duration::from_hours(1),
+        ));
+        let intent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = modal_stopping(
+            std::sync::Arc::clone(&intent),
+            std::rc::Rc::downgrade(&release),
+        );
+        assert!(!stopping());
+        // A browser failure records only the release fault; terminal intent stays false.
+        release.fault.set(Some(ProfileReleaseFault::AbnormalExit));
+        assert!(
+            stopping(),
+            "a queued Open must not show after a browser failure"
+        );
+        release.fault.set(None);
+        intent.store(true, std::sync::atomic::Ordering::Release);
+        assert!(stopping());
     }
 
     #[test]

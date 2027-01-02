@@ -315,7 +315,7 @@ impl WindowSession {
             && self.subscribed == Some(owner)
             && self.registry.rebind_recovered_renderer_documents(owner)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn admitted_dialog_view(
         &mut self,
         owner: WindowOwner,
@@ -2318,6 +2318,10 @@ impl PrimaryRouterHandle {
 
     // Caller owns transition -> current -> windows. This dispatch performs the
     // registry transition and its ordered effects without changing lock custody.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one exhaustive per-platform match keeps every native fact's owner visible"
+    )]
     fn window_native_event_locked(
         &self,
         session: &mut WindowSession,
@@ -2414,6 +2418,14 @@ impl PrimaryRouterHandle {
             AppWindowEvent::MacDialogPresentationReturned { .. }
             | AppWindowEvent::MacDialogFinished { .. }
             | AppWindowEvent::MacNativeQuitRequested => {
+                return Err(app_detail(
+                    "window native event",
+                    "native dialog and application Quit facts belong to the event coordinator",
+                ));
+            }
+            #[cfg(windows)]
+            AppWindowEvent::MacDialogPresentationReturned { .. }
+            | AppWindowEvent::MacDialogFinished { .. } => {
                 return Err(app_detail(
                     "window native event",
                     "native dialog and application Quit facts belong to the event coordinator",
