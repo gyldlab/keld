@@ -22,6 +22,75 @@ pub(crate) struct RendererBeacon {
     activate_deadline: mpsc::Sender<Instant>,
 }
 
+/// A nonblocking snapshot taken only when the surrounding startup has failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BeaconFailureObservation {
+    Pending,
+    Succeeded,
+    Failed,
+    Disconnected,
+}
+
+impl BeaconFailureObservation {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Pending => "renderer beacon worker result not yet published",
+            Self::Succeeded => "renderer beacon worker reported success",
+            Self::Failed => "renderer beacon worker reported an error (details withheld)",
+            Self::Disconnected => "renderer beacon worker ended without a result",
+        }
+    }
+}
+
+impl RendererBeacon {
+    /// Inspect only an already-published result; dropping preserves the original
+    /// failure cleanup and does not activate a deadline or join the worker.
+    pub(crate) fn observe_on_failure(self) -> BeaconFailureObservation {
+        match self.observed.try_recv() {
+            Ok(Ok(())) => BeaconFailureObservation::Succeeded,
+            Ok(Err(_)) => BeaconFailureObservation::Failed,
+            Err(mpsc::TryRecvError::Empty) => BeaconFailureObservation::Pending,
+            Err(mpsc::TryRecvError::Disconnected) => BeaconFailureObservation::Disconnected,
+        }
+    }
+}
+
+pub(crate) fn catch_beacon_failure<T>(
+    beacon: &mut Option<RendererBeacon>,
+    run: impl FnOnce(&mut Option<RendererBeacon>) -> T,
+) -> (std::thread::Result<T>, Option<BeaconFailureObservation>) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(beacon)));
+    let observation = if result.is_err() {
+        beacon.take().map(RendererBeacon::observe_on_failure)
+    } else {
+        None
+    };
+    (result, observation)
+}
+
+pub(crate) fn write_beacon_failure(
+    sink: &mut impl Write,
+    observation: BeaconFailureObservation,
+) -> std::io::Result<()> {
+    writeln!(sink, "KELD-BEACON-ON-FAILURE: {}", observation.message())
+}
+
+pub(crate) fn finish_beacon_failure<W: Write>(
+    failure: Box<dyn std::any::Any + Send>,
+    beacon: Option<BeaconFailureObservation>,
+    cleanup: impl FnOnce(),
+    open_sink: impl FnOnce() -> W,
+) -> ! {
+    cleanup();
+    if let Some(beacon) = beacon
+        && let Err(_report_error) = write_beacon_failure(&mut open_sink(), beacon)
+    {
+        // A broken diagnostic sink cannot deliver its own error. Cleanup is
+        // complete and the original panic remains the primary failure.
+    }
+    std::panic::resume_unwind(failure);
+}
+
 pub(crate) fn spawn_renderer_beacon(listener: TcpListener) -> RendererBeacon {
     let (observed_tx, observed) = mpsc::channel();
     let (activate_deadline, deadline_rx) = mpsc::channel();
@@ -223,26 +292,43 @@ pub(crate) struct HeldRendererRequest {
     pub(crate) port: u16,
     connected: mpsc::Receiver<bool>,
     release: mpsc::Sender<()>,
-    worker: thread::JoinHandle<()>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
 impl HeldRendererRequest {
     pub(crate) fn bind() -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind held renderer");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking held renderer");
         let port = listener.local_addr().expect("held renderer address").port();
         let (connected_tx, connected) = mpsc::channel();
         let (release, release_rx) = mpsc::channel::<()>();
         let worker = thread::spawn(move || {
-            let accepted = listener.accept();
-            let _ = connected_tx.send(accepted.is_ok());
+            // Tuple fields drop in order, even when the worker exits before accepting.
+            let resources = (listener, connected_tx);
+            let accepted = loop {
+                match resources.0.accept() {
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        // The release channel wakes an idle accept immediately; the poll
+                        // only bounds observation of a newly queued connection.
+                        match release_rx.recv_timeout(RENDERER_ACCEPT_POLL) {
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                    result => break result,
+                }
+            };
+            let _ = resources.1.send(accepted.is_ok());
             let _ = release_rx.recv();
-            drop((accepted, listener));
+            drop((accepted, resources));
         });
         Self {
             port,
             connected,
             release,
-            worker,
+            worker: Some(worker),
         }
     }
 
@@ -291,8 +377,65 @@ impl HeldRendererRequest {
     }
 
     /// Answers nothing: closes the held connection and joins the worker.
-    pub(crate) fn release(self) {
-        self.release.send(()).expect("release held renderer");
-        self.worker.join().expect("held renderer worker joins");
+    pub(crate) fn release(mut self) {
+        self.stop().expect("held renderer worker joins");
+    }
+
+    fn stop(&mut self) -> thread::Result<()> {
+        let Some(worker) = self.worker.take() else {
+            return Ok(());
+        };
+        let _ = self.release.send(());
+        worker.join()
     }
 }
+
+impl Drop for HeldRendererRequest {
+    fn drop(&mut self) {
+        // Also cancel a pre-connect worker during unwind. Never double-panic.
+        let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod held_renderer_tests {
+    use super::HeldRendererRequest;
+    use std::{io::Read, net::TcpStream, sync::mpsc, time::Duration};
+
+    #[test]
+    fn dropping_before_connection_releases_listener() {
+        let mut held = HeldRendererRequest::bind();
+        let connected = std::mem::replace(&mut held.connected, mpsc::channel().1);
+        drop(held);
+        assert_eq!(
+            connected.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected),
+            "held renderer worker still owns its listener witness after drop"
+        );
+    }
+
+    #[test]
+    fn connected_request_stays_held_until_release() {
+        let held = HeldRendererRequest::bind();
+        let mut peer = TcpStream::connect(("127.0.0.1", held.port)).expect("connect held peer");
+        assert_eq!(
+            held.connected.recv_timeout(Duration::from_secs(2)),
+            Ok(true)
+        );
+        peer.set_nonblocking(true).expect("nonblocking peer");
+        let mut byte = [0];
+        assert_eq!(
+            peer.read(&mut byte).expect_err("peer is still held").kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        held.release();
+        peer.set_nonblocking(false).expect("blocking peer");
+        peer.set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("EOF deadline");
+        assert_eq!(peer.read(&mut byte).expect("released peer EOF"), 0);
+    }
+}
+
+#[cfg(test)]
+#[path = "renderer/failure_observation_tests.rs"]
+mod failure_observation_tests;
