@@ -1,8 +1,12 @@
 # Spec: Error identifier and logical carrier governance
-Status: draft
-Linear: GH-1101 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
-Publication: grouped future implementation pack; documentation only, do not merge.
+
+- Status: draft
+- Tracker: GH-1101
+- Owner: @0monish (approval pending)
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
+
+Linear: GH-1101 (#517)
 
 ## 1. Goal & non-goals
 
@@ -11,22 +15,22 @@ available as structured data wherever an application-visible failure promises it
 identifier spellings, wire bytes and approved redaction exceptions.
 
 Non-goals: renumbering existing codes, choosing a new generator, moving error types into a shared
-crate, changing CallError fields, selecting retry rules, implementing GH1095 or repairing unrelated
+crate, changing CallError fields, selecting retry rules, changing GH1095's shipped request codes or repairing unrelated
 emitters. GH1104 owns tooling choice; GH1034 owns one-meaning enforcement.
 
 ## 2. Spec refs
 
 - [Owning issue GH1101](https://github.com/gyldlab/keld/issues/1101); [census GH1100](https://github.com/gyldlab/keld/issues/1100).
-- [Architecture 07 error contract](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/07-agent-experience.md).
-- [Canonical registry](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/engineering/keld-error-codes.md).
-- [Actual scanner and structural checks](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-cli/tests/error_registry.rs).
-- [CallError and its approved auth exception](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-ipc/src/call_error.rs).
-- [CLI/MCP logical object](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-cli/src/error_object.rs).
-- [Canonical TypeScript errors and WorkerLink](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/kipc/src/transport.ts).
-- [API closed-link paths](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/api/src/link.ts); [API channel errors](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/api/src/channels.ts).
-- [Renderer outcome carrier](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-wv/src/wkwebview/macos_bridge.rs).
-- [SDK argument boundary](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-cli/src/mcp/server.rs).
-- [Request-outcome owner, r2 still draft](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh1095-request-error-codes.md).
+- [Architecture 07 error contract](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/architecture/07-agent-experience.md).
+- [Canonical registry](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/engineering/keld-error-codes.md).
+- [Actual scanner and structural checks](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-cli/tests/error_registry.rs).
+- [CallError and its approved auth exception](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-ipc/src/call_error.rs).
+- [CLI/MCP logical object](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-cli/src/error_object.rs).
+- [Canonical TypeScript errors and WorkerLink](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/packages/@keld/kipc/src/transport.ts).
+- [API closed-link paths](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/packages/@keld/api/src/link.ts); [API channel errors](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/packages/@keld/api/src/channels.ts).
+- [Renderer outcome carrier](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-wv/src/wkwebview/macos_bridge.rs).
+- [SDK argument boundary](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-cli/src/mcp/server.rs).
+- [Request-outcome owner, approved and implemented](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/specs/gh1095-request-error-codes.md).
 - [Semantic enforcement owner GH1034](https://github.com/gyldlab/keld/issues/1034).
 - [Reservation finding](https://github.com/gyldlab/keld/issues/1101#issuecomment-6372558865).
 - [Later correction of the sentinel-code finding](https://github.com/gyldlab/keld/issues/1101#issuecomment-6374368389).
@@ -42,86 +46,122 @@ Historical issue counts are not a current census.
 The current TypeScript kipcError and channels.ts apiError return message-only Error objects.
 WorkerLink already wraps many paths with structured codes. The malformed-ERR helper and the live
 WorkerLink boundary have different dispositions; neither may be inferred from the other.
-GH1095 r2 remains draft on main even though its documentation PR was merged.
+GH1095 is approved at r2, with later revisions recorded in its file. Main emits its split:
+WV-012, WV-013, API-002 and a narrowed WV-011.
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Grammar keeps existing codes
 
-Given the approved grammar, when new identifiers are allocated, then they use the one chosen
-grammar while every existing code retains its exact spelling and meaning.
+- **Given:** The approved grammar.
+- **When:** New identifiers are allocated.
+- **Then:** They use the one chosen grammar while every existing code retains its exact spelling and
+  meaning.
+- **Negative control:**
+  - **Single fault:** accept a third spelling, silently normalize a compact existing code, or
+    renumber a historical code; the immutable compatibility census must fail.
+  - **At-risk precondition:** Existing registry holds compact and hyphenated codes.
+  - **Expected RED:** The immutable compatibility census fails.
 
-Independent negative control: accept a third spelling, silently normalize a compact existing code,
-or renumber a historical code; the immutable compatibility census must fail.
+### AC-2: Allocation sees reserved and retired codes
 
-### AC2
+- **Given:** Emitted, reserved and retired identifiers in the complete owner census.
+- **When:** An allocation is proposed.
+- **Then:** It conflicts with none of them and has one owning issue before an emitter lands.
+- **Negative control:**
+  - **Single fault:** consider an approved but un-emitted spec reservation free because the lexical
+    emission set lacks it. The GH531 reservation fixture must detect that omission.
+  - **At-risk precondition:** A frozen fixture of the GH531 case: KELD-CORE-038..043 reserved in an
+    approved spec before any emitter or registry heading existed. Main now emits and registers them,
+    so the live tree no longer holds this state.
+  - **Expected RED:** The allocation check reports the reserved number as taken.
 
-Given emitted, reserved and retired identifiers in the complete owner census, when an allocation
-is proposed, then it conflicts with none of them and has one owning issue before an emitter lands.
+### AC-3: One meaning per code
 
-Independent negative control: consider an approved but un-emitted spec reservation free because
-the lexical emission set lacks it. The GH531 reservation fixture must detect that omission.
+- **Given:** A registered code with one semantic contract.
+- **When:** A second distinct emitted meaning is introduced.
+- **Then:** GH1034's canonical semantic check fails even if lexical token sets are unchanged.
+- **Negative control:**
+  - **Single fault:** preserve the string while changing a failure phase or no-effect claim. A
+    lexical-only equality test must not satisfy this criterion.
+  - **At-risk precondition:** GH1034's semantic check exists; today the registry test compares token
+    sets only.
+  - **Expected RED:** The semantic check fails while the token-set check still passes.
 
-### AC3
+### AC-4: Carrier fields match the table
 
-Given a registered code with one semantic contract, when a second distinct emitted meaning is
-introduced, then GH1034's canonical semantic check fails even if lexical token sets are unchanged.
+- **Given:** Every carrier in section 4.3.
+- **When:** Representative failures cross it.
+- **Then:** Presence, absence, provenance and redaction match that table. Code lookup never supplies
+  routing or authorization.
+- **Negative control:**
+  - **Single fault:** let a peer code choose a route, reconstruct a token in fix text, or invent
+    cause/fix/docs fields on the unchanged CallError wire carrier.
+  - **At-risk precondition:** A representative failure crosses the carrier under test.
+  - **Expected RED:** The carrier assertion fails for the altered field, route or provenance.
 
-Independent negative control: preserve the string while changing a failure phase or no-effect
-claim. A lexical-only equality test must not satisfy this criterion.
+### AC-5: TypeScript failures carry a code
 
-### AC4
+- **Given:** Each application-visible TypeScript promise failure with a framework code.
+- **When:** It rejects.
+- **Then:** Its own code field is available through the approved existing error constructor, or an
+  exact reviewed carrier exception names that path. Correct existing prefix behavior is preserved.
+- **Negative control:**
+  - **Single fault:** use bare kipcError on a closed-session promise path or attach the whole
+    formatted message as code. Assert code and message separately.
+  - **At-risk precondition:** A closed-session promise path is reachable from application code.
+  - **Expected RED:** The test that asserts `code` and `message` separately fails.
 
-Given every carrier in section 4.3, when representative failures cross it, then presence, absence,
-provenance and redaction match that table. Code lookup never supplies routing or authorization.
+### AC-6: Malformed ERR keeps its disposition
 
-Independent negative control: let a peer code choose a route, reconstruct a token in fix text, or
-invent cause/fix/docs fields on the unchanged CallError wire carrier.
+- **Given:** Malformed ERR bytes.
+- **When:** The bare decoder/helper and the live WorkerLink are exercised separately.
+- **Then:** Each retains its own current failure class and terminal behavior with the approved
+  structured-code shape. A malformed peer payload cannot supply its claimed code.
+- **Negative control:**
+  - **Single fault:** let errorFromErrFrame's helper fallback replace WorkerLink's link-terminal
+    path, or let a malformed payload become a recoverable peer application error. Observe the public
+    rejection, terminal link state and refusal of a subsequent call independently.
+  - **At-risk precondition:** A live WorkerLink holds a pending call when malformed ERR bytes
+    arrive.
+  - **Expected RED:** The link-terminal or subsequent-call assertion fails.
 
-### AC5
+### AC-7: One owner for spelling and scan rules
 
-Given each application-visible TypeScript promise failure with a framework code, when it rejects,
-then its own code field is available through the approved existing error constructor, or an exact
-reviewed carrier exception names that path. Correct existing prefix behavior is preserved.
+- **Given:** The canonical rule/scanner owners.
+- **When:** Documentation is reconciled.
+- **Then:** Alternative spelling rules and copied scan-root/per-code tables become links. SCAN_REL
+  remains authoritative.
+- **Negative control:**
+  - **Single fault:** add a TypeScript scan root without its derived coverage receipt, or leave a
+    contradictory new-code rule in onboarding/architecture prose.
+  - **At-risk precondition:** SCAN_REL is the only scan-root list.
+  - **Expected RED:** The scan-coverage or canonical-link check fails.
 
-Independent negative control: use bare kipcError on a closed-session promise path or attach the
-whole formatted message as code. Assert code and message separately.
+### AC-8: Retirement and narrowing are recorded
 
-### AC6
+- **Given:** A retirement or narrowing proposal.
+- **When:** Reviewed.
+- **Then:** It records old/new meanings, affected consumers, compatibility and exact approval before
+  emitters change; retired numbers remain unavailable. Pending revisions of another owner's spec are
+  not implicitly adopted.
+- **Negative control:**
+  - **Single fault:** cite a merged draft PR as exact-content approval, or change one code's retry
+    certainty without the owning outcome decision and consumer tests.
+  - **At-risk precondition:** A code has recorded meaning and consumers.
+  - **Expected RED:** Review and the consumer tests reject the change.
 
-Given malformed ERR bytes, when the bare decoder/helper and the live WorkerLink are exercised
-separately, then each retains its own current failure class and terminal behavior with the
-approved structured-code shape. A malformed peer payload cannot supply its claimed code.
+### AC-9: MCP argument errors have a decided carrier
 
-Independent negative control: let errorFromErrFrame's helper fallback replace WorkerLink's
-link-terminal path, or let a malformed payload become a recoverable peer application error.
-Observe the public rejection, terminal link state and refusal of a subsequent call independently.
-
-### AC7
-
-Given the canonical rule/scanner owners, when documentation is reconciled, then alternative
-spelling rules and copied scan-root/per-code tables become links. SCAN_REL remains authoritative.
-
-Independent negative control: add a TypeScript scan root without its derived coverage receipt,
-or leave a contradictory new-code rule in onboarding/architecture prose.
-
-### AC8
-
-Given a retirement or narrowing proposal, when reviewed, then it records old/new meanings,
-affected consumers, compatibility and exact approval before emitters change; retired numbers
-remain unavailable. Pending GH1095 revisions are not implicitly adopted.
-
-Independent negative control: cite a merged draft PR as exact-content approval, or change one
-code's retry certainty without the owning outcome decision and consumer tests.
-
-### AC9
-
-Given a known MCP tool with invalid arguments, when the SDK rejects argument extraction, then
-the chosen adapter produces the approved Keld object or a specifically approved carrier exception.
-True JSON-RPC protocol errors retain their own protocol classification.
-
-Independent negative control: test only valid input, classify all tool-result errors as protocol
-errors, or map unknown-tool protocol failure to a business denial merely to satisfy the shape.
+- **Given:** A known MCP tool with invalid arguments.
+- **When:** The SDK rejects argument extraction.
+- **Then:** The chosen adapter produces the approved Keld object or a specifically approved carrier
+  exception. True JSON-RPC protocol errors retain their own protocol classification.
+- **Negative control:**
+  - **Single fault:** test only valid input, classify all tool-result errors as protocol errors, or
+    map unknown-tool protocol failure to a business denial merely to satisfy the shape.
+  - **At-risk precondition:** The real MCP stdio server receives the request.
+  - **Expected RED:** The invalid-argument or protocol-error assertion fails.
 
 ## 4. Design
 
@@ -133,8 +173,7 @@ separate from dispatch certainty, which belongs to GH1095/GH1097 and the actual 
 
 Reuse domain Display implementations, CallError/write_call_error, KeldErrorObject and the existing
 canonical TypeScript coded-error path. Do not create another global error registry or require a
-runtime lookup on kipc, guard or event-loop paths. No process, handle, memory or I/O owner changes
-in this publication. Application/peer strings remain untrusted diagnostic data.
+runtime lookup on kipc, guard or event-loop paths. No process, handle, memory or I/O owner changes. Application/peer strings remain untrusted diagnostic data.
 
 ### 4.2 Identifier and allocation proposal
 
@@ -195,7 +234,7 @@ WorkerLink promise separately from a helper unit fixture.
 
 Never reuse an emitted/retired code. A narrowing proposal records the previous meaning, proof
 boundary, changed producers/consumers and an explicit compatibility disposition. GH1095 owns its
-request-code split and prefix rules; this draft cannot approve its r2 text or edit its PR.
+approved request-code split and prefix rules; this draft consumes that result and does not change it.
 
 Migrate one owning boundary with its real callers, tests, registry metadata and generated docs
 together. No blanket rename and no extra runtime dependency. Review current findings before
@@ -211,52 +250,61 @@ Do not invent numeric error allocations before the canonical census and allocati
 Future implementation: the existing registry/check, owned domain emitters, canonical TypeScript
 error boundary and documentation links. Each vertical change needs its own issue authorization.
 
-This PR changes only this new specification and grouped PR/issue metadata. Do not alter CallError
-wire fields, protocol version, permission checks, workspace dependencies, #1095 implementation,
-CLI-022 public error shape, or another owner's active worktree/PR.
+This draft changes no code. Do not alter CallError wire fields, protocol version, permission checks,
+workspace dependencies, GH1095's shipped codes, CLI-022 public error shape, or another owner's
+active worktree or PR.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Reconcile the census and approve the rules
 
-- [ ] Reconcile GH1100 census and exact GH1095 approval; approve grammar, allocation/reservation
+- **Blocked by:** none
+
+- [ ] Reconcile the GH1100 census with the approved GH1095 result; approve grammar, allocation/reservation
 representation and carrier exceptions with their existing owners.
 
-### T2
+### T-2: Enforce one meaning and reservations
+
+- **Blocked by:** T-1
 
 - [ ] Extend GH1034's single semantic-enforcement path and reservation census with independent
 duplicate-meaning, comment-only, reservation-collision and retired-number controls.
 
-### T3
+### T-3: Give TypeScript failures a code field
+
+- **Blocked by:** T-1
 
 - [ ] Migrate one TypeScript error boundary at a time, including closed-session and malformed-ERR
 public paths; preserve message, terminal state and original error information.
 
-### T4
+### T-4: Decide the MCP argument-error carrier
+
+- **Blocked by:** T-1
 
 - [ ] Resolve the MCP argument-extraction carrier decision with real stdio valid/invalid/protocol
 controls and unchanged redaction/resource boundaries.
 
-### T5
+### T-5: Replace copied rules with owner links
+
+- **Blocked by:** T-2
 
 - [ ] Replace contradictory copied rules with owner links, regenerate included docs through the
 current generator, and publish exact reviewed migration evidence.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1–AC3 use the immutable identifier/emitter census plus semantic mutations in the canonical check.
-AC4–AC6 inspect actual serialized fields and application-visible errors; WorkerLink malformed-ERR
+AC-1–AC-3 use the immutable identifier/emitter census plus semantic mutations in the canonical check.
+AC-4–AC-6 inspect actual serialized fields and application-visible errors; WorkerLink malformed-ERR
 tests also observe link terminality and a subsequent refused call. Existing decoder-only tests
-cannot prove that boundary. AC7 checks canonical links and scan-root coverage; AC8 checks approved
-revision/consumer mappings; AC9 runs real MCP stdio requests through SDK extraction and the adapter.
+cannot prove that boundary. AC-7 checks canonical links and scan-root coverage; AC-8 checks approved
+revision/consumer mappings; AC-9 runs real MCP stdio requests through SDK extraction and the adapter.
 
 Use deterministic byte fixtures, explicit link/child completion barriers and bounded watchdogs,
 not sleeps. Preserve both valid and negative controls. Changed emitters must retain independent
 code/message assertions; a formatted string alone is insufficient.
 
-This publication checks document shape, source/readback and hosted documentation gates. No local
-just ci, native/runtime/MCP execution, semantic mutation or machine closeout ran under the user's
-GitHub-only restriction. Planned acceptance remains unrun until its implementing revision.
+No native, runtime or MCP execution and no semantic mutation has run for this draft. Planned
+acceptance remains unrun until its implementing revision.
 
 ## 8. Review gates triggered
 
@@ -264,19 +312,19 @@ Future public API gate for structured code properties and approved carrier chang
 review verifies unchanged CallError bytes; no version bump or schema field is proposed. Unsafe,
 permission model and dependency addition: none unless a later concrete implementation changes them.
 
-Status remains draft. Publication and a passing documentation workflow do not approve any rule,
-code allocation, predecessor draft or implementation.
+Status remains draft. Merging it and a passing documentation workflow do not approve any rule, code
+allocation or implementation.
 
 ## 9. Perf impact
 
-No runtime effect from this documentation PR. Future enforcement stays cold tooling; compare its
+No runtime effect from this draft. Future enforcement stays cold tooling; compare its
 time/memory against the current scanner before choosing implementation under GH1104. No new hot-path
 lookup, allocation or async dependency is justified by this spec, and no measured result is claimed.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
 
 1. Approve new-code grammar and canonical reservation/retirement representation after reconciling
 all open-spec reservations; do not infer availability from lexical emission alone.
-2. Approve the exact current GH1095 revision and remaining typed-error migration boundaries.
+2. Approve the typed-error migration boundaries that remain after GH1095.
 3. Decide the SDK argument-error adapter versus precise exception with #1248 and keep #1258 budgets.
 4. Approve the semantic-check representation with GH1034 and the tooling decision with GH1104.

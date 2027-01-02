@@ -1,8 +1,12 @@
 # Spec: Evidence-based contract tooling and drift enforcement
-Status: draft
-Linear: GH-1104 (#517) · Owner: @0monish (approval pending) · Updated: 2026-11-06
-Source baseline: `0eb3ce203187f35c5276a4237189c906a5220d5a`
-Publication: grouped future implementation pack; documentation only, do not merge.
+
+- Status: draft
+- Tracker: GH-1104
+- Owner: @0monish (approval pending)
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
+
+Linear: GH-1104 (#517)
 
 ## 1. Goal & non-goals
 
@@ -21,20 +25,20 @@ successful generator as proof of semantic compatibility. GH1101–GH1103 retain 
 - [Error governance GH1101](https://github.com/gyldlab/keld/issues/1101).
 - [Message/outcome governance GH1102](https://github.com/gyldlab/keld/issues/1102).
 - [Lifecycle governance GH1103](https://github.com/gyldlab/keld/issues/1103).
-- [Current Rust error-registry checks](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-cli/tests/error_registry.rs).
-- [Current channel/capability literal controls](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-cli/tests/channel_table_scan.rs).
-- [Canonical channel definitions](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-ipc/src/channel_table.rs).
-- [Existing cold generator](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/kipc/scripts/echo-codegen.ts).
-- [Generator mutation/roundtrip tests](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/kipc/scripts/echo-codegen.test.ts).
-- [TypeScript literal/ownership checks](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/kipc/scripts/channel-table.test.ts).
-- [Generator CLI/scripts](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/kipc/package.json).
-- [Canonical transport, generated regions and stamp](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/kipc/src/transport.ts).
-- [Consumer catalog](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/onboarding/04-wire-formats-and-contracts.md).
-- [Architecture 02 current generator versus destination schema model](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/02-ipc.md).
-- [Generated-document source allowlist](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/tools/llms_docs.rs).
+- [Current Rust error-registry checks](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-cli/tests/error_registry.rs).
+- [Current channel/capability literal controls](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-cli/tests/channel_table_scan.rs).
+- [Canonical channel definitions](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-ipc/src/channel_table.rs).
+- [Existing cold generator](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/packages/@keld/kipc/scripts/echo-codegen.ts).
+- [Generator mutation/roundtrip tests](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/packages/@keld/kipc/scripts/echo-codegen.test.ts).
+- [TypeScript literal/ownership checks](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/packages/@keld/kipc/scripts/channel-table.test.ts).
+- [Generator CLI/scripts](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/packages/@keld/kipc/package.json).
+- [Canonical transport, generated regions and stamp](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/packages/@keld/kipc/src/transport.ts).
+- [Consumer catalog](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/onboarding/04-wire-formats-and-contracts.md).
+- [Architecture 02 current generator versus destination schema model](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/architecture/02-ipc.md).
+- [Generated-document source allowlist](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/tools/llms_docs.rs).
 
-Verified baseline: the existing generator reads constrained Rust source for Echo, channel metadata,
-filesystem and authentication declarations, writes declared TypeScript outputs/regions and verifies
+Verified baseline: the existing generator reads constrained Rust source for Echo, channel
+metadata, filesystem, authentication, compat control, window, lifecycle, menu and dialog outputs, writes declared TypeScript outputs/regions and verifies
 freshness. Its CLI takes the positional command generate or check, not a --check option. It also
 maintains the transport stamp. A changed generated file and an edited stamp alone are not a new
 authored contract. Architecture 02 says the .k.ts/@keld/schema/keld gen destination is not live.
@@ -43,87 +47,119 @@ The current registry check is lexical plus structural; it does not prove one sem
 Channel source scanners have deliberately stronger ownership/mutation checks. Their different
 proof strength must be measured per family rather than described collectively as "CI catches drift."
 
-## 3. Acceptance criteria (binary, each becomes a test)
+## 3. Acceptance criteria
 
-### AC1
+### AC-1: Complete family matrix
 
-Given the approved GH1100 census, when the decision matrix is produced, then every family/copy has
-one authored owner, real consumers and a generator, named parity check or justified hand-written
-disposition. New families discovered during evaluation return to that census.
+- **Given:** The approved GH1100 census.
+- **When:** The decision matrix is produced.
+- **Then:** Every family/copy has one authored owner, real consumers and a generator, named parity
+  check or justified hand-written disposition. New families discovered during evaluation return to
+  that census.
+- **Negative control:**
+  - **Single fault:** omit a template copy or the hand-written lifecycle Quit bytes, or claim the
+    error registry owns all code semantics merely because it lists identifiers.
+  - **At-risk precondition:** GH1100's census is approved.
+  - **Expected RED:** The census review reports the missing or overclaimed row.
 
-Independent negative control: omit a template copy or a hand-written lifecycle/window consumer,
-or claim the error registry owns all code semantics merely because it lists identifiers.
+### AC-2: Fair comparison
 
-### AC2
+- **Given:** Each family.
+- **When:** Alternatives are compared.
+- **Then:** At least options a–d and one data-file option are evaluated against the same semantic
+  proof obligations, costs and migration inputs. The destination schema model is explicitly
+  considered without being presumed live or preferred.
+- **Negative control:**
+  - **Single fault:** compare a generator that checks only values with a parity method required to
+    prove effects, or omit the unchanged status quo from the comparison.
+  - **At-risk precondition:** A family has at least two eligible options.
+  - **Expected RED:** The decision review rejects the comparison.
 
-Given each family, when alternatives are compared, then at least options a–d and one data-file
-option are evaluated against the same semantic proof obligations, costs and migration inputs.
-The destination schema model is explicitly considered without being presumed live or preferred.
+### AC-3: Each check catches its drift
 
-Independent negative control: compare a generator that checks only values with a parity method
-required to prove effects, or omit the unchanged status quo from the comparison.
+- **Given:** Each proposed enforcement check.
+- **When:** One deliberate owner/copy drift is introduced.
+- **Then:** That check fails. A changed source with regenerated output still requires independent
+  contract vectors when semantics/bytes are meant to stay fixed.
+- **Negative control:**
+  - **Single fault:** update producer and consumer together and let a self-generated expected file
+    pass; independent old-contract literals must detect the changed bytes.
+  - **At-risk precondition:** The check passes on the unmodified sources.
+  - **Expected RED:** The literal-vector test fails.
 
-### AC3
+### AC-4: Migration keeps behavior
 
-Given each proposed enforcement check, when one deliberate owner/copy drift is introduced, then
-that check fails. A changed source with regenerated output still requires independent contract
-vectors when semantics/bytes are meant to stay fixed.
+- **Given:** The selected family migration.
+- **When:** Actual old/new producers and consumers run.
+- **Then:** Wire bytes, public values/errors and ordering remain equivalent within the approved
+  migration scope.
+- **Negative control:**
+  - **Single fault:** regenerate declarations while changing enum order, CallError field order,
+    error prefix, receive-policy admission or lifecycle terminal semantics.
+  - **At-risk precondition:** Old producers and consumers pass before migration.
+  - **Expected RED:** The equivalence test fails.
 
-Independent negative control: update producer and consumer together and let a self-generated
-expected file pass; independent old-contract literals must detect the changed bytes.
+### AC-5: Claims are reproducible
 
-### AC4
+- **Given:** A performance or maintenance-cost claim.
+- **When:** The evidence is inspected.
+- **Then:** Its source revision, tool/runtime versions, command, raw repetitions, clock/statistic
+  and scope reproduce it. Absent measurements are unknown and cannot select the winner.
+- **Negative control:**
+  - **Single fault:** label an unrun option faster, compare a warm run to a cold run, include queue
+    waiting in one arm only, or publish a median without the raw measurements.
+  - **At-risk precondition:** A comparison cites measurements.
+  - **Expected RED:** The evidence review rejects the claim.
 
-Given the selected family migration, when actual old/new producers and consumers run, then wire
-bytes, public values/errors and ordering remain equivalent within the approved migration scope.
+### AC-6: No runtime cost
 
-Independent negative control: regenerate declarations while changing enum order, CallError field
-order, error prefix, receive-policy admission or lifecycle terminal semantics.
+- **Given:** The candidate's runtime footprint.
+- **When:** Compiled paths and dependencies are reviewed.
+- **Then:** Kipc, guard and event-loop paths retain compiled constants/current codecs with no new
+  runtime registry lookup, async mechanism or steady-state allocation.
+- **Negative control:**
+  - **Single fault:** add a runtime-loaded JSON map to simplify tooling and show it through
+    dependency/call-path review plus an actual hot-path allocation/lookup probe.
+  - **At-risk precondition:** Hot paths use compiled constants today.
+  - **Expected RED:** The dependency review and the probe report the lookup or allocation.
 
-### AC5
+### AC-7: Generation is deterministic
 
-Given a performance or maintenance-cost claim, when the evidence is inspected, then its source
-revision, tool/runtime versions, command, raw repetitions, clock/statistic and scope reproduce it.
-Absent measurements are unknown and cannot select the winner.
+- **Given:** Fresh isolated checkouts and the current generator.
+- **When:** Generation and checking run.
+- **Then:** The declared outputs are deterministic, confined to the allowlist and fresh. Unrelated
+  source and unknown regions remain unchanged; malformed input fails explicitly.
+- **Negative control:**
+  - **Single fault:** alter one generated region, use a stale generator, emit outside the declared
+    outputs, silently drop an unsupported Rust construct, or accept a wrong transport stamp.
+  - **At-risk precondition:** Check mode passes on a fresh checkout.
+  - **Expected RED:** Check mode or the test for that fault fails.
 
-Independent negative control: label an unrun option faster, compare a warm run to a cold run,
-include queue waiting in one arm only, or publish a median without the raw measurements.
+### AC-8: Follow-ups are coherent
 
-### AC6
+- **Given:** A selected migration.
+- **When:** Follow-up work is created.
+- **Then:** Each issue has one coherent vertical family slice, its approved contract,
+  copied-consumer inventory, rollback and first independent acceptance check. No implementation
+  starts merely because this evaluation was merged.
+- **Negative control:**
+  - **Single fault:** create a broad "generate everything" implementation without owner decisions,
+    or treat an approval of one family's tooling as approval of another family's semantics.
+  - **At-risk precondition:** The evaluation has merged.
+  - **Expected RED:** The authorization review refuses the claim.
 
-Given the candidate's runtime footprint, when compiled paths and dependencies are reviewed, then
-kipc, guard and event-loop paths retain compiled constants/current codecs with no new runtime
-registry lookup, async mechanism or steady-state allocation.
+### AC-9: Dependencies are justified
 
-Independent negative control: add a runtime-loaded JSON map to simplify tooling and show it
-through dependency/call-path review plus an actual hot-path allocation/lookup probe.
-
-### AC7
-
-Given fresh isolated checkouts and the current generator, when generation and checking run, then
-the declared outputs are deterministic, confined to the allowlist and fresh. Unrelated source and
-unknown regions remain unchanged; malformed input fails explicitly.
-
-Independent negative control: alter one generated region, use a stale generator, emit outside the
-declared outputs, silently drop an unsupported Rust construct, or accept a wrong transport stamp.
-
-### AC8
-
-Given a selected migration, when follow-up work is created, then each issue has one coherent
-vertical family slice, its approved contract, copied-consumer inventory, rollback and first
-independent acceptance check. No implementation starts merely because this evaluation was published.
-
-Independent negative control: create a broad "generate everything" implementation without owner
-decisions, or treat an approval of one family's tooling as approval of another family's semantics.
-
-### AC9
-
-Given a proposed dependency or schema-authoring move, when the decision is reviewed, then its
-named unmet requirement, measured costs, rejected reuse alternatives and gate evidence are explicit.
-The original correct path remains usable until equivalent replacement proof exists.
-
-Independent negative control: justify a rewrite only by language, familiarity or fewer authored
-lines, or remove a compatibility path before its actual consumers pass.
+- **Given:** A proposed dependency or schema-authoring move.
+- **When:** The decision is reviewed.
+- **Then:** Its named unmet requirement, measured costs, rejected reuse alternatives and gate
+  evidence are explicit. The original correct path remains usable until equivalent replacement proof
+  exists.
+- **Negative control:**
+  - **Single fault:** justify a rewrite only by language, familiarity or fewer authored lines, or
+    remove a compatibility path before its actual consumers pass.
+  - **At-risk precondition:** A candidate needs a dependency or an authoring move.
+  - **Expected RED:** The decision review rejects it and the original path stays.
 
 ## 4. Design
 
@@ -140,7 +176,7 @@ every listed consumer. A missing consumer blocks the claim of complete enforceme
 
 Existing runtime identity, principal minting, process/crash ownership, handle lifetimes and I/O
 paths stay unchanged. The evaluator reads source in cold tooling; it cannot introduce runtime
-authority or decide a guard rule. No boundary change in this documentation publication.
+authority or decide a guard rule. This draft changes no boundary.
 
 ### 4.2 Alternatives to compare
 
@@ -202,13 +238,12 @@ Run from packages/@keld/kipc using the pinned package environment:
 
 - `bun run scripts/echo-codegen.ts check` checks the actual declared outputs and transport stamp.
 - `bun run scripts/echo-codegen.ts generate` regenerates them from the current owning source.
-- `bun test scripts/echo-codegen.test.ts scripts/channel-table.test.ts src/transport.test.ts`
-  exercises the existing generator, ownership and transport contracts.
+- `bun test scripts src/transport.test.ts` exercises the existing generator, ownership and
+  transport contracts.
 
 Existing Rust checks include the error_registry and channel_table_scan integration tests under
 keld-cli. Extend the owning tests, with current repository routing, rather than add a parallel
-generic scanner. These commands are verified source entry points, not commands executed by this
-drafting session. Exact future execution output belongs in the decision evidence.
+generic scanner. These commands are source entry points; this draft has not run them. Exact future execution output belongs in the decision evidence.
 
 ### 4.6 Deterministic generation and migration
 
@@ -240,59 +275,68 @@ approve their exact contract independently.
 
 Future evaluation may use isolated prototypes of existing cold tooling and checked fixtures.
 No runtime integration, workspace dependency change, central registry, generated-output hand edit,
-schema redesign, .k.ts language implementation or competing source owner belongs in this batch.
+schema redesign, .k.ts language implementation or competing source owner belongs in this work.
 
-This PR changes only this new spec and grouped PR/issue metadata. GH1100–GH1103 and active feature
-implementers keep their files and decisions. New dependencies or changed generation contracts need
+This draft changes no code.
+GH1100–GH1103 and active feature implementers keep their files and decisions. New dependencies or changed generation contracts need
 the explicit gate and a coherent follow-up issue.
 
-## 6. Tasks (ordered, each independently reviewable)
+## 6. Tasks
 
-### T1
+### T-1: Pin the census and controls
+
+- **Blocked by:** none
 
 - [ ] Obtain approved GH1100–GH1103 inputs; pin full family/copy census and independent semantic/
 byte controls, marking every missing input instead of assuming it.
 
-### T2
+### T-2: Build comparable prototypes
+
+- **Blocked by:** T-1
 
 - [ ] Exercise existing baseline checks and build the minimum isolated a–e prototypes needed
 for comparable evidence; record f's exact availability gap without building a speculative stack.
 
-### T3
+### T-3: Run drift mutations and equivalence
+
+- **Blocked by:** T-2
 
 - [ ] Run individual source/copy/drift mutations and real consumer equivalence before collecting
 costs; discard or repair candidates that cannot detect the required fault.
 
-### T4
+### T-4: Measure and recommend
+
+- **Blocked by:** T-3
 
 - [ ] Collect reproducible cold/warm/memory/size/dependency measurements, publish per-family
 comparisons and an evidence-based recommendation with rejected alternatives.
 
-### T5
+### T-5: Approve and create follow-ups
+
+- **Blocked by:** T-4
 
 - [ ] Obtain exact decision approval, create coherent family implementation follow-ups with
 rollback/first acceptance, and migrate only under those separately verified claims.
 
-## 7. Test plan
+## 7. Test plan & evidence
 
-AC1–AC3 compare the actual census and deliberate one-at-a-time changes. Include an omitted copy,
+AC-1–AC-3 compare the actual census and deliberate one-at-a-time changes. Include an omitted copy,
 comment-only pseudo-emitter, unsupported source construct, stale generated region and a coordinated
 producer/consumer mutation. Each check must fail for its assigned fault; another check's pass
 cannot substitute for it.
 
-AC4 uses independent complete bytes and actual callers/decoders, with error and ordering controls.
-AC5 follows the frozen measurement protocol and raw evidence. AC6 combines source/dependency review
-with the actual runtime observable for any proposed hot-path impact. AC7 runs fresh generation
-twice, current check mode, allowlist comparisons and transport-stamp negatives. AC8–AC9 verify
+AC-4 uses independent complete bytes and actual callers/decoders, with error and ordering controls.
+AC-5 follows the frozen measurement protocol and raw evidence. AC-6 combines source/dependency review
+with the actual runtime observable for any proposed hot-path impact. AC-7 runs fresh generation
+twice, current check mode, allowlist comparisons and transport-stamp negatives. AC-8–AC-9 verify
 follow-up owner/gate/equivalence records before removing an existing path.
 
-This document makes no test/benchmark run claim. GitHub readback and documentation CI validate
-publication only. Local just ci, generator execution, mutations, runtime/native work and machine
-session-closeout were not run under the user's GitHub-only restriction.
+This document makes no test or benchmark run claim. No generator execution, mutation or runtime or
+native work has run for it.
 
 ## 8. Review gates triggered
 
-Documentation publication: none. Future tooling migration needs independent public API and wire
+This draft: none. Future tooling migration needs independent public API and wire
 equivalence review for affected families. Dependency addition is gated if a candidate requires one;
 unsafe and permission model remain none unless a concrete later change proves otherwise.
 
@@ -300,11 +344,11 @@ All family semantics and tooling choices remain draft pending their exact owner 
 
 ## 9. Perf impact
 
-No runtime or CI workflow change in this publication. Future tool costs remain unmeasured and
+This draft changes no runtime or CI workflow. Future tool costs remain unmeasured and
 unknown. Architecture 01 section 5 hot-path budgets stay intact; no runtime allocation/lookup or
 claimed speedup is accepted merely to simplify generation.
 
-## 10. Open questions (block implementation)
+## 10. Open questions, blockers & unknowns
 
 1. Approve the complete GH1100–GH1103 input revisions, family boundaries and missing-copy dispositions.
 2. Approve the per-family measured evidence and simplest passing enforcement choice; none is selected here.
