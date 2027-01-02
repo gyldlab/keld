@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-555
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -15,10 +15,10 @@ Scope is the main role and these two synchronous reads. Strict-profile support, 
 ## 2. Spec refs
 
 - [KELD compatibility policy](../architecture/04-electron-compat.md), [principal ownership](../architecture/03-security.md) and [existing host-to-app topology](../architecture/02-ipc.md). The [pinned historical import surface][surface] exported app and BrowserWindow.
-- [Owner #555](https://github.com/gyldlab/keld/issues/555) and [conformance owner #554](https://github.com/gyldlab/keld/issues/554). #554 owns the red-before-implementation record. [Session facts PR #1362](https://github.com/gyldlab/keld/pull/1362) and [display mirror PR #1164](https://github.com/gyldlab/keld/pull/1164) are related proposals with distinct scopes and approval boundaries.
+- [Owner #555](https://github.com/gyldlab/keld/issues/555) and [conformance owner #554](https://github.com/gyldlab/keld/issues/554). #554 owns the red-before-implementation record. Main's spawn-time launch facts (`crates/keld-core/src/app_session/launch_facts.rs:1`) and desktop snapshot event (`crates/keld-ipc/src/window.rs:144`) are related owners with distinct scopes.
 - Electron 44.4.5 [public contract][edoc], [JavaScript exports][ejs] and [native implementation][ecpp]. Zettlr [UpdateProvider.check at the application pin][zettlr]. Apple-authored macOS SDK [path status][path] and [monitor callback lifecycle][monitor] in a versioned SDK mirror.
 
-FACT (main `6f0c9e8c` source review): the [expanded current facade][surface-current] still has no `net` export. Neither `net.online` nor `net.isOnline()` is delivered. No native connectivity acceptance is inferred.
+FACT: The facade on main has no `net` export (`packages/@keld/electron/src/index.ts:136`). Neither `net.online` nor `net.isOnline()` is delivered. No native connectivity acceptance is inferred.
 
 FACT: The pinned Electron wrapper binds both reads to the same function. Its exact source line is `exports.isOnline = isOnline;`. [Upstream wrapper][ejs]. Sources retrieved 2026-11-06.
 
@@ -117,7 +117,9 @@ diagnostic and a wait-for-Ready remedy. Exact content approval must include that
 pending, before exposing a usable snapshot. Reuse an approved ordered host-to-app facts owner for seed and subsequent updates. Distinguish stale subscription epochs
 from stale monitor callbacks. A sequence within an epoch prevents an old seed replacing a newer update.
 
-The current main export supplies no such fact. #1362's spawn facts alone cannot carry transitions and #1164's window subscription may exclude a windowless app.
+No fact on main carries connectivity. Spawn-time launch facts cannot carry transitions.
+The desktop snapshot travels on the window channel. Main selects it only for some boots (`packages/@keld/api/src/app.ts:184`).
+UNKNOWN: whether that event can serve a windowless app.
 Before code, demonstrate a carrier that works with zero windows, preserves ordering, and is authorized for this role. If its payload must change, get the owner's
 generated-contract and wire review first. Reusing a channel name does not grant a new payload.
 
@@ -195,7 +197,6 @@ No measured delta. In the implementation, count monitors per Host lifetime, reta
 
 #554's executable pre-Ready result, the exact authorized seed/update carrier and native callback/lifetime acceptance are open. Record these on #555 before approving the relevant implementation slice.
 
-[surface-current]: https://github.com/gyldlab/keld/blob/6f0c9e8c080a899a2d916231ee66464a60ffa8b6/packages/@keld/electron/src/index.ts#L135-L173
 [surface]: https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/index.ts
 [edoc]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/net.md
 [ejs]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/lib/browser/api/net.ts
