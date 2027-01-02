@@ -115,7 +115,11 @@ function notDelivered(fact: AppSessionFact, call: string): AppSessionFactError {
     `${call} needs the app session fact "${fact}", and the Host did not deliver ` +
       `that fact to this role. GH-452 owns the remaining Host delivery ` +
       `at spawn (${ISSUE_URL}); the facade does not derive facts from ` +
-      `${FORBIDDEN_SOURCES}. Fix: use a qualified Host that delivers this fact; ` +
+      `${FORBIDDEN_SOURCES}. Fix: ` +
+      (fact === "version"
+        ? "declare `version` as a plain string in keld.config.ts, which " +
+          "`keld dev` on macOS delivers; "
+        : "use a qualified Host that delivers this fact; ") +
       `code that can continue without "${fact}" should catch this error; ` +
       `otherwise wait for GH-452 T2.`,
   );

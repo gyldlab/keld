@@ -2,8 +2,8 @@
 use super::{Case, Observation};
 use crate::support::EVENT_DEADLINE;
 use crate::support::control::wait_child_output_observing;
+use crate::support::output_summary::known_codes;
 use crate::support::process::process_exists_native;
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::Path;
@@ -85,45 +85,12 @@ fn marker_seen_for_case(project: &Path, marker: &str, case: &str) -> bool {
         .any(|name| cli_tail_contains_marker(&project.join(name), qualified.as_bytes()))
 }
 
-/// Return only syntactically complete, recognized diagnostic codes, never
-/// adjacent untrusted error messages, paths, tokens or application output.
-/// These are diagnostic *observations*, not authenticated product receipts.
+/// The known codes in the bounded tail of a redirected CLI stream.
 pub(super) fn cli_tail_known_codes(path: &Path) -> Vec<String> {
     let Some(tail) = cli_tail(path) else {
         return Vec::new();
     };
-    let mut codes = BTreeSet::new();
-    let identifier_byte = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    for prefix in [
-        b"KELD-CLI-".as_slice(),
-        b"KELD-CORE-",
-        b"KELD-IPC-",
-        b"KELD-RUNTIME-",
-        b"KELD-AUTH-",
-        b"KELD-GUARD-",
-        b"KELD-GUARD",
-        b"KELD-COMPAT-",
-        b"KELD-WV-",
-    ] {
-        for (index, window) in tail.bytes.windows(prefix.len() + 3).enumerate() {
-            if !window.starts_with(prefix)
-                || !window[prefix.len()..].iter().all(u8::is_ascii_digit)
-                || tail.preceding(index).is_some_and(identifier_byte)
-                || tail
-                    .bytes
-                    .get(index + prefix.len() + 3)
-                    .is_some_and(|next| identifier_byte(*next))
-            {
-                continue;
-            }
-            // Only ASCII fixed-shape identifiers are reconstructed, never
-            // log text supplied by the child or the provider.
-            if let Ok(code) = std::str::from_utf8(window) {
-                codes.insert(code.to_owned());
-            }
-        }
-    }
-    codes.into_iter().take(12).collect()
+    known_codes(tail.leading_byte, &tail.bytes)
 }
 
 #[derive(Default)]

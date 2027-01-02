@@ -389,6 +389,19 @@ pub const RENDERER_PRELOAD_V1: Registration = Registration {
     }],
 };
 
+/// GH-569 one-`electron`-module and main-role process facts. The oracle ran on macOS,
+/// so every cell declares `macos` and other hosts list its cells `unknown` (gh566 D13).
+pub const MODULE_PROCESS_V1: Registration = Registration {
+    corpus_id: "electron-module-process-v1",
+    fixture_dir: "fixtures/module-process-corpus",
+    shape: Shape::V1,
+    platforms: &[Platform::Macos],
+    targets: &[TestTarget {
+        path: "packages/@keld/electron/src/module-process.test.ts",
+        runner: Runner::Bun,
+    }],
+};
+
 /// Every committed corpus. A consumer appends one entry (gh566 §4.4).
 pub const REGISTRY: &[Registration] = &[
     LIFECYCLE_V0,
@@ -399,6 +412,7 @@ pub const REGISTRY: &[Registration] = &[
     MAIN_BINDINGS_V1,
     IPC_V1,
     RENDERER_PRELOAD_V1,
+    MODULE_PROCESS_V1,
 ];
 
 /// Parent of the one doc-snapshot store, relative to `crates/keld-compat`. Every v1

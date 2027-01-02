@@ -60,8 +60,8 @@ fn should_skip_dir(name: &str) -> bool {
 /// prose — a stale entry is as much a defect as an unlisted one, because it lets the
 /// next leaked variable name hide behind a name nobody uses any more.
 const KNOWN_PLACEHOLDERS: &[&str] = &[
-    "channel", "digest", "id", "kind", "N", "name", "owner", "panel", "passed", "path", "port",
-    "repo", "tenantid",
+    "channel", "digest", "id", "kind", "N", "name", "owner", "panel", "passed", "port", "repo",
+    "tenantid",
 ];
 
 #[derive(Debug, PartialEq, Eq)]

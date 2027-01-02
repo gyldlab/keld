@@ -359,6 +359,68 @@ fn desktop_epoch_and_payload_limit_fail_before_publication() {
     assert!(super::super::admit_desktop_payload_bytes(32 * 1024 + 1).is_err());
 }
 
+/// GH-481: the OS appearance can change while the app runs. A sample after Init
+/// updates the facts; it must not end the Host as a duplicate Init sample does.
+#[test]
+fn a_desktop_change_after_init_reaches_the_app() -> TestResult {
+    let mut fixture = desktop_fixture()?;
+    let now = Instant::now();
+    let clock = std::sync::OnceLock::from(now + Duration::from_secs(60));
+    let (send, events) = mpsc::channel();
+    for event in [
+        AppWindowEvent::DesktopObserved {
+            facts: Some(observed(false)),
+        },
+        AppWindowEvent::HostInitialized { observed_at: now },
+        AppWindowEvent::DesktopObserved {
+            facts: Some(observed(true)),
+        },
+    ] {
+        send.send(event)?;
+    }
+    drop(send);
+    crate::app_session::coordinate_window_events(
+        &events,
+        &fixture.handle,
+        &fixture.handle.window_commands,
+        crate::app_session::AppReadyTrigger::HostInitialized,
+        |_| Ok(()),
+        Some((&clock, |error| panic!("a timely Init was refused: {error}"))),
+    )?;
+    let (_, ready) = read_frame(&mut fixture.peer)?;
+    assert_eq!(decode::<LifecycleEvent>(&ready)?, LifecycleEvent::Ready);
+    pending(&fixture, 72)?;
+    fact(&mut fixture, &expected(2, Some(true)))?;
+    accepted(&mut fixture, 72)
+}
+
+/// Before Init there is exactly one sample; a second one still ends the Host.
+#[test]
+fn a_second_desktop_sample_before_init_is_refused() -> TestResult {
+    let fixture = desktop_fixture()?;
+    let (send, events) = mpsc::channel();
+    for dark in [false, true] {
+        send.send(AppWindowEvent::DesktopObserved {
+            facts: Some(observed(dark)),
+        })?;
+    }
+    drop(send);
+    let refused = crate::app_session::coordinate_window_events(
+        &events,
+        &fixture.handle,
+        &fixture.handle.window_commands,
+        crate::app_session::AppReadyTrigger::HostInitialized,
+        |_| Ok(()),
+        None,
+    );
+    assert!(refused.is_err());
+    assert!(matches!(
+        fixture.commands.try_recv()?,
+        keld_wv::AppWindowCommand::Fatal
+    ));
+    Ok(())
+}
+
 /// The order in which the native loop queues a cold open. Core reads it only after the
 /// first-Init deadline, and the Init itself was in time.
 #[test]

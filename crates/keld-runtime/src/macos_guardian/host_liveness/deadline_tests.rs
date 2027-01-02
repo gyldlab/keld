@@ -3,7 +3,7 @@
 //! kernel pipe/socket I/O, not fabricated `HostLiveness` enum outcomes.
 use super::{acknowledge_pre_generation_orderly_shutdown_with_hook, set_liveness_nonblocking};
 use crate::RuntimeError;
-use crate::macos_guardian::SUPERVISED_ORDERLY_ACK;
+use crate::macos_guardian::{GUARDIAN_SHUTDOWN_DEADLINE, SUPERVISED_ORDERLY_ACK};
 use nix::unistd::pipe;
 use std::fs::File;
 use std::io::{self, Read as _};
@@ -81,7 +81,7 @@ fn real_native_host_eof_within_original_post_ack_budget_is_still_orderly() {
     acknowledge_pre_generation_orderly_shutdown_with_hook(
         &mut reader,
         &mut ack_writer,
-        Duration::from_secs(1),
+        GUARDIAN_SHUTDOWN_DEADLINE,
         |_| {},
     )
     .expect("actual native host EOF within original budget is orderly");

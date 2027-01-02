@@ -1,5 +1,5 @@
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-fn primary_test_stream_pair() -> (BootstrapStream, BootstrapStream) {
+pub(in crate::app_session) fn primary_test_stream_pair() -> (BootstrapStream, BootstrapStream) {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         std::os::unix::net::UnixStream::pair().expect("primary stream pair")
@@ -54,7 +54,7 @@ pub(in crate::app_session) fn initial_ready_router_with_window_loop() -> (
             attempt: 1,
             writer: server,
             reader_stop: shutdown.register_generation_reader(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             dialog_nonce_high_water: 0,
             pending_quit: None,
         }))),
@@ -80,7 +80,7 @@ pub(in crate::app_session) fn initial_ready_router_with_window_loop() -> (
         auth: None,
         #[cfg(target_os = "macos")]
         auth_commands: None,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         dialog: None,
         #[cfg(target_os = "macos")]
         menu: None,
@@ -297,7 +297,7 @@ fn failed_bound_restart_rejects_unowned_or_terminal_transitions() {
                     attempt: if case == "successor" { 3 } else { 1 },
                     writer,
                     reader_stop: Arc::new(AtomicBool::new(false)),
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", windows))]
                     dialog_nonce_high_water: 0,
                     pending_quit: None,
                 });

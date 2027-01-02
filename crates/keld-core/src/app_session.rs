@@ -4,11 +4,11 @@
 mod boot_contract;
 #[cfg(target_os = "macos")]
 mod compat_router;
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(any(test, target_os = "macos", windows))]
 mod dialog_custody;
 #[cfg(all(test, any(target_os = "macos", target_os = "linux", windows)))]
 mod dialog_custody_contract;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod dialog_session;
 mod error;
 #[cfg(target_os = "macos")]
@@ -82,6 +82,8 @@ use std::ffi::OsStr;
 #[cfg(windows)]
 use std::ffi::OsString;
 use std::fmt;
+#[cfg(any(target_os = "linux", windows))]
+use std::fmt::Write as _;
 #[cfg(any(all(target_os = "linux", target_arch = "x86_64"), windows))]
 use std::fs;
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -217,11 +219,44 @@ const DIGEST_PREFIX: &str = "sha256:";
 const GUARDIAN_OWNER_REPLY_DEADLINE: Duration = Duration::from_secs(6);
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const DEV_LEASE_ENV: &str = "KELD_DEV_LEASE";
+/// Private CLI-to-Host device/inode binding for a retained Unix dev-stage directory.
+/// The Guardian inherits it until cleanup; application children must not.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub const DEV_STAGE_ID_ENV: &str = "KELD_DEV_STAGE_ID";
 #[cfg(any(target_os = "macos", windows))]
 const NATIVE_WINDOW_FACADE_ENV: &str = "KELD_NATIVE_WINDOW_FACADE";
 /// Approved D16 host-only descendant: it is deliberately outside every Bun family.
 #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
 const TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV: &str = "KELD_TEST_WINDOWS_ENVIRONMENT_DESCENDANT";
+/// `KELD_TEST_WINDOWS_NATIVE_DIALOG=1` admits the GH-1189 T-1 Windows dialog
+/// route in a debug `profile-test-hooks` Host. Product dispatch stays off.
+#[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
+const TEST_WINDOWS_NATIVE_DIALOG_ENV: &str = "KELD_TEST_WINDOWS_NATIVE_DIALOG";
+
+#[cfg(all(test, windows))]
+thread_local! {
+    /// Unit tests admit the route on their own thread, never through the process env.
+    static TEST_ADMIT_WINDOWS_DIALOG: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The only Windows dialog admission. It is `false` in every release or
+/// non-test-hook build, so no product session constructs a dialog owner.
+#[cfg(windows)]
+fn windows_native_dialog_enabled() -> bool {
+    #[cfg(test)]
+    if TEST_ADMIT_WINDOWS_DIALOG.with(std::cell::Cell::get) {
+        return true;
+    }
+    #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
+    {
+        std::env::var_os(TEST_WINDOWS_NATIVE_DIALOG_ENV).as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    }
+    #[cfg(not(all(feature = "profile-test-hooks", debug_assertions)))]
+    {
+        false
+    }
+}
 #[cfg(windows)]
 const WINDOWS_DEV_STAGE_DELETE_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(windows)]
@@ -447,6 +482,7 @@ impl Drop for ValidatedBootSelection {
 struct AppBootSelection {
     root: PathBuf,
     name: String,
+    version: Option<String>,
     entry_path: PathBuf,
     entry_file: File,
     initial_window: ValidatedInitialWindow,
@@ -469,6 +505,9 @@ enum MacBootOrigin {
     DevStage,
     LocalDevelopment(Box<macos_installed::ValidatedMacLocalBundle>),
 }
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub use keld_native::dev_stage::DevStageDir;
 
 /// Whether `root` has the name `keld dev` gives a stage:
 /// `<project>/.keld/dev/<32 lowercase hex>`. A name grants no authority.
@@ -1554,6 +1593,7 @@ fn validate_from_root(root: &Path) -> Result<ValidatedBootSelection, HostAppErro
         app: AppBootSelection {
             root,
             name: parsed.name,
+            version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
             initial_window,
@@ -1628,6 +1668,7 @@ fn validate_windows_boot_files(
         app: AppBootSelection {
             root,
             name: parsed.name,
+            version: parsed.version,
             entry_path: parsed.entry,
             entry_file,
             initial_window,
@@ -2677,6 +2718,7 @@ fn run_app(
     let AppBootSelection {
         root,
         name,
+        version,
         entry_path,
         entry_file,
         initial_window,
@@ -2714,7 +2756,12 @@ fn run_app(
     profile_preflight::disclose_profile(admitted_profile, false)?;
     // Restore the bounded GH452 T2a record from retained validated inputs only.
     let development_launch_facts = if matches!(&mac_origin, MacBootOrigin::DevStage) {
-        DevelopmentLaunchFacts::from_validated_development(&name, &root, dev_lease.is_some())?
+        DevelopmentLaunchFacts::from_validated_development(
+            &name,
+            version,
+            &root,
+            dev_lease.is_some(),
+        )?
     } else {
         None
     };
@@ -3219,13 +3266,15 @@ fn run_app(
                     ],
                 ))
             }
-            result => collapse_app_results([
-                result.map_err(|source| app_webview_error("macOS app window", &source)),
-                event_result,
-                router_result,
-                renderer_result,
+            result => collapse_session_results(
                 guardian_result,
-            ]),
+                [
+                    result.map_err(|source| app_webview_error("macOS app window", &source)),
+                    event_result,
+                    router_result,
+                    renderer_result,
+                ],
+            ),
         }
     })
     .map_err(HostRunFailure::from)
@@ -3960,6 +4009,7 @@ fn windows_primary_config(
             if native_facade { "1" } else { "0" },
         )
         .env_remove(DEV_LEASE_ENV)
+        .env_remove(DEV_STAGE_ID_ENV)
         .env_remove(keld_runtime::windows_job::WINDOWS_LAUNCH_GATE_ENV);
     #[cfg(debug_assertions)]
     let config = config
@@ -3970,6 +4020,7 @@ fn windows_primary_config(
     #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
     let config = config
         .env_remove(TEST_WINDOWS_ENVIRONMENT_DESCENDANT_ENV)
+        .env_remove(TEST_WINDOWS_NATIVE_DIALOG_ENV)
         .env_remove(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV)
         .env_remove(keld_wv::TEST_STALL_BEFORE_INIT_ENV)
         .env_remove(keld_wv::TEST_WINDOWS_FAIL_BUILD_ENV)
@@ -4032,6 +4083,7 @@ fn run_app_direct(
     let AppBootSelection {
         root,
         name,
+        version: _version,
         entry_path,
         entry_file,
         initial_window,
@@ -4399,6 +4451,20 @@ fn run_direct_app_session(
         #[cfg(all(windows, feature = "profile-test-hooks", debug_assertions))]
         let observe_t2_release = std::env::var_os(keld_wv::TEST_WINDOWS_T2_OBSERVE_ENV).as_deref()
             == Some(std::ffi::OsStr::new("1"));
+        // GH-1189 T-1: only a test-gated session has a dialog owner. The engine
+        // drops it, and its event sender, before the coordinator is joined.
+        #[cfg(windows)]
+        let mut engine = engine;
+        #[cfg(windows)]
+        if let Some(session) = &router.handle.dialog {
+            engine.install_native_modal_owner(std::rc::Rc::new(
+                dialog_session::DialogModalOwner::new(
+                    Arc::clone(session),
+                    window_events_tx.clone(),
+                    inputs.name,
+                ),
+            ));
+        }
         #[cfg(windows)]
         let window_result = engine.run_app_until_quit(
             window_commands_rx,
@@ -4627,11 +4693,13 @@ fn linux_strict_primary_config_x86(
     profile = bind_linux_kipc_transport(profile, root)?;
 
     let config = PrimaryRoleConfig::new(bun)
+        .arg("--no-install")
         .arg("run")
         .arg(LINUX_BUN_ENTRY)
         .env("HOME", "/app")
         .env("TMPDIR", "/tmp")
-        .env_remove(DEV_LEASE_ENV);
+        .env_remove(DEV_LEASE_ENV)
+        .env_remove(DEV_STAGE_ID_ENV);
     #[cfg(debug_assertions)]
     let config = {
         let mut config = config;
@@ -5111,6 +5179,46 @@ struct RendererDispatch {
     handle: JoinHandle<Result<(), HostAppError>>,
 }
 
+/// Why `begin_echo_call` refused a renderer call (GH-1095 §4.2, S5–S9). The
+/// renderer code comes from the variant, never from a detail string.
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+enum EchoCallRefusal {
+    Quitting,
+    StateUnavailable,
+    Busy,
+    /// No admitted generation, so no write was attempted.
+    NoGeneration,
+    /// The write was attempted, so Bun may have received the call.
+    WriteFailed(
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "the page gets the variant; tests read the error")
+        )]
+        HostAppError,
+    ),
+}
+
+#[cfg(target_os = "macos")]
+impl EchoCallRefusal {
+    /// `(code, detail)` for the page.
+    const fn renderer_error(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Quitting => ("KELD-WV-011", "application is quitting"),
+            Self::StateUnavailable => ("KELD-WV-011", "host call state is unavailable"),
+            Self::Busy => ("KELD-WV-011", "another application call is already pending"),
+            Self::NoGeneration => (
+                "KELD-WV-012",
+                "no application generation is admitted; the call was not sent",
+            ),
+            Self::WriteFailed(_) => (
+                "KELD-WV-013",
+                "application call write failed; the application may have received it",
+            ),
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn wait_renderer_echo_outcome(
     call: &PrimaryEchoCall,
@@ -5136,6 +5244,17 @@ fn wait_renderer_echo_outcome(
             request: local_request,
             payload,
         },
+        // Bun answered a CALL it received, so it cannot attest "not sent":
+        // only the host mints `KELD-WV-*` for a renderer call (GH-1095 §4.2).
+        Some(Ok(PrimaryEchoReply::Err(error))) if error.code.starts_with("KELD-WV-") => {
+            RendererBridgeOutcome::Error {
+                webview,
+                navigation,
+                request: local_request,
+                code: String::from("KELD-WV-013"),
+                detail: String::from("application answered with a host-only renderer code"),
+            }
+        }
         Some(Ok(PrimaryEchoReply::Err(error))) => RendererBridgeOutcome::Error {
             webview,
             navigation,
@@ -5147,7 +5266,7 @@ fn wait_renderer_echo_outcome(
             webview,
             navigation,
             request: local_request,
-            code: String::from("KELD-WV-011"),
+            code: String::from("KELD-WV-013"),
             detail: String::from("application link ended before the renderer reply"),
         },
     })
@@ -5211,22 +5330,24 @@ fn start_renderer_dispatch(
                     continue;
                 }
 
-                let Ok(call) = router.begin_echo_call(request.payload()) else {
-                    if outcomes
-                        .send(RendererBridgeOutcome::Error {
-                            webview,
-                            navigation,
-                            request: local_request,
-                            code: String::from("KELD-WV-011"),
-                            detail: String::from(
-                                "application call is unavailable or already pending",
-                            ),
-                        })
-                        .is_err()
-                    {
-                        return Ok(());
+                let call = match router.begin_echo_call(request.payload()) {
+                    Ok(call) => call,
+                    Err(refusal) => {
+                        let (code, detail) = refusal.renderer_error();
+                        if outcomes
+                            .send(RendererBridgeOutcome::Error {
+                                webview,
+                                navigation,
+                                request: local_request,
+                                code: String::from(code),
+                                detail: String::from(detail),
+                            })
+                            .is_err()
+                        {
+                            return Ok(());
+                        }
+                        continue;
                     }
-                    continue;
                 };
                 if std::env::var_os("KELD_KEL142_ACCEPTANCE_REPORT").is_some() {
                     eprintln!(
@@ -5437,7 +5558,7 @@ fn receive_initial_milestone(
 fn receive_initial_milestone_with_native_order(
     events: &Receiver<AppWindowEvent>,
     watch: Option<&OnceLock<Instant>>,
-    #[cfg(target_os = "macos")] first_desktop_allowed: bool,
+    #[cfg(target_os = "macos")] desktop_allowed: bool,
 ) -> InitialMilestoneReceive {
     let before_receive = watch.and_then(|clock| clock.get().copied());
     let poll = initial_milestone_poll(before_receive, Instant::now());
@@ -5459,7 +5580,7 @@ fn receive_initial_milestone_with_native_order(
     let deadline = watch.and_then(|clock| clock.get().copied());
     match received {
         #[cfg(target_os = "macos")]
-        Ok(AppWindowEvent::DesktopObserved { .. }) if !first_desktop_allowed => {
+        Ok(AppWindowEvent::DesktopObserved { .. }) if !desktop_allowed => {
             InitialMilestoneReceive::UnexpectedDesktop
         }
         Ok(AppWindowEvent::HostInitialized { observed_at })
@@ -5472,8 +5593,7 @@ fn receive_initial_milestone_with_native_order(
                 let native_init = matches!(event, AppWindowEvent::HostInitialized { .. });
                 #[cfg(target_os = "macos")]
                 let native_init = native_init
-                    || first_desktop_allowed
-                        && matches!(event, AppWindowEvent::DesktopObserved { .. });
+                    || desktop_allowed && matches!(event, AppWindowEvent::DesktopObserved { .. });
                 !native_init && Instant::now() >= at
             }) =>
         {
@@ -5515,8 +5635,7 @@ fn receive_ordered_initial_window_events(
             events,
             until_init.map(|(clock, _)| clock),
             ready_trigger == AppReadyTrigger::HostInitialized
-                && !init_seen.get()
-                && !desktop_seen.get(),
+                && (init_seen.get() || !desktop_seen.get()),
         );
         let event = match received {
             InitialMilestoneReceive::Event(event) => {
@@ -5565,8 +5684,7 @@ fn forward_native_desktop_sample(
     facts: Option<keld_wv::AppDesktopFacts>,
 ) -> Result<(), HostAppError> {
     if ready_trigger != AppReadyTrigger::HostInitialized
-        || init_seen.get()
-        || desktop_seen.replace(true)
+        || (!init_seen.get() && desktop_seen.replace(true))
     {
         Err(app_detail(
             "initial UI milestone",
@@ -5668,11 +5786,11 @@ fn coordinate_window_events(
                 &desktop_seen,
                 facts,
             ),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             AppWindowEvent::MacDialogPresentationReturned { attempt, nonce } => {
                 router.dialog_presentation_returned(attempt, nonce)
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             AppWindowEvent::MacDialogFinished {
                 attempt,
                 nonce,
@@ -5928,15 +6046,16 @@ impl GuardianOwner {
                             let primary = guardian.poll_fatal().err().map(|source| {
                                 app_guardian_fatal("guardian unexpected primary exit", &source)
                             });
-                            let shutdown = guardian
+                            let stopped = guardian
                                 .shutdown()
                                 .map_err(|source| app_guardian_fatal("guardian shutdown", &source));
                             let result = match primary {
                                 Some(primary) => {
-                                    Err(append_app_cleanup(primary, [shutdown.map(|_| ())]))
+                                    Err(append_app_cleanup(primary, [stopped.map(|_| ())]))
                                 }
-                                None => shutdown,
-                            };
+                                None => stopped,
+                            }
+                            .map_err(|error| owner_failure_by_causality(error, &shutdown));
                             let observed = result
                                 .as_ref()
                                 .map(|_| ())
@@ -6069,8 +6188,13 @@ impl GuardianOwner {
                         }
                     }
                     if let Err(source) = guardian.poll_fatal() {
+                        // Ranked before the Fatal that ends the window loop.
+                        let error = owner_failure_by_causality(
+                            app_guardian_fatal("guardian watcher", &source),
+                            &shutdown,
+                        );
                         let _ = window_commands.send(AppWindowCommand::Fatal);
-                        return Err(app_guardian_fatal("guardian watcher", &source));
+                        return Err(error);
                     }
                 }
             })
@@ -6466,6 +6590,10 @@ impl DirectPrimaryOwner {
                         }
                     }
                     if let Some(outcome) = supervisor.try_wait_for_outcome() {
+                        #[cfg(test)]
+                        let outcome = tests::direct_primary_output::apply_shutdown_fault(
+                            &mut shutdown_fault, "accepted Quit", outcome,
+                        );
                         let session_running = shutdown.is_running();
                         let result = match outcome {
                             keld_runtime::SupervisorOutcome::Stopped if session_running => {
@@ -6488,7 +6616,14 @@ impl DirectPrimaryOwner {
                         }
                         // Ranked before the Fatal that ends the window loop.
                         .map_err(|error| owner_failure_by_causality(error, &shutdown));
-                        if session_running {
+                        // Bun may exit normally before the router's shutdown request, so
+                        // the router reads a closed owner as success: a failed owner must
+                        // end the UI itself, from the Quit's reservation onward.
+                        if session_running
+                            || (result.is_err()
+                                && shutdown.reserved_cause.load(Ordering::Acquire)
+                                    == SESSION_LIFECYCLE_QUIT)
+                        {
                             let _ = window_commands.send(AppWindowCommand::Fatal);
                         }
                         return finish_direct_primary_output(
@@ -6708,14 +6843,14 @@ const PRIMARY_PRE_READY_PHASE: &str = "primary generation before Ready";
 /// result. A terminal owner ends the loop, so its typed cause is the session's:
 /// a recovery-gate refusal (KELD-CORE-033), or a generation lost before the
 /// initial Ready.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn owner_cause_outranks_window(owner: &HostAppError) -> bool {
     owner.code == "KELD-CORE-033"
         || (owner.code == "KELD-CORE-037" && owner.phase == PRIMARY_PRE_READY_PHASE)
 }
 
 /// The phase of an owner cause first reached after session teardown began.
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 const PRIMARY_AFTER_TEARDOWN_PHASE: &str = "primary generation after teardown began";
 
 /// Ranks the owner's terminal failure by causality (PR #1300 review): only a
@@ -6723,8 +6858,10 @@ const PRIMARY_AFTER_TEARDOWN_PHASE: &str = "primary generation after teardown be
 /// loop. Teardown stops the readers (`reader_stop`) under the transition guard
 /// before it closes the app link, so a cause reached once that is set is that
 /// teardown's consequence: it keeps its text, but under a phase that
-/// [`owner_cause_outranks_window`] does not promote.
-#[cfg(any(target_os = "linux", windows))]
+/// [`owner_cause_outranks_window`] does not promote. A claimed session end
+/// (Quit, lease loss, handover) also stops the readers but is not a failure,
+/// so an owner that fails during it is still the first cause.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn owner_failure_by_causality(
     error: HostAppError,
     shutdown: &SessionShutdownState,
@@ -6733,7 +6870,9 @@ fn owner_failure_by_causality(
         return error;
     }
     let _transition = shutdown.transition_guard();
-    if shutdown.reader_stop.load(Ordering::Acquire) {
+    if shutdown.reader_stop.load(Ordering::Acquire)
+        && shutdown.reserved_cause.load(Ordering::Acquire) == SESSION_RUNNING
+    {
         app_detail(PRIMARY_AFTER_TEARDOWN_PHASE, error.to_string())
     } else {
         error
@@ -6877,6 +7016,77 @@ fn drain_direct_primary_role_events(
     Ok(())
 }
 
+// Keep the original pre-Ready CORE-037 cause: the runtime already retains the
+// sole, bounded child self-termination record. It is only meaningful after the
+// supervisor's terminal observation (before that, Revoked may precede ledger
+// publication). A stale crash's output must never be attributed to this child.
+#[cfg(any(target_os = "linux", windows))]
+fn append_pre_ready_bun_exit_evidence(
+    error: &mut HostAppError,
+    ledger: &keld_runtime::CrashLedger,
+) {
+    if error.code != "KELD-CORE-037"
+        || error.phase != PRIMARY_PRE_READY_PHASE
+        || ledger.self_termination_count == 0
+    {
+        return;
+    }
+    let Some(record) = ledger.last_self_termination else {
+        return;
+    };
+    let _ = write!(
+        error.detail,
+        "; supervised Bun exit pid={} status={:?}",
+        record.pid, record.exit_code
+    );
+    if let Some(keld_runtime::RuntimeError::ChildCrashed {
+        pid,
+        exit_code,
+        stderr_tail,
+    }) = ledger.last.as_ref()
+        && *pid == record.pid
+        && *exit_code == record.exit_code
+        && !stderr_tail.is_empty()
+    {
+        // Reuse KEL-134's already-bounded stderr, with a stricter display cap.
+        // Strip terminal controls; never invent stderr for zero/unknown exits.
+        let tail: String = stderr_tail
+            .chars()
+            .rev()
+            .take(384)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        error.detail.push_str("; bounded Bun stderr tail: ");
+        error.detail.push_str(&tail);
+    }
+}
+
+// Keep a distinct supervisor/retirement failure visible without replacing the
+// original pre-Ready owner cause. This is the existing error's diagnostic only:
+// no extra task, authority, process, or restart is created. Bound and scrub the
+// runtime's text just as the captured Bun evidence is bounded.
+#[cfg(any(target_os = "linux", windows))]
+fn append_pre_ready_supervisor_failure(
+    error: &mut HostAppError,
+    outcome: &keld_runtime::SupervisorOutcome,
+) {
+    if error.code != "KELD-CORE-037" || error.phase != PRIMARY_PRE_READY_PHASE {
+        return;
+    }
+    if let keld_runtime::SupervisorOutcome::Failed(failure) = outcome {
+        let bounded: String = failure
+            .to_string()
+            .chars()
+            .take(384)
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        let _ = write!(error.detail, "; supervisor cleanup failed: {bounded}");
+    }
+}
+
 #[cfg(any(target_os = "linux", windows))]
 fn terminate_direct_primary_owner(
     error: HostAppError,
@@ -6886,10 +7096,19 @@ fn terminate_direct_primary_owner(
     shutdown: &SessionShutdownState,
 ) -> HostAppError {
     // Ranked before the Fatal that ends the window loop.
-    let error = owner_failure_by_causality(error, shutdown);
+    let mut error = owner_failure_by_causality(error, shutdown);
+    let pre_ready = error.code == "KELD-CORE-037" && error.phase == PRIMARY_PRE_READY_PHASE;
     let _ = recovery.deny();
     supervisor.shutdown();
     let _ = window_commands.send(AppWindowCommand::Fatal);
+    if pre_ready {
+        // The owner was already terminal. Wait for the sole runtime supervisor
+        // to reap/publish its exit record before taking a diagnostic snapshot.
+        // This cannot enable a successor or replace the original failure.
+        let outcome = supervisor.wait_for_outcome();
+        append_pre_ready_bun_exit_evidence(&mut error, &supervisor.crash_ledger());
+        append_pre_ready_supervisor_failure(&mut error, &outcome);
+    }
     error
 }
 
@@ -7110,7 +7329,8 @@ struct PrimaryRouterHandle {
     #[cfg(target_os = "macos")]
     auth_commands: Option<SyncSender<AuthWork>>,
     /// One verified, immutable dialog policy and native effect custody owner.
-    #[cfg(target_os = "macos")]
+    /// Windows constructs it only behind the GH-1189 T-1 test gate.
+    #[cfg(any(target_os = "macos", windows))]
     dialog: Option<Arc<dialog_session::DialogSession>>,
     #[cfg(target_os = "macos")]
     menu: Option<Arc<menu_router::MenuSession>>,
@@ -7197,7 +7417,7 @@ struct ActivePrimaryGeneration {
     /// is protected by the same current-generation/transition lock as the
     /// caller fence, and is reset only by installing a new Runtime generation.
     /// The dialog effect owner must not copy or independently advance it.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     dialog_nonce_high_water: u64,
     /// Correlation id of this generation's accepted-but-unanswered `Quit`
     /// while it waits for its FS drain (GH-527 §4.9). Set and cleared under
@@ -7206,7 +7426,7 @@ struct ActivePrimaryGeneration {
     pending_quit: Option<CorrelationId>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl ActivePrimaryGeneration {
     /// Admit each positive Message nonce at most once for this authenticated
     /// primary generation. The caller fence MUST run before invoking this.
@@ -7403,34 +7623,23 @@ impl PrimaryRouterHandle {
     }
 
     #[cfg(target_os = "macos")]
-    fn begin_echo_call(&self, payload: &[u8]) -> Result<PrimaryEchoCall, HostAppError> {
+    fn begin_echo_call(&self, payload: &[u8]) -> Result<PrimaryEchoCall, EchoCallRefusal> {
         let transition = self.shutdown.transition_guard();
         if !self.shutdown.is_running() {
-            return Err(app_detail(
-                "renderer Echo call",
-                "application session is quiescing",
-            ));
+            return Err(EchoCallRefusal::Quitting);
         }
         let mut current = self
             .current
             .lock()
-            .map_err(|_| app_detail("renderer Echo call", "generation lock poisoned"))?;
-        let active = current.as_mut().ok_or_else(|| {
-            app_detail(
-                "renderer Echo call",
-                "no admitted primary generation is available",
-            )
-        })?;
+            .map_err(|_| EchoCallRefusal::StateUnavailable)?;
+        let active = current.as_mut().ok_or(EchoCallRefusal::NoGeneration)?;
         let attempt = active.attempt;
         let mut pending = self
             .pending_echo
             .lock()
-            .map_err(|_| app_detail("renderer Echo call", "pending-call lock poisoned"))?;
+            .map_err(|_| EchoCallRefusal::StateUnavailable)?;
         if pending.is_some() {
-            return Err(app_detail(
-                "renderer Echo call",
-                "another application call is already pending",
-            ));
+            return Err(EchoCallRefusal::Busy);
         }
 
         let correlation = self.mint_host_correlation();
@@ -7466,7 +7675,10 @@ impl PrimaryRouterHandle {
             drop(current);
             drop(transition);
             let owner = self.link_failed(attempt);
-            return Err(append_app_cleanup(primary, [retirement, owner]));
+            return Err(EchoCallRefusal::WriteFailed(append_app_cleanup(
+                primary,
+                [retirement, owner],
+            )));
         }
 
         Ok(PrimaryEchoCall {
@@ -7594,13 +7806,15 @@ impl PrimaryRouterHandle {
             channels.push(&keld_ipc::channel_table::FS);
         }
         #[cfg(target_os = "macos")]
+        if self.auth.is_some() {
+            channels.push(&keld_ipc::channel_table::AUTH);
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        if self.dialog.is_some() {
+            channels.push(&keld_ipc::channel_table::DIALOG);
+        }
+        #[cfg(target_os = "macos")]
         {
-            if self.auth.is_some() {
-                channels.push(&keld_ipc::channel_table::AUTH);
-            }
-            if self.dialog.is_some() {
-                channels.push(&keld_ipc::channel_table::DIALOG);
-            }
             if self.menu.is_some() {
                 channels.push(&keld_ipc::channel_table::MENU);
             }
@@ -7659,7 +7873,7 @@ impl PrimaryRouterHandle {
         #[cfg(not(target_os = "macos"))]
         let compat_retirement = Ok(());
         active.reader_stop.store(true, Ordering::Release);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(dialog) = &self.dialog {
             dialog.retire(active.identity, active.attempt);
         }
@@ -7726,7 +7940,7 @@ impl PrimaryRouterHandle {
                 .take()
                 .map(|corr| (LIFECYCLE_CHANNEL, corr)),
         ];
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let dialog_pending = self
             .dialog
             .as_ref()
@@ -7789,7 +8003,14 @@ impl PrimaryRouterHandle {
                         .map(|corr| (keld_ipc::channel_table::DIALOG.id(), corr))
                         .chain(menu_pending)
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(windows)]
+                {
+                    dialog_pending
+                        .into_iter()
+                        .flatten()
+                        .map(|corr| (keld_ipc::channel_table::DIALOG.id(), corr))
+                }
+                #[cfg(not(any(target_os = "macos", windows)))]
                 {
                     None.into_iter()
                 }
@@ -8757,7 +8978,7 @@ impl PrimaryRouterHandle {
                 identity,
                 writer: writer_stream,
                 reader_stop: Arc::clone(&reader_stop),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 dialog_nonce_high_water: 0,
                 pending_quit: None,
             });
@@ -9093,6 +9314,13 @@ impl PrimaryRouter {
                     window_commands.clone(),
                 ))
             }),
+            #[cfg(windows)]
+            dialog: fs.filter(|_| windows_native_dialog_enabled()).map(|guard| {
+                Arc::new(dialog_session::DialogSession::new(
+                    guard.verified.clone(),
+                    window_commands.clone(),
+                ))
+            }),
             #[cfg(target_os = "macos")]
             menu: fs.map(|guard| {
                 Arc::new(menu_router::MenuSession::new(
@@ -9229,6 +9457,13 @@ impl PrimaryRouter {
             auth_commands: None,
             #[cfg(target_os = "macos")]
             dialog: fs.map(|guard| {
+                Arc::new(dialog_session::DialogSession::new(
+                    guard.verified.clone(),
+                    window_commands.clone(),
+                ))
+            }),
+            #[cfg(windows)]
+            dialog: fs.filter(|_| windows_native_dialog_enabled()).map(|guard| {
                 Arc::new(dialog_session::DialogSession::new(
                     guard.verified.clone(),
                     window_commands.clone(),
@@ -9764,7 +9999,7 @@ fn dispatch_primary_frames(
                 if entry.id() == keld_ipc::channel_table::COMPAT_CONTROL.id() {
                     return handle.compat_call_admission(caller, corr);
                 }
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if entry.id() == keld_ipc::channel_table::DIALOG.id() {
                     // Unlike a new Message, Cancel must remain decodable when
                     // the original physically retained panel is at capacity.
@@ -9892,7 +10127,7 @@ fn dispatch_primary_frames(
             {
                 handle.enqueue_auth(attempt, header.corr(), &payload, reader_stop)?;
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             (FrameKind::Call, channel)
                 if channel == keld_ipc::channel_table::DIALOG.id()
                     && handle.shutdown.is_running() =>
@@ -10173,6 +10408,21 @@ fn collapse_app_results(
         detail.push_str(&error.to_string());
     }
     Err(app_detail("session cleanup", detail))
+}
+
+/// Collapses the macOS session's results. The Guardian owner's typed cause ends
+/// the window loop and the router tail, so their errors are its cleanup detail.
+#[cfg(target_os = "macos")]
+fn collapse_session_results<const N: usize>(
+    owner: Result<(), HostAppError>,
+    others: [Result<(), HostAppError>; N],
+) -> Result<(), HostAppError> {
+    match owner {
+        Err(primary) if owner_cause_outranks_window(&primary) => {
+            Err(append_app_cleanup(primary, others))
+        }
+        owner => collapse_app_results(others.into_iter().chain([owner])),
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]

@@ -9,7 +9,13 @@ use std::time::{Duration, Instant};
 use keld_runtime::primary::{PrimaryRoleConfig, PrimaryRoleSupervisor};
 use keld_runtime::{RuntimeError, SupervisorOutcome};
 
-use super::super::{DirectPrimaryOwner, SessionShutdownState};
+use std::sync::atomic::Ordering;
+
+use keld_wv::AppWindowCommand;
+
+use super::super::{
+    DirectPrimaryOwner, PrimaryRecoveryGate, SESSION_LIFECYCLE_QUIT, SessionShutdownState,
+};
 
 const SCENARIO_ENV: &str = "KELD_CORE_TEST_DIRECT_OUTPUT_SCENARIO";
 const CHILD_PORT_ENV: &str = "KELD_CORE_TEST_DIRECT_OUTPUT_PORT";
@@ -119,7 +125,8 @@ fn assert_isolated_output(selector: &str, branch: &str) {
     );
 }
 
-fn run_owner_branch(branch: &'static str) {
+/// A real supervisor whose child is parked on the returned control stream.
+fn parked_supervisor() -> (PrimaryRoleSupervisor, PrimaryRecoveryGate, TcpStream) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).expect("private readiness control");
     listener
         .set_nonblocking(true)
@@ -163,6 +170,11 @@ fn run_owner_branch(branch: &'static str) {
         .read_exact(&mut ready)
         .expect("actual child readiness");
     assert_eq!(ready, CHILD_READY);
+    (supervisor, recovery, control)
+}
+
+fn run_owner_branch(branch: &'static str) {
+    let (supervisor, recovery, mut control) = parked_supervisor();
     SHUTDOWN_FAULT.with(|fault| fault.set(Some(branch)));
     let (window_commands, _window_events) = std::sync::mpsc::channel();
     let mut owner = DirectPrimaryOwner::start(
@@ -220,6 +232,58 @@ fn owner_disconnect_forwards_output_after_failed_verdict() {
             "app_session::tests::direct_primary_output::owner_disconnect_forwards_output_after_failed_verdict",
             BRANCH,
         );
+    }
+}
+
+/// Bun exits after the owner acknowledged the Quit and before the router accepts
+/// it, so the router only sees a closed owner. A failed owner must still end the
+/// UI loop with `Fatal`; a normal exit must end it with `Quit`.
+#[test]
+fn owner_that_ends_during_quit_is_fatal_to_the_ui_only_when_it_failed() {
+    for failed in [true, false] {
+        let (supervisor, recovery, mut control) = parked_supervisor();
+        let (mut router, _client, _fixture_owner, window_events) =
+            super::initial_ready_router_with_window_loop();
+        router.window_ready.store(true, Ordering::Release);
+        SHUTDOWN_FAULT.with(|fault| fault.set(failed.then_some("accepted Quit")));
+        let mut owner = DirectPrimaryOwner::start(
+            supervisor,
+            recovery,
+            router.window_commands.clone(),
+            router.shutdown.clone(),
+        )
+        .expect("actual direct owner");
+        router.guardian = owner.handle();
+        owner.attach_router(router.clone()).expect("attach router");
+
+        assert!(router.shutdown.reserve_guarded(SESSION_LIFECYCLE_QUIT));
+        router
+            .guardian
+            .prepare_accepted_shutdown()
+            .expect("owner acknowledges the Quit");
+        control.write_all(&[0]).expect("let the child exit");
+        let deadline = Instant::now() + BOUND;
+        while !owner
+            .handle
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            assert!(Instant::now() < deadline, "owner outlived its child");
+            std::thread::yield_now();
+        }
+        assert!(
+            router
+                .shutdown
+                .accept_reserved_guarded(SESSION_LIFECYCLE_QUIT)
+        );
+        router
+            .finish_tail("lifecycle Quit")
+            .expect("a closed owner reads as success");
+
+        let first = window_events.try_recv().expect("terminal UI command");
+        assert_eq!(matches!(first, AppWindowCommand::Fatal), failed);
+        assert_eq!(matches!(first, AppWindowCommand::Quit), !failed);
+        assert_eq!(owner.join().is_err(), failed);
     }
 }
 

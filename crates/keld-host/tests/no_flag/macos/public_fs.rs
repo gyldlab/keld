@@ -6,6 +6,7 @@ use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::{
     NativeWindowObserver, await_same_native_windows, native_windows,
 };
+use crate::support::output_summary::output_summary;
 use crate::support::process::{
     await_process_gone, kill_pid, parent_process, process_exists, process_group,
 };
@@ -435,18 +436,8 @@ fn observation_stage(report: &Value) -> &'static str {
     }
 }
 
-fn output_summary(output: &Output) -> String {
-    format!(
-        "host_exit_success={} stdout_bytes={} stderr_bytes={}",
-        output.status.success(),
-        output.stdout.len(),
-        output.stderr.len()
-    )
-}
-
 #[test]
-fn observation_stage_and_output_summary_withhold_private_values() {
-    use std::os::unix::process::ExitStatusExt;
+fn observation_stage_withholds_private_values() {
     const PRIVATE: &str = "PRIVATE_FIXTURE_VALUE_DO_NOT_LOG";
     for (report, expected) in [
         (json!({"phase":"page-ready","token":PRIVATE}), "page-ready"),
@@ -459,13 +450,6 @@ fn observation_stage_and_output_summary_withhold_private_values() {
             "fixed observation stage"
         );
     }
-    let output = Output {
-        status: std::process::ExitStatus::from_raw(1 << 8),
-        stdout: PRIVATE.as_bytes().to_vec(),
-        stderr: PRIVATE.as_bytes().to_vec(),
-    };
-    let summary = output_summary(&output);
-    assert!(summary.contains("host_exit_success=false") && !summary.contains(PRIVATE));
 }
 
 fn assert_recovery_test_scope(
@@ -1094,7 +1078,7 @@ fn assert_pending_recovery_rejection(report: &Value, initial_document: &Value) {
     assert_eq!(
         report["outcomes"][2],
         json!({"action":"recovery-pending","name":"Error",
-        "error":"KELD-WV-011: application link ended before the renderer reply","code":null})
+        "error":"KELD-WV-013: application link ended before the renderer reply","code":"KELD-WV-013"})
     );
     let terminals = report["terminals"]
         .as_array()
@@ -1106,7 +1090,7 @@ fn assert_pending_recovery_rejection(report: &Value, initial_document: &Value) {
     assert_eq!(
         old,
         [
-            &json!({"nonce":request["nonce"],"ok":false,"code":"KELD-WV-011",
+            &json!({"nonce":request["nonce"],"ok":false,"code":"KELD-WV-013",
         "detail":"application link ended before the renderer reply"})
         ]
     );
@@ -1378,14 +1362,6 @@ fn assert_app_identity(
     assert_eq!(parent_process(descendant), bun);
     assert_eq!(process_group(bun), bun);
     assert_eq!(process_group(descendant), bun);
-    let executable = Command::new("/bin/ps")
-        .args(["-p", &bun.to_string(), "-o", "comm="])
-        .output()
-        .expect("process display diagnostic");
-    eprintln!(
-        "KELD_KEL140_PROCESS_DISPLAY {}",
-        output_summary(&executable)
-    );
     let image = process_image_path(bun);
     assert!(
         fs::canonicalize(&image).expect("kernel Bun image")
@@ -1973,6 +1949,10 @@ fn spawn_shipping_host_with_stderr(
     let child = Command::new(stage.host())
         .current_dir(stage.root())
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(
+            keld_core::app_session::DEV_STAGE_ID_ENV,
+            crate::dev_stage_id(stage.root()),
+        )
         .env("KELD_KEL142_ACCEPTANCE_REPORT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

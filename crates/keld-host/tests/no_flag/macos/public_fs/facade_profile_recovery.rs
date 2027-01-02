@@ -20,6 +20,10 @@ fn schema_four_legacy_recovery_freezes_policy_and_windowless_ready() {
         .current_dir(fixture.stage.root())
         .process_group(0)
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(
+            keld_core::app_session::DEV_STAGE_ID_ENV,
+            crate::dev_stage_id(fixture.stage.root()),
+        )
         .env("KELD_T1B_CONTROL", &fixture.control_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
