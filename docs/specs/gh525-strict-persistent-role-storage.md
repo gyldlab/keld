@@ -26,7 +26,7 @@ for implementation.
 - Runtime boundary rules: `crates/keld-runtime/AGENTS.md`.
 - Validated identity and browser-store owner: `docs/specs/kel135-persistent-profile-identity.md`.
 - [Host app-facts owner](https://github.com/gyldlab/keld/blob/c2dd2ff53767adf20dc0e91d276310095fe31acf/docs/specs/gh452-app-session-facts.md).
-- [App path overrides](https://github.com/gyldlab/keld/blob/2b5a4f978d84ebd7ddcbda3fb1c69c8a602bb731/docs/specs/gh522-app-path-overrides.md).
+- App path overrides draft: `docs/specs/gh522-app-path-overrides.md`.
 - [Explicit Linux profile qualification](https://github.com/gyldlab/keld/blob/62653e00c951570565728db1d8527f93e607c935/docs/specs/gh1128-linux-profile-qualification.md).
 - [Explicit Windows profile qualification](https://github.com/gyldlab/keld/blob/62653e00c951570565728db1d8527f93e607c935/docs/specs/gh1187-windows-profile-qualification.md).
 
