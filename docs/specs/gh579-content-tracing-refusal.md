@@ -3,11 +3,10 @@
 - Status: draft
 - Tracker: GH-579
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Linear: GH-579 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
 
@@ -20,13 +19,16 @@ documented never and parked for implementation.
 ## 2. Spec refs
 
 - [Owning issue GH-579](https://github.com/gyldlab/keld/issues/579) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Current exports](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/index.ts).
-- [Canonical error contract](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/07-agent-experience.md).
+- [Architecture 05](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
+- [Current exports](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/packages/@keld/electron/src/index.ts).
+- [Canonical error contract](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/07-agent-experience.md).
 - [Electron contentTracing API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/content-tracing.md).
 - [Tracing refusal owner issue](https://github.com/gyldlab/keld/issues/579).
 
-Verified baseline: Main does not export contentTracing. Pinned Electron docs give Promise return shapes for getCategories,
+Verified baseline (FACT): main does not export contentTracing. The facade already has `KELD-COMPAT-013`
+(`packages/@keld/electron/src/unsupported.ts:23`), with a Promise refusal and a tracking issue. Its message says "not implemented
+yet", and it has no tier-status field. The error-registry test already scans this package
+(`crates/keld-cli/tests/error_registry.rs:53`). Pinned Electron docs give Promise return shapes for getCategories,
 startRecording, stopRecording, getTraceBufferUsage and enableHeapProfiling. Architecture 07 requires structured compatibility
 errors and one central registry.
 
@@ -61,14 +63,13 @@ Run alternative negative faults independently.
 
 ### AC-3: Check the actual error registry
 
-- **Given:** a new emitted error code
-- **When:** the repository's package-aware registry check runs
-- **Then:** its one canonical registry entry and emitting package are covered.
+- **Given:** the error code the facade emits
+- **When:** the repository's registry test runs
+- **Then:** that code has its one canonical registry entry.
 - **Negative control:**
-  - **Single fault:** Emit an unregistered literal code or omit the package from the scanner.
-  - **At-risk precondition:** The emitting package is in the canonical check's required coverage.
-  - **Expected RED:** The emitted code is missing from the registry or its package is absent from
-    check coverage.
+  - **Single fault:** Emit an unregistered literal code.
+  - **At-risk precondition:** The emitting package is already in the scan list.
+  - **Expected RED:** The registry test reports the emitted code as unlisted.
 
 ### AC-4: Refuse without effects
 
@@ -102,7 +103,7 @@ effect.
 
 ### 4.2 Canonical error reuse
 
-Use the existing structured compatibility error constructor and registry owner. Do not allocate a competing error schema or
+Start from the existing `KELD-COMPAT-013` helper and registry owner. Do not allocate a competing error schema or
 arbitrary numeric code in this spec. The error records the tracking issue, never tier and the documented alternative; its
 argument-specific message must not expose sensitive paths unnecessarily.
 
@@ -114,9 +115,8 @@ than mimicking unreachable tracing configuration parsing.
 
 ### 4.4 Migration
 
-Add named/default exports and one parameterized conformance fixture with independent per-method shape assertions. Extend an
-existing package-aware registry scan only if source inspection confirms that coverage is absent. Do not duplicate the registry
-tool or claim old issue text proves a current scanner gap.
+Add named/default exports and one parameterized conformance fixture with independent per-method shape assertions. Do not change the registry
+scan: it already covers the package.
 
 ### 4.5 Evidence and implementation admission
 
@@ -129,16 +129,13 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future changes stay in the Electron refusal facade, exports and canonical registry integration. No engine/runtime/native tracing
 implementation or artifact output.
 
-This publication changes only `docs/specs/gh579-content-tracing-refusal.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
-
 ## 6. Tasks
 
 ### T-1: Pin the evidence and owner decisions
 
 - **Blocked by:** none
 
-- [ ] Confirm the current shared error owner and package registry coverage; add five pending/never API cells.
+- [ ] Decide the never-surface error wording on the existing helper; add five pending/never API cells.
 
 
 ### T-2: Implement the bounded contract
@@ -162,18 +159,14 @@ preserve pending-fail/unknown status until the actual implementing commit passes
 Assert separately that invocation does not throw and awaiting rejects. Check named/default exports and inspect independent
 file/native/process/network effect counters. A mock error returned as an ordinary value must fail.
 
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Runtime, native and original-app tests are planned, not executed. A documentation-only CI run does not prove platform behavior.
 
 ## 8. Review gates triggered
 
 Public API and central error-registry owner review. No runtime or permission boundary changes.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Merging this draft is not that approval.
 
 ## 9. Perf impact
 
@@ -185,7 +178,7 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 The following decisions block implementation.
 
-1. Identify the exact current canonical helper/code and package-scan owner before implementation.
+1. Decide whether `KELD-COMPAT-013` fits a never surface. Its wording promises a later release, and it has no tier status.
 2. Approve stable workaround wording and preserve the parked never-surface scope.
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an

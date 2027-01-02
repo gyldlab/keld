@@ -3,11 +3,10 @@
 - Status: draft
 - Tracker: GH-575
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Linear: GH-575 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
 
@@ -20,16 +19,18 @@ excluded. This is a parked future facade.
 ## 2. Spec refs
 
 - [Owning issue GH-575](https://github.com/gyldlab/keld/issues/575) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Current exports](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/index.ts).
-- [Structured errors](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/07-agent-experience.md).
+- [Architecture 05](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
+- [Current exports](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/packages/@keld/electron/src/index.ts).
+- [Structured errors](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/07-agent-experience.md).
 - [Electron crashReporter source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/lib/browser/api/crash-reporter.ts).
 - [Electron crashReporter docs](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/crash-reporter.md).
-- [GH452 app facts](https://github.com/gyldlab/keld/blob/c2dd2ff53767adf20dc0e91d276310095fe31acf/docs/specs/gh452-app-session-facts.md).
+- [Native crash keys](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/crash_keys.cc) and [native start](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_crash_reporter.cc), retrieved 2027-01-02.
 
-Verified baseline: Main does not export crashReporter. The pinned TypeScript source confirms start's submitURL validation. Pinned
-docs conflict on extra-value limits (127 versus 20320 bytes); the owning source plus a recorded Electron oracle must settle that
-row before approval. This session did not run that oracle.
+Verified baseline (FACT): the main facade does not export crashReporter. The renderer preload exposes it as unavailable. The
+pinned TypeScript source confirms start's submitURL validation. The pinned docs give 127 and 20320 bytes as the value limit.
+The pinned native source sets `kMaxCrashKeyValueSize = 20320` and ignores keys of 40 bytes or more with a warning. It keeps
+`globalExtra` (which holds `_productName` and `_version`) apart from the keys that getParameters returns. A second native start
+returns without changing state. No Electron oracle has been run.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
@@ -94,17 +95,15 @@ Run alternative negative faults independently.
   - **At-risk precondition:** No crash-report delivery has executed.
   - **Expected RED:** A report value implies a delivery or local report that was never observed.
 
-### AC-6: Selected app identity
+### AC-6: Keep global values out of parameters
 
-- **Given:** product/version defaults
-- **When:** start initializes parameters
-- **Then:** they come from GH452 app facts and explicit allowed overrides, not fabricated runtime
-  strings.
+- **Given:** start with `extra`, `globalExtra`, `productName` and `companyName`
+- **When:** getParameters is called
+- **Then:** it returns the `extra` and later added keys only, as the pinned native source does.
 - **Negative control:**
-  - **Single fault:** Use the host executable name/version instead of the selected app facts.
-  - **At-risk precondition:** The selected app's facts differ from those of the Host executable.
-  - **Expected RED:** The resulting local parameters report Host identity instead of the selected
-    app.
+  - **Single fault:** Merge `globalExtra` or the product and version defaults into the returned map.
+  - **At-risk precondition:** start receives a `globalExtra` key that `extra` does not have.
+  - **Expected RED:** getParameters returns that key, `_productName` or `_version`.
 
 ## 4. Design
 
@@ -117,18 +116,18 @@ objects are copies.
 ### 4.2 Bounded inputs
 
 Apply the oracle-approved UTF-8 key/value limits before state mutation. Propose 64 entries and 64 KiB aggregate parameter storage
-as a declared safety divergence, counting global/default and ordinary parameters together. Overflow is a typed failure and leaves
+as a declared safety divergence, counting every stored parameter. Overflow is a typed failure and leaves
 the old state intact. No disk persistence or secret-bearing diagnostic dump.
 
-### 4.3 Source discrepancy gate
+### 4.3 Source rules and oracle
 
-The pinned docs disagree about value length; do not choose 127 or 20320 as verified behavior from text alone. Read the linked
-native crash-key owner and run 127/128/20320/20321 probes. Also pin repeated-start and pre-start setUploadToServer behavior before
-exact acceptance is enabled.
+Follow the pinned native source: truncate values at 20320 bytes, and change nothing on a second start (the submitURL check
+still runs). The docs say setUploadToServer has no effect before start. Before exact acceptance is enabled, record an Electron
+oracle run for 127/128/20320/20321-byte values, repeated start and pre-start setUploadToServer.
 
 ### 4.4 Migration and trust
 
-Reuse GH452 name/version and the canonical error/warning facilities. Host policy, network authority and crash-capture ownership do
+Reuse the canonical error/warning facilities. Host policy, network authority and crash-capture ownership do
 not change. Code/data options and prototypes must not become host commands. This pure-data scope can be reviewed independently of
 any future user decision about off-device crash reporting.
 
@@ -143,16 +142,13 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future changes stay in one Electron crashReporter facade and its exports/tests. No networking dependency, native crash handler,
 filesystem artifact or telemetry pipeline.
 
-This publication changes only `docs/specs/gh575-local-crash-reporter.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
-
 ## 6. Tasks
 
 ### T-1: Pin the evidence and owner decisions
 
 - **Blocked by:** none
 
-- [ ] Resolve the source/doc discrepancies with exact pinned oracle receipts and approve aggregate bounds; add pending/never rows.
+- [ ] Record the exact pinned oracle receipts and approve aggregate bounds; add pending/never rows.
 
 
 ### T-2: Implement the bounded contract
@@ -178,18 +174,14 @@ Capture network/native/file side-effect counters independently of facade interna
 length differs from JS string length. Native Electron observations are required only for the disputed compatibility rows, not
 presumed from this draft.
 
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Runtime, native and original-app tests are planned, not executed. A documentation-only CI run does not prove platform behavior.
 
 ## 8. Review gates triggered
 
-Public API and shared app-facts/error owners. Any future upload proposal requires a separate explicit contract and user decision.
+Public API and shared error owners. Any future upload proposal requires a separate explicit contract and user decision.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Merging this draft is not that approval.
 
 ## 9. Perf impact
 
@@ -201,8 +193,8 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 The following decisions block implementation.
 
-1. Resolve exact extra-value and repeated-start semantics with the native owner/oracle.
-2. Approve 64-entry/64-KiB aggregate divergence and default/override rules.
+1. Confirm the source-derived value, repeated-start and pre-start rules with a pinned oracle run.
+2. Approve 64-entry/64-KiB aggregate divergence and the dropping of global values.
 3. Preserve parked scheduling and the explicit no-upload/no-minidump contract.
 
 Independent review must refute or fix concrete findings on the published revision. Remaining platform qualification is an

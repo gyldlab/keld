@@ -3,11 +3,10 @@
 - Status: draft
 - Tracker: GH-454
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Linear: GH-454 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
 
@@ -20,17 +19,17 @@ remain outside this parked future contract.
 ## 2. Spec refs
 
 - [Owning issue GH-454](https://github.com/gyldlab/keld/issues/454) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Current app facade](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/app.ts).
-- [Facade exports](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/index.ts).
-- [Structured errors](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/07-agent-experience.md).
+- [Architecture 05](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
+- [Current app facade](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/packages/@keld/electron/src/app.ts).
+- [Facade exports](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/packages/@keld/electron/src/index.ts).
+- [Structured errors](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/07-agent-experience.md).
 - [Electron command-line API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/command-line.md).
 - [Exact readiness errors](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_app.cc).
 - [Registration owner](https://github.com/gyldlab/keld/issues/393).
 
-Verified baseline: Current main exports app and BrowserWindow; this future app surface is not inferred from an issue label. The
-pinned Electron source confirms separate readiness errors for enableSandbox and disableHardwareAcceleration. GH454 remains parked
-for implementation.
+Verified baseline (FACT): `@keld/electron` has none of these app members today. It already has one typed refusal for members
+it links but does not implement: `KELD-COMPAT-013` (`packages/@keld/electron/src/unsupported.ts:23`). The pinned Electron source
+confirms separate readiness errors for enableSandbox and disableHardwareAcceleration. GH454 remains parked for implementation.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
@@ -101,13 +100,12 @@ Run alternative negative faults independently.
 
 ### AC-6: Unsupported app members
 
-- **Given:** a new unapproved app member or process.noAsar
-- **When:** accessed under its documented contract
-- **Then:** the canonical unsupported/never outcome is used without adding a hidden
-  implementation.
+- **Given:** an app family member that GH-454 lists as unsupported (L0)
+- **When:** it is called or read
+- **Then:** it raises `KELD-COMPAT-013` without adding a hidden implementation. `process.noAsar` is only recorded as never.
 - **Negative control:**
   - **Single fault:** Catch unsupported operations and return a generic successful value.
-  - **At-risk precondition:** The caller invokes a member outside the approved local surface.
+  - **At-risk precondition:** The caller invokes a listed member outside the approved local surface.
   - **Expected RED:** The operation returns generic success instead of the canonical unsupported
     outcome.
 
@@ -133,8 +131,7 @@ signature in T1 and keep unsupported fields typed or divergent.
 
 ### 4.4 Ownership and migration
 
-Real registration stays GH393/packaging, GPU policy stays its engine owner and Strict/Legacy admission stays the host. Add exports
-and the shared structured-error helper with existing owners; no new wire message, grant or process-global override. This draft
+Real registration stays GH393/packaging, GPU policy stays its engine owner and Strict/Legacy admission stays the host. Add exports and reuse the existing `KELD-COMPAT-013` refusal; no new wire message, grant or process-global override. This draft
 does not schedule the parked implementation.
 
 ### 4.5 Evidence and implementation admission
@@ -147,9 +144,6 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 
 Future changes are confined to the Electron app facade and its conformance rows. Do not change native boot, profile, packaging
 declarations or engine switches.
-
-This publication changes only `docs/specs/gh454-facade-local-app-shims.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks
 
@@ -183,18 +177,14 @@ Use an independently instrumented native-command boundary to assert zero calls. 
 negatives rather than testing a copied map implementation. Platform registration remains unimplemented even if local shape tests
 pass.
 
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Runtime, native and original-app tests are planned, not executed. A documentation-only CI run does not prove platform behavior.
 
 ## 8. Review gates triggered
 
 Public API and shared error-owner review. No new runtime authority or wire contract is proposed.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Merging this draft is not that approval.
 
 ## 9. Perf impact
 

@@ -3,11 +3,10 @@
 - Status: draft
 - Tracker: GH-576
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Linear: GH-576 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
 
@@ -20,14 +19,15 @@ excluded. This remains parked for implementation.
 ## 2. Spec refs
 
 - [Owning issue GH-576](https://github.com/gyldlab/keld/issues/576) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Current process shim](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/index.ts).
-- [Budget unit rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/01-overview.md).
+- [Architecture 05](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
+- [Current process facts](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/packages/@keld/electron/src/process-facts.ts).
+- [Budget unit rules](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/01-overview.md).
 - [Electron process API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/process.md).
 - [CPU interval semantics](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/structures/cpu-usage.md).
-- [GH570 process-facts owner](https://github.com/gyldlab/keld/blob/9b6b4b495d1e8d060cc8a189ade9cc87c23edd0e/docs/specs/gh570-main-role-process-facts.md).
+- [GH570 process-facts owner](https://github.com/gyldlab/keld/issues/570).
+- [Electron native process bindings](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/api/electron_bindings.cc), retrieved 2027-01-02.
 
-Verified baseline: GH570 owns process identity facts, not these statistics. Electron's pinned CPU documentation specifies zero on
+Verified baseline (FACT): `packages/@keld/electron/src/process-facts.ts:135` installs the GH570 identity facts, not these statistics. Electron's pinned CPU documentation specifies zero on
 first sample and independent intervals for process.getCPUUsage and app.getAppMetrics. The issue's >> 10 unit notation must not
 become a JavaScript bitwise operation, which coerces to 32 bits.
 
@@ -101,14 +101,14 @@ Run alternative negative faults independently.
 
 ### AC-6: Reject stale CPU samples
 
-- **Given:** process retirement or invalid/nonmonotonic sample deltas
+- **Given:** invalid or nonmonotonic sample deltas
 - **When:** sampled
 - **Then:** stale state is discarded and the documented fresh/error behavior applies without
   negative or infinite usage.
 - **Negative control:**
-  - **Single fault:** Reuse another process's baseline or divide by zero elapsed time.
-  - **At-risk precondition:** The prior lifetime or elapsed interval is invalid for this sample.
-  - **Expected RED:** The result uses the stale baseline or produces a nonfinite value.
+  - **Single fault:** Divide by zero elapsed time.
+  - **At-risk precondition:** The elapsed interval is zero for this sample.
+  - **Expected RED:** The result has a nonfinite value.
 
 ## 4. Design
 
@@ -126,8 +126,8 @@ with a plausible number. Preserve macOS residentSet omission in ProcessMemoryInf
 
 ### 4.3 CPU state
 
-Keep one last cumulative user/system CPU and monotonic wall sample per process for this API. Proposed formula is 100 *
-delta_cpu_seconds / delta_wall_seconds / logical_processor_count, reconciled with the pinned upstream oracle. First call returns
+Keep one last cumulative user/system CPU and monotonic wall sample per process for this API. Proposed formula is 100 * delta_cpu_seconds / delta_wall_seconds / logical_processor_count. The pinned native source also divides by
+the processor count. First call returns
 zero and initializes the interval. idleWakeupsPerSecond needs a qualified source or explicit divergence; zero must not masquerade
 as a measurement.
 
@@ -152,9 +152,6 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 
 Future changes stay in the Electron/Bun process facade and tests. Do not touch native process inspection, process identity
 installation or the architecture metric registry.
-
-This publication changes only `docs/specs/gh576-process-metrics-facade.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks
 
@@ -192,18 +189,14 @@ calls to the separate app-metrics API.
 For a qualified Linux AC-5 mapping, use a fixture sample with distinct expected KiB values for `free` and `available`.
 Verify each field against its own expected value. Copying `free` into `available` must fail even when all keys are present.
 
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Runtime, native and original-app tests are planned, not executed. A documentation-only CI run does not prove platform behavior.
 
 ## 8. Review gates triggered
 
 Public API and GH570 process installation owner. No host or permission boundary change is proposed.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Merging this draft is not that approval.
 
 ## 9. Perf impact
 

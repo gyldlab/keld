@@ -3,11 +3,10 @@
 - Status: draft
 - Tracker: GH-578
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Linear: GH-578 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
 
@@ -20,16 +19,16 @@ their existing owners. Implementation remains parked.
 ## 2. Spec refs
 
 - [Owning issue GH-578](https://github.com/gyldlab/keld/issues/578) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Runtime architecture](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/06-runtime-and-tooling.md).
-- [App event facade](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/app.ts).
-- [Lifecycle owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-core/src/lifecycle.rs).
+- [Architecture 05](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
+- [Runtime architecture](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/06-runtime-and-tooling.md).
+- [App event facade](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/packages/@keld/electron/src/app.ts).
+- [Lifecycle owner](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/crates/keld-core/src/lifecycle.rs).
 - [Electron child-process-gone contract](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md).
 - [Named-role event issue](https://github.com/gyldlab/keld/issues/578).
 
-Verified baseline: The issue requires real terminating-signal/classification facts and forbids primary or renderer emission. Its
-old claim that the signal owner is missing is historical; implementation must identify today's supervisor record before allocating
-another observer.
+Verified baseline (FACT): the issue requires real terminating-signal facts and forbids primary or renderer emission. The
+supervisor records an exit code for each self-termination, and it is `None` for a signal death
+(`crates/keld-runtime/src/lib.rs:552`). It records no signal number. So the signal-recording gap in the issue is still open.
 
 All proposed API, schema, ownership and permission changes below are future contracts. This documentation PR changes no runtime
 boundary and approves none of those changes.
@@ -87,8 +86,8 @@ Run alternative negative faults independently.
 
 - **Given:** a signal/exit cause cannot be determined
 - **When:** evidence is produced
-- **Then:** the event remains unsupported or explicitly unknown under the approved mapping,
-  without fabricated crashed/killed detail.
+- **Then:** a non-zero exit maps to `abnormal-exit`. A death with no recorded cause gets no fabricated crashed/killed
+  detail.
 - **Negative control:**
   - **Single fault:** Map every nonzero code to crashed.
   - **At-risk precondition:** The owner records nonzero termination without a qualified cause
@@ -112,9 +111,8 @@ Run alternative negative faults independently.
 
 ### 4.1 Existing observer only
 
-The current supervisor/process owner already owns reap and terminal classification. Consume its stable role/lifetime facts; do not
-add a second waitpid/handle observer or replace cleanup. Proposed event contains existing role identity, Utility type and a reason
-derived from qualified cause.
+The current supervisor owns reap. It must first record the terminating signal. Consume its stable role/lifetime facts; do not
+add a second waitpid/handle observer or replace cleanup. Proposed event contains existing role identity, Utility type and a reason derived from qualified cause. Electron's details also require `exitCode`.
 
 ### 4.2 Truth before delivery
 
@@ -144,16 +142,13 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 Future changes stay in supervisor-fact projection, existing lifecycle event schema and app facade. No new signal handler, reap
 loop, process grant or native recovery behavior.
 
-This publication changes only `docs/specs/gh578-named-role-exit-events.md` and grouped-PR/issue metadata. Shared policies,
-architecture, generated schemas, code and unrelated work remain with their existing owners.
-
 ## 6. Tasks
 
 ### T-1: Pin the evidence and owner decisions
 
 - **Blocked by:** none
 
-- [ ] Identify and pin the current terminal-record owner; approve reason mapping including intentional shutdown and Windows
+- [ ] Record the terminating signal in the existing terminal-record owner; approve reason mapping including intentional shutdown and Windows
 limitations.
 
 
@@ -179,18 +174,14 @@ preserve pending-fail/unknown status until the actual implementing commit passes
 Use real child wait/exit receipts and distinguish signal death from normal nonzero exit. Synchronize observation and role-name
 reuse. A fabricated terminal enum or killed test process without its owner receipt cannot establish event truth.
 
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Runtime, native and original-app tests are planned, not executed. A documentation-only CI run does not prove platform behavior.
 
 ## 8. Review gates triggered
 
 Public API, wire protocol and supervisor/lifecycle owner approval.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Merging this draft is not that approval.
 
 ## 9. Perf impact
 
@@ -202,7 +193,7 @@ No numerical product performance claim is made without a reproducible pinned wor
 
 The following decisions block implementation.
 
-1. Approve current supervisor cause representation and exact event projection.
+1. Approve signal recording in the supervisor, who owns that change, and the exact event projection.
 2. Approve intentional-shutdown and unknown-cause behavior before enabling the event.
 3. Keep Windows cause qualification and parked scheduling explicit.
 

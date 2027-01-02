@@ -3,11 +3,10 @@
 - Status: draft
 - Tracker: GH-577
 - Owner: @0monish (approval pending)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef
 
 Linear: GH-577 (#517)
-Publication: grouped future implementation pack; docs only, do not merge.
 
 ## 1. Goal & non-goals
 
@@ -20,11 +19,12 @@ Engine-helper diagnostics are separate from the scored Keld-owned family.
 ## 2. Spec refs
 
 - [Owning issue GH-577](https://github.com/gyldlab/keld/issues/577) and its latest public owner decisions.
-- [Architecture 05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
-- [Authoritative census](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/01-overview.md).
-- [Runtime ownership](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/06-runtime-and-tooling.md).
-- [Blocking transport](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh527-worker-owned-blocking-call-transport.md).
+- [Architecture 05](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/05-webview-and-native.md): native ownership, engine boundary and capability separation.
+- [Authoritative census](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/01-overview.md).
+- [Runtime ownership](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/architecture/06-runtime-and-tooling.md).
+- [Blocking transport](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/gh527-worker-owned-blocking-call-transport.md).
 - [Electron API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md).
+- [GH-508 channel table](https://github.com/gyldlab/keld/blob/46b303f5fe0b64a90fc1c54c2e0c9817a331b4ef/docs/specs/gh508-kipc-channel-table.md) (approved).
 - [Independent CPU intervals](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/structures/cpu-usage.md).
 - [Metric owner issue](https://github.com/gyldlab/keld/issues/577).
 
@@ -43,7 +43,7 @@ Run alternative negative faults independently.
 
 - **Given:** an authoritative runtime family snapshot
 - **When:** metrics are queried
-- **Then:** each admitted Keld-owned lifetime has one row and no unrelated process appears.
+- **Then:** each admitted Keld-owned lifetime has one row and no other Keld-owned row appears.
 - **Negative control:**
   - **Single fault:** Walk parent PIDs or include the CLI/stage-cleanup sentinel as a Keld-owned
     row.
@@ -97,15 +97,15 @@ Run alternative negative faults independently.
     changes.
   - **Expected RED:** An identifier, payload shape or decoder disagrees with the canonical schema.
 
-### AC-6: Keep diagnostics out of scores
+### AC-6: Keep engine helpers distinct
 
-- **Given:** unqualified engine helpers or Linux memory shape
+- **Given:** a qualified public engine API reports a helper process
 - **When:** rows are published
-- **Then:** omissions/divergences are explicit and cannot be counted as benchmark acceptance.
+- **Then:** the helper row is not typed or named as a Keld-owned family member.
 - **Negative control:**
-  - **Single fault:** Combine helper diagnostics with the scored memory family sum.
-  - **At-risk precondition:** An unqualified engine helper is present in the diagnostic sample.
-  - **Expected RED:** An unqualified helper contributes to the scored family sum.
+  - **Single fault:** Publish the helper with a Keld family member's type or name.
+  - **At-risk precondition:** An engine helper is present in the diagnostic sample.
+  - **Expected RED:** The Keld-owned rows differ from the independently observed admitted family.
 
 ## 4. Design
 
@@ -118,12 +118,12 @@ a separately labeled diagnostic collection only if a public engine API is qualif
 ### 4.2 API shape and transport
 
 Electron getAppMetrics is synchronous; the future facade must use the approved GH527 blocking host-call path or remain typed
-unsupported. Do not silently change it to a Promise. Use one existing generated call/schema owner and bounded reply admission
+unsupported. Do not silently change it to a Promise. Use the GH-508 channel table and generated call source and bounded reply admission
 based on the existing family size and frame limits.
 
 ### 4.3 Counter and identity policy
 
-Use safe KiB conversion and one independent CPU baseline per admitted lifetime for this API. No private WKWebView PID SPI. Prefer
+Use safe KiB conversion (Electron `MemoryInfo` reports workingSetSize, peakWorkingSetSize and, on Windows, privateBytes) and one independent CPU baseline per admitted lifetime for this API. No private WKWebView PID SPI. Prefer
 existing public owned-process counter surfaces; inaccessible counters require an approved explicit error/partial-data disposition,
 not zeros. Snapshot identity does not prove a native counter read remained bound to the same process.
 
@@ -148,9 +148,6 @@ silently approve an upstream draft dependency. Keep each unavailable native or p
 
 Future implementation stays in the existing runtime/host diagnostic owner, generated call source and facade. No private task-port
 workaround, arbitrary PID query or benchmark-registry edit.
-
-This publication changes only `docs/specs/gh577-host-app-metrics.md` and grouped-PR/issue metadata. Shared policies, architecture,
-generated schemas, code and unrelated work remain with their existing owners.
 
 ## 6. Tasks
 
@@ -184,18 +181,14 @@ Use an independent runtime ledger snapshot to compare membership, and inject pro
 Record unavailable states rather than timing-dependent fake zero values. Native OS qualification is separate from serialization
 tests.
 
-Documentation validation in this batch covers immutable reference/readback, all ten sections, independent controls,
-source-versus-proposal wording and file limits. Runtime, native and original-app tests are planned, not executed. GitHub CI status
-belongs to the exact published head; a documentation-only green run does not prove platform behavior.
-The user restricted this session to GitHub. Local `just ci`, native execution, hooks and machine session closeout were not run.
-Official upstream GitHub sources were used within that source restriction; no Context7 or external-machine evidence is claimed.
+Runtime, native and original-app tests are planned, not executed. A documentation-only CI run does not prove platform behavior.
 
 ## 8. Review gates triggered
 
 Public API, wire protocol, permission-model and runtime census owner review.
 
 Status remains draft. Implementation admission requires the exact owning decisions in section 10 and approval of this contract.
-Draft PR publication is not that approval.
+Merging this draft is not that approval.
 
 ## 9. Perf impact
 
