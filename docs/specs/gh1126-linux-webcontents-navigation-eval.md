@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1126
 - Owner: Monish Khandelwal (@0monish, approval pending)
-- Updated: 2026-11-13
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -23,18 +23,18 @@ This draft prepares future implementation. It changes no executable behavior.
 ## 2. Spec refs
 
 FACT: The live engine uses GTK3 through Wry, not the destination GTK4 design.
-Sources: `crates/keld-wv/Cargo.toml:96` and `docs/architecture/05-webview-and-native.md:3`.
+Sources: `crates/keld-wv/Cargo.toml:125` and `docs/architecture/05-webview-and-native.md:7`.
 The lockfile selects Wry 0.56.1 and webkit2gtk 2.0.2.
-Sources: `Cargo.lock:3733` and `Cargo.lock:3230`.
+Sources: `Cargo.lock:3926` and `Cargo.lock:3341`.
 
 FACT: Current `eval` is fire-and-forget.
-Sources: `crates/keld-wv/src/engine.rs:376` and `crates/keld-wv/src/webkitgtk/mod.rs:587`.
+Sources: `crates/keld-wv/src/engine.rs:874` and `crates/keld-wv/src/webkitgtk/mod.rs:590`.
 The initial application path reports the first Wry Finished event as NavigationReady.
-Source: `crates/keld-wv/src/webkitgtk/mod.rs:538`.
+Source: `crates/keld-wv/src/webkitgtk/mod.rs:546`.
 These source facts do not establish native acceptance.
 
 FACT: Governing architecture covers UI ownership, default-deny and shared contracts.
-Read `docs/architecture/01-overview.md:139`, `docs/architecture/02-ipc.md:447`,
+Read `docs/architecture/01-overview.md:143`, `docs/architecture/02-ipc.md:461`,
 `docs/architecture/03-security.md:8` and `docs/architecture/05-webview-and-native.md:35`.
 This draft narrows the destination without amending those owners.
 
@@ -42,8 +42,14 @@ FACT: Shared documents remain separate approval inputs:
 
 - Navigation owner: #1192 `docs/specs/gh542-native-document-dual-world-binding.md:69@c889a0f054b89de9b838a1a3451238cf638f86e2`.
 - Exact grants: #1123 `docs/specs/gh541-channel-grants-navigation.md:190@3b879e40ff33aaf1b27ef49153f5e97aeb50cc68`.
-- Codec owner: #1190 `docs/specs/gh544-endpoint-value-codec.md:7@0437c9104077e6a52c9128e4367e91c57937b22a`.
-- Transport owner: #1122 `docs/specs/gh540-compat-ipc.md:666@16b00a2e388449c4525a30913937bc2f6e11c472`.
+- Codec owner: `docs/specs/gh544-endpoint-value-codec/index.md:11`.
+- Transport: `crates/keld-ipc/src/compat_control.rs:59` and `docs/specs/gh545-document-sized-messages.md:3`.
+
+FACT: Related macOS drafts are on main. They do not approve Linux behavior.
+
+- Load completion: `docs/specs/gh459-macos-webcontents-navigation.md:11`.
+- Evaluation envelope, caps and lifetime: `docs/specs/gh462-completion-backed-evaluation.md:177`.
+- Navigation vocabulary: `docs/specs/gh538-macos-navigation-vocabulary.md:11`.
 
 FACT: [GH-459](https://github.com/gyldlab/keld/issues/459) owns facade load events.
 [GH-462](https://github.com/gyldlab/keld/issues/462) owns evaluation envelopes and Promise mapping.
@@ -173,7 +179,7 @@ Failure at one edge cannot be repaired by another atom's passing test.
 ### D-2: Reuse the current construction and safe native handle
 
 FACT: The existing media witness applies initial content and builds the GTK view.
-Source: `crates/keld-wv/src/media.rs:289`.
+Source: `crates/keld-wv/src/media.rs:293`.
 Its builder must not escape to replace the guard callback.
 
 FACT: Pinned [Wry source](https://github.com/tauri-apps/wry/blob/14be44842747a62c4110bd982f61f6c1acd705c3/src/lib.rs#L2409)
@@ -242,7 +248,8 @@ The [Electron oracle](https://github.com/electron/electron/blob/694f45852a0f1726
 defaults userGesture to false and identifies gesture-gated operations enabled by explicit true.
 Promise/value parity alone therefore cannot qualify this native primitive for default evaluation.
 
-GH-462 owns omitted/false versus explicit-true user activation as part of the shared envelope.
+GH-462 is to own omitted/false versus explicit-true user activation as part of the shared envelope.
+The GH-462 spec on main does not define it yet. B-8 must add it there.
 B-8 blocks native primitive selection until a supported public mechanism preserves both outcomes and passes AC-9.
 Keep unqualified Linux evaluation denied. Never silently force activation, substitute a private WebKit method, or claim denial as parity.
 A JavaScript wrapper or successful result callback cannot establish native activation equivalence.
@@ -250,6 +257,7 @@ A JavaScript wrapper or successful result callback cannot establish native activ
 Use the default page world for application code. Never use the trusted or app-preload world.
 GH-462 owns the execution envelope, source evaluation semantics and public Promise behavior.
 GH-544 owns value encoding, supported types and result limits. Host forwards opaque value bytes.
+Reuse the GH-462 section 4.3 reservation and retained-result caps.
 The page's result is untrusted data. It cannot authorize a Host call or select a document.
 Bind each submission to the admitted caller, view lifetime, document and role generation.
 Wait for successful load as the shared facade requires. Charge waiting calls to the same pending owner.
@@ -271,7 +279,7 @@ After cancellation, retain the charge until callback completion or proven teardo
 On bound exhaustion, refuse new admission rather than release a still-live reservation.
 
 Use GH-540's aggregate transport ledger. Do not add per-view transport credit.
-B-3 must freeze distinct pending-eval, script, diagnostic, policy-wait and callback-retention bounds.
+B-3 must freeze distinct script, diagnostic and policy-wait bounds. GH-462 section 4.3 holds the evaluation caps.
 The codec's value limit cannot bound engine allocation before conversion.
 Do not claim a hard memory ceiling from payload accounting alone.
 
@@ -358,6 +366,7 @@ Record startup, callback and native quiescence separately. Test teardown must le
 - **n:** One source snapshot. Zero native executions.
 - **Environment:** GitHub source reads and official WebKitGTK documentation in the cloud review workspace.
 - **Limits:** Source availability proves neither callback timing, platform feasibility, source trust nor production integration.
+- **Recheck:** Repository rows were read again at `Pin` on 2027-01-02.
 
 ### E-2: Required native qualification record
 
@@ -416,7 +425,7 @@ T-2 and T-4 supply this adapter's denied-target, native-disposition and resource
 - **Status:** open
 - **Owner:** GH-460/KEL-79 and GH-462/GH-544/GH-540 owners, coordinated by Monish Khandelwal.
 - **Impact:** Blocks T-2/T-3, numeric-cap selection, error allocation and claims of implementable policy waits or settled evaluation.
-- **Check:** Approve the exact envelope, error mapping, script/result and policy-wait limits, pending/retired bounds, cancellation outcome and independent test plans.
+- **Check:** Approve the exact envelope, error mapping, GH-462 caps, script and policy-wait limits, pending/retired bounds, cancellation outcome and independent test plans.
 
 Approval selects the contract. T-2 proves policy-wait bounds and timeout. T-3 proves evaluation and retained-callback controls.
 T-4 repeats all applicable AC-6 portions on the final integrated head before B-7 closes.
