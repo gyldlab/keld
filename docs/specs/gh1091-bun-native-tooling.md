@@ -70,13 +70,20 @@ linting and the Node compatibility tests remain separate contracts.
 
 Repository formatting calls native Bun directly with
 `"**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"`, including tests, tooling and nonignored
-untracked sources. Root `bunfig.toml` owns formatter configuration; its empty
-`ignorePatterns` adds no exclusions beyond Bun's native ignore rules. The native
-inventory contains no source requiring an additional exclusion. Existing CI tests
-cover all eight extensions, native ignores and unchanged non-JS/TS files.
+untracked sources. Root `bunfig.toml` owns formatter configuration. Its two literal
+`ignorePatterns` preserve the byte-pinned draw.io `electron-preload.js` and
+`electron.js` fixtures under
+`crates/keld-wv/tests/fixtures/windows_preload_feasibility/source_binding/vendor/drawio/src/main/`.
+The existing direct-native formatter test in `tools/ci_workflow_security.test.ts`
+checks those exclusions, unchanged excluded bytes and continued selection of
+neighboring vendor and authored sources. The fixture's `source_binding/source_audit.py`
+separately verifies source identity when run; formatter exclusion grants no production
+source authority. Existing CI tests cover all eight extensions, native ignores and
+unchanged non-JS/TS files.
 Bun can also read other formatters' config files. Keld uses none of them, so every
 format command passes `--no-config --no-editorconfig --ignore-path=.gitignore`. Only
-the root `.gitignore` can then hide a source, and a change to it selects the checks.
+the root `.gitignore` and the root `bunfig.toml` patterns above can then hide a source,
+and a change to either selects the checks.
 Root manifests keep the existing unknown-input fallback.
 Do not run an unrestricted formatter
 over instruction Markdown, historical evidence, nested research or vendor files.
@@ -111,6 +118,8 @@ agents repeat. The rules stay in the two existing owners: `[workspace.lints]` pl
 - `member-ordering` applies in `src/types/` except `wire.ts`, which mirrors Rust field
   order. No built-in rule checks the order of declarations within a file.
 - `BrowserWindow` keeps its interface beside the class: TypeScript merges the two.
+- Lint skips the two byte-pinned draw.io fixtures named above. Hash-pinned W1
+  fixture page scripts get their page globals from one file-scoped override.
 - `disallowed_methods` bans `std::thread::sleep`. `keld-updater-helper` has its own
   `clippy.toml` and restates the entry.
 - JS/TS linting, formatting and type checking use Bun only. The hook calls

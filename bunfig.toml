@@ -1,9 +1,17 @@
 [fmt]
-ignorePatterns = []
+ignorePatterns = [
+  "crates/keld-wv/tests/fixtures/windows_preload_feasibility/source_binding/vendor/drawio/src/main/electron-preload.js",
+  "crates/keld-wv/tests/fixtures/windows_preload_feasibility/source_binding/vendor/drawio/src/main/electron.js",
+]
 
 # Every rule is named here on purpose: a Bun upgrade must not change the policy.
 [lint]
 denyWarnings = true
+# Byte-pinned draw.io sources; source_binding/source_audit.py owns their bytes.
+ignorePatterns = [
+  "crates/keld-wv/tests/fixtures/windows_preload_feasibility/source_binding/vendor/drawio/src/main/electron-preload.js",
+  "crates/keld-wv/tests/fixtures/windows_preload_feasibility/source_binding/vendor/drawio/src/main/electron.js",
+]
 
 # Filled in by keld-wv (diagnostic scripts) and keld-core (start file).
 [lint.globals]
@@ -95,3 +103,19 @@ files = ["packages/@keld/api/src/window-source-semantic-release.test-role.ts"]
 files = ["crates/keld-wv/src/wkwebview/macos_preload_runtime.generated.js"]
 [lint.overrides.rules]
 no-var = "off"
+
+# Hash-pinned W1 fixture inputs: WebView2 page scripts with filled-in
+# placeholders, and census inputs that are parsed, never run.
+[[lint.overrides]]
+files = [
+  "crates/keld-wv/tests/fixtures/windows_preload_feasibility/native/src/forcing.js",
+  "crates/keld-wv/tests/fixtures/windows_preload_feasibility/preload_adapter.js",
+  "crates/keld-wv/tests/fixtures/windows_preload_feasibility/source_binding/census_project/preload-a.js",
+  "crates/keld-wv/tests/fixtures/windows_preload_feasibility/source_binding/census_project/preload-b.js",
+]
+[lint.overrides.globals]
+chrome = "readonly"
+send = "readonly"
+__BURST__ = "readonly"
+__BUSY_MS__ = "readonly"
+__VARIANT__ = "readonly"
