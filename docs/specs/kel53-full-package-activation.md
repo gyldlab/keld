@@ -2801,13 +2801,13 @@ The version directory name is the complete validated baseline version string.
 
 The only successful initialization order is:
 
-1. Prove actual SYSTEM authority, topology, volume, exact MachineSystem descriptors and
-   fresh state; create `bootstrap.lock` exclusively with its exact MachineSystem
-   descriptor at object creation and retain its handle. Existing lock/state refuses;
-   no PID guessing, takeover or stale cleanup. Seed the persistent `activation.lock`
-   with that same exact descriptor and exclusive sharing.
-2. Fully validate the authenticated exact baseline before extraction; create one fresh
-   incomplete sibling and populate it with shared T3b mechanics.
+1. Prove actual SYSTEM authority. Validate the exact baseline archive and keep it open
+   until step 6 ends. Prove topology, volume, descriptors and fresh state. Create
+   `bootstrap.lock` exclusively with its exact MachineSystem descriptor and retain its
+   handle. Existing lock/state refuses; no PID guessing, takeover or stale cleanup.
+   Seed `activation.lock` with that same descriptor and exclusive sharing.
+2. Create one fresh incomplete sibling and populate it from the open archive with
+   shared T3b mechanics.
 3. Seal/read back each owner-private stage directory bottom-up. Payload files and
    `content.tar` receive their final MachineSystem descriptor before the original
    writable handle's final flush and protected readback. Create `.complete` with its
