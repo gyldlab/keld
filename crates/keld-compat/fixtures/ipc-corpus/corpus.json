@@ -1,0 +1,71 @@
+{
+  "schema": "keld.compat.corpus/v1",
+  "corpus_id": "electron-ipc-v1",
+  "scope": "GH-464 slice 1: main-process on/once/removeListener source registry for the macOS draw.io first-proof IPC path at Electron 44.4.5. Native renderer delivery, WebKit transport and product compatibility remain pending; local EventEmitter observations do not qualify them.",
+  "panel": "showcase",
+  "kind": "primary_workflow",
+  "artifact_digest": "manifest_bytes",
+  "engine": {
+    "macos": "wkwebview"
+  },
+  "doc_snapshots": {
+    "docs/api/ipc-main.md": "sha256:50eb49eae6b3d7785e6fc70772bf9bda7b9993c29b89c01dd684030198401f51"
+  },
+  "upstream": {
+    "electron_version": "44.4.5",
+    "electron_commit": "694f45852a0f1726cd23bfd379854de489cccb65"
+  },
+  "cells": [
+    {
+      "operation_id": "ipc-main.on",
+      "oracle_id": "electron-v44.4.5.ipc-main.on",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/ipc-main.md#ipcmainonchannel-listener",
+        "quote": "Listens to `channel`, when a new message arrives `listener` would be called with\n`listener(event, args...)`.",
+        "quote_sha256": "sha256:32d3ffcaa291fa044aa2ef903dd115258e48f1966b3f4559a6873a4338fe3fc3"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-466",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/ipc.test.ts",
+      "test_name": "ipc-main.on source: persistent listener preserves event and arguments",
+      "negative_control": "Missing registration, missing or duplicate local delivery, changed event identity or changed arguments fails the source case. Native admitted renderer delivery remains an independent GH-466 requirement."
+    },
+    {
+      "operation_id": "ipc-main.once",
+      "oracle_id": "electron-v44.4.5.ipc-main.once",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/ipc-main.md#ipcmainoncechannel-listener",
+        "quote": "Adds a one time `listener` function for the event. This `listener` is invoked\nonly the next time a message is sent to `channel`, after which it is removed.",
+        "quote_sha256": "sha256:49b9321f95df2dfc853d65e95d2a01aaff0e3c18e250c02848d67a649be639ff"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-466",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/ipc.test.ts",
+      "test_name": "ipc-main.once source: one-shot listener is removed before reentrant emission",
+      "negative_control": "A persistent listener, removal after invocation, repeated or reentrant delivery, wrong event identity or wrong arguments fails this source case. Native admitted renderer delivery remains an independent GH-466 requirement."
+    },
+    {
+      "operation_id": "ipc-main.remove-listener",
+      "oracle_id": "electron-v44.4.5.ipc-main.remove-listener",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/ipc-main.md#ipcmainremovelistenerchannel-listener",
+        "quote": "Alias for [`ipcMain.off`](#ipcmainoffchannel-listener).",
+        "quote_sha256": "sha256:9458754849773efd8d457ae9f64093b9a250da2c8b83ddf55c6acd79b01400f7"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-466",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/ipc.test.ts",
+      "test_name": "ipc-main.remove-listener source: removes only the named listener",
+      "negative_control": "Omitting removal or removing the unrelated retained listener fails the source case; unchanged event and argument delivery remains required. Native admitted renderer delivery remains an independent GH-466 requirement."
+    }
+  ]
+}

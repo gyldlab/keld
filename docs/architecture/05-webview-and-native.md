@@ -91,6 +91,26 @@ current user, SYSTEM, and Administrators. Subsequent validation follows the Wind
 it rejects foreign ordinary-user read, write, execute, delete, or ACL/owner authority
 while retaining the AppContainer and capability ACEs WebView2 requires.
 
+Windows application sessions require two release facts before durable `idle`,
+ephemeral deletion, or in-host handover (GH-1188 D7). The current browser must
+provide its normal exit receipt when a controller exists. Core then observes the
+actual retained host-death Job, excluding only the Host and retained Bun families,
+within the remaining post-exit grace. A zero-controller session still requires
+that census. The constructor writes `Running` after the verified environment and
+exit observer exist, before Ready. Failure preserves `Stopping` and returns
+`KELD-WV-009`; a normal browser receipt alone cannot release the profile.
+
+Each Bun generation reserves enrollment before spawn and joins its own nested Job
+through its retained Child before authenticated admission. Retired generation Jobs
+remain until native accounting proves them empty. The session seals admission
+before release and refuses pending or contended enrollment. At most 64 nonempty
+families are retained; capacity exhaustion refuses a new spawn. Post-spawn
+assignment does not claim to capture an earlier descendant: such a process stays
+non-family and blocks release. Job cleanup does not prove Bun-family filesystem
+containment or release by service-started processes outside the Host Job. The
+standalone hello loop has no application-session Host Job and keeps its separate
+receipt-only contract. Managed Windows windows remain disabled until T3.
+
 During a `PerUserDirect` update the old host hands this persistent profile to the
 candidate: it closes its window, tells the application that its last window closed,
 waits a bounded time for the application's own `Quit` and only then ends it, so that
@@ -282,7 +302,7 @@ through that spec's ordered tasks.
 | `window` | create/close/show/focus/bounds/state, titlebar styles (hiddenInset/overlay), vibrancy/mica/acrylic, always-on-top, parenting/modal, fullscreen | `BrowserWindow` |
 | `menu` | app menu, context menus, accelerators, role items (macOS roles complete) | `Menu`, `MenuItem` |
 | `tray` | icon, tooltip, menu, click events, template images | `Tray` |
-| `dialog` | open/save/message/error, scoped-path grants flow into fs scopes | `dialog` |
+| `dialog` | open/save/message/error; returns the chosen paths and adds no fs scope | `dialog` |
 | `notify` | notifications with actions, macOS UNUserNotification / WinRT toast / libnotify | `Notification` |
 | `clipboard` | text/html/image/files, change polling where OS allows | `clipboard` |
 | `shortcut` | global shortcuts with conflict detection | `globalShortcut` |
@@ -334,12 +354,3 @@ screencast on Wayland) on Linux, with portal-first behavior so sandboxed formats
   Third-party Node/N-API/V8 modules remain a separate operation-level Bun compatibility
   and sandbox problem; a passing artifact may be reused, isolated, or replaced behind
   the same facade. Host plugins have their own reviewed stable ABI.
-
-## Proposed out-of-process native application role
-
-[KEL-75 T9a](../specs/kel75-native-role-qualification.md) is separate from the reviewed
-in-host extension mode above. A native application service does not join the Host TCB.
-Its first renderer operation preserves the existing Echo schema and bridge surface.
-The private qualification declaration is not a public runtime-provider API. The durable
-counter used to prove effect ambiguity is a qualification probe, not a product channel.
-A Rust-only primary, new renderer API or privileged service remains separately gated.

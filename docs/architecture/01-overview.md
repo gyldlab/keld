@@ -29,13 +29,17 @@ Three principal classes, with host-minted instances inside each class:
    host-owned supervised primary-child echo slice with restart/backoff/output capture
    co-lived with the hello window (KEL-30), plus KEL-96's macOS, Windows, and Linux no-flag
    `keld-host` owner with a strict staged boot descriptor, one multiplexed
-   echo/lifecycle link, native window, ordered Quit cleanup, and a shipping
-   `keld dev` launcher that owns only staging, logs, the host process handle,
-   and a private stdin-v1 liveness writer,
-   plus KEL-75 T1b/T2 Unix authenticated role generations: the host binds an
-   accepted link to a principal and mints a fresh role generation on restart. It
-   does not yet preserve a live renderer through restart, implement window-bound
-   roles, or attach per-role grants.
+   echo/lifecycle link, native window and ordered Quit cleanup. The shipping
+   `keld dev` launcher stages the app, passes through host output and holds
+   the host process handle and private stdin-v1 liveness writer. On Windows
+   it also owns the outer attempt Job, holds the launch directory pins until it
+   sends the Host start token, and releases the cleanup sentinel after host exit
+   (`crates/keld-cli/src/dev.rs`: `run_dev_host`, `finish_windows_dev_host`;
+   `crates/keld-cli/src/boot.rs`: `DevBootStage`). KEL-75 T1b/T2 adds Unix
+   authenticated role generations: the host binds an accepted link to a
+   principal and mints a fresh role generation on restart. The no-flag primary
+   can recover in the same window (architecture 02 §7); this does not establish
+   renderer continuity, window binding or per-role grants for arbitrary roles.
 3. **Webviews** (system or pinned engine): untrusted UI documents. Talk to the host over
    the native bridge; talk to the app process only through host-mediated routed channels.
 
@@ -52,10 +56,7 @@ Why this shape (each competitor fails differently — see `docs/research/library
 1. **Compatibility is the product.** The Electron surface is a protocol to implement
    (Rspack/Rolldown lesson). Every design must answer: "how does this behave under
    `@keld/electron`?"
-2. **The host owns privileged OS resources; application roles own app logic.**
-   The current application path is Bun/TypeScript. Native application roles remain the
-   draft KEL-75 T9a target below, not available functionality. Bun remains the default
-   and Electron-compatibility runtime. Application APIs expose
+2. **The host owns privileged OS resources; JS owns the app.** Application APIs expose
    capability-scoped ids, never reusable file/window/process handles. A supervised role
    receives only its IPC endpoint and, when validated, an optional role-private bulk
    mapping handle; those transport handles cannot authorize another OS operation.
@@ -64,12 +65,9 @@ Why this shape (each competitor fails differently — see `docs/research/library
 4. **Hot paths are state machines** (Bun-rewrite lesson): the host core runs on platform
    event loops with readiness-driven callbacks; no Tokio in the message path. Async Rust
    is allowed in cold tooling (CLI, packager, updater fetches).
-5. **No Rust toolchain for Bun app developers in the target prebuilt workflow.**
-   Prebuilt host + npm distribution is the target (esbuild lesson), not the current
-   source-built demo. The host in a shipped app is signed. Rust is currently the
-   plugin-authoring path; optional native application authoring is a separately
-   qualified target, never a prerequisite for the Bun application path.
-   Target behaviour on Windows (KEL-19 T3, blocked on an authenticated
+5. **No Rust toolchain for app developers.** Prebuilt host + npm distribution
+   (esbuild lesson); the host in a shipped app is signed. Rust is the *plugin* path, not
+   the entry fee. Target behaviour on Windows (KEL-19 T3, blocked on an authenticated
    Keld release channel): the packaging-input host is distributed unsigned, and
    `keld build` verifies its digest from that channel and embeds the app identity before
    the app publisher applies the only signature
@@ -261,14 +259,3 @@ KEL-83 pending a real concurrent-init consumer (Bun boot) to overlap it against.
   differential corpus and no package-name special cases.
 - No CEF-by-default anywhere; pinned engines are opt-in and per-platform. Keld promises
   no bundled Chromium by default, not literal no-Chromium execution on WebView2.
-
-## Proposed native application-role qualification
-
-[KEL-75 T9a](../specs/kel75-native-role-qualification.md) is a draft target, not shipped support.
-The proposed destination is runtime-neutral application roles with Bun as the default and
-Electron-compatibility runtime. The current Bun statements above remain current behavior.
-The first proof is one native AppBound service beside the unchanged Bun primary. Refuse an
-occupied AppBound slot; do not evict another role or generalize to arbitrary service counts.
-Reuse the existing lifecycle implementation with one authority owner per role. Native code
-is ordinary untrusted application code, not an in-host extension or automatic privilege.
-Rust-only primary and additional OS profiles require separate exact-artifact qualification.

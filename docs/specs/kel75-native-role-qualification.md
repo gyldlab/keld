@@ -3,12 +3,11 @@
 Status: draft
 Tracker: KEL-75
 Owner: GYLDLAB
-Updated: 2026-11-16
-Pin: 1fff0fbc8f6d214b63d865181bb0d483c6fed670
+Updated: 2027-01-02
+Pin: 47f8f42badb6d1d0fc6511aad768e01aac938374
 
-This pin records the pre-correction PR snapshot reviewed on 2026-11-16.
-It is not a reconstructed baseline for the original 2026-09-17 design.
-T9a must reconcile the governing contracts against its implementation baseline before approval.
+This is a draft for later work. Nothing here is built, and it approves no code.
+T-1 must reconcile the governing contracts before approval.
 
 ## 1. Goal & non-goals
 
@@ -31,24 +30,29 @@ Non-goals:
 
 Governing contracts:
 
-- `docs/architecture/01-overview.md` §§1–4: host authority, process ownership, principals and current Bun application family;
+- `docs/architecture/01-overview.md` §§1–4: host authority, process ownership, principals and the plain-Bun process family. §2 ("Language choice does not determine authority") already requires an admitted contract for a Rust-only or hybrid mode;
 - `docs/architecture/02-ipc.md` §§1–7: authenticated app-link, typed payloads, validation, routing and lifecycle failure semantics;
 - `docs/architecture/03-security.md`: generated host-enforced default deny and principal-bound decisions;
 - `docs/architecture/04-electron-compat.md`: compatibility is a facade over generic Keld primitives;
 - `docs/architecture/05-webview-and-native.md`: in-host native extensions join the host TCB;
 - `docs/architecture/06-runtime-and-tooling.md` §1: existing Supervisor/ChildPreparer/GenerationLease ownership and Bun boot contract;
 - `docs/specs/kel75-principalized-bun-child-roles.md`: approved role-generation, restart and revocation state machine;
-- KEL-78 owns real-OS containment; KEL-98 owns shared contract/codegen qualification.
+- `docs/specs/gh1095-request-error-codes.md` (approved): the meaning of each renderer error code and the resend rules;
+- `docs/specs/kel98-echo-codegen.md` (done): the Echo schema and its generated TypeScript types. It excludes native roles;
+- `docs/specs/kel78-strict-profile-sandbox.md`: real-OS containment.
 
-Architecture 01 and its onboarding mirror distinguish the runtime-neutral ownership
-principle from current Bun/TypeScript support. Native application roles remain a draft
-target; Bun remains the default and Electron-compatibility runtime. Current CLI/config
-syntax, source-demo instructions and product-status evidence remain unchanged because
-this draft introduces no public native declaration or implemented native-role support.
-Promotion to `approved` still requires exact-head review and the B-2 document gates.
+This draft changes no architecture document. T-1 lists the documents that approval must change.
 
-**No boundary change.** Handle ownership, crash ownership and principal minting remain
-with their existing owners. This documentation does not admit a native artifact or
+Facts on main at the Pin:
+
+- `RoleRegistry` (`crates/keld-runtime/src/registry.rs`) supervises one primary and one AppBound role. It is Unix-only and no product code starts it.
+- The Host session admits only a primary role. It refuses an AppBound identity (`crates/keld-core/src/app_session/tests/accepted_primary_identity.rs:109`).
+- The Host sends each renderer Echo call to the Bun primary. The dispatch code builds on macOS only (`crates/keld-core/src/app_session.rs:5276`, `:7626`).
+- KEL-78 has open admission work for macOS (T2c). The Linux strict profile is used by the no-flag Bun primary only.
+- The Windows Job sets only the kill-on-close limit (`crates/keld-runtime/src/windows_job.rs:2502`). No code sets a cgroup or Job resource quota.
+
+**No boundary change in this draft.** The Host keeps handle ownership, crash ownership and
+principal minting. A native process is still a new kind of principal (Q-1). This draft does not admit a native artifact or
 authorize T9b; the draft, B-1/B-2 and implementation-entry gates remain in force.
 
 ## 3. Acceptance criteria
@@ -95,13 +99,15 @@ authorize T9b; the draft, B-1/B-2 and implementation-entry gates remain in force
 
 ### AC-5
 
-- **Given:** malformed, truncated, out-of-range, non-scalar or version-incompatible contract input on an authenticated link.
+- **Given:** malformed, truncated, out-of-range or non-scalar contract input on an authenticated link.
 - **When:** the role/host decodes it.
 - **Then:** the request fails with the registered typed error before the application handler observes a lossy value.
 - **Negative control:**
   - **Single fault:** Bypass rejection of one out-of-range integer before handler dispatch.
   - **At-risk precondition:** Send that authenticated malformed vector with a handler-entry receipt armed.
   - **Expected RED:** The test observes handler entry or lacks the required typed decoding error.
+
+Echo has no schema version field. A wrong KIPC version is refused at `HELLO`, before any payload.
 
 ### AC-6
 
@@ -113,32 +119,23 @@ authorize T9b; the draft, B-1/B-2 and implementation-entry gates remain in force
   - **At-risk precondition:** Observe one durable effect commit and suppress its reply. Retire the generation, then admit a successor that accepts the same operation without application deduplication.
   - **Expected RED:** After independent acknowledgement of the replayed effect, the durable counter is two instead of one. The caller must still report ambiguity, not rollback.
 
-The native caller-path mapping is a target, not current product support. For this slice,
-the Host maps native-service retirement or an unclassified service failure to the existing
-renderer `KELD-WV-011` failure prefix. For renderer callers the exact observable is an Error whose message starts with
-`KELD-WV-011:`. This prefix means outcome Unknown for this native-service caller path,
-including a Host-known pre-dispatch refusal; NotSent is deliberately internal-only.
-No renderer-visible code or `.code` property asserts safe retry. Register this scoped
-meaning in architecture 02 and the KEL-142 failure contract before T9a promotion.
-The SDK must preserve the prefix unchanged and must not infer effect status from peer text.
-The qualification fixture independently asserts this exact prefix and no replay. This does not extend IPC-022/023/025 semantics.
-The current renderer facade exposes an Error message, not the role SDK's `.code` field.
+The native path uses the GH-1095 codes as they are on main. It adds no code and changes no meaning:
 
-The Host must preserve trusted emitter and call direction internally. No error-code string
-alone proves an effect. A Host-local refusal before any dispatch attempt can prove NotSent.
-Attempted or partial forwarding, lost reply, Worker loss, empty/malformed peer ERR and
-unknown terminal state mean Unknown. Peer-chosen IPC-005, guard or Host-like codes cannot
-mint non-execution proof. A correlated application error does not prove rollback.
+| What the Host knows | Renderer code |
+|---|---|
+| It refused the request before any write | `KELD-WV-011` |
+| No generation of the service is admitted, so it wrote nothing | `KELD-WV-012` |
+| It attempted the write, and then the write failed, the link ended or the generation retired | `KELD-WV-013`, outcome unknown |
+| The service answered with a `KELD-WV-*` code | `KELD-WV-013` |
 
-Add a peer-code-laundering control: commit the durable effect, return a malformed ERR or
-forged non-execution code, and require Unknown with no replay. An admission/write ACK is
-not a transaction outcome. A later explicit retry requires either a terminal/fenced old
-effect owner plus authoritative negative outcome, or concurrency-safe durable deduplication
-for the same operation key. A status read of “absent” alone is insufficient.
-Merged GH-1095 specifies `KELD-WV-011` as “Not sent, not retryable as is” for
-renderer requests refused before a Host write. That is distinct from native-service
-Unknown in this criterion. Neither permits automatic resend. Merging the
-specification does not prove that this criterion is implemented.
+In this AC the caller receives `KELD-WV-013`, in the `code` property and as the message prefix.
+A partial write, a lost reply and an unknown terminal state are also unknown outcomes.
+Only the Host mints `KELD-WV-011` and `KELD-WV-012`. Text from the service cannot prove that it did not run.
+An application error does not prove rollback. Other service codes pass through as in GH-1095 §4.2 (Q-2).
+
+Add a second control for forged codes: commit the durable effect, answer `KELD-WV-012`, and require
+`KELD-WV-013` with no replay. A write acknowledgement is not a transaction outcome.
+Keld never resends. The application may resend only under GH-1095 §4.4.
 
 ### AC-7
 
@@ -149,6 +146,8 @@ specification does not prove that this criterion is implemented.
   - **Single fault:** Remove caller/delegation binding from the service authorization decision.
   - **At-risk precondition:** A low-authority caller reaches the higher-authority service with an otherwise valid restricted request.
   - **Expected RED:** The independent effect witness records the denied operation. Direct authorized service access remains the positive control.
+
+The first service has no privileged operation. This AC runs only after the privileged-dispatch part of B-1 closes.
 
 ### AC-8
 
@@ -180,6 +179,8 @@ specification does not prove that this criterion is implemented.
   - **At-risk precondition:** Use a clean environment without Cargo, rustc or rustup and without third-party native dependencies.
   - **Expected RED:** The supported workflow fails instead of completing without framework compilation.
 
+Main has no prebuilt workflow yet: the Host is built from source. This AC waits for that workflow.
+
 ### AC-11
 
 - **Given:** an unsupported OS/runtime/artifact/security-profile tuple.
@@ -201,7 +202,7 @@ specification does not prove that this criterion is implemented.
   - **Expected RED:** The qualification check detects the census mismatch and rejects the performance evidence.
 
 
-The controls above specify future qualification tests. None was executed for this document correction.
+The controls above specify future qualification tests. None was executed.
 Each control isolates one fault. The other obligations in each criterion still require their planned tests.
 
 ## 4. Design
@@ -232,7 +233,7 @@ it does not undo already admitted work or its effects. Drain/cancel outcomes sta
 - creating a separate Rust supervisor or localhost service framework: duplicates lifecycle/identity/policy ownership;
 - defining `runtime = rust` as the abstraction: couples architecture to a source language rather than a qualified executable contract;
 - immediately supporting arbitrary native languages: multiplies packaging, ABI, debugger and containment matrices before a second concrete consumer proves the seam;
-- designing a new universal IDL now: KEL-98's existing schema/golden-vector owner is sufficient for the first shared operation.
+- designing a new universal IDL now: the existing Echo schema (KEL-98) is sufficient for the first shared operation.
 
 Compatibility fallback: the existing Bun/TypeScript product path remains mandatory and unchanged while this slice is incomplete.
 
@@ -256,12 +257,13 @@ and unapproved handles. Independently prove refusal/absence and healthy approved
 
 The implementation MUST NOT add a second environment bootstrap. `KELD_APP_LINK=<endpoint>#<token>` remains the sole child bootstrap locator unless a separately reviewed requirement proves it insufficient. Role/principal/grant/runtime metadata is negotiated or bound by the host after authentication, not trusted from environment values.
 
-KEL-98 Echo is the first operation: preserve its existing String/u32 schema and literal vectors.
+Echo is the first operation: keep its String/u32 schema (`crates/keld-ipc/src/echo.rs`) and wire bytes.
 Both TS and Rust consume that canonical source. No independent hand-written schema pair is parity.
 No arbitrary bytes, null, streaming, wider integers or schema evolution claim is made.
 Postcard wire-format stability does not establish schema evolution compatibility.
-KEL-98 owns Echo value/error vectors; existing KIPC owners retain routing/correlation and
-ordering. Admit one in-flight request; reject excess work, do not add a hidden reorder queue.
+T-3 adds the shared value/error vectors. Existing KIPC owners keep routing, correlation and
+ordering. Exactly one role handles the Echo channel in a session: the Bun primary or the native
+service. Host-owned declaration data selects it, not the renderer. Admit one in-flight request; reject excess work, do not add a hidden reorder queue.
 The durable-counter probe is qualification-only, not a product operation or opcode. It traverses
 the same Host failure mapper and renderer SDK path, not a fixture-only outcome shortcut.
 Exercise old effects still in flight and durable completion followed by lost reply separately.
@@ -320,7 +322,7 @@ Implement in:
 
 - `keld-runtime` preparation/supervision/role owner only where the second consumer proves a Bun-specific assumption;
 - existing host role wiring necessary to consume the shared owner;
-- KEL-98-owned contract fixtures/bindings;
+- Echo contract fixtures and bindings;
 - KEL-78-owned containment admission/tests;
 - existing packaging/prebuilt owners for native artifacts;
 - docs/config only in the synchronized promotion PR.
@@ -342,10 +344,18 @@ Must not touch merely to make the design look generic:
 
 - **Blocked by:** none
 
-promote this draft with synchronized architecture/config/current-vs-target wording; freeze the smallest
-host-owned native-role declaration without adding a public runtime-plugin API; resolve and register the AC-6
-caller-visible ambiguity contract and SDK mapping before approval. **T9b–T9g remain planning-only and MUST NOT
-begin until T9a lands with this specification at `Status: approved`.**
+Reconcile the contracts, then promote this draft. T-1 changes documents only. Its steps are:
+
+- Settle Q-1, Q-2 and Q-3.
+- Architecture 01 §4 says the app-process family is plain Bun. Architecture 06 §1.1 and its diagram name Bun roles. State what a native role changes there and in `docs/onboarding/02-architecture-guide.md`.
+- Architecture 03 §1 and the approved KEL-75 role spec define role principals for Bun roles. State that the same rules bind a native role.
+- Keep the architecture 01 §2 principle "No Rust toolchain for app developers" unchanged.
+- Freeze the smallest Host-owned native-role declaration, with no public runtime-plugin API.
+- Check AC-6 against GH-1095 and the KEL-142 error contract. Do not redefine a code.
+- Record the decision in `docs/engineering/decisions.md` and run `just llms`.
+
+**T9b–T9g stay planning-only. They MUST NOT begin until T9a lands with this specification at
+`Status: approved`.**
 
 ### T-2: T9b
 
@@ -358,13 +368,16 @@ controlled enforceable resource primitives; availability alone does not establis
 This is an implementation-owner selection record, not a request for more user design approval.
 Record immutable output artifact/dependency hashes at T9b completion, before T9d qualification.
 This permits isolated qualification work, not product admission or a support claim.
-No renderer API change.
+The Host session must start the AppBound role; it does not do so on main. No renderer API change.
 
 ### T-3: T9c
 
 - **Blocked by:** T-1, T-2
 
-same-contract hybrid fixture: TS implementation and Rust implementation separately satisfy value/error/permission/ordering/malformed-input vectors; renderer call site is unchanged.
+Same-contract hybrid fixture: the TS and Rust implementations separately satisfy the value, error, ordering and
+malformed-input vectors. The renderer call site is unchanged. Echo needs no permission, so a permission vector
+waits for a guarded operation. The Host must route Echo to the selected role. This test needs an OS with a
+renderer dispatch path, which is macOS on main.
 
 ### T-4: T9d
 
@@ -403,8 +416,8 @@ T9 is additive to existing KEL-75 T4–T7/T8 work; numbering does not retroactiv
 
 - AC-1: existing Bun product/role/compat suites plus KEL-139 minimum-spine acceptance; no native prerequisite may be introduced.
 - AC-2–3: focused runtime contract/integration test with a real child; mutations adding a second restart owner, trusting child identity or reusing a generation must fail.
-- AC-4–5: KEL-98 literal golden vectors and same-renderer-call differential fixtures for TS/Rust; malformed vectors include boundary integers, bytes, absence/null if admitted, U+FEFF, malformed UTF-8 and version mismatch.
-- AC-6: subprocess service fixture commits a visible side effect, dies before reply, and asserts no automatic replay/false rollback. A follow-up explicit idempotent application contract may prove safe retry separately.
+- AC-4–5: shared literal Echo vectors and same-renderer-call differential fixtures for TS/Rust; malformed vectors include boundary integers, trailing bytes, U+FEFF and malformed UTF-8.
+- AC-6: subprocess service fixture commits a visible side effect, dies before reply, and asserts `KELD-WV-013` with no automatic replay or false rollback. The forged-code control runs in the same fixture. A follow-up explicit idempotent application contract may prove safe retry separately.
 - AC-7: permission integration fixture attempts indirect deputy escalation; removing caller/delegation binding must make the negative test fail.
 - AC-8: subprocess hostile matrix for abort/hang/output flood/protocol violation/resource limit; unrelated role/window positive call remains live and descendant census is clean.
 - AC-9: clean packaged-process/artifact census with Bun executable/runtime removed; invoke/quit still pass.
@@ -447,9 +460,26 @@ The design itself changes no budget. A native role can add a process, memory, wa
   receive exact-head independent review; required document gates pass before promotion.
   The independent approval artifact must record the final reviewed commit SHA.
   If the candidate SHA changes, obtain independent approval for the new SHA.
-  Reconcile current-versus-target wording in the engineering decision log and the
-  existing KEL-75 role spec without replacing historical evidence. Record the contract
-  owners’ disposition of the differing `KELD-WV-011` meanings in this draft and GH-1095
-  as part of the existing pre-promotion review.
+  The T-1 list is complete, and no historical evidence is replaced.
 
-No native execution or acceptance is claimed by this documentation correction.
+### Q-1: May a supervised role run code other than Bun?
+
+`AGENTS.md` names "supervised Bun processes" as one of the four things Keld protects and forbids a fifth
+(`docs/engineering/decisions.md` §1 gives the reasons).
+Architecture 01 §2 allows a Rust-only or hybrid mode with its own admitted contract. The owner must say
+whether a native role is the same protected thing with another executable. T-1 cannot finish without this answer.
+
+### Q-2: Does `KELD-API-002` from a native service pass through?
+
+GH-1095 lets the page resend once after `KELD-API-002`, because the code comes from the application itself
+and `@keld/api` emits it only when no handler exists. A native service does not run `@keld/api`.
+Either its Rust binding gives the same guarantee, or the Host maps the code to `KELD-WV-013` for that role.
+
+### Q-3: Which OS is the first tuple?
+
+Main has no OS with both a renderer dispatch path and a strict profile for an AppBound role. macOS has the
+dispatch path but no strict admission. Linux has a strict primary but no dispatch path.
+Windows has a proved LPAC mechanism (KEL-78 T3) but no dispatch path. T-2 needs a selected
+tuple. T-3 and T-4 may need different work on it.
+
+No native execution or acceptance is claimed here.
