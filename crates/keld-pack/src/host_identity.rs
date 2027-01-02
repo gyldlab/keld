@@ -19,6 +19,10 @@ use crate::expected_identity::{ExpectedAppIdentityPayload, MAX_PAYLOAD_BYTES, MI
 /// Exact container section name. Crate-private like the payload domain tag, so no second
 /// writer or reader can exist outside keld-pack.
 const SECTION_NAME: [u8; 8] = *b".keldeai";
+
+pub(crate) const WRITER_READ_BACK_DETAIL: &str =
+    "the writer's read-back did not return the embedded payload";
+
 /// `IMAGE_SCN_CNT_INITIALIZED_DATA` (`0x40`) plus `IMAGE_SCN_MEM_READ` (`0x4000_0000`).
 const CONTAINER_CHARACTERISTICS: u32 = 0x4000_0040;
 
@@ -191,9 +195,7 @@ pub fn embed_host_identity(
 
     match read_container(&Bytes(&image)) {
         Ok(read_back) if read_back == *payload => Ok(image),
-        _ => Err(container_invalid(
-            "the writer's read-back did not return the embedded payload",
-        )),
+        _ => Err(container_invalid(WRITER_READ_BACK_DETAIL)),
     }
 }
 
