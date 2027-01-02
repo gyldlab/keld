@@ -1,5 +1,8 @@
 //! KEL-130 regression oracles use owned OS resources and literal contract limits.
-#![allow(clippy::expect_used)] // Integration assertions and fixture setup.
+#![allow(
+    clippy::expect_used,
+    reason = "Integration assertions and fixture setup"
+)]
 
 use keld_guard::Principal;
 use keld_guard::verified_manifest::{VerifiedManifest, load_verified_manifest};

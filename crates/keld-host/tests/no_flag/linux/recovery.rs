@@ -332,17 +332,9 @@ fn linux_post_hello_pre_ready_exit_fails_startup_without_successor() {
 /// PR #1300 review (P1) on Linux: after its authenticated HELLO, with the first
 /// navigation held, a live Bun shuts down only the write half of its app link
 /// (a `node:net` half-open socket; `Bun.connect` would close both halves) and
-/// acknowledges on its separate control link. Only then is the navigation
-/// released, so `NavigationReady` races the owner's handling of the EOF the
-/// host has already read. The EOF must win: no `Ready` reaches the surviving
-/// read half, startup fails typed, and no successor is even prepared.
-///
-/// Residual order (PR #1300 review, P2-4): the acknowledgment proves Bun shut
-/// its write half, not that the host's reader has latched the EOF. Should
-/// `NavigationReady` reach `signal_ready` first, `Ready` wins by design and the
-/// after-Ready recovery prepares a successor: a false red, never a false green.
-/// The reader wakes on the EOF before the ack is even sent, while navigation
-/// can finish only after this test reads the ack and releases the request.
+/// acknowledges on its separate control link. Hold navigation until the Host
+/// has latched that link failure. Only then release it, so any later
+/// `NavigationReady` cannot publish `Ready` or prepare a successor.
 // The supervisor-attempt witness exists only in debug Linux builds.
 #[cfg(debug_assertions)]
 #[test]
@@ -362,6 +354,8 @@ fn linux_pre_ready_write_shutdown_beats_a_released_ready_without_successor() {
     .expect("stage write-shutdown host");
     // The debug Host creates this exact file inside the protected stage.
     let attempt_path = stage.root().join(".keld-debug-primary-attempts");
+    let stderr_path = fixture.root.path().join("write-shutdown-host.stderr");
+    let stderr_file = fs::File::create_new(&stderr_path).expect("create owned Host stderr");
     let mut host = Command::new(stage.host())
         .current_dir(stage.root())
         .env("KELD_T1B_CONTROL", &control_path)
@@ -369,7 +363,7 @@ fn linux_pre_ready_write_shutdown_beats_a_released_ready_without_successor() {
         .env("KELD_T3_EXIT_AFTER_HELLO", "half-open")
         .env("KELD_T3_SUPERVISOR_ATTEMPTS", "1")
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::from(stderr_file))
         .spawn()
         .expect("launch write-shutdown host");
     let (mut reader, mut writer, generation, _link) = accept_generation(&listener, &mut host);
@@ -380,7 +374,25 @@ fn linux_pre_ready_write_shutdown_beats_a_released_ready_without_successor() {
         .expect("request pre-Ready write shutdown");
     writer.flush().expect("flush pre-Ready write shutdown");
     assert_eq!(read_control_line(&mut reader), "PRE_READY_WRITE_SHUTDOWN");
-    // Only now may the initial navigation finish and race the owner.
+    // The Bun acknowledgment proves shutdown at the sender, not observation
+    // by the Host reader. Wait for the Host latch before permitting Ready.
+    let latch_deadline = Instant::now() + PRODUCT_DEADLINE;
+    loop {
+        let captured = fs::read(&stderr_path).expect("read owned Host stderr");
+        let stderr = String::from_utf8_lossy(&captured);
+        if stderr
+            .lines()
+            .any(|line| line == "KELD_TEST_PRE_READY_LINK_FAILURE_LATCHED")
+        {
+            break;
+        }
+        if Instant::now() >= latch_deadline || host.try_wait().expect("observe Host").is_some() {
+            let _ = host.kill();
+            let _ = host.wait();
+            panic!("Host did not latch the pre-Ready link shutdown: {stderr}");
+        }
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
     held.release();
 
     // A prepared successor keeps the host running, so stop at that witness
@@ -414,12 +426,7 @@ fn linux_pre_ready_write_shutdown_beats_a_released_ready_without_successor() {
     );
     wait_process_identity_gone(&generation.bun, Instant::now() + PRODUCT_DEADLINE);
     wait_process_identity_gone(&generation.descendant, Instant::now() + PRODUCT_DEADLINE);
-    let mut stderr = String::new();
-    host.stderr
-        .take()
-        .expect("captured write-shutdown stderr")
-        .read_to_string(&mut stderr)
-        .expect("read write-shutdown stderr");
+    let stderr = fs::read_to_string(&stderr_path).expect("read write-shutdown stderr");
     // The parent-owned witness records preparations before spawn or HELLO.
     assert_only_initial_supervisor_attempt(&attempt_path);
     // Bun is gone, so its control link ends; any record it sent is complete.
@@ -438,6 +445,11 @@ fn linux_pre_ready_write_shutdown_beats_a_released_ready_without_successor() {
         ),
         "a successor reached the control service: {stderr}"
     );
+    assert_pre_ready_write_shutdown_cause(&stderr);
+}
+
+#[cfg(debug_assertions)]
+fn assert_pre_ready_write_shutdown_cause(stderr: &str) {
     // The owner's typed pre-Ready cause is the host's primary error: the first
     // diagnostic line, whatever toolkit output precedes it.
     assert!(
