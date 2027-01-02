@@ -107,10 +107,9 @@ impl ObjectIdentity {
 }
 
 pub(super) fn file_digest(path: &Path) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(fs::read(path).expect("actual supplied object bytes"))
-    )
+    Sha256::digest(fs::read(path).expect("actual supplied object bytes"))
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"))
 }
 
 pub(super) fn captured_digest(text: &str) -> [u8; 32] {

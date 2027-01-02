@@ -6,9 +6,15 @@
 //! provenance here, not independent token or containment qualification.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // test-owned Win32 fixture and independent descriptor/token observation
+#![allow(
+    unsafe_code,
+    reason = "test-owned Win32 fixture and independent descriptor/token observation"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
-#![allow(clippy::expect_used)] // independent process, token, and byte assertions
+#![allow(
+    clippy::expect_used,
+    reason = "independent process, token, and byte assertions"
+)]
 
 use std::env;
 use std::ffi::{OsStr, OsString, c_void};
@@ -32,7 +38,7 @@ use keld_runtime::windows_lpac::{
     WindowsLpacPathAccess, WindowsLpacProfile, WindowsLpacStdio, WindowsSuspendedChild,
 };
 use sha2::{Digest as _, Sha256};
-use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_SHARING_VIOLATION, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SE_KERNEL_OBJECT,
@@ -517,8 +523,8 @@ impl Drop for LocalAllocation {
 fn descriptor_from_sddl(sddl: &str) -> LocalAllocation {
     let text: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
     let mut descriptor = std::ptr::null_mut();
-    // SAFETY: valid NUL-terminated SDDL and writable output; revision 1 is documented.
     assert_ne!(
+        // SAFETY: valid NUL-terminated SDDL and writable output; revision 1 is documented.
         unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 text.as_ptr(),
@@ -537,8 +543,8 @@ fn descriptor_from_sddl(sddl: &str) -> LocalAllocation {
 fn pipe_descriptor(pipe: &OwnedHandle) -> String {
     let mut descriptor = std::ptr::null_mut();
     let information = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
-    // SAFETY: pipe is live; only descriptor output is requested and it is writable.
     assert_eq!(
+        // SAFETY: pipe is live; only descriptor output is requested and it is writable.
         unsafe {
             GetSecurityInfo(
                 pipe.as_raw_handle().cast(),
@@ -564,8 +570,8 @@ fn canonical_sddl(sddl: &str) -> String {
 fn descriptor_sddl(descriptor: &LocalAllocation) -> String {
     let information = DACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION;
     let mut text = std::ptr::null_mut();
-    // SAFETY: valid returned descriptor, writable string output; same information set.
     assert_ne!(
+        // SAFETY: valid returned descriptor, writable string output; same information set.
         unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
                 descriptor.0,
@@ -583,8 +589,8 @@ fn descriptor_sddl(descriptor: &LocalAllocation) -> String {
 
 fn current_user_sid() -> String {
     let mut raw = std::ptr::null_mut();
-    // SAFETY: current-process pseudo-handle is valid; token output is writable.
     assert_ne!(
+        // SAFETY: current-process pseudo-handle is valid; token output is writable.
         unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut raw) },
         0,
         "open current user token"
@@ -609,8 +615,8 @@ fn current_user_sid() -> String {
             .expect("token size")
             .div_ceil(std::mem::size_of::<usize>())
     ];
-    // SAFETY: aligned buffer has at least the queried writable size.
     assert_ne!(
+        // SAFETY: aligned buffer has at least the queried writable size.
         unsafe {
             GetTokenInformation(
                 token.as_raw_handle().cast(),
@@ -626,8 +632,8 @@ fn current_user_sid() -> String {
     // SAFETY: successful TokenUser query returned a live aligned TOKEN_USER and SID.
     let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
     let mut text = std::ptr::null_mut();
-    // SAFETY: returned user SID remains live; output receives a new local allocation.
     assert_ne!(
+        // SAFETY: returned user SID remains live; output receives a new local allocation.
         unsafe { ConvertSidToStringSidW(user.User.Sid, &raw mut text) },
         0,
         "user SID text"
@@ -654,10 +660,9 @@ fn exact_package_grant_preserves_bun_hello_and_rejects_wrong_token() {
         .map(|directory| directory.join("bun.exe"))
         .find(|candidate| candidate.is_file())
         .expect("Bun on PATH");
-    let digest = format!(
-        "{:x}",
-        Sha256::digest(fs::read(&bun_source).expect("Bun artifact bytes"))
-    );
+    let digest = Sha256::digest(fs::read(&bun_source).expect("Bun artifact bytes"))
+        .iter()
+        .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
     for repetition in 0..2 {
         observe_bun_hello(&bun_source, &digest, repetition);
     }
@@ -672,10 +677,9 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
     let bun = runtime.join("bun.exe");
     fs::copy(bun_source, &bun).expect("copy actual Bun image");
     assert_eq!(
-        format!(
-            "{:x}",
-            Sha256::digest(fs::read(&bun).expect("copied Bun bytes"))
-        ),
+        Sha256::digest(fs::read(&bun).expect("copied Bun bytes"))
+            .iter()
+            .fold(String::new(), |hex, byte| format!("{hex}{byte:02x}")),
         digest,
         "executed copy must match the recorded Bun artifact"
     );
@@ -740,10 +744,64 @@ fn observe_bun_hello(bun_source: &Path, digest: &str, repetition: u32) {
     assert!(server.finish(), "bootstrap completed after consumed HELLO");
     drop(listener);
     drop(profile);
-    root.close().expect("Bun resource cleanup after reap");
+    let fixture = root.keep();
+    remove_reaped_bun_fixture(Duration::from_secs(2), || fs::remove_dir_all(&fixture))
+        .map_err(|err| (fixture.as_path(), err))
+        .expect("Bun resource cleanup after reap");
+    assert!(
+        matches!(fs::symlink_metadata(&fixture), Err(error) if error.kind() == std::io::ErrorKind::NotFound),
+        "owned Bun fixture remains after cleanup: {}",
+        fixture.display()
+    );
     println!(
         "KEL210_BUN repetition={repetition} sha256={digest} wrong_token=rejected intended=authenticated echoes=2 descriptor={descriptor}"
     );
+}
+
+// Windows can briefly retain a current-directory handle after process exit.
+// Retry only deletion of the owned fixture, never the client or its assertions.
+fn remove_reaped_bun_fixture(
+    budget: Duration,
+    mut remove: impl FnMut() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let started = Instant::now();
+    loop {
+        match remove() {
+            Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION.cast_signed()) => {
+                thread::yield_now();
+                if started.elapsed() >= budget {
+                    return Err(err);
+                }
+            }
+            result => return result,
+        }
+    }
+}
+
+#[test]
+fn bun_cleanup_retries_only_transient_sharing_violations() {
+    let mut calls = 0;
+    remove_reaped_bun_fixture(Duration::from_secs(2), || {
+        calls += 1;
+        if calls == 1 {
+            Err(std::io::Error::from_raw_os_error(32))
+        } else {
+            Ok(())
+        }
+    })
+    .expect("released sharing violation");
+    assert_eq!(calls, 2);
+
+    for (code, budget) in [(5, Duration::from_secs(2)), (32, Duration::ZERO)] {
+        let mut attempts = 0;
+        let err = remove_reaped_bun_fixture(budget, || {
+            attempts += 1;
+            Err(std::io::Error::from_raw_os_error(code))
+        })
+        .expect_err("permanent or expired failure must surface");
+        assert_eq!(err.raw_os_error(), Some(code));
+        assert_eq!(attempts, 1);
+    }
 }
 
 fn write_bun_client(runtime: &Path) -> PathBuf {
@@ -815,8 +873,8 @@ fn grant_fixture_pipe(listener: &WindowsNamedPipeBootstrapListener, package: &st
     let mut acl = std::ptr::null_mut();
     let mut present = 0;
     let mut defaulted = 0;
-    // SAFETY: descriptor is live and all ACL output slots are writable.
     assert_ne!(
+        // SAFETY: descriptor is live and all ACL output slots are writable.
         unsafe {
             GetSecurityDescriptorDacl(
                 descriptor.0,
@@ -830,9 +888,9 @@ fn grant_fixture_pipe(listener: &WindowsNamedPipeBootstrapListener, package: &st
     );
     assert_eq!(present, 1);
     assert!(!acl.is_null(), "never apply a null DACL");
-    // SAFETY: live owner handle and non-null ACL from the live descriptor; only
-    // this test-owned pipe's DACL changes. Label and other security fields are untouched.
     assert_eq!(
+        // SAFETY: live owner handle and non-null ACL from the live descriptor; only
+        // this test-owned pipe's DACL changes. Label and other security fields are untouched.
         unsafe {
             SetSecurityInfo(
                 pipe.as_raw_handle().cast(),
