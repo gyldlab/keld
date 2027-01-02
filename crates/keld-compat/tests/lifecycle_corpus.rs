@@ -9,7 +9,11 @@
 //! shared owner `support/corpus_manifest.rs`. The six case names below are named by
 //! the published PR #242 receipts, so they keep their names at the crate root.
 
-#![allow(clippy::expect_used, clippy::panic)] // test-only parsing/assertion context
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test-only parsing/assertion context"
+)]
 
 #[path = "support/corpus_admission.rs"]
 mod corpus_admission;

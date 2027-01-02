@@ -159,7 +159,7 @@ fn assert_pending_terminal(initial: &Value, settled: &Value, fact: &RequestFact)
     assert_eq!(
         settled["outcomes"],
         json!([{"action":"native-hold","name":"Error",
-        "error":"KELD-API-001: application channel call failed","code":null}])
+        "error":"KELD-API-001: application channel call failed","code":"KELD-API-001"}])
     );
     assert_eq!(
         settled["terminals"],
@@ -408,13 +408,19 @@ fn run_joint() {
             &event_commands,
             super::AppReadyTrigger::NavigationReady,
             |_| Ok(()),
+            None,
         )
     });
     let (requests, observed_requests) = mpsc::sync_channel(1);
     let (forwarded, dispatch_requests) = mpsc::sync_channel(1);
     let (outcomes, renderer_outcomes) = mpsc::channel();
-    let dispatch = start_renderer_dispatch(dispatch_requests, outcomes, handle.clone())
-        .expect("existing renderer dispatcher");
+    let outcomes_wake = outcomes.clone();
+    let dispatch = start_renderer_dispatch(
+        (forwarded.clone(), dispatch_requests),
+        outcomes,
+        handle.clone(),
+    )
+    .expect("existing renderer dispatcher");
     let mut engine = WkWebViewEngine::new_dev_ephemeral().expect("real process-main WK engine");
     let spec = WebviewSpec {
         title: joint.title.clone(),
@@ -427,7 +433,7 @@ fn run_joint() {
             events.clone(),
             RendererBridgeEndpoint::new(
                 requests,
-                renderer_outcomes,
+                (outcomes_wake, renderer_outcomes),
                 keld_ipc::channel_table::ECHO.wire_id(),
             ),
         )
@@ -450,7 +456,7 @@ fn run_joint() {
         commands: control_commands,
     };
     let control = thread::spawn(move || controller.run());
-    let window_result = engine.run_app_until_quit(command_rx, events);
+    let window_result = engine.run_app_until_quit((commands.clone(), command_rx), events);
     let control_result = control.join();
     drop(commands);
     let event_result = coordinator.join().expect("window coordinator join");
