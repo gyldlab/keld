@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-488
 - Owner: @0monish (specification coordination)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -13,8 +13,11 @@ Report disappearance of the renderer for the affected webContents and its applic
 ## 2. Spec refs
 
 - FACT: [Architecture 05](../architecture/05-webview-and-native.md) governs backend handles. [Architecture 02](../architecture/02-ipc.md) governs Host events. [Architecture 04](../architecture/04-electron-compat.md) governs compatibility and score reporting.
-- FACT: #449 owns window identity. #459 owns the webContents facade and macOS delegate. #508 owns generated wire constants. [#573][source-1] owns pinned conformance and the destroy oracle.
-- FACT: `crates/keld-wv/src/webview2/mod.rs:1598` installs the environment BrowserProcessExited observer. Its separate release obligation survives this proposal.
+- FACT: #449 owns window identity. #459 owns the webContents facade. [GH-508](gh508-kipc-channel-table.md) owns channel allocation. [#573][source-1] owns pinned conformance and the destroy oracle.
+- FACT: `crates/keld-wv/src/webview2/mod.rs:1924` installs the environment BrowserProcessExited observer. Its separate release obligation survives this proposal.
+- FACT: Windows already registers one ProcessFailed handler per view (`crates/keld-wv/src/webview2/browser_instance.rs:325`). It acts only on browser-process exit.
+- FACT: The macOS navigation owner already implements the termination callback (`crates/keld-wv/src/wkwebview/macos_navigation_owner.rs:370`).
+  Main installs that owner for original-app windows. It retires the document, forwards to Wry, and reports no renderer loss to the app.
 - FACT: `crates/keld-wv/AGENTS.md:5` restricts native operations. The verifier must inspect the actual platform bindings and exact allowed paths before implementation.
 - FACT: Electron v44.4.5 specifies [webContents][source-2] and [app][source-3] events. Its [details][source-4] contain a reason and integer exitCode. Retrieved 2026-11-06.
 - FACT: WKNavigationDelegate gives only the affected view in [webViewWebContentProcessDidTerminate:][source-5]. The signature has no exit code or termination cause. Retrieved 2026-11-06.
@@ -90,7 +93,7 @@ Report disappearance of the renderer for the affected webContents and its applic
 
 Proposed Windows mapping for the main-frame RENDER_PROCESS_EXITED kind only:
 - Map CRASHED, OUT_OF_MEMORY, TERMINATED, LAUNCH_FAILED and INTEGRITY_FAILURE to crashed, oom, killed, launch-failed and integrity-failure respectively.
-- Map NORMAL_EXIT or ABNORMAL_EXIT only if the reported exit code supports the pinned definition. A contradictory pair is a diagnostic gap.
+- Map NORMAL_EXIT to clean-exit or ABNORMAL_EXIT to abnormal-exit only if the exit code supports the pinned definition. A contradictory pair is a diagnostic gap.
 - Retain a successfully read native exit code including a genuine zero. Omit it when the interface or getter is unavailable. Treat the WebView2 value as telemetry.
 - For launch-failed, expose the code only after a native test establishes the Electron launch-error interpretation. Otherwise omit it.
 - Unknown, inconsistent and future reason values produce an absent reason and a partial-compatibility row. Never infer crashes from a generic unexpected failure.
@@ -102,7 +105,8 @@ Exclude frame-only failures, utility/GPU/browser loss and ordinary navigation. O
 
 ### D-2: Bind native notification to the current view
 
-Use #459’s navigation delegate and the existing native view owners. Subscribe before eligible navigation. Keep one Windows ProcessFailed token per view across this pack and #574.
+Use the existing macOS navigation owner and native view owners. Subscribe before eligible navigation.
+Extend the existing Windows ProcessFailed handler. Keep one token per view across this pack and #574. Keep its browser-exit release signal.
 Fail attachment explicitly if registration fails. Drop partially registered handlers in reverse order. Remove callbacks on the UI thread before destroying or rebinding the native object.
 Bind opaque view incarnation, Host/app-link generation and native attachment to each observation. Do not accept page-sent diagnostics.
 Use the current Host registry and one ordered event. The facade maps that record to the two surfaces. Snapshot the matched object before listener code can destroy it.
@@ -113,7 +117,7 @@ Use the app link’s bounded delivery/fault policy. No application-controlled IP
 
 ## 5. Boundaries
 
-Documentation only in this change. After approval, keld-wv owns native attachment and teardown. Core owns the authoritative registry. The generated #508 source owns channel and payload allocation.
+Documentation only in this change. After approval, keld-wv owns native attachment and teardown. Core owns the authoritative registry. The GH-508 table owns channel allocation. The `keld-ipc` window event owner owns the payload.
 The Electron facade owns public event names and argument shapes. Use the existing conformance runner, OS matrix and approved observer owner.
 Keep principal minting, native handle custody, primary supervision, shared generator policy and OS-specific unsafe allowlists with their current owners. Secure exact-operation approval before adding native unsafe code.
 Use a closed, bounded Host fact carrying the existing binding identity and the diagnostic variant plus optional reason and signed engine code. Negotiate the owner-approved wire revision before sending the new variant.
@@ -148,6 +152,7 @@ for B. Suppressing the remaining delivery after reentry must fail this case. Thi
 does not establish Electron's delivery order; qualify that only from a [#573][source-1]
 reference trace, or leave it unknown.
 
+A constant reason that ignores the engine input must fail the Windows and Linux mapping cells.
 For the macOS fixture terminate the actual WebContent process, record one event on each surface and call isDestroyed(). For Windows require one ProcessFailed handler per view and exactly one BrowserProcessExited observer on the existing Host environment; preserve its release barrier and fail the count on a duplicate. For Linux record each available native cause and the missing exit code.
 Use a disposable process and event barriers. Use a bounded observation deadline only as a test kill switch. A mock can prove mapping, never OS event availability.
 
@@ -172,8 +177,8 @@ Keep constant state per attached view with no steady-state polling. Use existing
 ### B-1: Existing owner contracts
 
 - **Status:** open
-- **Owner:** #573, #449, #459 and #508 maintainers, plus each native backend owner.
-- **Impact:** Exact #573 destroy oracle, #449/#459 native registry/delegate, and #508 generated event ownership.
+- **Owner:** #573, #449 and #459 maintainers, plus each native backend owner.
+- **Impact:** Exact #573 destroy oracle, #449/#459 native registry and facade, and the event payload on the GH-508 channel table.
 - **Check:** Attach accepted versions, mapped red cases and actual native subscription ownership to the implementation claim. Reject any parallel event registry.
 
 ### U-1: Native acceptance
