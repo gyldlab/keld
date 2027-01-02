@@ -9,8 +9,9 @@ use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 
 use super::super::{
-    REGISTRATION_ENV, RuntimeError, SUPERVISED_QUIT_ACK, SupervisedGuardianPreparer,
-    lifecycle_error, run, run_supervised_with_registration, run_with_registration,
+    GuardianBootstrap, REGISTRATION_ENV, RuntimeError, SUPERVISED_QUIT_ACK,
+    SupervisedGuardianPreparer, lifecycle_error, run, run_supervised_with_registration,
+    run_with_registration,
 };
 use super::test_support::{assert_gone, liveness_pipe, long_running_command};
 
@@ -345,4 +346,18 @@ fn supervised_accepted_quit_does_not_record_status_zero_as_unrequested() {
         .expect("accepted Quit is a clean supervised shutdown");
     assert_eq!(report.1.self_termination_count, 0);
     worker.join().expect("guardian worker joins");
+}
+
+#[test]
+fn dropped_bootstrap_ends_a_guardian_that_still_waits_for_its_launch() {
+    // This program ignores the closed pipe, so only the kill can end it early.
+    let mut command = Command::new("/bin/sleep");
+    command.arg("60");
+    let mut pending = GuardianBootstrap::spawn_awaiting_launch(command).expect("waiting program");
+    pending.set_launch(vec!["chosen".to_owned()]);
+    let pid = pending.child.as_ref().expect("retained child").id();
+    let started = Instant::now();
+    drop(pending);
+    assert!(started.elapsed() < Duration::from_secs(1), "waited for it");
+    assert_gone(Some(pid));
 }
