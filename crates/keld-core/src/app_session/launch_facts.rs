@@ -123,6 +123,7 @@ pub struct DevelopmentLaunchFacts(LaunchFacts);
 impl DevelopmentLaunchFacts {
     pub(super) fn from_validated_development(
         name: &str,
+        version: Option<String>,
         root: &Path,
         has_dev_lease: bool,
     ) -> Result<Option<Self>, HostAppError> {
@@ -130,16 +131,16 @@ impl DevelopmentLaunchFacts {
             return Ok(None);
         }
         let facts = LaunchFacts {
-            schema: 1,
+            schema: 3,
             kind: String::from("development"),
             name: name.to_owned(),
             root: root
                 .to_str()
                 .ok_or_else(|| invalid("development root is not UTF-8"))?
                 .to_owned(),
-            version: None,
-            locale: None,
-            paths: None,
+            version,
+            locale: preferred_locale(),
+            paths: Some(LaunchDirectories::capture(name)?),
             resources_root: None,
             single_instance: None,
             original_resource_policy: None,
@@ -427,9 +428,14 @@ fn user_data_path(app_data: Option<&str>, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn preferred_locale() -> Option<String> {
+    NSLocale::preferredLanguages()
+        .firstObject()
+        .map(|language| language.to_string())
+}
+
 impl LaunchDirectories {
     fn capture(name: &str) -> Result<Self, HostAppError> {
-        require_safe_installed_name(name)?;
         let app_data = native_directory(NSSearchPathDirectory::ApplicationSupportDirectory)?;
         let documents = native_directory(NSSearchPathDirectory::DocumentDirectory)?;
         let user_data = user_data_path(app_data.as_deref(), name);
@@ -497,9 +503,7 @@ impl LaunchFacts {
         let mut facts = Self::from_validated_local(origin)?;
         facts.schema = 7;
         facts.paths = Some(LaunchDirectories::capture(origin.app_name())?);
-        facts.locale = NSLocale::preferredLanguages()
-            .firstObject()
-            .map(|language| language.to_string());
+        facts.locale = preferred_locale();
         facts.original_resource_policy = Some(OriginalResourcePolicyDescriptor::from_verified(
             prepared.graph_sha256(),
             prepared.source().resolved_window_policy(),
@@ -775,18 +779,36 @@ mod tests {
         use super::DevelopmentLaunchFacts;
         let root = Path::new("/stage");
         assert!(
-            DevelopmentLaunchFacts::from_validated_development("Dev", root, false)
+            DevelopmentLaunchFacts::from_validated_development("Dev", None, root, false)
                 .expect("absence")
                 .is_none()
         );
-        let facts = DevelopmentLaunchFacts::from_validated_development("Dev", root, true)
-            .expect("admitted lease")
-            .expect("facts");
+        let facts = DevelopmentLaunchFacts::from_validated_development(
+            "Dev",
+            Some("1.2.3".to_owned()),
+            root,
+            true,
+        )
+        .expect("admitted lease")
+        .expect("facts");
         let encoded = facts.private_argument().expect("encoded");
+        let mut record: serde_json::Value = serde_json::from_str(&encoded).expect("JSON");
+        let native = record.as_object_mut().expect("closed record");
+        // The Host GUI test compares the native values with an independent observer.
+        assert!(native.remove("locale").is_some());
+        let paths = native.remove("paths").expect("native directories");
+        let app_data = paths["appData"].as_str().expect("appData");
+        assert_eq!(paths["userData"], format!("{app_data}/Dev"));
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&encoded).expect("JSON"),
-            serde_json::json!({"schema":1,"kind":"development","name":"Dev","root":"/stage"})
+            record,
+            serde_json::json!({"schema":3,"kind":"development","name":"Dev","version":"1.2.3","root":"/stage"})
         );
+        // A name that is not one path component starts, but has no userData.
+        let slash = DevelopmentLaunchFacts::from_validated_development("A/B", None, root, true)
+            .expect("any nonempty dev name")
+            .expect("facts");
+        assert!(slash.0.version.is_none());
+        assert!(slash.0.paths.expect("directories").user_data.is_none());
         assert!(
             DevelopmentLaunchFacts::from_private_argument(&encoded, Path::new("/other")).is_err()
         );

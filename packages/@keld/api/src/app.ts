@@ -38,6 +38,7 @@ import {
   stateOwnData,
 } from "@keld/kipc";
 import { WindowCloseReceipts } from "./window-close-receipts.ts";
+import { DialogFocusHold } from "./dialog-focus-hold.ts";
 import {
   type CompatControlRequest,
   encodeCompatControlRequest,
@@ -260,10 +261,19 @@ const lifecycleListeners = stateMap<
 const nativeOpenFileListeners = stateMap<number, (path: string) => void>();
 const windowFactListeners = new Set<(fact: WindowEvent) => void>();
 const deliveredWindowCloses = new WindowCloseReceipts();
+const dialogFocusHold = new DialogFocusHold((window) => {
+  const snapshot = getWindowSnapshot(window);
+  return snapshot?.state.focused === true && !snapshot.host_destroyed;
+});
 const readyWindowCatchUps = new Set<() => void>();
 
 function onWindowFact(fact: WindowEvent): void {
   deliveredWindowCloses.observe(fact);
+  if (dialogFocusHold.hold(fact)) return;
+  dispatchWindowFact(fact);
+}
+
+function dispatchWindowFact(fact: WindowEvent): void {
   for (const listener of [...windowFactListeners]) {
     try {
       listener(fact);
@@ -678,8 +688,8 @@ function ensureLink(): Promise<LifecycleLink> {
   if (!envLink) {
     return Promise.reject(
       linkError(
-        "KELD-IPC-007",
-        "KELD_APP_LINK is unset. Run under a Keld host so the host mints <endpoint>#<64 hex chars>.",
+        "KELD-CLI-010",
+        "KELD_APP_LINK is unset — run the app with `keld dev` or a Keld host, not `bun` directly.",
       ),
     );
   }
@@ -1102,7 +1112,11 @@ export async function invokeMessageDialog(
 ): Promise<DialogReplyV1> {
   await app.whenReady();
   const link = await ensureLink();
-  return link.callMessageDialog(parent, options);
+  return dialogFocusHold.around(
+    parent,
+    link.callMessageDialog(parent, options),
+    dispatchWindowFact,
+  );
 }
 
 /** Path-only native file chooser over the same verified lifecycle app-link.
@@ -1114,7 +1128,11 @@ export async function invokeFileDialog(
 ): Promise<DialogReplyV1> {
   await app.whenReady();
   const link = await ensureLink();
-  return link.callFileDialog(variant, parent, options);
+  return dialogFocusHold.around(
+    parent,
+    link.callFileDialog(variant, parent, options),
+    dispatchWindowFact,
+  );
 }
 
 /** One native application-menu installation over this role's existing link. */

@@ -1768,11 +1768,13 @@ compromised keeps the host's threat model uniform).
 
 ## 5. Electron-compat mapping (why this design carries the shim)
 
-- `ipcRenderer.send/on` ⇄ EVENT frames on a compat channel namespace (`el:*`).
-- `ipcRenderer.invoke`/`ipcMain.handle` ⇄ CALL/REPLY with structured-clone-compatible
-  codec: a `postcard`-encoded SCV (structured-clone value) sum type covering Electron's
-  value domain (incl. Buffer/TypedArray → bulk lane refs, Date, Map/Set, Error).
-- `webContents.send` ⇄ host-routed EVENT to a specific webview principal.
+- `ipcRenderer.send/on`, `ipcMain.on`, `event.reply` and `webContents.send` use channel 7
+  (`compat-control`). Host to Bun is an EVENT. Bun to host is a CALL. The topic is data
+  in the message: `el:<topic>` names the permission grant, not a channel.
+- `packages/@keld/kipc/src/endpoint-value-codec.ts` encodes the values. The host forwards
+  the bytes and does not read them. The [codec spec](../specs/gh544-endpoint-value-codec/index.md)
+  lists the accepted values. `Buffer`, `Map` and `Set` are refused.
+- `ipcMain.handle` stores a handler, but nothing calls it yet. `ipcRenderer.invoke` is planned.
 - `MessagePort`s ⇄ host-owned virtual-port pairs with dedicated bounded channel routes
   and credit windows. A port capability binds to one authenticated role or webview
   generation; transfer is one-shot, receiver-bound and host-authorized. Browser and Bun
@@ -1782,7 +1784,7 @@ compromised keeps the host's threat model uniform).
   window-bound Bun role, not an arbitrary child-process escape hatch. Its PID is
   diagnostic only and never authorizes, identifies, reaps or routes a Keld role.
 - Semantics preserved: ordering per channel, `event.sender`/`senderFrame` identity
-  (host mints principal ids), sync `sendSync` supported but rate-limited + dev-warned
+  (host mints principal ids), sync `sendSync` planned, rate-limited + dev-warned
   (it's a blocking CALL with a deadline; Electron apps abuse it, so it must exist).
 
 ## 6. Hot-path implementation rules (Bun-rewrite discipline)
@@ -1889,8 +1891,9 @@ for every privileged call.
 principal field on the wire. KEL-70 supervises the generic child but does not bind its
 accepted link to a role principal. `keld-guard::evaluate` takes a `Principal` and
 default-denies anything other than `AppProcess` (`KELD-GUARD006`) so `app`
-scopes cannot be applied to a webview or plugin by accident. Channel grants
-are not evaluated. Echo dispatch does not call the guard — it is an
+scopes cannot be applied to a webview or plugin by accident. A page's message on
+the Electron-compatible link needs an exact `el:` grant of its window, which
+`RendererChannelQuery` checks (§2). Echo dispatch does not call the guard — it is an
 unprivileged demo channel (KEL-30), deliberately not routed through this.
 `keld_ipc::guard_dispatch::dispatch_privileged` (KEL-69) is the sanctioned
 guard-before-handler entry point for a privileged `Call`: it runs
@@ -2096,11 +2099,26 @@ manifest decoder.
   usage against the manifest and prints exact JSON patches ("your app called
   fs.read('~/Library/…'): add `$APPDATA/**` or change the call"). v0 `keld doctor`
   rejects unknown flags (`KELD-CLI-044`, exit 2); `--permissions` is not live.
-- `keld migrate` seeds the manifest from static analysis of Electron API usage
-  (dialog → fs read of chosen paths, etc.). It never seeds a network grant for updater
-  feeds: `autoUpdater` use maps to the host-owned updater (§5), because application
-  permissions cannot grant update authority and application roles cannot write updater
-  metadata (architecture 06). F09-T5 (#581) owns any future trigger capability.
+- **Target, not live:** `keld migrate` classifies Electron API usage and under
+  explicit `--write` consent may seed only reviewed literal grants. A dialog
+  requires the exact `app.system` dialog grant, **not** an inferred fs-read
+  scope for paths the user may later choose. Electron IPC channels require
+  active main-side literals intersected with reviewed, implemented main-bound
+  operation demand by method: `send` → `on`/`once`; `invoke` → `handle`/`handleOnce`
+  only if the invoking facade supports `invoke`. This method-compatible
+  intersection remains separate from the actual Host-owned window/document
+  identity check before dispatch (#541/#552/#542); unsupported or non-main-bound
+  calls seed no grant. `el:*`, wildcard/hostless globs
+  and `$VAR` fs expansion are refused. Updater use does **not** seed a
+  network grant: `autoUpdater` maps to the host-owned updater (§5), because
+  application permissions cannot grant update authority and application roles
+  cannot write updater metadata (architecture 06). F09-T5 (#581) owns any
+  future trigger capability. Static analysis cannot grant OS authority.
+  The first-proof migrator does not generate or edit filesystem scopes.
+  Existing separately approved scopes retain their exact semantics under Legacy,
+  including authenticated scoped Guard enforcement; missing open/save scopes
+  require separate application/fixture manifest-owner work under the existing
+  Guard/FS owners, not inference from dialogs or Legacy selection.
 - CI mode (`keld build --frozen-permissions`) fails on any manifest drift — the
   lockfile discipline, applied to authority.
 
@@ -2232,80 +2250,111 @@ Architecture 06
 
 # Electron Compatibility — Keld's Go-To-Market Spec
 
-The falsifiable promise: **a median Electron app runs on Keld by changing configuration,
-not code.** This is the Rspack/Rolldown lesson applied to desktop (see
+The target falsifiable promise: **a median Electron app runs on Keld by changing
+configuration, not code.** This is the Rspack/Rolldown lesson applied to desktop (see
 `docs/research/library/agents-tooling/05-rust-wave.md`).
-"Median" is defined and measured, not vibed: we maintain a corpus of open-source
-Electron apps and publish per-app compat scores.
+"Median" is defined and measured, not vibed: we maintain an identified corpus of
+open-source Electron apps and publish operation-level evidence only for committed
+corpus members. The proposed first draw.io proof includes **configuration plus
+enumerated, separately gated macOS-only source adaptations** (#499); its exact
+source and native receipts must support any unmodified-source claim.
+Static migration estimates are not product compatibility scores.
 
 ## 1. The developer experience (the whole flow)
 
 ```bash
 cd my-electron-app
-bunx keld migrate           # analyze → generate configs → alias electron → report
+bunx keld migrate           # target: read-only static analysis and report
+bunx keld migrate --write   # target: approved, reversible owned changes only
 bunx keld dev               # it opens. unsupported calls fail loudly with fix-its.
 bunx keld build             # signed installers + delta-update feed
 ```
 
-`keld migrate` output (target):
+`keld migrate` output (illustrative **target shape**, not an executed command;
+`migrate` remains reserved with `KELD-CLI-045`):
 
 ```
-Keld migrate report — my-electron-app
-  electron usage found: 41 APIs across 12 files
-  ✔ supported now: 42/47 call sites (Tier 1: 38, Tier 2: 4)
-  ▲ behavior notes: BrowserWindow.vibrancy (macOS-only effect), sendSync (rate-limited)
-  ✘ unsupported: desktopCapturer (2 sites) → tracked keld#77, workaround: docs/compat/capture.md
-  native modules: better-sqlite3 ▲ (version/runtime/artifact-qualified evidence required) · node-pty ▲ (needs bun>=x.y)
-  generated: keld.config.ts · keld.permissions.jsonc · keld.build.ts
-  changed:   package.json (scripts, devDeps) · bunfig.toml (alias electron → @keld/electron)
-  compat score: 91% — expected to run. `keld dev` to verify.
+Keld migrate static analysis — my-electron-app
+  static estimate, not a compatibility score
+  ✔ supported calls: <count>   ▲ behavior notes: <count>
+  ✘ unsupported calls: <count>   unclassified: <count>
+  planned (not written): keld.config.ts · keld.permissions.jsonc · package.json
+  not generated: keld.build.ts (the application author writes it)
+  not generated: keld.compat.ts (no schema/reader)
+  not generated: bunfig electron alias (package dependency is the resolver)
+  removed if present under --write: tsconfig paths.electron (second resolver)
+  blocked if effective tsconfig/jsconfig mappings redirect Electron imports (inherited/wildcard inputs included)
+  authority: explicit legacy requires separate consent; zero-authority claim forfeited
+  dropped inputs: Chromium switches / disableBlinkFeatures / updater setFeedURL (reasons printed)
+  next: approve diffs and run real macOS Host/GUI acceptance; no product PASS inferred
 ```
 
-## 2. The five files (the user's "5–6 config files" vision, made precise)
+## 2. First-proof migration output (one config, one manifest, one package edit)
 
 | File | Role | Generated by |
 |---|---|---|
-| `keld.config.ts` | app identity, windows, runtime choice, engine policy, dev server | `keld migrate` / `create-keld` |
-| `keld.permissions.jsonc` | capability manifest (see 03-security); sole explicit strict/legacy declaration under the [KEL-78 contract](../specs/kel78-explicit-legacy-profile/index.md), enforced by the guarded macOS primary launch; product and installed-artifact qualification remain separate | migrate + doctor recorder; adding legacy requires specific acceptance |
-| `keld.build.ts` | packaging: targets, signing, update feed, delta settings | migrate (from electron-builder config) |
-| `keld.compat.ts` | compat-layer switches: quirks flags, sendSync policy, shim logging | migrate (only for migrated apps) |
-| `package.json` (edited) | scripts (`keld dev/build`), `@keld/*` deps replace `electron*` | migrate |
-| `bunfig.toml`/bundler alias (edited) | `electron` → `@keld/electron` module alias | migrate |
+| `keld.config.ts` | root `name`, `entry` and the other literal root fields that the current reader accepts | target `keld migrate --write` |
+| `keld.permissions.jsonc` | capability manifest (see 03-security); sole explicit strict/legacy declaration under the [KEL-78 contract](../specs/kel78-explicit-legacy-profile/index.md), enforced by the guarded macOS primary launch. Product and installed-artifact qualification remain separate | target `keld migrate --write`; adding legacy requires specific acceptance |
+| `package.json` (edited) | `electron` becomes a dependency alias to `@keld/electron`; Electron binary and builder scripts are replaced. This edit does not prove that the installed graph can launch | target `keld migrate --write` |
 
-Nothing else. No `src-tauri/`, no Rust files, no new IDL in the migration path.
+The migrator does not write `keld.build.ts` (the application author writes it),
+`keld.compat.ts` (no live reader),
+`bunfig.toml` alias or generated tsconfig/jsconfig Electron resolver mapping.
+The pre-existing root `compilerOptions.paths.electron` removal requires an
+explicitly approved, owned, reversible `--write` change. Qualification also
+checks the effective inherited and wildcard mappings for all five Electron
+specifiers; removing one literal key is insufficient. Other conflicting
+configuration is diagnosed with its source/owner and refused, without granting
+new writes to shared, inherited or third-party config or generating an override.
+The report names every omission and reason.
+No `src-tauri/`, Rust files or new IDL in the first-proof migration path.
 
-`keld.config.ts` destination sketch (not the current parser contract):
-
-Current boot consumers use root fields such as `name` and `entry`; the original-app
-integration also owns root `version`. The approved
-[local macOS packaging successor](../specs/gh1404-macos-local-app-packaging/index.md) adds one
-root `id` alongside those fields and a bounded literal `keld.build.ts` subset, which
-`keld build` reads today. It
-does not make the nested `app` example below a second accepted metadata source.
-It gives no support for another platform.
+The current boot readers use literal root fields such as `name` and `entry`; the
+original-app integration also owns root `version`. The approved
+[local macOS packaging successor](../specs/gh1404-macos-local-app-packaging/index.md)
+adds one root `id` and a bounded literal `keld.build.ts` subset, which `keld build`
+reads today. `keld build` requires `id` and `version`; the migration report tells the
+author to add them. It gives no support for another platform. A minimal root shape:
 
 ```ts
-import { defineConfig } from "@keld/cli";
-
-export default defineConfig({
-  app: { id: "com.myco.myapp", name: "MyApp", version: "pkg" },
-  runtime: { kind: "bun", pin: "1.4.x" },          // or { kind: "none" }
-  windows: { main: { width: 1200, height: 800, titleBarStyle: "hiddenInset" } },
-  web: {
-    engine: { win: "system", mac: "system", linux: "system" }, // "pinned" opt-in per OS
-    baseline: "2024",                               // feature matrix + polyfill pack level
-  },
-  compat: { electron: true },                        // boots @keld/electron main shim
-  dev: { command: "vite", url: "http://localhost:5173" },
-});
+export default {
+  name: "MyApp",
+  entry: "src/main.ts",
+  renderer: "index.html",
+};
 ```
+
+For a macOS Electron facade, the approved #446 form instead declares
+`initialWindow: "none"` and **omits** `renderer` so the app owns window
+creation. The CLI emits boot schema 2 without a profile, 4 with one and 6 for an
+installed graph, and the macOS Core/Host path selects
+`HostInitialized` without an initial renderer. This source support does not
+establish delivery of the original draw.io graph or its native workflow.
+
+Before app or dependency evaluation, #499 supplies the approved installed
+package/lock/file and effective-resolution evidence; the existing staging and
+Host launch path consumes it, bound to the actual delivered graph on every
+generation. Role launches already pass Bun's `--no-install`; #593 owns its evidence.
+A root dependency key, the no-install flag or a package duplicate guard cannot
+substitute for this admission. Missing, foreign, nested-shadowed or changed
+inputs refuse with the owning typed Keld diagnostic before candidate evaluation.
+
+The existing CLI boot/package owner must also deliver the entry-relative code,
+preload and assets and the qualified canonical SDK/KIPC transport instance. The
+dev stage is nested under the project, so upward package lookup remains part of
+admission; entry-only staging does not supply arbitrary sibling files. Equal
+transport bytes do not prove import/preload identity or early capture. These
+remain implementation gates in the [GH497 output contract](../specs/gh497-first-proof-migration-output/index.md),
+separate from declaration edits and documentation approval.
 
 ## 3. How the shim works (layers)
 
-1. **Module alias**: the app's main-process code `require("electron")` resolves to
-   `@keld/electron` (bundler alias in app builds). §2 names `bunfig.toml` as the
-   migrate-edited alias *file*; it is **not** the v0 Bun runtime resolver (see
-   the v0 note). `process.versions.electron` is shimmed; `process.type` reports
+1. **One package resolver**: the installed dependency named `electron` aliases
+   `@keld/electron` (#502). Its bare name and `/main`, `/renderer`, `/common`,
+   `/utility` subpaths map through package exports to one synchronous physical
+   entry for CommonJS require and ESM imports. No plugin, Bun alias or
+   tsconfig/jsconfig mapping replaces that resolution.
+   `process.versions.electron` is shimmed; `process.type` reports
    `browser`/`renderer` appropriately.
 2. **Main-process modules** (`app`, `BrowserWindow`, `ipcMain`, `dialog`, `Menu`,
    `Tray`, …) are TS classes over `@keld/api` kipc calls; event semantics (ready,
@@ -2318,9 +2367,9 @@ export default defineConfig({
 4. **Host-side emulation** (`keld-compat` crate) for things JS can't fake: `protocol`
    (custom schemes registered into the engine), `session` (cookie/proxy/cache subset),
    `webContents` routing identity, window parenting/modals, `nativeImage` codecs.
-5. **Quirks flags** (`keld.compat.ts`): per-app toggles for behaviors that differ
-   (e.g., `windowOpenHandler` strictness, menu accelerator edge cases) — the
-   Rspack-style "compatibility switches" escape hatch.
+5. **Behavior notes**: compat divergences are recorded against named operations
+   in the scoreboard, not invented as `keld.compat.ts` flags. That file has
+   no live schema or reader and is not a migration output.
 
 **v0 (KEL-72):** `packages/@keld/electron` is a real TypeScript package.
 `app.whenReady()`, `app.quit()`, and `window-all-closed` are backed by
@@ -2382,13 +2431,9 @@ surface `KELD-IPC-005`. The error keeps the real cause:
   `-005`, `-006`);
 - a plain close is `KELD-IPC-022`.
 
-Dev module alias: Bun 1.3.14 does **not** remap runtime `import "electron"`
-from `bunfig.toml` `[alias]` (it still loads the npm `electron` package
-from the install cache). The runtime resolver is `tsconfig.json`
-`compilerOptions.paths` (`electron` → `@keld/electron`'s `src/index.ts`).
-`bunfig.toml` is still written with the same mapping so it matches
-architecture §2's named file; treating that file as the resolver is a
-defect. This slice exports a `BrowserWindow` subset backed by the
+An installed app resolves `electron` through a package alias to `@keld/electron`. Its
+`exports` map sends all five Electron names to one file. The `@keld/electron`
+fixtures still use `tsconfig.json` paths. This slice exports a `BrowserWindow` subset backed by the
 shared Core Window Registry for creation/adoption, selected geometry and state,
 close/destroy, and recovery events. The macOS and Windows native adapters execute
 that registry's commands. Windows schema-2 boots publish Host Ready with zero
@@ -2431,7 +2476,8 @@ does not prove compatibility. These contracts are not live in v0.
 - **Tier 3 (v0.6+)**: `<webview>`→multi-webview mapping, BrowserView mapping,
   desktopCapturer (host capture APIs), net module. Documented-never list published
   (V8 flags, Chromium command-line switches, remote module).
-- Scoreboard: `keld.dev/compat` — per-API status (✔/▲/✘ + notes), per-corpus-app score,
+- Scoreboard: `keld.dev/compat` — per-API status (✔/▲/✘ + notes), committed-corpus
+  operation evidence per app,
   updated by CI. Honesty is the marketing.
 - Operation and workflow evidence (KEL-74) is a separate, versioned ledger:
   each cell binds an artifact digest, platform/arch, Keld/Bun/engine revisions,
@@ -2475,18 +2521,55 @@ workarounds.
 
 ## 6. Migration corpus (measurement harness)
 
-`corpus/` (separate repo, gitignored fixtures): electron-quick-start, a tray app, a
-multi-window editor, an sqlite app, a protocol-handler app, plus community submissions.
-CI runs `keld migrate && keld dev --headless --smoke` per app per OS; the compat score
-trend is a release gate. A compat regression is a P1.
+The proposed first-proof product family `electron-apps-v0` includes a pinned
+upstream Electron application (draw.io first), then other reviewed apps.
+Candidates are electron-quick-start, a tray app, a multi-window editor, an
+sqlite app, a protocol-handler app, and community submissions. App
+source is checked out by immutable commit with a recorded, content-addressed
+patch when necessary; source checkout and a developer-stage run are not
+installed-distribution evidence. Product manifests, denominators and receipt
+records belong in committed, registered `crates/keld-compat/fixtures/` corpora,
+not in a separate or untracked store. The authoritative record digest is
+SHA-256 of the exact committed corpus manifest bytes, not the app/Host/Bun
+executable digest (GH-532 rule 5).
+
+One `keld.compat.corpus/v1` manifest and KEL-74 denominator each have one
+`kind` (KEL-74 also supports `full_feature`). **For this proposed first-proof
+family**, the selected kinds are `install`, `activation`, and
+`primary_workflow`. The family uses separately admitted single-kind product
+partitions; a report grouping is not a mixed-kind scorer or a source of an
+aggregate percentage. Install stays `unknown` until KEL-141 proves a real
+prebuilt distribution. App activation, open, edit, save and dirty-close prompt
+require actual OS/app observations and Host-origin authenticated generation
+evidence (GH-587); emitted app text cannot establish admission or a workflow.
+The GH-532/566 validators reject nonempty product records without the X02-T5
+trusted product receipt reader. X02-T6 registers a product corpus id in both
+the code registry and scoreboard documentation only after its committed
+denominator, receipts and negative controls are independently qualified.
+
+Planned corpus CI will run an actual staged or installed application on named OS
+lanes with Host/UI/file evidence and a committed corpus ID before publishing
+operation results. No such CI run exists today: `keld migrate` is reserved,
+`keld build` makes only a local macOS arm64 app, and `keld dev` has no headless
+or smoke mode. None of these may be listed as a passing CI command or a
+compatibility-score trend. An evidenced compatibility regression is a P1;
+missing, unqualified or dev-only evidence stays `unknown`. The proposed
+collector, operation oracles and owner boundaries are in the draft
+[GH-587 spec](../specs/gh587-electron-apps-v0-corpus-cells/index.md).
 
 ## 7. Updater bridge (the trap every migrator hits)
 
 Electron→Keld switchers face the same discontinuity as Electron→Tauri (Fluxzy lesson:
-users stranded on the old updater). `keld migrate` therefore generates a **bridge
-release recipe**: final Electron release whose electron-updater feed points at a
-Keld-built installer, plus feed-server config for serving both formats during the
-transition window. Documented as a first-class guide, not a footnote.
+users stranded on the old updater). A **bridge release recipe** and feed-server
+configuration are later guidance owned separately by #491's updater and release
+owners: a final Electron release whose electron-updater feed points at a Keld-built
+installer, with both formats served during the transition window.
+
+First-proof `keld migrate` does not generate that recipe or feed-server configuration;
+both are outside GH-497's closed output map. Future automatic generation requires a
+separately approved owner, exact output map, consent and rollback. Observing
+`setFeedURL` grants no updater network authority. The bridge remains a first-class
+guide, not a footnote.
 
 ---
 
@@ -2796,7 +2879,7 @@ through that spec's ordered tasks.
 | `window` | create/close/show/focus/bounds/state, titlebar styles (hiddenInset/overlay), vibrancy/mica/acrylic, always-on-top, parenting/modal, fullscreen | `BrowserWindow` |
 | `menu` | app menu, context menus, accelerators, role items (macOS roles complete) | `Menu`, `MenuItem` |
 | `tray` | icon, tooltip, menu, click events, template images | `Tray` |
-| `dialog` | open/save/message/error, scoped-path grants flow into fs scopes | `dialog` |
+| `dialog` | open/save/message/error; returns the chosen paths and adds no fs scope | `dialog` |
 | `notify` | notifications with actions, macOS UNUserNotification / WinRT toast / libnotify | `Notification` |
 | `clipboard` | text/html/image/files, change polling where OS allows | `clipboard` |
 | `shortcut` | global shortcuts with conflict detection | `globalShortcut` |
@@ -3022,13 +3105,7 @@ a matching compiler/host pair from an integrated revision.
   fresh command in an isolated process group, revokes registered resources on
   every post-start failure, signals the group once, and waits its direct child.
   `HostGuardian` teardown is terminal: closing its original liveness writer
-  forbids an API retry that could signal a recycled PGID. In the separate,
-  **unmerged** macOS hardening draft
-  [#948](https://github.com/gyldlab/keld/pull/948), successful birth-attested
-  native cleanup releases the stored group identity, but failed cleanup
-  retains the original kernel-birth witness and reports the failure;
-  retention does not reopen that closed session or guarantee a later `Drop`
-  rescue. Generic KGR1 orderly shutdown documents signal/Guardian-wait
+  forbids an API retry that could signal a recycled PGID. Generic KGR1 orderly shutdown documents signal/Guardian-wait
   outcomes, not dual kernel group-absence proof. KGC1 `CONTROL_CLEAR`
   ([#945](https://github.com/gyldlab/keld/pull/945)) requires both
   original-leader `getpgid` and full-group `kill(-PGID, 0)` to return `ESRCH`
@@ -3232,7 +3309,7 @@ roles follow only after those slices and their shipping integration gates.
 | `keld create` / `create-keld` | templates: vanilla-ts, react, vue, svelte, solid, electron-migration; first window < 60 s from cold |
 | `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI passes through host output and holds the host handle and liveness writer, but owns no window, app link, token or Bun supervisor. On Windows it also owns the outer attempt Job, startup directory pins and cleanup release (§1; `crates/keld-cli/src/dev.rs`: `finish_windows_dev_host`, `WindowsStageCleanupSentinel::wait`; `crates/keld-cli/src/boot.rs`: `DevBootStage`). Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
 | `keld build` | **Today:** a local macOS arm64 app and disk image through `keld-pack`, with an ad-hoc signature. **Destination:** app bundle via the app's bundler → `keld-pack` → signed installers + update artifacts; `--frozen-permissions` gate |
-| `keld migrate` | Electron analyzer + config generator + compat report (see 04-electron-compat) |
+| `keld migrate` | **Target, not live:** read-only Electron static analysis and classified, owner-attributed report by default; `--write` proposes only reviewed reversible config/permissions/package edits after explicit consent (separate affirmative Legacy security-forfeit consent). No percentage, implicit permission grant or product PASS claim (see 04-electron-compat, GH-497). |
 | `keld doctor` | env checks, native-module DB scan, permission diffs, web-baseline scan (`--web-compat`), Linux GPU matrix probe |
 | `keld gen` | schema → TS/Rust codegen (also runs inside dev/build) |
 | `keld ext` | plugin scaffolding/build (the only cargo touchpoint, plugin authors only) |
@@ -3262,6 +3339,14 @@ command". Garbage verbs are `KELD-CLI-046` (exit 2).
 it is removed at macOS guardian spawn or Windows primary spawn and never reaches Bun or
 grants authority. On Windows it only routes boot to the owner-private `DevStage`
 validator instead of installed admission (KEL-254 AC2).
+On macOS and Linux, the CLI also binds the Host's stage cleanup admission to
+`KELD_DEV_STAGE_ID=<device>:<inode>`, read from the directory handle retained
+since stage creation. The Host compares both numbers with the opened stage
+directory, rejecting a replaced pathname even when the replacement has the
+same valid nonce layout and private mode. The macOS Guardian inherits this
+binding for its own cleanup; Bun children do not. Linux CLI fallback cleanup
+uses its retained directory handle after Host exit, including abnormal exits;
+neither process recursively deletes through a subsequently redirected path.
 §1's contract above is the destination shape; `keld-runtime`'s pinning/download of Bun,
 the destination env vars, `--inspect` passthrough, and Bun watch hot-restart are not
 built yet. Spawn/backoff/crash-loop supervision **is** built (KEL-70):
@@ -3365,7 +3450,8 @@ KEL-78/T3's host Job and post-CLI-death stage deletion through
 `keld.windows-dev-stage-cleanup/v1`. The Linux no-flag slice proves the
 corresponding real host-only death against KEL-78/T4's PID namespace and
 parent-death coupling: the Bun leader and descendant disappear, the live CLI
-removes its exact stage, and a fresh Wayland launch succeeds. LPAC and the wider
+removes its original stage through its retained directory handle, and a fresh
+Wayland launch succeeds. LPAC and the wider
 strict-profile admission matrix remain separately owned and evidenced by
 KEL-78; KEL-96 consumes only the landed per-OS mechanisms.
 The Bun side speaks kipc directly — `packages/@keld/kipc/src/transport.ts` is the
@@ -4443,9 +4529,12 @@ docs      https://keld.dev/e/KELD-<area><nnn> (task-oriented page, works in llms
 - **Examples as tests**: every documented API has a runnable happy-path, a
   validation-error, and an edge-case example; CI extracts and executes doc snippets so
   examples cannot drift.
-- **Generated project guidance**: `create-keld` and `keld migrate` emit an `AGENTS.md`
+- **Generated project guidance** (target, not live): `create-keld` emits an `AGENTS.md`
   into the app (build/dev/test commands for *that* app, Keld conventions, permission
-  workflow, link to llms.txt) — Bun's `bun init` precedent. Keld's own docs ship an
+  workflow, link to llms.txt) — Bun's `bun init` precedent. Migration-generated
+  `AGENTS.md` is a later, separately owned CLI-guidance phase, outside GH-497's
+  first-proof `keld migrate --write` output set. It requires a separate approved
+  file owner, output contract, consent and rollback tests. Keld's own docs ship an
   `agents.md` alongside llms.txt (Shopify precedent).
 
 ## 4. Official Keld MCP server
@@ -4466,7 +4555,7 @@ fix this set. See `crates/keld-cli/src/mcp/server.rs` for the handlers.
 | Tool | Does | Notes |
 |---|---|---|
 | `keld_scaffold_app` | run create-keld with template/features; returns file map + next steps | idempotent into an empty dir |
-| `keld_migrate_analyze` | run the Electron analyzer; returns compat report (score, per-API status, fix list) | read-only |
+| `keld_migrate_analyze` | **Target, not live:** static Electron analysis; returns classified counts, per-API status, fix list and omitted-input reasons, never a product PASS claim | read-only |
 | `keld_dev_inspect` | running dev app: windows (id, title, url, state), app-process status, recent restarts | dev-mode only |
 | `keld_ipc_trace` | recent kipc frames on a channel, decoded, summarized; `sample_limit`/`channel` filters | dev-mode only; JSON debug codec |
 | `keld_logs_search` | query unified log (host/app/renderer, principal-tagged) by pattern/severity/time | `search`, never `read_all` |
@@ -5661,8 +5750,14 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-API-001
 
 - crate: @keld/api
-- message: Application channel call failed or the declared channel configuration is invalid
-- fix: Check the declared application channel, handler registration, request/reply codecs and kipc frame-size bounds; diagnose handler failures in the application code.
+- message: Application channel call failed, so application code may have run; or the declared channel configuration is invalid
+- fix: Do not resend a failed call automatically: its handler may have run. Check the declared application channel, handler registration, request/reply codecs and kipc frame-size bounds; diagnose handler failures in the application code.
+
+## KELD-API-002
+
+- crate: @keld/api
+- message: Application channel has no registered handler; the call reached Bun and no application code ran
+- fix: Register every channels.handle handler synchronously at module top level, before the first app.whenReady() and before any fs or auth call; then the page may resend the call once.
 
 ## KELD-IPC-001
 
@@ -5902,8 +5997,20 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-WV-011
 
 - crate: keld-wv
-- message: Renderer bridge request rejected, or ended without a reply; until GH-1095 lands this code is also returned after application dispatch
-- fix: Never resend the call automatically. Until GH-1095 lands, treat it as possibly run whatever the detail says. Invoke only the declared Keld renderer API with a valid payload, one call at a time, and never supply stale document state, undeclared channels, oversized payloads, or page-selected authority. Do not reload the document to recover.
+- message: Renderer bridge request refused before the host attempted any write: invalid, busy, stale, undeclared, or the application is quitting
+- fix: Never resend the call automatically, whatever the detail says; a new invoke from a later user action is a new request. Invoke only the declared Keld renderer API with a valid payload, one call at a time, and never supply stale document state, undeclared channels, oversized payloads, or page-selected authority. Do not reload the document to recover. The `ipcRenderer.send` and preload paths also return this code; GH-1095 does not classify them.
+
+## KELD-WV-012
+
+- crate: keld-core
+- message: Renderer request definitely not dispatched: no application generation was admitted, so the host wrote nothing and no application code ran
+- fix: Resend at most once, as a new invoke, after a later user action or a reliable app signal; never from a timer or a retry loop. If the resend also fails with KELD-WV-012, surface it to the user. Keld itself never resends.
+
+## KELD-WV-013
+
+- crate: keld-core, keld-wv
+- message: Renderer request outcome unknown: the host attempted the application write, or the page navigated while the call was pending, so the handler may have run
+- fix: Never resend automatically. Treat the call as possibly run. Keld itself never resends.
 
 ## KELD-WV-014
 
@@ -6466,8 +6573,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-010
 
 - crate: keld-core
-- message: This form of native dialog presentation is not yet supported by the current macOS adapter
-- fix: Supply a live parented BrowserWindow for the admitted dialog operation; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
+- message: This form of native dialog presentation is not yet supported by the current platform adapter
+- fix: Supply a live, visible parented BrowserWindow and only the dialog operation and options this platform admits; do not enter a synchronous modal loop inside Tao. Parentless presentation and hidden-parent synchronous fallback remain unqualified.
 
 ## KELD-NATIVE-011
 
@@ -6502,8 +6609,8 @@ match the crate that already emits the code. Do not invent a third spelling.
 ## KELD-NATIVE-016
 
 - crate: keld-core
-- message: The macOS native dialog presentation or callback failed without a confirmed native result
-- fix: Inspect Host and AppKit's reported cause and retry only as a fresh user-directed action after physical cleanup.
+- message: The native dialog presentation or callback failed without a confirmed native result
+- fix: Inspect the Host's reported native cause and retry only as a fresh user-directed action after physical cleanup.
 
 ## KELD-NATIVE-017
 
@@ -6840,6 +6947,12 @@ match the crate that already emits the code. Do not invent a third spelling.
 - crate: keld-core
 - message: The original document close was not admitted because its current document or ownership is stale or unavailable
 - fix: Preserve the current window and document, ignore the old result, and wait for a new explicit current-document close action; do not infer that a stale event can close the latest document.
+
+## KELD-CORE-055
+
+- crate: keld-host
+- message: A private keld-host role was started with arguments that it does not accept, or this build does not have that role
+- fix: Do not start a private role by hand. Use `keld dev` or the staged host, which start it with the exact arguments; build the test host with the feature that the test role needs.
 
 ## KELD-UPDATE-001
 

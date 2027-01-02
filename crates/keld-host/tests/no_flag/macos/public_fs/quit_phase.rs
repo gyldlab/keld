@@ -59,11 +59,11 @@ where
             collect_output,
             mut emit,
         } = self;
-        let mut last_live_http_quit_stage = 0_u8;
+        let mut last_live_http_quit_stage = None;
         let mut last_live_bun_body_stage = "not_armed";
         let host_exit = catch_unwind(AssertUnwindSafe(|| {
             collect_output(&mut || {
-                last_live_http_quit_stage = progress.load(Ordering::Acquire);
+                last_live_http_quit_stage = Some(progress.load(Ordering::Acquire));
                 last_live_bun_body_stage = poll();
             })
         }));
@@ -73,10 +73,11 @@ where
         host_exit.unwrap_or_else(|failure| {
             if observation_succeeded {
                 let stage = match last_live_http_quit_stage {
-                    0 => "no_http_quit_observed",
-                    1 => "http_quit_received",
-                    2 => "observer_response_written",
-                    _ => "invalid_observer_stage",
+                    None => "unobserved",
+                    Some(0) => "no_http_quit_observed",
+                    Some(1) => "http_quit_received",
+                    Some(2) => "observer_response_written",
+                    Some(_) => "invalid_observer_stage",
                 };
                 // Fixed phase enum only; never reveal HTTP/IPC data or native IDs.
                 let body_detail = if report_body_stage {
@@ -224,12 +225,12 @@ mod tests {
     }
 
     #[test]
-    fn failure_before_first_callback_retains_the_initial_phase() {
+    fn failure_before_first_callback_does_not_claim_an_observed_phase() {
         for retirement in [false, true] {
             let (lines, _) = failed_wait(retirement, 2, true, false);
             assert_eq!(
                 lines,
-                ["KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage=no_http_quit_observed"]
+                ["KELD_KEL140_NATIVE_QUIT_PHASE last_live_http_stage=unobserved"]
             );
         }
     }

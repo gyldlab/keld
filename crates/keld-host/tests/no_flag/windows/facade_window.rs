@@ -10,6 +10,8 @@ mod baseline;
 mod close;
 #[path = "facade_window_controller.rs"]
 mod controller;
+#[path = "facade_dialog.rs"]
+mod dialog;
 #[path = "facade_window_faults.rs"]
 mod faults;
 #[path = "support/facade_window_fixture.rs"]

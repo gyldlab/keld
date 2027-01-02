@@ -322,9 +322,11 @@ fn failed_primary_writes_retire_the_generation() {
         .begin_echo_call(&[0x14, 0x02])
         .expect_err("renderer Call write must fail");
     assert!(
-        error.to_string().contains("renderer Echo call write"),
-        "{error}"
+        matches!(&error, super::EchoCallRefusal::WriteFailed(source)
+            if source.to_string().contains("renderer Echo call write")),
+        "{error:?}"
     );
+    assert_eq!(error.renderer_error().0, "KELD-WV-013");
     assert!(
         echo_handle
             .current
@@ -372,9 +374,9 @@ fn second_host_echo_call_is_busy_until_the_first_reply_retires() {
     let second = handle
         .begin_echo_call(&[4, 5])
         .expect_err("second Echo call must fail busy");
-    assert!(
-        second.to_string().contains("already pending"),
-        "unexpected busy error: {second}"
+    assert_eq!(
+        second.renderer_error(),
+        ("KELD-WV-011", "another application call is already pending")
     );
 
     write_frame(
@@ -506,4 +508,70 @@ fn app_link_disconnect_terminalizes_pending_echo_and_fresh_session_still_works()
         PrimaryEchoReply::Err(error) => panic!("unexpected fresh Echo Err: {error}"),
     }
     fresh_router.shutdown().expect("fresh router shutdown");
+}
+
+/// The code the page gets for a dispatched call, through the production waiter.
+#[cfg(target_os = "macos")]
+fn dispatched_code(call: &PrimaryEchoCall) -> String {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    match super::wait_renderer_echo_outcome(call, &stop, keld_wv::WebviewId(1), 1, 1) {
+        Some(super::RendererBridgeOutcome::Error { code, .. }) => code,
+        other => panic!("expected a renderer error, got {other:?}"),
+    }
+}
+
+/// GH-1095 S8: no admitted generation means no write, the one proof of WV-012.
+#[test]
+#[cfg(target_os = "macos")]
+fn call_without_an_admitted_generation_is_not_dispatched() {
+    use std::io::Read as _;
+
+    let (router, handle, mut client, _owner_rx, _window_rx) = primary_echo_test_router();
+    handle.retire_generation(1).expect("revoke G1");
+    let refusal = handle
+        .begin_echo_call(&[1])
+        .expect_err("no admitted generation");
+    assert_eq!(refusal.renderer_error().0, "KELD-WV-012");
+    let mut received = Vec::new();
+    client.read_to_end(&mut received).expect("link closed");
+    assert_eq!(received, Vec::<u8>::new(), "a refused call reached Bun");
+    router.shutdown().expect("router shutdown");
+}
+
+/// GH-1095 S10 and S10b: after the write, a lost link and a Bun answer that
+/// claims a host code are both outcome unknown; other Bun codes pass through.
+#[test]
+#[cfg(target_os = "macos")]
+fn dispatched_call_is_never_reported_as_unsent() {
+    use keld_ipc::link::{read_frame, write_frame};
+
+    let (router, handle, client, _owner_rx, _window_rx) = primary_echo_test_router();
+    let call = handle.begin_echo_call(&[1]).expect("Echo call");
+    drop(client);
+    assert_eq!(dispatched_code(&call), "KELD-WV-013");
+    drop(router.shutdown());
+
+    for (from_bun, to_page) in [
+        ("KELD-WV-012", "KELD-WV-013"),
+        ("KELD-API-002", "KELD-API-002"),
+    ] {
+        let (router, handle, mut client, _owner_rx, _window_rx) = primary_echo_test_router();
+        let call = handle.begin_echo_call(&[1]).expect("Echo call");
+        let (header, _) = read_frame(&mut client).expect("CALL frame");
+        let error = super::CallError {
+            code: from_bun.to_owned(),
+            message: from_bun.to_owned(),
+        };
+        write_frame(
+            &mut client,
+            FrameKind::Err,
+            0,
+            ECHO_CHANNEL,
+            header.corr,
+            &super::encode(&error).expect("encode CallError"),
+        )
+        .expect("Bun ERR");
+        assert_eq!(dispatched_code(&call), to_page);
+        router.shutdown().expect("router shutdown");
+    }
 }

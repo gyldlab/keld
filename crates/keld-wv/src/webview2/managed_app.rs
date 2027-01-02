@@ -11,6 +11,7 @@ use std::time::Instant;
 use tao::event_loop::{ControlFlow, EventLoopProxy, EventLoopWindowTarget};
 use tao::platform::windows::WindowExtWindows as _;
 use tao::window::Fullscreen;
+use windows::Win32::Foundation::HWND;
 
 use super::activation_observer::ActivationObserver;
 use super::browser_instance::BrowserExitReceipt;
@@ -19,6 +20,7 @@ use super::managed_windows::{
 };
 use super::view_build::NativeBuild;
 use super::{ProfileReleaseFault, ProfileReleaseWait, View, WindowsLoopEvent};
+use crate::WebviewId;
 use crate::engine::{AppWindowCommand, AppWindowEvent};
 use crate::error::WvError;
 
@@ -230,7 +232,21 @@ impl ManagedWindows {
                 // Root's existing terminal owner performs Stopping and arming.
                 Ok(())
             }
+            // The modal entry already serviced it; this is only a wake.
+            AppWindowCommand::MacDialogWake => Ok(()),
         }
+    }
+
+    /// Whether `view` is still a live registry-owned native window.
+    pub(super) fn has_view(&self, view: WebviewId) -> bool {
+        self.views.contains_key(&view.0)
+    }
+
+    /// The live native owner window for `view`, read at the call; never retain it.
+    pub(super) fn hwnd(&self, view: WebviewId) -> Option<HWND> {
+        self.views
+            .get(&view.0)
+            .map(|native| HWND(native.window.hwnd() as *mut std::ffi::c_void))
     }
 
     /// Refuse existing work within the callback that latched the fault. While

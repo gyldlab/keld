@@ -78,6 +78,7 @@ describe("app.quit vs Electron void", () => {
     expect(stdout).toContain("KELD_QUIT_STALE_LAST_WINDOW_SAFE");
   });
 
+  // The frozen lifecycle corpus names this title, so the title keeps the old code.
   test("returns Promise<void> so unset KELD_APP_LINK is KELD-IPC-007, not silent void", async () => {
     const prev = process.env.KELD_APP_LINK;
     delete process.env.KELD_APP_LINK;
@@ -85,7 +86,7 @@ describe("app.quit vs Electron void", () => {
       const { app } = await import("./app");
       const result = app.quit();
       expect(result).toBeInstanceOf(Promise);
-      await expect(result).rejects.toThrow("KELD-IPC-007");
+      await expect(result).rejects.toThrow("KELD-CLI-010");
     } finally {
       if (prev === undefined) {
         delete process.env.KELD_APP_LINK;

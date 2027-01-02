@@ -533,10 +533,8 @@ the honesty mechanism, and the same discipline as the perf budgets.
 
 The shim works in five layers:
 
-1. **Module alias.** The app's `require("electron")` resolves to `@keld/electron` — a bundler alias
-   in builds. Architecture 04 §2 names `bunfig.toml` as the migrate-edited alias file; v0 Bun 1.3.14
-   remaps runtime `import "electron"` via `tsconfig.json` `compilerOptions.paths`, not bunfig
-   `[alias]`. `process.versions.electron` and `process.type` are shimmed.
+1. **Module alias.** The app's `require("electron")` resolves to `@keld/electron` through a
+   package alias in the installed app (architecture 04 §3). `process.versions.electron` and `process.type` are shimmed.
 2. **Main-process modules.** `app`, `BrowserWindow`, `ipcMain`, `dialog`, `Menu`, `Tray`, … are TS
    classes over `@keld/api` kipc calls.
 3. **Preload and renderer.** A compat user-script implements `ipcRenderer`, `contextBridge`, and a

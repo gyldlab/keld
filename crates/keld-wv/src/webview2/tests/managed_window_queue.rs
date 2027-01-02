@@ -221,6 +221,22 @@ fn terminal_drain_pops_every_request_in_order_and_preserves_the_first_send_failu
 }
 
 #[test]
+fn a_wake_that_arrives_under_a_modal_keeps_its_build_for_a_later_wake() {
+    let now = Instant::now();
+    let mut custody = ManagedCustody::<u8>::default();
+    custody.deferred.push_back(create(41));
+    assert_eq!(custody.post_deferred_wake(false, now, || true), None);
+    // The loop passes `true` while a native modal is presenting.
+    assert_eq!(custody.take_deferred_wake(true), None);
+    assert_eq!(
+        custody.post_deferred_wake(true, now, || panic!("no wake under Show")),
+        None
+    );
+    assert_eq!(custody.post_deferred_wake(false, now, || true), None);
+    assert_eq!(custody.take_deferred_wake(false), Some(create(41)));
+}
+
+#[test]
 fn first_abnormal_callback_refuses_in_fifo_order_without_completing_native_custody() {
     let mut custody = ManagedCustody::<u8>::default();
     let now = Instant::now();

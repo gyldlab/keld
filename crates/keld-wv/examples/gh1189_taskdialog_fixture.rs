@@ -12,6 +12,9 @@ mod native {
     //! Revised single-process candidate. Exactly one invocation per dedicated process.
     //! One Tao thread, one `TaskDialog`, controller signal via an atomic. No `WebView2`.
 
+    // GH1188: keld-wv routes Windows Tao through the patched vendored source.
+    extern crate tao_windows as tao;
+
     use std::cell::{Cell, RefCell};
     use std::io::{Read, Write};
     use std::rc::Rc;

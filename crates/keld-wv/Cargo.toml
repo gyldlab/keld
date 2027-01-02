@@ -80,7 +80,8 @@ getrandom = { workspace = true }
 wry = { version = "0.56.1", features = ["devtools"] }
 
 [target.'cfg(target_os="windows")'.dependencies]
-tao = "0.37.2"
+# GH1188: restrict the patched Tao source to Windows; other targets use crates.io.
+tao_windows = { package = "tao", version = "=0.37.2", path = "../../vendor/tao-0.37.2-keld" }
 getrandom = { workspace = true }
 windows-permissions = { workspace = true }
 # --- Dependency review (KEL-65 / AGENTS.md gate) ---
@@ -101,7 +102,7 @@ webview2-com = "0.38"
 # directory creation (Win32_Security/FileSystem), and CoInitializeEx/
 # CoTaskMemFree (Win32_System_Com). Same crate+version webview2-com pins — an explicit path
 # to a crate already in the graph rather than a second copy.
-windows = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os="linux")'.dependencies]
 tao = "0.37.2"

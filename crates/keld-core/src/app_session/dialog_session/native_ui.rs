@@ -1,6 +1,6 @@
 use super::{
     AppWindowEvent, DialogOwner, DialogSession, DialogWorkOptions, HostAppError,
-    MacDialogUiOutcome, WebviewId, app_detail,
+    MacDialogUiOutcome, WebviewId, app_detail, deadline_elapsed,
 };
 use keld_native::dialog::DialogReplyV1;
 use keld_native::dialog::macos_file::MacFilePanel;
@@ -119,19 +119,7 @@ impl DialogMainOwner {
         file_result: Option<DialogReplyV1>,
     ) -> Result<(), HostAppError> {
         self.session
-            .record_native_outcome(owner, outcome, file_result)?;
-        self.events
-            .send(AppWindowEvent::MacDialogFinished {
-                attempt: owner.attempt,
-                nonce: owner.nonce,
-                outcome,
-            })
-            .map_err(|_| {
-                app_detail(
-                    "native dialog terminal",
-                    "Core event coordinator unavailable",
-                )
-            })
+            .publish_native_outcome(&self.events, owner, outcome, file_result)
     }
 
     /// Runs one bounded main-loop turn. No `AppKit` call is made while holding
@@ -233,10 +221,6 @@ impl DialogMainOwner {
     }
 }
 
-fn deadline_elapsed(now: Instant, deadline: Instant, callback_at: Option<Instant>) -> bool {
-    now >= deadline && callback_at.is_none_or(|at| at >= deadline)
-}
-
 // Once the original deadline is serviced, continue draining the physical
 // panel at the normal polling cadence instead of repeatedly waking at expiry.
 fn next_active_poll(now: Instant, deadline: Instant) -> Instant {
@@ -251,18 +235,6 @@ fn next_active_poll(now: Instant, deadline: Instant) -> Instant {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn native_callback_time_arbitrates_at_the_original_deadline() {
-        let before = Instant::now();
-        let deadline = before + Duration::from_millis(1);
-        let after = deadline + Duration::from_millis(1);
-        assert!(!deadline_elapsed(before, deadline, None));
-        assert!(deadline_elapsed(deadline, deadline, None));
-        assert!(!deadline_elapsed(after, deadline, Some(before)));
-        assert!(deadline_elapsed(after, deadline, Some(deadline)));
-        assert!(deadline_elapsed(after, deadline, Some(after)));
-    }
 
     #[test]
     fn pending_panel_polls_at_most_twenty_ms_before_original_deadline() {

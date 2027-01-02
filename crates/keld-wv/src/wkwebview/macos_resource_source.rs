@@ -405,7 +405,9 @@ impl AdmittedWebAppSource {
 
     /// Only the admitted first main document may carry arbitrary original
     /// queryObj/appLang. The query does not change source/path/mint.
-    pub(super) fn admitted_entry_url(&self, query: &str) -> Option<String> {
+    /// Core compares it with the address that the app asks to load again.
+    #[must_use]
+    pub fn admitted_entry_url(&self, query: &str) -> Option<String> {
         if query.len() > 2048 || query.chars().any(|c| c == '#' || c.is_control()) {
             return None;
         }

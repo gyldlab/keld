@@ -167,13 +167,7 @@ a matching compiler/host pair from an integrated revision.
   fresh command in an isolated process group, revokes registered resources on
   every post-start failure, signals the group once, and waits its direct child.
   `HostGuardian` teardown is terminal: closing its original liveness writer
-  forbids an API retry that could signal a recycled PGID. In the separate,
-  **unmerged** macOS hardening draft
-  [#948](https://github.com/gyldlab/keld/pull/948), successful birth-attested
-  native cleanup releases the stored group identity, but failed cleanup
-  retains the original kernel-birth witness and reports the failure;
-  retention does not reopen that closed session or guarantee a later `Drop`
-  rescue. Generic KGR1 orderly shutdown documents signal/Guardian-wait
+  forbids an API retry that could signal a recycled PGID. Generic KGR1 orderly shutdown documents signal/Guardian-wait
   outcomes, not dual kernel group-absence proof. KGC1 `CONTROL_CLEAR`
   ([#945](https://github.com/gyldlab/keld/pull/945)) requires both
   original-leader `getpgid` and full-group `kill(-PGID, 0)` to return `ESRCH`
@@ -377,7 +371,7 @@ roles follow only after those slices and their shipping integration gates.
 | `keld create` / `create-keld` | templates: vanilla-ts, react, vue, svelte, solid, electron-migration; first window < 60 s from cold |
 | `keld dev` | **Today:** on macOS, Windows, and Linux compiles an owner-private stage and launches its no-flag host; the CLI passes through host output and holds the host handle and liveness writer, but owns no window, app link, token or Bun supervisor. On Windows it also owns the outer attempt Job, startup directory pins and cleanup release (§1; `crates/keld-cli/src/dev.rs`: `finish_windows_dev_host`, `WindowsStageCleanupSentinel::wait`; `crates/keld-cli/src/boot.rs`: `DevBootStage`). Linux also stages the strict-role launcher and removes the exact nonce after normal, lease-loss, or observed abnormal host exit. **Destination:** also starts the app's own dev server (delegation, Deno lesson D4) and adds the dev permission recorder, hot-restart on change via Bun watch, and devtools policy. |
 | `keld build` | **Today:** a local macOS arm64 app and disk image through `keld-pack`, with an ad-hoc signature. **Destination:** app bundle via the app's bundler → `keld-pack` → signed installers + update artifacts; `--frozen-permissions` gate |
-| `keld migrate` | Electron analyzer + config generator + compat report (see 04-electron-compat) |
+| `keld migrate` | **Target, not live:** read-only Electron static analysis and classified, owner-attributed report by default; `--write` proposes only reviewed reversible config/permissions/package edits after explicit consent (separate affirmative Legacy security-forfeit consent). No percentage, implicit permission grant or product PASS claim (see 04-electron-compat, GH-497). |
 | `keld doctor` | env checks, native-module DB scan, permission diffs, web-baseline scan (`--web-compat`), Linux GPU matrix probe |
 | `keld gen` | schema → TS/Rust codegen (also runs inside dev/build) |
 | `keld ext` | plugin scaffolding/build (the only cargo touchpoint, plugin authors only) |
@@ -407,6 +401,14 @@ command". Garbage verbs are `KELD-CLI-046` (exit 2).
 it is removed at macOS guardian spawn or Windows primary spawn and never reaches Bun or
 grants authority. On Windows it only routes boot to the owner-private `DevStage`
 validator instead of installed admission (KEL-254 AC2).
+On macOS and Linux, the CLI also binds the Host's stage cleanup admission to
+`KELD_DEV_STAGE_ID=<device>:<inode>`, read from the directory handle retained
+since stage creation. The Host compares both numbers with the opened stage
+directory, rejecting a replaced pathname even when the replacement has the
+same valid nonce layout and private mode. The macOS Guardian inherits this
+binding for its own cleanup; Bun children do not. Linux CLI fallback cleanup
+uses its retained directory handle after Host exit, including abnormal exits;
+neither process recursively deletes through a subsequently redirected path.
 §1's contract above is the destination shape; `keld-runtime`'s pinning/download of Bun,
 the destination env vars, `--inspect` passthrough, and Bun watch hot-restart are not
 built yet. Spawn/backoff/crash-loop supervision **is** built (KEL-70):
@@ -510,7 +512,8 @@ KEL-78/T3's host Job and post-CLI-death stage deletion through
 `keld.windows-dev-stage-cleanup/v1`. The Linux no-flag slice proves the
 corresponding real host-only death against KEL-78/T4's PID namespace and
 parent-death coupling: the Bun leader and descendant disappear, the live CLI
-removes its exact stage, and a fresh Wayland launch succeeds. LPAC and the wider
+removes its original stage through its retained directory handle, and a fresh
+Wayland launch succeeds. LPAC and the wider
 strict-profile admission matrix remain separately owned and evidenced by
 KEL-78; KEL-96 consumes only the landed per-OS mechanisms.
 The Bun side speaks kipc directly — `packages/@keld/kipc/src/transport.ts` is the

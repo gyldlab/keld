@@ -783,6 +783,28 @@ mod compat_v2_tests {
         }
     }
     #[test]
+    fn v2_bind_size_and_identifiers_have_exact_bounds() {
+        let bind = r#"{"v":2,"kind":"bind"}"#;
+        assert_eq!(decode(&format!("{bind:<4096}")), Ok(WvLinkEnvelope::Bind));
+        assert_eq!(
+            decode(&format!("{bind:<4097}")),
+            Err(WvLinkRejectReason::ControlTooLarge)
+        );
+        assert_eq!(
+            decode(&send_of(&[]).replace(r#""message":1"#, r#""message":0"#)),
+            Err(WvLinkRejectReason::ZeroRequest)
+        );
+        let invoke = |document: &str| {
+            decode(&format!(
+                r#"{{"v":2,"kind":"invoke","document":"{document}","request":1,"channel":1,"payload":[0]}}"#
+            ))
+        };
+        assert!(invoke(DOC).is_ok());
+        for document in ["opaque-document", &DOC.to_uppercase(), &format!("{DOC}0")] {
+            assert_eq!(invoke(document), Err(WvLinkRejectReason::InvalidDocument));
+        }
+    }
+    #[test]
     fn v2_typed_payload_overflow_cannot_be_spoofed_by_json_diagnostics() {
         // Serde includes hostile field names in its diagnostic text. The old
         // text-sentinel classifier returned PayloadTooLarge for this key.

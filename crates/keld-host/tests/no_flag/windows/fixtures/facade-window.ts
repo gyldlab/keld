@@ -1,4 +1,4 @@
-// A real Electron facade role. Imports of app, BrowserWindow and the existing
+// A real Electron facade role. Imports of app, BrowserWindow, dialog and the existing
 // package-private window adapter are prepended by the Windows stage fixture.
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
@@ -311,8 +311,17 @@ try {
     windows: recovered,
     lastWindowAction,
   });
+  // AC-7 drains held back until the test ends its barrier hold, by token.
+  const pendingDrains = new Map<string, () => void>();
+  // T-1/T-2/T-3 AC-8: QUIT_RAW reports each async Open, Save or Message outcome before it
+  // ends the control connection, so the test sees how the Quit settled it.
+  const dialogOutcomes = new Set<Promise<void>>();
   for await (const command of createInterface({ input: control })) {
-    const [verb, first, second] = command.split(" ");
+    const [verb, first, second, ...rest] = command.split(" ");
+    // The rest of the line is one value, so a path with spaces stays whole.
+    const mode = rest.length === 0 ? undefined : rest.join(" ");
+    // CYCLE alone takes a deadline, then optional flags "manual" and "open".
+    const [cycleDeadline, ...cycleFlags] = rest;
     if (["CREATE", "CREATE_CHECKED", "CREATE_X", "CREATE_Y"].includes(verb)) {
       if (verb === "CREATE_CHECKED")
         report("CREATE_ATTEMPT", { pid: process.pid });
@@ -497,6 +506,349 @@ try {
           report("DESTROY_REPLY", { id: value.ref.id, reply: reply.variant }),
         (error) => report("RAW_ERROR", { token: first, code: code(error) }),
       );
+    } else if (verb === "OPEN") {
+      // GH-1189 T-1: the real async Open facade on a tracked parent. The
+      // result or typed failure is reported whenever it settles. T-2: a
+      // rest of the line is a default path, with the XML and Text groups;
+      // `folder` picks a directory with the same groups.
+      const value = item(first);
+      const token = second;
+      const filters = [
+        { name: "XML", extensions: ["xml"] },
+        { name: "Text", extensions: ["txt"] },
+      ];
+      const options =
+        mode === undefined
+          ? {}
+          : mode === "folder"
+            ? { properties: ["openDirectory" as const], filters }
+            : { defaultPath: mode, filters };
+      const pending = dialog.showOpenDialog(value.win, options);
+      report("OPEN_SENT", { id: value.ref.id, token });
+      const outcome = pending.then(
+        (result) => {
+          report("OPEN_RESULT", {
+            token,
+            canceled: result.canceled,
+            filePaths: result.filePaths,
+          });
+        },
+        (error) => {
+          report("OPEN_ERROR", { token, code: code(error) });
+        },
+      );
+      dialogOutcomes.add(outcome);
+      void outcome.finally(() => dialogOutcomes.delete(outcome));
+    } else if (verb === "SAVE") {
+      // GH-1189 T-2: the real async Save facade. `filtered` installs two
+      // groups; the dialog starts on the first (XML).
+      const value = item(first);
+      const token = second;
+      const filters =
+        mode === "filtered"
+          ? [
+              { name: "XML", extensions: ["xml"] },
+              { name: "Text", extensions: ["txt"] },
+            ]
+          : [];
+      const pending = dialog.showSaveDialog(value.win, { filters });
+      report("SAVE_SENT", { id: value.ref.id, token });
+      const outcome = pending.then(
+        (result) => {
+          report("SAVE_RESULT", {
+            token,
+            canceled: result.canceled,
+            filePath: result.filePath,
+          });
+        },
+        (error) => {
+          report("SAVE_ERROR", { token, code: code(error) });
+        },
+      );
+      dialogOutcomes.add(outcome);
+      void outcome.finally(() => dialogOutcomes.delete(outcome));
+    } else if (verb === "MESSAGE" || verb === "MESSAGE_ASYNC") {
+      // GH-1189 T-3: the pinned draw.io Windows dirty-close Message, through
+      // the real sync facade (it parks this thread, so no SENT record), or
+      // the async facade with a checkbox that starts unchecked or checked.
+      const value = item(first);
+      const token = second;
+      const drawio = {
+        type: "question" as const,
+        buttons: ["&Save", "&Discard Changes", "Cancel"],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+        normalizeAccessKeys: true,
+        title: "Confirm",
+        message: "The document has unsaved changes. Do you want to save them?",
+      };
+      const options =
+        mode === "checkbox-off" || mode === "checkbox-on"
+          ? {
+              ...drawio,
+              checkboxLabel: "Remember my choice",
+              checkboxChecked: mode === "checkbox-on",
+            }
+          : mode === "checkbox-key-off" || mode === "checkbox-key-on"
+            ? {
+                ...drawio,
+                // An access key, so the keyboard can reach the checkbox.
+                checkboxLabel: "&Remember my choice",
+                checkboxChecked: mode === "checkbox-key-on",
+              }
+            : mode === "untitled"
+              ? { ...drawio, title: "" }
+              : mode === "links"
+                ? { ...drawio, noLink: false }
+                : mode === "default-1"
+                  ? { ...drawio, defaultId: 1 }
+                  : drawio;
+      if (verb === "MESSAGE") {
+        try {
+          const response = dialog.showMessageBoxSync(value.win, options);
+          // Recorded by the statement after the call: the index was there.
+          report("MESSAGE_RESULT", {
+            token,
+            response,
+            primitive: typeof response === "number",
+          });
+        } catch (error) {
+          report("MESSAGE_ERROR", { token, code: code(error) });
+        }
+      } else {
+        const pending = dialog.showMessageBox(value.win, options);
+        report("MESSAGE_SENT", { id: value.ref.id, token });
+        const outcome = pending.then(
+          (result) => {
+            report("MESSAGE_RESULT", {
+              token,
+              response: result.response,
+              checkboxChecked: result.checkboxChecked,
+            });
+          },
+          (error) => {
+            report("MESSAGE_ERROR", { token, code: code(error) });
+          },
+        );
+        dialogOutcomes.add(outcome);
+        void outcome.finally(() => dialogOutcomes.delete(outcome));
+      }
+    } else if (verb === "STREAM") {
+      // GH-1189 T-3 AC-6: the sync Message parks this thread while the test
+      // moves the parent. The mirror must hold the last Bounds at return;
+      // delivered facts and user `move` listeners must all run afterwards,
+      // in order. `delivered` counts dispatched facts (onWindowFactApplied).
+      const value = item(first);
+      const token = second;
+      const order: string[] = [];
+      const xs: number[] = [];
+      let moves = 0;
+      const stop = onWindowFactApplied((fact) => {
+        if (
+          fact.variant === "Bounds" &&
+          fact.window.id === value.ref.id &&
+          fact.window.incarnation === value.ref.incarnation
+        ) {
+          xs.push(fact.bounds.x);
+          order.push("fact");
+        }
+      });
+      const onMove = () => {
+        moves += 1;
+        order.push("move");
+      };
+      value.win.on("move", onMove);
+      const mirrorX = () =>
+        getWindowSnapshots().find(
+          (candidate) =>
+            candidate.window.id === value.ref.id &&
+            candidate.window.incarnation === value.ref.incarnation,
+        )?.state.bounds.x ?? null;
+      const response = dialog.showMessageBoxSync(value.win, {
+        type: "question",
+        buttons: ["&Save", "&Discard Changes", "Cancel"],
+        defaultId: 0,
+        cancelId: 2,
+        noLink: true,
+        title: "Confirm",
+        message: "AC-6 parked stream",
+      });
+      // The statement after the call: nothing user-visible may have run.
+      const atReturn = {
+        mirrorX: mirrorX(),
+        delivered: xs.length,
+        moves,
+      };
+      order.push("return");
+      // Barrier: the delivered stream reaches the mirror's final Bounds.
+      const deadline = performance.now() + closeHoldDeadlineMs;
+      while (xs.at(-1) !== atReturn.mirrorX || moves < xs.length) {
+        if (performance.now() >= deadline)
+          throw new Error("parked stream was never delivered");
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      stop();
+      value.win.removeListener("move", onMove);
+      report("STREAM_RESULT", {
+        token,
+        response,
+        atReturn,
+        delivered: xs.length,
+        moves,
+        lastX: xs.at(-1) ?? null,
+        increasing: xs.every((x, index) => index === 0 || x > xs[index - 1]),
+        returnFirst: order[0] === "return",
+        // One `move` per delivered fact, alternating (the facade's own
+        // listener runs before this fixture's).
+        interleaved: order
+          .slice(1)
+          .every(
+            (entry, index, rest) => index === 0 || entry !== rest[index - 1],
+          ),
+      });
+    } else if (verb === "CYCLE") {
+      // GH-1189 T-3 AC-7/AC-9: an admitted async Message (T-1: an Open with
+      // the "open" flag, through the same dialog CALL) whose role-local
+      // deadline expires, so the real link.ts timeout path abandons the
+      // original and sends a fresh Cancel CALL. Only the transport deadline
+      // of the 600 s dialog CALL is shortened, for this one call. The
+      // link's Cancel is captured, then repeated until Core answers
+      // AlreadyCompleted: Core frees custody and writes the original's
+      // terminal in one step, so that reply is the drain record.
+      const value = item(first);
+      const token = second;
+      const original = WorkerLink.prototype.call;
+      let link: InstanceType<typeof WorkerLink> | undefined;
+      let dialogChannel = -1;
+      let cancel: Uint8Array | undefined;
+      let cancelDeadline = 0;
+      WorkerLink.prototype.call = function (
+        this: InstanceType<typeof WorkerLink>,
+        channel: number,
+        payload: Uint8Array,
+        deadlineMs: number,
+      ) {
+        if (link === undefined && deadlineMs === 600_000) {
+          link = this;
+          dialogChannel = channel;
+          return original.call(this, channel, payload, Number(cycleDeadline));
+        }
+        if (this === link && channel === dialogChannel && payload[0] === 1) {
+          // DialogRequestV1::Cancel { nonce }, as link.ts encodes it.
+          cancel = payload;
+          cancelDeadline = deadlineMs;
+          WorkerLink.prototype.call = original;
+        }
+        return original.call(this, channel, payload, deadlineMs);
+      };
+      // Each poll is one Cancel round trip, then a 5 ms pause, while the Host
+      // closes the dialog and frees custody. On the designated PC an AC-9
+      // drain took 2-3 polls (30 cycles) and an AC-7 drain, which waits for
+      // the first outer message after the hold, at most 31 polls (190 ms,
+      // n=4). 100 polls (over 0.5 s) leaves 3x headroom and still fails a
+      // drain that stalls. "manual" (AC-7) starts the drain only on DRAIN,
+      // after the test ends its barrier hold, so the hold is not counted.
+      const MAX_DRAIN_POLLS = 100;
+      const POLL_PAUSE_MS = 5;
+      const drain = async (): Promise<void> => {
+        const started = Date.now();
+        const until = started + 10_000;
+        let polls = 0;
+        while (
+          link !== undefined &&
+          cancel !== undefined &&
+          Date.now() < until &&
+          polls < MAX_DRAIN_POLLS
+        ) {
+          polls += 1;
+          const reply = await original.call(
+            link,
+            dialogChannel,
+            cancel,
+            cancelDeadline,
+          );
+          // DialogReplyV1::Cancel: [1, 0] Requested, [1, 1] AlreadyCompleted.
+          if (reply[0] === 1 && reply[1] === 1) {
+            report("CYCLE_DRAINED", { token, polls, ms: Date.now() - started });
+            return;
+          }
+          await new Promise<void>((resolve) =>
+            setTimeout(resolve, POLL_PAUSE_MS),
+          );
+        }
+        report("CYCLE_UNDRAINED", {
+          token,
+          polls,
+          ms: Date.now() - started,
+          cancel: cancel !== undefined,
+        });
+      };
+      const pending: Promise<unknown> = cycleFlags.includes("open")
+        ? dialog.showOpenDialog(value.win, {})
+        : dialog.showMessageBox(value.win, {
+            type: "question",
+            buttons: ["&Save", "&Discard Changes", "Cancel"],
+            defaultId: 0,
+            cancelId: 2,
+            noLink: true,
+            title: "Confirm",
+            message: "AC-9 cycle " + token,
+          });
+      report("CYCLE_SENT", { token });
+      void pending.then(
+        (result) => {
+          WorkerLink.prototype.call = original;
+          report("CYCLE_RESULT", { token, result });
+        },
+        (error) => {
+          WorkerLink.prototype.call = original;
+          report("CYCLE_ERROR", { token, code: code(error) });
+          const start = (): void => {
+            void drain().catch((failure) =>
+              report("CYCLE_UNDRAINED", { token, code: code(failure) }),
+            );
+          };
+          if (code(error) !== "KELD-IPC-006") return;
+          if (cycleFlags.includes("manual")) pendingDrains.set(token, start);
+          else start();
+        },
+      );
+    } else if (verb === "DRAIN") {
+      // AC-7: start the drain a "manual" CYCLE deferred.
+      const start = pendingDrains.get(first);
+      pendingDrains.delete(first);
+      if (start === undefined)
+        report("CYCLE_UNDRAINED", { token: first, armed: false });
+      else start();
+    } else if (verb === "FOCUS_MESSAGE") {
+      // GH-1189 T-3 AC-10: request a Message from inside the window's next
+      // `focus` listener. A WebView2 controller GotFocus callback produces
+      // that fact; the Host must enter the modal only after it returned.
+      const value = item(first);
+      const token = second;
+      value.win.once("focus", () => {
+        const pending = dialog.showMessageBox(value.win, {
+          type: "question",
+          buttons: ["&Save", "&Discard Changes", "Cancel"],
+          defaultId: 0,
+          cancelId: 2,
+          noLink: true,
+          title: "Confirm",
+          message: "AC-10 " + token,
+        });
+        report("FOCUS_MESSAGE_SENT", { token });
+        void pending.then(
+          (result) =>
+            report("FOCUS_MESSAGE_RESULT", {
+              token,
+              response: result.response,
+            }),
+          (error) =>
+            report("FOCUS_MESSAGE_ERROR", { token, code: code(error) }),
+        );
+      });
+      report("FOCUS_ARMED", { token });
     } else if (verb === "CRASH") {
       await new Promise<void>((resolve, reject) =>
         control.write(
@@ -513,6 +865,7 @@ try {
     } else if (verb === "QUIT_RAW") {
       await hostApp.quit();
       report("QUIT_ACCEPTED");
+      await Promise.all(dialogOutcomes);
       control.end();
       break;
     } else {

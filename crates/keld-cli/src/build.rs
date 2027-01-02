@@ -272,6 +272,7 @@ fn compile_local_boot_bytes(
         compile_boot_descriptor_bytes(
             app_source,
             &app.name,
+            None,
             &app.entry,
             app.renderer.as_deref(),
             permissions,
