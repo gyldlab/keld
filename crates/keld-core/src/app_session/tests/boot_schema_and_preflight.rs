@@ -32,6 +32,43 @@ fn schema_one_still_requires_renderer() {
 }
 
 #[test]
+fn boot_version_is_optional_bounded_and_unique_in_every_development_schema() {
+    for schema in 1..=4 {
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&valid_boot("src/main.ts", "index.html")).expect("fixture");
+        value["schema"] = schema.into();
+        if schema % 2 == 0 {
+            value.as_object_mut().expect("object").remove("renderer");
+        }
+        let parse = |value: &serde_json::Value| {
+            parse_boot_bytes(&serde_json::to_vec(value).expect("fixture bytes"))
+        };
+        assert!(parse(&value).expect("absent version").version.is_none());
+        value["version"] = "29.1.7-test+build.4".into();
+        assert_eq!(
+            parse(&value).expect("literal version").version.as_deref(),
+            Some("29.1.7-test+build.4")
+        );
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!(7),
+            serde_json::json!(""),
+            serde_json::json!("v\0bad"),
+            serde_json::json!("a".repeat(4097)),
+        ] {
+            value["version"] = invalid;
+            assert_eq!(
+                must_err(parse(&value), "invalid version").code(),
+                "KELD-CORE-035"
+            );
+        }
+    }
+    let original = String::from_utf8(valid_boot("src/main.ts", "index.html")).expect("UTF-8");
+    let duplicate = original.replacen('{', r#"{"version":"1","version":"2","#, 1);
+    assert!(parse_boot_bytes(duplicate.as_bytes()).is_err());
+}
+
+#[test]
 fn schema_two_strictly_rejects_renderer_auth_profile_unknown_and_duplicate_fields() {
     const FIELDS: &str = r#""name":"Fixture","entry":"src/main.ts","permissions":{"file":"keld.permissions.jsonc","content_sha256":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"}"#;
     for injected in [
@@ -239,7 +276,7 @@ fn duplicate_unknown_version_name_and_permissions_fields_fail_closed() {
     let cases = [
         r#"{"schema":1,"schema":1,"name":"x","entry":"a","renderer":"b","permissions":{"file":"keld.permissions.jsonc","content_sha256":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"}}"#,
         r#"{"schema":1,"name":"x","entry":"a","renderer":"b","unknown":1,"permissions":{"file":"keld.permissions.jsonc","content_sha256":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"}}"#,
-        r#"{"schema":3,"name":"x","entry":"a","renderer":"b","permissions":{"file":"keld.permissions.jsonc","content_sha256":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"}}"#,
+        r#"{"schema":5,"name":"x","entry":"a","renderer":"b","permissions":{"file":"keld.permissions.jsonc","content_sha256":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"}}"#,
         r#"{"schema":1,"name":"","entry":"a","renderer":"b","permissions":{"file":"keld.permissions.jsonc","content_sha256":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"}}"#,
         r#"{"schema":1,"name":"x","entry":"a","renderer":"b","permissions":{"file":"wrong.jsonc","content_sha256":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"}}"#,
         r#"{"schema":1,"name":"x","entry":"a","renderer":"b","permissions":{"file":"keld.permissions.jsonc","file":"keld.permissions.jsonc","content_sha256":"sha256:ca3d163bab055381827226140568f3bef7eaac187cebd76878e0b63e9e442356"}}"#,
