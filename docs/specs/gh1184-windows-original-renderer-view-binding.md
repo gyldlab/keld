@@ -3,24 +3,25 @@
 - Status: draft
 - Tracker: GH-1184
 - Owner: @0monish, GH531 Window Registry contract authority
-- Updated: 2026-12-31
-- Pin: 16a9545ccc417b72b2f0508520c360f9fd5e2ced
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 ## 1. Goal & non-goals
 
 The proposed outcome is to bind each selected Windows original WebView to its logical Window. On a qualified implementation, the unchanged XML app receives the genuine `WebContents` sender and can reply to the exact source.
 
 Reuse the existing document, permission, writer, ledger and ownership boundaries. Keep other Window dialects and the public Electron facade intact. Recovery of a registered route on a surviving document remains outside this proposal.
-**UNKNOWN:** No recorded owner decision assigns that recovery. A GH1184 owner decision settles it. **FACT:** The [GH1404 runtime scope](https://github.com/gyldlab/keld/blob/76f891c806d419f6772a1ad44beca54b48b45660/docs/specs/gh1404-macos-local-app-packaging/04-runtime.md#L8-L12) keeps existing recovery ordering and names no such owner.
+**UNKNOWN:** No recorded owner decision assigns that recovery. A GH1184 owner decision settles it. **FACT:** The [GH1404 design](gh1404-macos-local-app-packaging/design.md) §4.5 keeps existing recovery ordering and names no such owner.
 
 ## 2. Spec refs
 
-- **FACT:** [GH531](https://github.com/gyldlab/keld/issues/531) owns the Window pair and replay. Its approved [recovery rule](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L291-L295) requires the full Created census first.
-- **FACT:** [GH540 exact approval](https://github.com/gyldlab/keld/issues/540#issuecomment-6371793024) owns DATA and CONTROL. Sections 4.8 and 4.9 separate applied state and deferred dispatch.
+- **FACT:** [GH531](https://github.com/gyldlab/keld/issues/531) owns the pair and replay. Its approved [recovery rule](gh531-window-registry-close-state-machine.md) (criterion 30) requires the full Created census first.
+- **FACT:** [GH540 exact approval](https://github.com/gyldlab/keld/issues/540#issuecomment-6371793024) owns DATA and CONTROL. §4.8 and §4.9 separate applied state and deferred dispatch. Their text is off main.
+- **FACT:** The draft [GH459](gh459-macos-webcontents-navigation.md) §4.1 also gives Bun the host webview identity, as a new create reply field. D-1 uses a new event instead (B-1).
 - **FACT:** [GH1184 approved Windows XML scope](https://github.com/gyldlab/keld/issues/1184#issuecomment-6801094337), [GH1185](https://github.com/gyldlab/keld/issues/1185) and [GH1188](https://github.com/gyldlab/keld/issues/1188) own selected preload, native navigation and the Windows window adapter. Architecture 02 section 2 owns framing. Architecture 03 owns default-deny.
-- **FACT:** The pinned main defines the logical pair at `crates/keld-ipc/src/window.rs:27`. The published Windows candidate allocates the physical view independently at #1531 `crates/keld-wv/src/webview2/view_build.rs:277@1a8325d4262ea5cab5799aa2ecdb1987b2512e71`.
-- **FACT:** Window event ordinals are 0 through 10 in both the published candidate at #1531 `crates/keld-ipc/src/window.rs:95@1a8325d4262ea5cab5799aa2ecdb1987b2512e71` and main at `crates/keld-ipc/src/window.rs:93@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
-- **UNKNOWN:** The final shared base has not reconciled the qualified GH1185 finish at 11 or confirmed ordinal 12 is free (B-3).
+- **FACT:** The pinned main defines the logical pair at `crates/keld-ipc/src/window.rs:27`. The unmerged Windows candidate allocates the physical view independently at #1531 `crates/keld-wv/src/webview2/view_build.rs:277@1a8325d4262ea5cab5799aa2ecdb1987b2512e71`.
+- **FACT:** Window event ordinals are 0 through 10 in main's `WindowEvent` (`crates/keld-ipc/src/window.rs:93`) and in the candidate's `WindowEventValue`, #1531 `crates/keld-ipc/src/window.rs:95@1a8325d4262ea5cab5799aa2ecdb1987b2512e71`.
+- **UNKNOWN:** Main has no ordinal 11. The final shared base has not reconciled the qualified GH1185 finish at 11 or confirmed ordinal 12 is free (B-3).
 
 ## 3. Acceptance criteria
 
@@ -78,7 +79,7 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
 ### AC-6: The binding has a hard received limit
 
 - **Given:** An overlong tag encodes ordinal 12 before the complete maximum tuple.
-- **When:** Receive `8c 00 ff ff ff ff 0f ff ff ff ff ff ff ff ff ff 01 ff ff ff ff 0f` through each supported raw entry point.
+- **When:** Receive `8c 00 ff ff ff ff 0f ff ff ff ff ff ff ff ff ff 01 ff ff ff ff 0f` through each supported Window ingress.
 - **Then:** The 22-byte record refuses before the mirror sees it. The equivalent 21-byte canonical record succeeds.
 - **Negative control:**
   - **Single fault:** Remove the raw size check for detected ordinal 12.
@@ -242,6 +243,8 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
   - **At-risk precondition:** Both pairs are live. Both records pass codec checks and reach the same mirror.
   - **Expected RED:** The mirror applies the second association without terminating the link.
 
+**FACT:** A [decision](https://github.com/gyldlab/keld/issues/1184#issuecomment-7041085723) accepted a revised AC-6 and three new criteria at commit `3f986b18`. That commit is not on GitHub.
+
 **UNKNOWN:** AC-21 checks two distinct WindowRefs, not a document A-to-B rebind on one WindowRef and physical view. D-1's binding carries no document identity, so it cannot distinguish an identical repeat from a later-document offer. See B-5.
 
 ### AC-22: The normal XML app launch uses the selected binding
@@ -267,7 +270,7 @@ Reuse the existing document, permission, writer, ledger and ownership boundaries
 
 The Registry owns the logical pair. The native View owns its physical identifier. Publish one selected observation to the current authenticated Runtime link.
 
-Append `WindowEventValue::OriginalRendererViewBound { window: WindowRef, webview: u32 }` on WINDOW. Approval covers ordinal 12 while it remains free on the final shared base. A collision requires new vectors and refreshed approval. Preserve previously defined events, requests, replies, framing and HELLO.
+Append `WindowEvent::OriginalRendererViewBound { window: WindowRef, webview: u32 }` on WINDOW. (Candidate: `WindowEventValue`.) Approval covers ordinal 12 while it remains free on the final shared base. A collision requires new vectors and refreshed approval. Preserve previously defined events, requests, replies, framing and HELLO.
 
 | Element | Postcard order | Bound |
 | --- | --- | --- |
@@ -278,7 +281,7 @@ Append `WindowEventValue::OriginalRendererViewBound { window: WindowRef, webview
 
 Use `EVENT`, flags 0, WINDOW channel 5 and correlation 0. The literal for `(1,258,7)` is `0c 01 82 02 07`. The canonical maximum is `0c ff ff ff ff 0f ff ff ff ff ff ff ff ff ff 01 ff ff ff ff 0f`.
 
-Check the 21-byte received limit for detected ordinal 12 before field decode. Count the original tag bytes. Share the existing discriminant reader. Each supported raw receive entry point must enforce the same bound. A decoded value alone cannot prove the received size. Preserve unrelated Window and COMPAT receive limits.
+Check the 21-byte received limit for detected ordinal 12 before field decode. Count the original tag bytes. Share the existing discriminant reader. Each supported Window ingress enforces this bound. Generic `keld_ipc::codec::decode` (`crates/keld-ipc/src/codec.rs:18`) is not admission. A decoded value alone cannot prove the received size. Preserve unrelated Window and COMPAT receive limits.
 
 ### D-2: Publication and replay
 
@@ -299,14 +302,14 @@ This table owns the publication lifetime of one selected entry. Accepted BuildOk
 | Open, Created proved | Admit reply | Phase unchanged; no success (AC-19) | Survivor (AC-16) | Closing (AC-17) | GH531 close rule | n/a |
 | Open, bound | Reply done | Old writer keeps reply custody (AC-18) | Survivor (AC-18) | Closing (AC-17) | GH531 close rule | n/a |
 | Survivor | n/a | n/a | n/a | Closing (AC-17) | Pending; carried in `Created.pending_close` (AC-20) | Created census, then binding; unregistered (AC-2, AC-10) |
-| ClosePending at loss | n/a | n/a | n/a | Closing | n/a | [Abandoned-close rule](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L809-L810), then replay (AC-20) |
+| ClosePending at loss | n/a | n/a | n/a | Closing | n/a | [Abandoned-close rule](gh531-window-registry-close-state-machine.md) (row Q11), then replay (AC-20) |
 | Closing or Destroyed | n/a | n/a | n/a | n/a | n/a | Excluded |
 
-**UNKNOWN:** Whether the primary writer reports a full queue or timeout as refusal or `OutcomeUnknown`. Both give the same row result. The [`Created.pending_close`](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L300-L317) field is GH531's. An unproved native handoff cannot qualify for replay.
+**UNKNOWN:** Whether the primary writer reports a full queue or timeout as refusal or `OutcomeUnknown`. Both give the same row result. The `Created.pending_close` field is GH531's. An unproved native handoff cannot qualify for replay.
 
-These cuts inherit GH531's [BuildOk and Opening rules](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L769-L779).
+These cuts inherit GH531's [BuildOk and Opening rules](gh531-window-registry-close-state-machine.md) (rows O1 to O11).
 
-The [Open retirement rules](https://github.com/gyldlab/keld/blob/9a1559f3c0a5b7174144b6351d6a86985628dbb7/docs/specs/gh531-window-registry-close-state-machine.md#L791-L794) own recovery and session end. The existing primary writer retains the old link and its charges.
+The [Open retirement rules](gh531-window-registry-close-state-machine.md) (rows P8 to P11) own recovery and session end. The existing primary writer retains the old link and its charges.
 
 ### D-3: Mirror, applied state and deferred dispatch
 
@@ -347,7 +350,7 @@ Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Up
 
 - **Blocked by:** T-1, B-4
 - Connect the real Built association, complete Created census, existing replay turn and checked admission. Apply the fact in the canonical WorkerLink before deferred dispatch. Keep selected traffic gated on provider qualification.
-- Consume the existing GH1188 W2 managed-window implementation. **FACT:** Its approved T1 startup-only slice does not admit product windows.
+- Consume the GH1188 W2 managed-window implementation on main. **FACT:** `supports_managed_windows` returns true (`crates/keld-wv/src/webview2/mod.rs:3540`).
 
 ### T-3: Qualify both provider edges
 
@@ -359,7 +362,7 @@ Use the existing Rust WINDOW receive owner, Core Registry and primary writer. Up
 
 - **Blocked by:** T-2, T-3, B-2, B-5, B-6
 - Join approved GH540 DATA and CONTROL using the existing Guard, writer and ledger. Run AC-1 through AC-22 on one exact Windows Host, CLI and SDK tuple.
-- **FACT:** GH540 T6 owns the listener/send facade. T7 owns the actual draw.io two-request witness at #1122 `docs/specs/gh540-compat-ipc.md:698-699@3d72e492916259d89b1bf4723329e602ea6e1691`. Qualify both on the selected route. Do not treat T7 as a prerequisite to implementing T-2 or T-3.
+- **FACT:** GH540 T6 owns the listener/send facade. T7 owns the actual draw.io two-request witness. Off main: #1122 `docs/specs/gh540-compat-ipc.md:698-699@3d72e492916259d89b1bf4723329e602ea6e1691`. Qualify both on the selected route. Do not treat T7 as a prerequisite to implementing T-2 or T-3.
 
 ## 7. Test plan & evidence
 
@@ -415,7 +418,7 @@ Public API and wire protocol. The implementation requires independent architectu
 
 **FACT:** The affected [architecture 01 section 5](../architecture/01-overview.md#5-target-performance-budgets-future-ci-gates) target rows are cold start to first paint (300 ms), one-window idle RSS (90 MiB), and cold dev to window (2 s). Score them only on the shipped hello app when applicable.
 
-**FACT:** `bench/` has not landed. Plan keld-benches `PAINT-OPPORTUNITY` and `MEM-IDLE` at [`01df1d8`](https://github.com/gyldlab/keld-benches/blob/01df1d86952c67f0b6f2cbb47ba1332f564b2c10/schema/metrics.v1.json) under [budget evidence](../engineering/budget-scoreboard.md) rules. **UNKNOWN:** No registry metric scores `keld dev` cold to window.
+**FACT:** `bench/` has not landed. Plan keld-benches `PAINT-OPPORTUNITY`, `MEM-IDLE` and `NATIVE-WINDOW` at [`01df1d8`](https://github.com/gyldlab/keld-benches/blob/01df1d86952c67f0b6f2cbb47ba1332f564b2c10/schema/metrics.v1.json) under [budget evidence](../engineering/budget-scoreboard.md) rules. Architecture 01 §5.1 assigns `keld dev` cold to window to `NATIVE-WINDOW`, which has no budget yet.
 On the same Windows device and workload, separately record Create and Subscribe latency and retained/peak memory as diagnostic observations. Record tuple, sample count and limits. Apply the existing regression rule to valid scored measurements. No measurement or waiver is claimed.
 
 ## 10. Open questions, blockers & unknowns
@@ -425,7 +428,7 @@ On the same Windows device and workload, separately record Create and Subscribe 
 - **Status:** open
 - **Owner:** @0monish and the designated WINDOW contract writer.
 - **Impact:** Wire, SDK and Host implementation wait for exact approved bytes and a winning claim.
-- **Check:** Approve the exact draft hash against the final base. Record the shared owner on GH1184. Preserve the sealed GH531 contract and closed tracker.
+- **Check:** Approve the exact draft hash against the final base. Reconcile D-1 with GH459 §4.1 and with the private `WindowId → WebviewId` map of GH531 §4.a. Record the shared owner on GH1184. Preserve the sealed GH531 contract and closed tracker.
 
 ### B-2: Prove provider custody through actual consumption
 
@@ -439,14 +442,14 @@ On the same Windows device and workload, separately record Create and Subscribe 
 - **Status:** open
 - **Owner:** WINDOW contract and GH1185 navigation owners.
 - **Impact:** Final codec, publication and replay depend on the reconciled selected contract.
-- **Check:** Census defined ordinals on the final shared base. Preserve qualified behavior and bytes for tags 0 through 11. Verify ordinal 12 remains free before approval.
+- **Check:** Census defined ordinals on the final shared base. Main stops at 10 and lacks `NavigationFinishedUnitPinchV1`. Preserve qualified behavior and bytes for tags 0 through 11. Verify ordinal 12 remains free before approval.
 
 ### B-4: Complete the GH1188 W2 native predecessor
 
 - **Status:** open
 - **Owner:** GH1188 W2 managed-window implementation owner.
-- **Impact:** T-2 cannot prove selected native publication using only the debug-gated, startup-only W2 T1 result.
-- **Check:** Verify the approved GH1188 W2 product-admission and native-window implementation on the exact selected head. **FACT:** [Merged T1 #1368](https://github.com/gyldlab/keld/pull/1368) is limited to Ready with no product window. [Continuation #1403](https://github.com/gyldlab/keld/pull/1403) retains its own review and native acceptance gates.
+- **Impact:** T-2 cannot prove selected native publication before W2 T3 acceptance.
+- **Check:** Verify GH1188 W2 native acceptance on the exact selected head. **FACT:** #1403 is on main with [T3 receipts](https://github.com/gyldlab/keld/issues/1188#issuecomment-8218111539). One publisher-identity question is open.
 
 ### B-5: Settle the same-WindowRef rebind observable
 
