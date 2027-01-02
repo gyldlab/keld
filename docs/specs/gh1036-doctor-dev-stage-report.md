@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1036
 - Owner: @0monish
-- Updated: 2026-11-22
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -23,13 +23,17 @@ policy, installed-app diagnosis, or changing the Host/Guardian/sentinel cleanup 
 - Architecture [06 §1–2](../architecture/06-runtime-and-tooling.md) owns development
   staging and cleanup. [07 §2, §4 and §7](../architecture/07-agent-experience.md)
   owns structured errors and the shared CLI/MCP result.
-- Source baseline: [`0eb3ce203187`](https://github.com/gyldlab/keld/tree/0eb3ce203187f35c5276a4237189c906a5220d5a).
+- Source baseline: [`030ee225faf4`](https://github.com/gyldlab/keld/tree/030ee225faf429b45af0116a212859563f3277ff).
   `crates/keld-cli/src/doctor.rs` owns `Check`, `DoctorFinding`, `run_checks`,
   `run_findings` and the top-level JSON array. It has no dev-stage finding.
 - At that baseline, `crates/keld-cli/src/boot.rs` owns nonce construction,
   `prepare_linux_dev_root_for_uid`, retained Unix source handles and
   `open_windows_launch_guard`. The Linux preparation helper can create directories
   and change permissions; calling it from doctor would violate this contract.
+- `crates/keld-native/src/dev_stage.rs:17` (`DevStageDir`) is the retained, no-follow
+  owner of one macOS or Linux stage directory. It can also delete that directory.
+- `crates/keld-cli/src/dev.rs:253` runs the doctor checks as a `keld dev` launch gate.
+  Any failed check stops the launch, except `KELD-GUARD011`.
 - `crates/keld-cli/AGENTS.md` forbids caller-selected deletion and duplicated ACL
   policy. `crates/keld-cli/tests/doctor_mcp.rs` owns CLI/MCP comparison.
   Error identifiers remain owned by `docs/engineering/keld-error-codes.md`.
@@ -146,6 +150,16 @@ policy, installed-app diagnosis, or changing the Host/Guardian/sentinel cleanup 
   - **At-risk precondition:** A reported age or nonstandard shape has no independent inactivity evidence.
   - **Expected RED:** Documentation authorizes deletion from age alone, or generated-document checks fail.
 
+### AC-12: Keep the `keld dev` launch decision unchanged
+
+- **Given:** A selected project where the `dev-stage` finding fails, and `keld dev` otherwise passes its checks.
+- **When:** `keld dev` runs its launch checks.
+- **Then:** The `dev-stage` result does not stop the launch. Stage admission keeps its existing decision.
+- **Negative control:**
+  - **Single fault:** Gate the launch on the `dev-stage` result like other checks.
+  - **At-risk precondition:** An injected scan failure makes only the `dev-stage` check fail.
+  - **Expected RED:** `keld dev` stops with `KELD-CLI-032`.
+
 ## 4. Design
 
 ### First-principles and reuse
@@ -170,6 +184,7 @@ validation. Extract the smallest pure validator required by the existing produce
 doctor. Do not call a preparation helper that creates or chmods directories. Do not
 call a Host stage-admission path that opens or hashes stage files. No second ACL parser,
 stage registry, cleanup service or general filesystem walker is required.
+Reuse the `DevStageDir` open rules where they fit. Doctor MUST NOT call its removal.
 
 ### Read scope and observation
 
@@ -208,6 +223,8 @@ Absent/empty and fully observed informational entries have `ok: true`. Unsafe pa
 and observation failure have `ok: false` and the existing error-object shape. A
 nonce entry with unsafe metadata is named explicitly; no silent normalization occurs.
 Do not suppress unrelated Bun/project/renderer failures when this finding succeeds.
+The finding is not a `keld dev` launch gate (AC-12). A stage that another session
+removes during a scan must not stop a launch.
 
 Reuse an existing registered code only if its meaning covers the condition exactly.
 Otherwise allocate the next free CLI diagnostic identifier in the single registry in
@@ -249,7 +266,7 @@ Qualify every supported OS with retained parent identity, reparse and symlink su
 
 - **Blocked by:** T-2
 
-Wire the shared finding through CLI and MCP, error registry and onboarding guidance. Qualify a real active development session and rerun doctor and boot regressions on the exact final implementation.
+Wire the shared finding through CLI and MCP, error registry and onboarding guidance. Keep it out of the `keld dev` launch gate. Qualify a real active development session and rerun doctor and boot regressions on the exact final implementation.
 
 ## 7. Test plan & evidence
 
@@ -264,6 +281,7 @@ Wire the shared finding through CLI and MCP, error registry and onboarding guida
 | AC-9 | Attributed operation audit and controlled manifest, excluding access time; content access or explicit mutation fails |
 | AC-10 | Real per-OS dev session and scan-release control; stopping a session or leaking handles fails |
 | AC-11 | Guidance review and actual generated-doc freshness checks |
+| AC-12 | Launch-gate test with only `dev-stage` failing; gating on it must fail |
 
 Synchronize race controls with explicit rendezvous, not sleeps. Test helpers own their
 temporary paths and cleanup; the diagnostic under test does not. Separate pure rendering
@@ -294,4 +312,4 @@ No performance improvement or hot-path impact is claimed.
 
 ### Q-1: Approve the exact design before implementation
 
-Independent technical approval is pending. The responsible owner must review the exact source and AC-1 through AC-11 before implementation starts. This draft requests no permission to delete entries or start the implementation.
+Independent technical approval is pending. The responsible owner must review the exact source and AC-1 through AC-12 before implementation starts. This draft requests no permission to delete entries or start the implementation.
