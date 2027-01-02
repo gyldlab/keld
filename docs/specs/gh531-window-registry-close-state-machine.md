@@ -1,6 +1,6 @@
 # Spec: first-proof window registry, window wire contract and two-phase close state machine (macOS)
 Status: approved
-Linear: GH-531 (#517) · Owner: @0monish · Updated: 2026-12-30
+Linear: GH-531 (#517) · Owner: @0monish · Updated: 2027-01-02
 
 ## 1. Goal & non-goals
 
@@ -181,15 +181,15 @@ fail. "Owner" is the implementing ticket.
 
 ### (c) Window #1
 
-13. **No host window before the app asks.** Given a facade boot as F01-T2 declares it,
+13. **No host window before the app asks.** Given the first generation of a facade boot,
     when Ready is observed, then the host's native window count is 0. After the first
     `new BrowserWindow()` it is 1, and that window's WindowId is 1. *NC:* keeping
     `CreateInitialWindow` for facade boots makes the count 1 at Ready and 2 after the
     constructor. Owner: F01-T2 (count at Ready); F02-T2 (after construction).
 14. **Registry is live at Ready.** Given a facade boot, when `Create` is sent in the
-    same task that `whenReady()` resolves in, then it succeeds. *NC:* starting the
-    registry after Ready is written makes this first `Create` fail with the registry's
-    not-ready error. Owner: F02-T2.
+    same task that `whenReady()` resolves in, then it succeeds. *NC:* keeping the
+    registry unready after Ready is written makes this first `Create` fail with
+    `KELD-CORE-040`. Owner: F02-T2.
     *Before Ready (amended by #657).* `Subscribe` to `window` is accepted before Ready.
     Given a facade boot whose first Ready write has not happened, when a role whose
     link is subscribed to `window` sends `Create` or any other window call, then it gets
@@ -764,10 +764,10 @@ This spec consumes F01-T2's rule (#446) and adds no adoption shim.
   the registry, no window-channel frame is written, and its `CloseRequested` keeps
   today's teardown and `LastWindowClosed` behaviour (criterion 15).
 - The close path is selected per boot kind, not per window: in one session every
-  window takes one path. Temporary adapter: the legacy teardown arm. Its owner is
-  F01-T2. Removal condition: F01-T2 decision (b) ("whether renderer-declared boots keep
-  `CreateInitialWindow` before Ready"). If those boots move onto the registry, the
-  legacy arm is deleted in that change.
+  window takes one path. The legacy teardown arm is the permanent schema-1 path, because
+  those boots keep `CreateInitialWindow` before Ready (GH-446 D-2). Owner: KEL-96 §4.5.
+  Delete the arm only when an approved spec moves those boots onto the registry or
+  retires schema 1. (amended by #657)
 - Ready meaning per RoleInstance generation is F01-T2's. Successor roles (D6, §4.i):
   a retired generation's windows stay alive, and ownership transfers explicitly to the
   recovered successor of the same declared role, which receives a state replay
@@ -1513,8 +1513,7 @@ there is no `PROTOCOL_VERSION` bump. Review gates: wire protocol and public API.
   variants. The primary router writes window frames.
 - Generated contracts: the X05-T4 constant for the channel id.
 - Persisted state: none.
-- Temporary adapter: the legacy teardown arm for renderer-declared boots (owner
-  F01-T2; removal condition in §4.c).
+- Temporary adapter: none. The legacy teardown arm is permanent (§4.c).
 - Permanent compat facade: `@keld/electron` `BrowserWindow`.
 
 ## 5. Boundaries
