@@ -81,7 +81,6 @@ class CounterContracts(unittest.TestCase):
             "crates/keld-ipc/src/bootstrap.rs": "B",
             "tools/ci_hygiene.rs": "D",
             ".github/CODEOWNERS": "D",
-            ".agents/instruction-budget.tsv": "D",
             "tools/ci_changes_test.sh": "C",
             ".github/workflows/windows.yml": "D",
             "docs/specs/auth.md": "E",
