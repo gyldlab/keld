@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-534
 - Owner: @0monish
-- Updated: 2026-12-30
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -14,19 +14,22 @@ Scope is the member set in [#534](https://github.com/gyldlab/keld/issues/534). P
 
 ## 2. Spec refs
 
-The [approved registry contract][registry] owns identities, ordering and lifetime. Read [the current facade][facade], [wire-shaped state][codec], [app mirror
-access][appts] and [architecture 02](../architecture/02-ipc.md) before adding fields. [#533](https://github.com/gyldlab/keld/issues/533) owns the reference cells.
+The [approved registry contract][registry] owns identities, ordering and lifetime. Read the facade `packages/@keld/electron/src/browser-window.ts:413`,
+the wire types `crates/keld-ipc/src/window.rs:93`, the app mirror `packages/@keld/api/src/window-source.ts:156` and [architecture 02](../architecture/02-ipc.md) before adding fields.
+[#533](https://github.com/gyldlab/keld/issues/533) owns the reference cells. [Window chrome](gh456-macos-window-chrome.md) and [hidden readiness](gh535-hidden-window-readiness.md) are neighbor drafts.
 [#449](https://github.com/gyldlab/keld/issues/449) owns the registry and [#459](https://github.com/gyldlab/keld/issues/459) owns the WebContents identity.
 
 Electron 44.4.5 [BrowserWindow][bwdoc], [BaseWindow][basedoc] and the [JS wrapper][upstream] define the reference. The historical issue language predates the current facade.
 
-FACT: Current main reuses canonical wrappers by incarnation in getAllWindows at `packages/@keld/electron/src/browser-window.ts:690@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. The existing focused-window lookup is at `packages/@keld/electron/src/browser-window.ts:766@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+FACT: Main reuses canonical wrappers by incarnation in getAllWindows at `packages/@keld/electron/src/browser-window.ts:726`. The focused-window lookup is at `packages/@keld/electron/src/browser-window.ts:802`.
 
-FACT: Local getSize and getPosition read the mirror at `packages/@keld/electron/src/browser-window.ts:830@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. Bounds and focus listener dispatch is at `packages/@keld/electron/src/browser-window.ts:1178@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+FACT: Local getSize and getPosition read the mirror at `packages/@keld/electron/src/browser-window.ts:886`. Bounds and focus listener dispatch is at `packages/@keld/electron/src/browser-window.ts:1234`.
 
-FACT: The private contents association validates the admitted WindowRef at `packages/@keld/electron/src/browser-window.ts:399@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. It does not expose the proposed public lookups.
+FACT: The private contents association validates the admitted WindowRef at `packages/@keld/electron/src/browser-window.ts:432`. It does not expose the proposed public lookups.
 
-FACT: WindowState still carries bounds, focus, maximization and full-screen at `packages/@keld/api/src/types/wire.ts:16@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. Visibility, minimization and title are not part of this state. The public GH-534 additions and native acceptance remain open.
+FACT: WindowState carries bounds, focus, maximization and full-screen at `packages/@keld/api/src/types/wire.ts:16`. Visibility, minimization and title are not part of this state. The public GH-534 additions and native acceptance remain open.
+
+FACT: The [registry contract][registry] writes a REPLY after each EVENT that its call caused. A blocking call can reuse that order.
 
 FACT: Upstream documents show as “Shows and gives focus to the window.” [BaseWindow][basedoc]. Sources retrieved 2026-11-06.
 
@@ -161,7 +164,7 @@ Reconcile #533 reference rows against main. Pin immediate versus eventual semant
 
 - **Blocked by:** T-1, B-1
 
-Reuse the existing focus and bounds fact dispatch. Deliver stateful show/hide/focus/blur/minimize/restore end to end. Exercise replay, two-window focus, callbacks and stale-role refusal. Add missing fields and event variants only in the owning codec revision.
+Reuse the existing focus and bounds fact dispatch. Deliver stateful show/hide/focus/blur/minimize/restore end to end. Exercise replay, two-window focus, callbacks and stale-role refusal. Add missing fields and event variants only in the owning codec revision. New variants append. New WindowState fields change `Created`, which needs public API review and new vectors.
 
 ### T-3: Deliver geometry and native title
 
@@ -192,9 +195,9 @@ Record macOS/SDK, screen configuration, scale, native window roles, app/host rev
 
 ### E-1: Compare shipped mirror and reference interfaces
 
-- **Run:** [KELD codec][codec], [facade][facade] and [Electron wrapper][upstream]
+- **Run:** `packages/@keld/api/src/types/wire.ts:16`, `packages/@keld/electron/src/browser-window.ts:726` and [Electron wrapper][upstream]
 - **n:** Four current WindowState fields and the named GH-534 member group
-- **Environment:** Pinned GitHub sources on 2026-11-06
+- **Environment:** Keld at the header Pin. Electron sources retrieved 2026-11-06
 - **Limits:** This checks code and contract presence only. It cannot prove macOS event or geometry behavior.
 
 ## 8. Review gates triggered
@@ -218,10 +221,7 @@ No measured delta. Count actual bytes/frames for seed, replay and mutation, 1,00
 
 Exact approval must settle title cap, seed and update encoding/version, and the ordered mutation barrier from T1's immediate-read evidence. Native animation, constraints and event order stay open until measured. Only the individually exercised supported members qualify for pass.
 
-[registry]: https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh531-window-registry-close-state-machine.md
-[facade]: https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/electron/src/browser-window.ts
-[codec]: https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/api/src/window-codec.ts
-[appts]: https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/packages/@keld/api/src/app.ts
+[registry]: gh531-window-registry-close-state-machine.md
 [bwdoc]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/browser-window.md
 [basedoc]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/base-window.md
 [upstream]: https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/lib/browser/api/browser-window.ts
