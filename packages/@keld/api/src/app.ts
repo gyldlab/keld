@@ -688,8 +688,8 @@ function ensureLink(): Promise<LifecycleLink> {
   if (!envLink) {
     return Promise.reject(
       linkError(
-        "KELD-IPC-007",
-        "KELD_APP_LINK is unset. Run under a Keld host so the host mints <endpoint>#<64 hex chars>.",
+        "KELD-CLI-010",
+        "KELD_APP_LINK is unset — run the app with `keld dev` or a Keld host, not `bun` directly.",
       ),
     );
   }

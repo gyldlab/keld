@@ -197,7 +197,7 @@ fn run_macos_profile_fixture_role(args: &[String]) -> bool {
     match args.get(1).map(String::as_str) {
         Some("--keld-profile-identity-fixture-v1") => {
             if args.len() != 2 {
-                eprintln!("KELD-WV-009: malformed private profile identity fixture invocation.");
+                eprintln!("KELD-CORE-055: malformed private profile identity fixture invocation.");
                 process::exit(2);
             }
             match keld_core::app_session::macos_profile_identity_fixture_report() {
@@ -211,7 +211,7 @@ fn run_macos_profile_fixture_role(args: &[String]) -> bool {
         }
         Some("--keld-profile-presence-fixture-v1") => {
             if args.len() != 2 {
-                eprintln!("KELD-WV-009: malformed private profile presence fixture invocation.");
+                eprintln!("KELD-CORE-055: malformed private profile presence fixture invocation.");
                 process::exit(2);
             }
             match keld_core::app_session::macos_profile_store_presence_fixture_report() {
@@ -225,7 +225,7 @@ fn run_macos_profile_fixture_role(args: &[String]) -> bool {
         }
         Some("--keld-profile-purge-fixture-v1") => {
             if args.len() != 2 {
-                eprintln!("KELD-WV-009: malformed private profile purge fixture invocation.");
+                eprintln!("KELD-CORE-055: malformed private profile purge fixture invocation.");
                 process::exit(2);
             }
             match keld_core::app_session::macos_profile_purge_fixture() {
@@ -239,7 +239,7 @@ fn run_macos_profile_fixture_role(args: &[String]) -> bool {
         }
         Some("--keld-profile-webview-fixture-v1") => {
             if args.len() != 2 {
-                eprintln!("KELD-WV-009: malformed private profile WebView fixture invocation.");
+                eprintln!("KELD-CORE-055: malformed private profile WebView fixture invocation.");
                 process::exit(2);
             }
             if let Err(error) = keld_core::app_session::run_macos_profile_webview_fixture() {
@@ -262,11 +262,11 @@ fn handle_profile_test_root_probe(args: &[std::ffi::OsString]) -> bool {
     #[cfg(feature = "kel135-profile-test-root")]
     {
         if args.len() != 2 {
-            eprintln!("KELD-CORE-037: profile test-root probe arguments are malformed.");
+            eprintln!("KELD-CORE-055: profile test-root probe arguments are malformed.");
             process::exit(2);
         }
         let Some(root) = env::var_os("KELD_PROFILE_TEST_ROOT") else {
-            eprintln!("KELD-CORE-037: profile test-root probe has no selected root.");
+            eprintln!("KELD-CORE-055: profile test-root probe has no selected root.");
             process::exit(2);
         };
         println!("KELD_PROFILE_TEST_ROOT_FEATURE {}", root.to_string_lossy());
@@ -274,7 +274,7 @@ fn handle_profile_test_root_probe(args: &[std::ffi::OsString]) -> bool {
     }
     #[cfg(not(feature = "kel135-profile-test-root"))]
     {
-        eprintln!("KELD-CORE-037: profile test-root probe is unavailable in this host.");
+        eprintln!("KELD-CORE-055: profile test-root probe is unavailable in this host.");
         process::exit(2);
     }
 }
@@ -283,13 +283,13 @@ fn handle_profile_test_root_probe(args: &[std::ffi::OsString]) -> bool {
 fn run_windows_dev_stage_cleanup(args: &[std::ffi::OsString]) -> Result<(), String> {
     if args.len() != 4 {
         return Err(String::from(
-            "KELD-CORE-037: private Windows dev-stage cleanup invocation is malformed. Launch it only through `keld dev`.",
+            "KELD-CORE-055: private Windows dev-stage cleanup invocation is malformed. Launch it only through `keld dev`.",
         ));
     }
     let root = PathBuf::from(&args[2]);
     let host_pid = args[3].to_string_lossy().parse::<u32>().map_err(|source| {
         format!(
-            "KELD-CORE-037: private Windows dev-stage cleanup PID is invalid: {source}. Relaunch through `keld dev`."
+            "KELD-CORE-055: private Windows dev-stage cleanup PID is invalid: {source}. Relaunch through `keld dev`."
         )
     })?;
     let attempt_job =
@@ -605,7 +605,7 @@ fn run_installed_guardian(role: &[String]) -> Result<(), String> {
 fn parse_guardian_entry(args: &[String]) -> Result<(PathBuf, PathBuf, (u64, u64)), String> {
     let number = |index: usize, what: &str| {
         args[index].parse::<u64>().map_err(|source| {
-            format!("KELD-CORE-037: invalid private entry {what} — {source}. Relaunch the validated no-flag host.")
+            format!("KELD-CORE-055: invalid private entry {what} — {source}. Relaunch the validated no-flag host.")
         })
     };
     Ok((
@@ -794,7 +794,7 @@ fn parse_guardian_boot_mode(args: &[String]) -> Result<bool, String> {
         }
     }
     Err(String::from(
-        "KELD-CORE-037: private guardian invocation is malformed. Launch it only through the validated no-flag host.",
+        "KELD-CORE-055: private guardian invocation is malformed. Launch it only through the validated no-flag host.",
     ))
 }
 
@@ -851,7 +851,7 @@ fn parse_guardian_launch_arguments(
         ));
     }
     Err(String::from(
-        "KELD-CORE-037: private Guardian requires the exact development, local-bundle-v1 or local-bundle-v2 argument shape. Launch only through the validated Host.",
+        "KELD-CORE-055: private Guardian requires the exact development, local-bundle-v1 or local-bundle-v2 argument shape. Launch only through the validated Host.",
     ))
 }
 
@@ -1431,14 +1431,14 @@ mod tests {
         assert!(
             parse_guardian_boot_mode(&args)
                 .expect_err("missing mode")
-                .starts_with("KELD-CORE-037:")
+                .starts_with("KELD-CORE-055:")
         );
         for mode in ["", "true", "false", "01", "2", "-1", " 1", "1 "] {
             args.push(mode.into());
             assert!(
                 parse_guardian_boot_mode(&args)
                     .expect_err("strict private bit")
-                    .starts_with("KELD-CORE-037:")
+                    .starts_with("KELD-CORE-055:")
             );
             args.pop();
         }
