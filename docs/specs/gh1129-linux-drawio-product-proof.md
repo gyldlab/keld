@@ -24,7 +24,7 @@ Scope includes source demand, independent observation and the handoff to the Lin
   This establishes the design only; [GH-1125](https://github.com/gyldlab/keld/issues/1125) remains open and Linux installed draw.io/X11/Wayland product qualification remains separate.
 - FACT: Main verifies the Linux no-flag Host on Wayland only. X11 is unverified (`docs/engineering/product-status.tsv:31`).
 - FACT: Main has no Linux facade window session (`docs/engineering/product-status.tsv:15`).
-- FACT: Main refuses an explicit security profile on Linux with KELD-CORE-034 (`crates/keld-core/src/app_session/profile_preflight.rs:92`).
+- FACT: Main refuses an explicit security profile on Linux with KELD-CORE-034 (`crates/keld-core/src/app_session/profile_preflight.rs:86`).
 
 ### Pinned application trace
 
