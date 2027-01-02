@@ -791,7 +791,7 @@ fn a_failed_image_creation_detaches_the_volume_it_leaves() {
             pause(std::time::Duration::from_millis(5));
         }
         // The eject follows the unmount at once. It must find the device held.
-        pause(std::time::Duration::from_secs(1));
+        pause(std::time::Duration::from_secs(3));
         drop(held_device);
         creating.join().expect("native image creation")
     })

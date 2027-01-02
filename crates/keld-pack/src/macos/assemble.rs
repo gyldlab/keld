@@ -1026,7 +1026,7 @@ fn observe_member(
     Ok(())
 }
 
-/// How long a failed step may try to remove its own disk image.
+/// How long one cleanup command may run, and how long a busy one may start again.
 const CLEANUP_LIMIT: Duration = Duration::from_secs(15);
 
 struct MountedImage {
