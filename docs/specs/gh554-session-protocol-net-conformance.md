@@ -2,8 +2,8 @@
 - Status: draft
 - Tracker: GH-554
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 Program reference: GH-517. Approval is pending.
 Publication: future conformance proposal; documentation only, do not merge.
@@ -23,13 +23,23 @@ net.request/fetch/WebSocket implementation and persistent partition support are 
 
 - [GH554 Agent Brief](https://github.com/gyldlab/keld/issues/554#issuecomment-6026168636).
 - Pinned Electron [protocol](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/protocol.md), [session](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/session.md) and [net](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/net.md).
-- [GH532](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh532-first-proof-evidence-rules.md) owns citations, red cells, unknown and authority labels.
-- [GH566](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh566-corpus-manifest-owner.md) owns registration, validation and expected statuses.
-- [KEL74](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel74-compat-evidence-schema.md) owns records/score; [GH663](https://github.com/gyldlab/keld/issues/663) owns future v1 run receipts.
+- [GH532](gh532-first-proof-evidence-rules.md) owns citations, red cells, unknown and authority labels.
+- [GH566](gh566-corpus-manifest-owner.md) owns registration, validation and expected statuses.
+- [KEL74](kel74-compat-evidence-schema.md) owns records/score; [GH663](https://github.com/gyldlab/keld/issues/663) owns future v1 run receipts.
 - [GH471](https://github.com/gyldlab/keld/issues/471), [GH474](https://github.com/gyldlab/keld/issues/474) and [GH555](https://github.com/gyldlab/keld/issues/555) own implementing policies.
-- Current draft [GH474 subset](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md)
-  and [GH555 host observation](https://github.com/gyldlab/keld/blob/70cc54e673f6b5e76b10ed0a304ff51f93683197/docs/specs/gh555-legacy-net-online.md) are proposals, not implementation approval.
-- [Architecture 03](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/03-security.md), [04](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/04-electron-compat.md) and [05](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/05-webview-and-native.md).
+- The [GH474 subset](gh474-session-profile-clear.md) and [GH555 host observation](gh555-legacy-net-online.md) specs
+  are drafts on main. They are proposals, not implementation approval.
+- [Architecture 03](../architecture/03-security.md), [04](../architecture/04-electron-compat.md) and [05](../architecture/05-webview-and-native.md).
+
+FACT: Main exports no `protocol` or `net` module (`packages/@keld/electron/src/index.ts:136`). A named import of either
+does not link, so current-behavior cells for them assert that failure until the module exists.
+
+FACT: `session.defaultSession` exists and refuses before Ready (`packages/@keld/electron/src/session.ts:145`).
+`fromPartition` refuses (`packages/@keld/electron/src/session.ts:141`). `clearStorageData`, `isPersistent` and `protocol`
+refuse with `KELD-COMPAT-013` (`packages/@keld/electron/src/session-unsupported.ts:14`, and lines 36 and 74).
+
+FACT: The session corpus has two `webRequest` cells only
+(`crates/keld-compat/fixtures/session-corpus/corpus.json:22`, and line 39).
 
 No production boundary change in this publication. The pinned docs and issue policies were read;
 no native behavior, storage clear, network state, recorder or conformance test was executed.
@@ -70,7 +80,7 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   unsupported part. No handler result bypasses host resource binding, navigation generation, byte bounds or
   authority checks.
 - **Negative control:**
-  - **Single fault:** Alter the declared response contract.
+  - **Single fault:** Change one declared response field between the handler and the renderer.
   - **At-risk precondition:** The fixture independently observes the documented request and response.
   - **Expected RED:** The response assertion disagrees with the approved contract.
 
@@ -94,7 +104,7 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   isPersistent. Tests preserve GH474's single-profile/dev divergence and never claim persistent partitions
   because Electron supports them.
 - **Negative control:**
-  - **Single fault:** Report persistent identity where the existing dev behavior is not persistent.
+  - **Single fault:** Report persistent identity where the GH474 dev behavior is not persistent.
   - **At-risk precondition:** The selected case exercises the declared single-profile or dev divergence.
   - **Expected RED:** The persistence assertion disagrees with actual behavior.
 
@@ -119,9 +129,9 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   that an arbitrary remote connection succeeds. Before-ready and strict-profile unknown behavior stay visible
   under GH555.
 - **Negative control:**
-  - **Single fault:** Interpret true as proof of arbitrary remote reachability.
-  - **At-risk precondition:** The fixture observes a true status without a remote connection observation.
-  - **Expected RED:** The test rejects the unsupported reachability claim.
+  - **Single fault:** Derive the read from a probe of one remote destination.
+  - **At-risk precondition:** The controlled path source reports satisfied while that destination is unreachable.
+  - **Expected RED:** The read returns false where the assertion requires true.
 
 ### AC-8: Executed engine evidence only
 
@@ -154,8 +164,7 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 GH554's planning text calls initially unsupported cells red-until-implemented. This does not
 promise every implementing ticket will converge to Electron behavior. GH471 preserves several
 privilege differences, GH474 explicitly rejects partitions and reports dev persistence honestly,
-and the current GH555 draft selects a host observation over the issue's earlier constant-true
-alternative. These exact drafts remain unapproved; conformance consumes their eventual adopted version.
+and the current GH555 draft selects a host observation and rejects a constant-true value. These exact drafts remain unapproved; conformance consumes their eventual adopted version.
 
 Use GH532's mutually exclusive forms: pending `fail + implementing_ticket`, approved permanent
 `fail + intentional_divergence`, cited matching `pass`, and uncited `unknown`.
@@ -216,7 +225,7 @@ do not infer support for Electron's omitted-list all-types contract.
 
 For selective clearing, cite the owning GH474 result at its adopted revision from the same
 qualified run, rather than duplicating the owner suite. The
-[pinned GH474 draft AC-4](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md#L67-L75)
+[GH474 draft](gh474-session-profile-clear.md) AC-4
 seeds an unselected IndexedDB marker, verifies its presence before clearing the selected types,
 and requires it to survive in the same store afterward. The marker does not add a supported clear selector.
 
@@ -229,7 +238,9 @@ profile, preserving lease and asynchronous-clear ownership.
 
 The pinned docs describe both `net.online` and `net.isOnline()`, available only after ready.
 False strongly indicates inability to connect; true does not establish reachability of a
-particular destination. A conformance test must not require a public website to respond.
+particular destination. The pinned [JS wrapper](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/lib/browser/api/net.ts)
+checks Ready in `request()` but not in either connectivity read. The executable pre-Ready result of each
+read is unknown. T-3 records it, as GH555 AC-1 requires. A conformance test must not require a public website to respond.
 
 The current GH555 draft selects one host-owned macOS path observation, with distinct pending
 and ready states, lifetime/epoch binding and the same snapshot for both reads. It rejects the
@@ -311,7 +322,7 @@ The tasks are ordered and independently reviewable.
 | 4 | Separate engine cells for relative URLs, renderer FileSystem API and web storage; omit only the FileSystem API cell or relabel an engine mismatch as pass, in separate trials |
 | 5 | Empty/default and named partitions; invent persistent identity or lie about dev persistence |
 | 6 | Seed/read/clear/read with real completion; for adopted selective clearing, use the GH474 same-store survival witness. Resolve early, omit clearing a requested type, or lose only the unselected marker, in separate trials |
-| 7 | Explicit connectivity policy; interpret true as guaranteed remote reachability |
+| 7 | Explicit connectivity policy with an unreachable destination; derive the read from a destination probe |
 | 8 | Engine-tagged lane receipts; substitute mock or another platform's result |
 | 9 | Coherent implementation/evidence update; flip pending or intentional failure green alone |
 
@@ -335,6 +346,7 @@ conformance assertions cannot relax them to make a corpus green.
 The following questions block implementation.
 
 - Exact after-ready Electron error text needs a verified pinned run.
-- Confirm each approved implementing policy and pending/divergence owner before cell admission.
+- Confirm the pending or divergence owner of each cell before admission. A pending cell needs the ticket key,
+  not an approved implementing spec: GH471, GH474 and GH555 wait on GH554.
 - Per-engine custom-scheme behavior and real clear completion remain unexecuted.
 - GH663 receipt/admission prerequisites remain separate; Windows/Linux and strict-net are unknown.

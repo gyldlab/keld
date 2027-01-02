@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-585
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 Program reference: GH-517. Approval is pending.
-Publication: parked design only; no schedule activated, do not merge.
+Publication: parked design only; no schedule activated; merging approves no code.
 
 ## 1. Goal & non-goals
 
@@ -23,10 +23,10 @@ retry-based green results, user messaging, or making this lane a first-proof dep
 
 - [GH585](https://github.com/gyldlab/keld/issues/585) owns the parked lane and failure sink.
 - [GH495 recorder](https://github.com/gyldlab/keld/issues/495), [GH494 harness](https://github.com/gyldlab/keld/issues/494) and [GH411 receipt prerequisite](https://github.com/gyldlab/keld/issues/411).
-- [GH532 evidence rules](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh532-first-proof-evidence-rules.md) and [GH566 corpus owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh566-corpus-manifest-owner.md).
-- [Current CI workflow](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/.github/workflows/ci.yml) and [CI routing contract](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/.agents/ci.md).
+- [GH532 evidence rules](gh532-first-proof-evidence-rules.md) and [GH566 corpus owner](gh566-corpus-manifest-owner.md).
+- Current CI workflow `.github/workflows/ci.yml` and [CI routing contract](../../.agents/ci.md).
 - [Pinned Electron test workflow](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/.github/workflows/pipeline-segment-electron-test.yml).
-- [Architecture 01](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/01-overview.md) and [06](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/06-runtime-and-tooling.md) govern budgets and supervised processes.
+- [Architecture 01](../architecture/01-overview.md) and [06](../architecture/06-runtime-and-tooling.md) govern budgets and supervised processes.
 
 No boundary change or workflow edit in this publication. Upstream source demonstrates macOS
 preparation and Linux virtual-display usage, not successful Keld hosted qualification.
@@ -44,7 +44,7 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 - **Negative control:**
   - **Single fault:** Enable the schedule while the issue remains parked.
   - **At-risk precondition:** The required pull condition and exact approval are absent.
-  - **Expected RED:** The schedule cannot be enabled.
+  - **Expected RED:** Review rejects the schedule change.
 
 ### AC-2: Exact one-shot recorder inputs
 
@@ -120,7 +120,7 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   workflow/router edit has its own exact changed-path and required-check verification.
 - **Negative control:**
   - **Single fault:** Invoke the scheduled recorder from ordinary offline replay.
-  - **At-risk precondition:** The PR route is the existing ordinary first-proof or replay path.
+  - **At-risk precondition:** The PR route is the ordinary first-proof or replay path.
   - **Expected RED:** The scheduled invocation must not appear.
 
 ## 4. Design
@@ -138,7 +138,8 @@ cell behavior. The lane supplies evidence and cannot approve its own drift corre
 
 Reuse the current repository CI ownership/routing machinery. Do not copy its required PR gate
 into a recurring workflow or invent a second path classifier. Exact integration is a reviewed
-change to the existing owner; ordinary PR offline replay stays separate.
+change to the existing owner, in its own PR ([CI playbook](../../.agents/ci.md)); ordinary PR
+offline replay stays separate.
 
 ### 4.2 Immutable inputs and platform preparation
 
@@ -168,7 +169,7 @@ disable a sandbox broadly or introduce unrelated system grants to make a recorde
 
 Proposed workflow display name: `Electron oracle drift`. Proposed per-lane job:
 `oracle-drift (<platform>-<arch>)`. The named sink is that failed GitHub Actions job,
-its step summary and a linked artifact `oracle-drift-<run-id>-<job-id>`.
+its step summary and a linked artifact `oracle-drift-<run-id>-<platform>-<arch>`.
 The summary links GH585 and the owning family issue; it sends no custom message or issue comment.
 
 Retain the artifact for a proposed 14 days. It includes immutable input manifest, effective
@@ -190,8 +191,8 @@ Each scheduled attempt invokes each fixture once per declared lane. Workflow, sh
 wrapper and recorder retry/rerun settings must all be zero; a hidden retry inside a helper also
 violates the contract. Do not borrow Electron's suite rerun argument.
 
-Manual investigation is a new, separately attributable run, never evidence replacing a failed
-attempt in place. Preserve the original attempt and its outcome. A reviewer may diagnose flake,
+Manual investigation is a new, separately attributable run, not a GitHub re-run of the failed job.
+It never replaces a failed attempt. Preserve the original attempt and its outcome. A reviewer may diagnose flake,
 environment drift, fixture error, product regression or an upstream change; the label alone
 does not relax a contract.
 

@@ -2,12 +2,12 @@
 - Status: draft
 - Tracker: GH-1162
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 Program reference: GH-517. Approval is pending.
-Bun source receipt: 1.4.4 at `38afee6c84fcf48c0edb2466aa4b27d287a59c30`
-Publication: proposed GH566 amendment; documentation only, do not merge.
+Bun source receipt: 1.5.0 at `9749a871ac9f4fec0bc51eea60116890314e5e37`
+Publication: proposed GH566 amendment; merging records a draft and approves no code.
 
 ## 1. Goal & non-goals
 
@@ -24,16 +24,16 @@ a second test framework/parser or claiming a production security vulnerability.
 ## 2. Spec refs
 
 - [GH1162](https://github.com/gyldlab/keld/issues/1162), [owner-attributed Windows observation](https://github.com/gyldlab/keld/issues/1162#issuecomment-6462269327) and [source proposal](https://github.com/gyldlab/keld/issues/1162#issuecomment-6464755495).
-- [GH566 D8/D13](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh566-corpus-manifest-owner.md) and [current admission code](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-compat/tests/support/corpus_admission.rs).
-- [GH532](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh532-first-proof-evidence-rules.md), [KEL74](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel74-compat-evidence-schema.md) and [GH663](https://github.com/gyldlab/keld/issues/663).
-- Pinned Bun [agent detection](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/src/bun_core/output.rs).
-- Pinned Bun [JUnit construction, XML encoding and write lifecycle](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/src/runtime/cli/test_command.rs).
-- Pinned Bun [expected-failure exception path](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/src/runtime/test_runner/Execution.rs).
-- [Current CI pin](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/.github/workflows/ci.yml) selects Bun 1.4.4; [architecture 04](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/04-electron-compat.md) governs evidence honesty.
+- [GH566 D8/D13](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/specs/gh566-corpus-manifest-owner.md) and [current admission code](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-compat/tests/support/corpus_admission.rs).
+- [GH532](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/specs/gh532-first-proof-evidence-rules.md), [KEL74](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/specs/kel74-compat-evidence-schema.md) and [GH663](https://github.com/gyldlab/keld/issues/663).
+- Pinned Bun [agent detection](https://github.com/oven-sh/bun/blob/9749a871ac9f4fec0bc51eea60116890314e5e37/src/bun_core/output.rs).
+- Pinned Bun [JUnit construction, XML encoding and write lifecycle](https://github.com/oven-sh/bun/blob/9749a871ac9f4fec0bc51eea60116890314e5e37/src/runtime/cli/test_command.rs).
+- Pinned Bun [expected-failure exception path](https://github.com/oven-sh/bun/blob/9749a871ac9f4fec0bc51eea60116890314e5e37/src/runtime/test_runner/Execution.rs).
+- [Current CI pin](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/.github/workflows/ci.yml) selects Bun 1.5.0 (`.github/workflows/ci.yml:367`); [architecture 04](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/architecture/04-electron-compat.md) governs evidence honesty.
 
 No production boundary change. The issue's original Bun 1.4.2 reference stays historical; this
-draft explicitly reasons from current 1.4.4 source. Source inspection is not native reproduction.
-The Windows measurements remain attributed to their author; no fresh Bun execution occurred here.
+draft explicitly reasons from current 1.5.0 source. Source inspection is not native reproduction.
+The Windows measurements used Bun 1.4.4 and remain attributed to their author. No fresh Bun run occurred here.
 
 ## 3. Acceptance criteria
 
@@ -44,7 +44,7 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 - **Given:** the declared Bun executable.
 - **When:** Qualify the pinned runner invocation.
 - **Then:** the owner captures exact revision, invocation, target, working directory and allowlisted nonsecret
-  settings. Unsupported revisions or behavior- changing reporter/config overrides fail qualification instead of
+  settings. Unsupported revisions or behavior-changing reporter/config overrides fail qualification instead of
   silently changing admission.
 - **Negative control:**
   - **Single fault:** Use the wrong runner revision.
@@ -71,8 +71,8 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   limit, control-character loss, unnamed test or duplicate full identity. A unique XML row alone cannot prove
   that no collision occurred.
 - **Negative control:**
-  - **Single fault:** Treat an unnamed scope as representable.
-  - **At-risk precondition:** The proposed identity includes an unnamed scope.
+  - **Single fault:** Add an unnamed scope to an otherwise registrable identity.
+  - **At-risk precondition:** The identity without that scope passes registration.
   - **Expected RED:** Registration refuses the mapping before admission.
 
 ### AC-4: Nested suite decoding
@@ -116,8 +116,8 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 - **Given:** an ordinary test that asserts the exact expected error.
 - **When:** Run the test with the intended error.
 - **Then:** the intended error satisfies the assertion, which is required for admission. A .failing test's generic
-  pass after any exception cannot prove the intended error and is excluded from mapped conformance admission
-  in the proposed policy.
+  pass after any exception cannot prove the intended error. The proposed policy excludes `.failing` and
+  `.fails` tests from mapped conformance admission.
 - **Negative control:**
   - **Single fault:** Change only the code of the error thrown by the operation.
   - **At-risk precondition:** The same ordinary test, invocation and assertion pass with the intended error.
@@ -176,12 +176,13 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 | Atom | Current source fact | Consequence |
 |---|---|---|
 | Visibility | AGENT is checked first; only literal 1 enables it; otherwise verbose/CLAUDECODE/REPL_ID affect agent detection; AI_AGENT is not read there | Child AGENT=0 is a candidate display override, not a provenance proof |
-| Current admission | bun_case_passed strips optional timing and all enclosing display scopes, then requires one pass and no second same-leaf status | GH1158 closes status collision, but unrelated same-leaf identity remains a separate question |
-| Structured identity | TestCaseReport gathers nonempty named scopes, caps them at 64 and then reverses to outermost first | A full-looking result may already have lost identity |
-| JUnit structure | record_test_case emits nested testsuite elements; classname separately joins reversed scopes with a delimiter | Read nested structure, not delimiter-split classname |
-| XML encoding | Forbidden C0 controls are dropped; tab/LF/CR are numeric references | Restrict mapped identifiers to lossless representable names |
+| Current admission | bun_case_passed (`crates/keld-compat/tests/support/corpus_admission.rs:34`) strips optional timing and all enclosing display scopes, then requires one pass and no second same-leaf status | GH1158 closes status collision, but unrelated same-leaf identity remains a separate question |
+| Structured identity | TestCaseReport gathers named scopes (empty titles included), caps them at 64 and then reverses to outermost first | A full-looking result may already have lost identity |
+| JUnit structure | Default `nested` suites emit nested testsuite elements and drop empty titles; `flat` (CLI or bunfig) joins scopes into the name | Pin `nested`; never split classname or name |
+| XML encoding | Forbidden C0 controls, U+FFFE and U+FFFF are dropped; tab/LF/CR are numeric references | Restrict mapped identifiers to lossless representable names |
 | Report lifecycle | Empty report can avoid a write; open/write failures log and return Ok | Successful process termination alone does not prove a report exists |
-| Expected failure | A pending .failing callback exception maps to Pass without matching an intended error there | Wrong throw can satisfy mode status; use ordinary explicit assertions |
+| Expected failure | A `.failing` callback throw maps to Pass; a `.fails` test passes on any failure, hooks and timeouts included | Wrong failure can satisfy mode status; use ordinary explicit assertions |
+| Retry | A test that passes after retries keeps earlier failures as `flakyFailure` children | A pass row can hide a failed attempt |
 
 These facts come from the exact Bun source linked above. No assumption about another Bun
 version is inherited. GH566 D8 currently preserves command lines, environment and parsers;
@@ -201,7 +202,7 @@ after proving that relationship. Reject absolute/foreign paths, traversal, symli
 and unreviewed case-folding aliases. Do not trim, normalize Unicode or strip prefixes blindly.
 
 The proposed supported mapped subset uses literal, nonempty scope/leaf names with no ASCII
-control characters, no unnamed tests/scopes and at most 64 named enclosing scopes. Names may
+control characters, no U+FFFE or U+FFFF, no unnamed tests/scopes and at most 64 named enclosing scopes. Names may
 contain the display delimiter; structured nesting must retain their boundaries. XML predefined
 and numeric character references decode normally; unsupported/lossy code points are rejected.
 
@@ -220,8 +221,9 @@ invented to recognize every possible TypeScript declaration is rejected.
 
 ### 4.3 Reporter choice and closed parsing
 
-Recommend evaluating Bun 1.4.4's explicit JUnit output under the supported subset above. It is
-constructed independently of the human only-failures branch and carries nested suite structure.
+Recommend evaluating Bun 1.5.0's explicit JUnit output under the supported subset above. It is
+constructed independently of the human only-failures branch. Pass `--reporter-junit-suites=nested`,
+so bunfig cannot select `flat`.
 Acceptance still requires executed positive/negative qualification before selecting it.
 
 The existing GH566 admission module owns the replacement adapter and its result. There must
@@ -238,7 +240,7 @@ Allow the ordinary predefined XML references and valid numeric character referen
 decode the pinned writer; do not disable decoding and accidentally compare escaped names.
 
 A successful result is exactly one intended testcase with the pinned ordinary-pass shape, no
-failure/error/skipped/todo evidence, a successful complete process and approved provenance.
+failure/error/skipped/todo/flakyFailure/rerunFailure evidence, a successful complete process and approved provenance.
 Aggregate totals and assertion counts alone cannot substitute. Unknown reporter format fails
 qualification; there is no fallback to stderr, source-name discovery or expected totals.
 
@@ -288,12 +290,13 @@ issue a stronger admitted object to GH663 or claim retroactive trust for histori
 
 ### 4.6 Expected-error and status semantics
 
-Propose excluding .failing-mapped tests from conformance admission. Instead, an ordinary test
+Propose excluding `.failing` and `.fails` tests from conformance admission. Instead, an ordinary test
 invokes the operation, asserts the exact intended error/code/side effect, and fails when a wrong
 exception occurs. This separates runner success from the behavior the cell is meant to prove.
 
 The source path reviewed for .failing maps an uncaught callback exception to ordinary Pass
-while pending; it does not compare the intended error contract there. A report alone cannot
+while pending; it does not compare the intended error contract there. `.fails` inverts any
+failed attempt into Pass. A report alone cannot
 recover that intent or even reliably classify the test mode after it has become Pass.
 The registration/census must therefore enforce the permitted mode before execution.
 
@@ -373,7 +376,7 @@ The tasks are ordered and independently reviewable.
 | 4 | Nested suites including delimiter text; split classname, corrupt XML or unknown status |
 | 5 | Fresh complete report; stale, missing, symlink/reparse, replacement, short write or truncation |
 | 6 | Console imitation ignored; hostile same-privilege report forgery exposes the stated limit |
-| 7 | Ordinary assertion passes with the intended error and rejects a wrong code; separately reject a .failing generic pass after a wrong throw as proof of the intended error |
+| 7 | Ordinary assertion passes with the intended error and rejects a wrong code; separately reject a `.failing` or `.fails` generic pass after a wrong throw as proof of the intended error |
 | 8 | Ordinary pass; fail/skip/todo/timeout or nonzero exit despite an apparent pass row |
 | 9 | Fresh-process environment matrix and explicit reporter options; no console fallback |
 | 10 | Declared-host missing case fails; undeclared-host cell stays unknown |
@@ -402,5 +405,5 @@ The following questions block implementation.
 
 - Approve trusted-fixture scope, or demonstrate protected producer authenticity before stronger claims.
 - Select the exact GH566 tuple/census representation and enforceable supported-source subset.
-- Qualify Bun 1.4.4 reporter CLI/config precedence, XML shape and actual cross-platform artifact handling.
+- Qualify Bun 1.5.0 reporter CLI/config precedence, XML shape and actual cross-platform artifact handling.
 - Approve bounds and any parser dependency; execute negative controls before selecting the adapter.

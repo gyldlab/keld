@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-495
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 Program reference: GH-517. Approval is pending.
-Publication: future implementation proposal; documentation only, do not merge.
+Publication: future implementation proposal; documentation only; merging approves no code.
 
 ## 1. Goal & non-goals
 
@@ -27,9 +27,9 @@ behavior, creating product corpus receipts, enabling GH585, or refreshing frozen
   window-all-closed semantics; [GH521](https://github.com/gyldlab/keld/issues/521)
   owns activate/reopen and first-launch observations. GH495 supplies their recorded
   oracle evidence; it does not transfer cell or implementation ownership.
-- [GH532](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh532-first-proof-evidence-rules.md), [GH566](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh566-corpus-manifest-owner.md) and [KEL74](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel74-compat-evidence-schema.md).
-- [Existing lifecycle integration target](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-compat/tests/electron_lifecycle.rs) is a reuse source, not new recorder evidence.
-- [Architecture 06](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/06-runtime-and-tooling.md) owns child supervision; [architecture 01](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/01-overview.md) owns budgets.
+- [GH532](gh532-first-proof-evidence-rules.md), [GH566](gh566-corpus-manifest-owner.md) and [KEL74](kel74-compat-evidence-schema.md).
+- The lifecycle integration target `crates/keld-compat/tests/electron_lifecycle.rs:209` is a reuse source, not new recorder evidence.
+- [Architecture 06](../architecture/06-runtime-and-tooling.md) owns child supervision; [architecture 01](../architecture/01-overview.md) owns budgets.
 - [Pinned Electron app documentation](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md) and [environment variables](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/environment-variables.md).
 - [Owner-attributed Node-mode observation](https://github.com/gyldlab/keld/issues/495#issuecomment-6457989043); no local reproduction is claimed.
 - Companion [GH494 draft](gh494-two-arm-oracle-harness.md) owns identity values, packaging, comparison and the proposed differential digest class.
@@ -45,8 +45,8 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 
 - **Given:** a missing, mismatched or wrong-platform Electron archive.
 - **When:** Start the recorder from the selected archive.
-- **Then:** record mode fails before publishing a golden; a verified installed archive launches directly and
-  reports Electron `44.4.5`, the selected architecture and main-process API identity.
+- **Then:** record mode fails before publishing a golden; the extracted copy of a verified archive launches
+  directly and reports Electron `44.4.5`, the selected architecture and main-process API identity.
 - **Negative control:**
   - **Single fault:** Permit a wrong-identity archive to produce a golden.
   - **At-risk precondition:** The archive fails the existing platform, digest or runtime identity check.
@@ -71,9 +71,10 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   activate relative to ready. Listeners exist before the first await. Recordings state the actual first-launch
   observation.
 - **Negative control:**
-  - **Single fault:** Defer only the listener under test past the first await and the target event.
+  - **Single fault:** Register only the listener under test after the target event, from a callback that
+    module entry does not await.
   - **At-risk precondition:** An independent observer proves the target event occurred before late
-    registration. Do not block module entry on the event or use a sleep.
+    registration. Do not use a top-level await or a sleep to delay registration (#494 §4.2).
   - **Expected RED:** The observer sees the event, but the fixture fails for missing listener delivery.
 
 ### AC-4: Renderer process identity
@@ -144,7 +145,7 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 - **Then:** each spawned child and owned descendant is terminated as necessary and reaped before return. A
   negative control that removes the cleanup path must expose a surviving process and fail.
 - **Negative control:**
-  - **Single fault:** Remove the existing fixture cleanup path.
+  - **Single fault:** Remove the recorder's cleanup path.
   - **At-risk precondition:** A terminal-path fixture leaves an owned descendant running before cleanup.
   - **Expected RED:** The process-tree census detects a survivor.
 
@@ -166,7 +167,8 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 
 Existing keld-compat lifecycle tests and corpus admission provide process/test patterns and
 KEL74 integration. They are not evidence that the new Electron recorder, cross-process capture
-or complete teardown paths work. GH411 still lacks the repeated-run receipt required by GH494.
+or complete teardown paths work. The lifecycle test spawns Bun with no kill-on-drop guard
+(`crates/keld-compat/tests/electron_lifecycle.rs:234`), so the recorder must not copy that wait path. GH411 still lacks the repeated-run receipt required by GH494.
 
 Reuse GH494's single comparator and promoted fixture digest, GH566's registered corpus owner,
 and KEL74 serialization. Do not create a separate reporter/parser/scorer in this target.
@@ -178,8 +180,8 @@ New differential recordings use a new registration only after GH494/GH566 approv
 ### 4.2 Command modes and process lifecycle
 
 Propose one recorder implementation with explicit `record` and `replay` modes.
-Record mode requires caller-selected verified archive installation, fixture set and output
-directory. It never installs Electron into a package manifest, resolves `latest`, or uses npx.
+Record mode requires a caller-selected release archive, fixture set and output directory.
+It checks the archive digest, extracts into the private run directory and runs that copy. It never installs Electron into a package manifest, resolves `latest`, or uses npx.
 Replay mode accepts only reviewed committed goldens and requires no Electron executable.
 
 The parent owns process handles, bounded stdout/stderr readers and the final exit status.
@@ -206,6 +208,10 @@ Record only nonsecret effective settings; do not dump the parent environment.
 
 After spawning, require a startup witness from the fixture: exact Electron version, role and
 required main-process APIs. A valid archive hash cannot detect Node-mode execution by itself.
+Neither can the version:
+[Node mode sets `process.versions.electron` too](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/node_bindings.cc#L1235-L1238)
+(`versions.SetReadOnly(ELECTRON_PROJECT_NAME, ELECTRON_VERSION_STRING);`, retrieved 2027-01-02).
+The role and API checks must reject it.
 Do not replace the selected executable with a PATH lookup after verification.
 
 For Bun replay, preserve current GH566 admission until the GH1162 amendment is approved.
@@ -250,7 +256,7 @@ receipt fields name input and observation hashes, while records name the receipt
 not contain its own digest or a digest of those records. A hash establishes byte identity,
 not trustworthy production by itself.
 
-GH663's v1 showcase receipt is a distinct owner-supported variant under the same GH566 validator.
+GH663 proposes a distinct v1 showcase receipt variant under the same GH566 validator.
 It is not copied wholesale into this differential mode, and it retains manifest-byte artifacts.
 No KEL74 schema change, invented authority profile or product percentage is introduced.
 
@@ -261,6 +267,8 @@ an uncited cell remains unknown; the failed run must still be red and attributab
 A passing regression test for a pending cell records its expected `fail` under GH532.
 Cited matching behavior may record `pass` only after exact mapped execution and negative control.
 
+Bun reports a missing named export as a `SyntaxError` without a KELD code
+([GH565](gh565-link-time-electron-bindings/index.md)), so the replay harness attaches the AC-8 code.
 Use the existing error vocabulary where it precisely fits. Diagnostics name corpus, fixture,
 arm, platform, stage and remedy without dumping secrets. Missing golden on an undeclared lane
 is unknown coverage; missing evidence on a declared required lane is a failed qualification.

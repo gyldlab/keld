@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-663
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 Program reference: GH-517. Approval is pending.
-Publication: proposed GH566 amendment; documentation only, do not merge.
+Publication: proposed GH566 amendment; merging records a draft and approves no code.
 
 ## 1. Goal & non-goals
 
@@ -22,14 +22,14 @@ Non-goals: a second validator, product receipts (GH587), differential Electron r
 ## 2. Spec refs
 
 - [GH663](https://github.com/gyldlab/keld/issues/663) and [earlier preparation](https://github.com/gyldlab/keld/issues/663#issuecomment-6102147630).
-- [GH566 D7/D8/D13](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh566-corpus-manifest-owner.md).
-- [GH532](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh532-first-proof-evidence-rules.md) and [KEL74](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel74-compat-evidence-schema.md).
-- Current [admission owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-compat/tests/support/corpus_admission.rs),
-  [run validator](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-compat/tests/support/corpus_runs.rs) and
-  [manifest/registry owner](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-compat/tests/support/corpus_manifest.rs).
-- [Current app corpus](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-compat/fixtures/app-corpus/corpus.json), [GH445](https://github.com/gyldlab/keld/issues/445) and [GH448](https://github.com/gyldlab/keld/issues/448).
+- [GH566 D7/D8/D13](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/specs/gh566-corpus-manifest-owner.md).
+- [GH532](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/specs/gh532-first-proof-evidence-rules.md) and [KEL74](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/specs/kel74-compat-evidence-schema.md).
+- Current [admission owner](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-compat/tests/support/corpus_admission.rs),
+  [run validator](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-compat/tests/support/corpus_runs.rs) and
+  [manifest/registry owner](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-compat/tests/support/corpus_manifest.rs).
+- [Current app corpus](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/crates/keld-compat/fixtures/app-corpus/corpus.json), [GH445](https://github.com/gyldlab/keld/issues/445) and [GH448](https://github.com/gyldlab/keld/issues/448).
 - [GH1162 provenance amendment](gh1162-runner-evidence-provenance.md) supplies Bun admission requirements.
-- [Architecture 04](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/04-electron-compat.md) governs honest compatibility reporting.
+- [Architecture 04](https://github.com/gyldlab/keld/blob/610f16b5f7d35429d2d050e525918cf2879da878/docs/architecture/04-electron-compat.md) governs honest compatibility reporting.
 
 No production boundary change. The proposed receipt is a new owner-managed document contract
 and requires explicit approval before implementation.
@@ -96,7 +96,7 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 - **Negative control:**
   - **Single fault:** Emit a passing result for the undeclared-host cell.
   - **At-risk precondition:** The original mapping does not declare the host.
-  - **Expected RED:** The cell stays unrun/unknown and does not count as a pass.
+  - **Expected RED:** Validation rejects the record, because an undeclared platform allows only `unknown`.
 
 ### AC-6: Exact identity and artifact bindings
 
@@ -129,9 +129,9 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   producer-accounting runs may emit their unknown rows. Until those runs exist, the report preserves
   missing/unknown coverage and GH-445 AC-4 is not declared complete.
 - **Negative control:**
-  - **Single fault:** Substitute a synthetic result for the required macOS execution receipt.
-  - **At-risk precondition:** The actual macOS app-v1 run has not been observed.
-  - **Expected RED:** Coverage remains missing or unknown.
+  - **Single fault:** Remove the macOS receipt and keep its records.
+  - **At-risk precondition:** The complete macOS group was valid with its receipt.
+  - **Expected RED:** Validation fails for the missing receipt.
 
 ### AC-9: One complete current receipt per platform group
 
@@ -155,24 +155,28 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
 - **Negative control:**
   - **Single fault:** Replace the committed output after interrupted staging.
   - **At-risk precondition:** A last complete group was independently valid before the interrupted attempt.
-  - **Expected RED:** The last complete committed group must remain valid and unchanged.
+  - **Expected RED:** The check that the committed group bytes are unchanged fails.
 
 ## 4. Design
 
 ### 4.1 Verified gaps and current inventory
 
-The live AdmissionReport contains only the undeclared-host unknown list. The owner checks
+The live AdmissionReport contains only the undeclared-host unknown list
+(`crates/keld-compat/tests/support/corpus_admission.rs:186`). The owner checks
 whether cases passed but does not return admitted case identities and their provenance to a
-producer. validate_harness_run checks records and labels, not receipt file bytes. Run identity
-currently groups platform/architecture without proving common tested commit or Bun revision.
+producer. validate_harness_run (`crates/keld-compat/tests/support/corpus_runs.rs:125`) checks records
+and labels, not receipt file bytes. Only the frozen-v0 report test hashes receipts
+(`crates/keld-compat/tests/lifecycle_evidence_report.rs:403`). Run identity groups platform/architecture
+(`crates/keld-compat/tests/support/corpus_runs.rs:207`) without proving common tested commit or Bun revision.
 
 These remain distinct gaps. A correct hash cannot fix ambiguous admission; exact admission
 cannot fix a substituted receipt; consistent records cannot prove that a real run produced them.
 
 The old preparation comment said electron-app-v1 was unregistered at its earlier main.
-That statement is stale: current REGISTRY includes lifecycle-v0, window-v1, app-v1 and native-v1.
-App-v1 maps macOS cells to app-surface.test.ts and declares engine tokens for all three platforms.
-There are no committed app/window/native evidence files in the reviewed baseline tree.
+That statement is stale: REGISTRY (`crates/keld-compat/tests/support/corpus_manifest.rs:406`) holds
+lifecycle-v0 and eight v1 corpora, including app-v1. App-v1 maps macOS cells to app-surface.test.ts and
+declares engine tokens for all three platforms. Main-bindings-v1 declares all three lanes.
+No v1 corpus has committed evidence files at this pin.
 
 Reuse GH566's hashing, closed parsing, exact cell keys, admission, record checks and single score
 call. Extend its result and run-validation seam. Compatibility fallback: frozen v0 remains on
@@ -190,7 +194,7 @@ Reject symlink traversal, absolute paths, escapes, unknown keys and duplicate ob
 | schema | Exact proposed tag |
 | corpus_id | Registered showcase v1 corpus, never a product/differential/frozen-v0 substitute |
 | manifest_sha256 | SHA-256 of exact corpus.json bytes, also current artifact/denominator digest |
-| oracle_revision | Exact corpus Electron commit |
+| oracle_revision | Exact corpus pin string, `electron-v<version>@<commit>` |
 | platform, arch | Actual producer host; existing KEL74 vocabulary |
 | tested_commit | Full immutable Keld commit actually tested; dirty inputs are rejected |
 | bun_revision | Exact executable revision used, not a requested version string |
@@ -244,7 +248,8 @@ returns only unknown cells establishes accounting on that host, not native behav
 
 Use existing `evidence/*.json` storage with one KEL74 record per file. Proposed filenames are
 `<platform>-<arch>-<six-digit-index>.json`, indexed by byte-sorted CellKey tuple for that complete
-run. Validate membership from contents, never from ordinal. Publish the entire group atomically.
+run. Validate membership from contents, never from ordinal. Publish the entire group in one commit.
+A partly written working tree must fail §4.5.
 
 The receipt contains input/report hashes and admitted identities, but neither its own digest
 nor hashes of the record files that point back to it. Records reference exact raw receipt bytes
@@ -283,7 +288,8 @@ commit and reject uncommitted source/fixture changes. Capture bounded runner out
 for owned process completion/cleanup. A partial write or failed validation leaves staging
 diagnostics but cannot replace the current evidence group.
 
-A producer is not a cryptographic attestation service. A SHA-256 hash detects changed bytes;
+A producer is not a cryptographic attestation service. Offline validation cannot detect a consistent
+hand-written receipt; reviewers must check the named run. A SHA-256 hash detects changed bytes;
 a CI URL or local host label describes origin; neither prevents malicious same-privilege test
 code from forging artifacts. GH1162 must approve the actual trust scope before GH663 presents
 Bun records as independently trustworthy. KEL74 authority_profile describes permission
@@ -332,7 +338,7 @@ The tasks are ordered and independently reviewable.
 - **Blocked by:** T-4
 
 - [ ] Run actual Linux/Windows producer accounting for unknown coverage, verify complete
-  platform groups and hand the exact results to GH445/GH448 without claiming native execution.
+  platform groups and hand the exact results to GH445 without claiming native execution (GH448 is closed).
 
 ## 7. Test plan & evidence
 

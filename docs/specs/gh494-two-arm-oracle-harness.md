@@ -2,11 +2,11 @@
 - Status: draft
 - Tracker: GH-494
 - Owner: @0monish
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 610f16b5f7d35429d2d050e525918cf2879da878
 
 Program reference: GH-517. Approval is pending.
-Publication: future implementation proposal; documentation only, do not merge.
+Publication: future implementation proposal; documentation only; merging approves no code.
 
 ## 1. Goal & non-goals
 
@@ -22,11 +22,11 @@ This draft does not supply the missing GH411 nondeterminism receipt.
 ## 2. Spec refs
 
 - [GH494](https://github.com/gyldlab/keld/issues/494) and [GH411 decision packet](https://github.com/gyldlab/keld/issues/411#issuecomment-6022089419).
-- [GH532 Rules 1–7](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh532-first-proof-evidence-rules.md) own pin, citations, verdicts, digest classes and labels.
-- [GH566 D2/D3/D7/D8](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/gh566-corpus-manifest-owner.md) owns registration, parsing, denominator and run validation.
-- [KEL74](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel74-compat-evidence-schema.md) owns the evidence format and scoring.
-- [KEL77 §4.3](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/specs/kel77-bun-child-process-differential.md) and [live private helper](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/crates/keld-runtime/tests/child_process_differential.rs).
-- [Architecture 01](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/01-overview.md) and [06](https://github.com/gyldlab/keld/blob/0eb3ce203187f35c5276a4237189c906a5220d5a/docs/architecture/06-runtime-and-tooling.md) govern ownership and runtime testing.
+- [GH532 Rules 1–7](gh532-first-proof-evidence-rules.md) own pin, citations, verdicts, digest classes and labels.
+- [GH566 D2/D3/D7/D8](gh566-corpus-manifest-owner.md) owns registration, parsing, denominator and run validation.
+- [KEL74](kel74-compat-evidence-schema.md) owns the evidence format and scoring.
+- [KEL77 §4.3](kel77-bun-child-process-differential.md) and its private helper at `crates/keld-runtime/tests/child_process_differential.rs:278`.
+- [Architecture 01](../architecture/01-overview.md) and [06](../architecture/06-runtime-and-tooling.md) govern ownership and runtime testing.
 - [Pinned Electron ESM rules](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/tutorial/esm.md), [release metadata](https://api.github.com/repos/electron/electron/releases/394303164) and [test workflow](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/.github/workflows/pipeline-segment-electron-test.yml).
 
 No shipped runtime boundary changes in this publication. Section 4 proposes a future corpus
@@ -44,9 +44,10 @@ Each binary criterion becomes a test. Keep separate negative trials independent.
   await, and a renderer fixture has a CommonJS `.cjs` preload and static page. A missing family export fails
   that fixture without hiding others.
 - **Negative control:**
-  - **Single fault:** Defer only the listener under test past the first await and the target event.
+  - **Single fault:** Register only the listener under test after the target event, from a callback that
+    module entry does not await.
   - **At-risk precondition:** An independent observer proves the target event occurred before late
-    registration. Do not block module entry on the event or use a sleep.
+    registration. Do not use a top-level await (§4.2) or a sleep to delay registration.
   - **Expected RED:** The observer sees the event, but the fixture fails for missing listener delivery.
 
 ### AC-2: Verified recorder archive
@@ -164,8 +165,11 @@ differential fixture and transcript contract. GH495 owns the command and child l
 Observation bytes are untrusted input. A JSON row, correct digest or exit zero alone is not proof
 that the intended runtime or test ran. GH1162 owns Bun admission provenance separately.
 
-At the source baseline, GH566 only accepts `artifact_digest: manifest_bytes`; its denominator
+At the source baseline, GH566 only accepts `artifact_digest: manifest_bytes`
+(`crates/keld-compat/tests/support/corpus_manifest.rs:1013`); its denominator
 digest is the exact manifest bytes. KEL77 has the separate private `digest_named_blobs` helper.
+One hand-run Electron 44.4.5 reference exists
+(`crates/keld-compat/fixtures/module-process-corpus/oracle/REPRODUCE.txt:1`). It is not a recorder.
 There is no GH411 execution receipt in the reviewed thread. Its decision packet specifies
 experiments; it does not establish deterministic ordering or any allowed normalizer.
 
@@ -178,6 +182,13 @@ Use `package.json` with `type: module`, a plain `main.js`, and when needed
 `preload.cjs` plus a static nonempty HTML page. Keep each family's imports isolated.
 Register lifecycle and event listeners synchronously before the first top-level await.
 No TypeScript compiler, remote page, lazy dependency fetch or timing sleep is part of a fixture.
+
+FACT: Electron 44.4.5 holds startup until the ESM entry finishes loading, while that load keeps
+its event loop busy. So a listener added after an awaited timer can still receive `ready`.
+Sources, retrieved 2027-01-02: [init.ts](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/lib/browser/init.ts#L193-L200)
+(`appCodeLoaded!();` follows the entry import) and
+[JoinAppCode](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/node_bindings.cc#L1109-L1134)
+(`Pump the event loop until we get the signal that the app code has finished`).
 
 Proposed row fields are `process`, `seq`, `kind`, `name`, `args`, plus optional diagnostic
 timing outside comparison. `process` is a declared logical role, not a PID. `seq` starts at one
@@ -200,16 +211,19 @@ A missing edge endpoint fails. The GH411 renderer arm must qualify any additiona
 |---|---|---|
 | Electron version | `44.4.5` | Release/tag metadata read |
 | Tag commit | `694f45852a0f1726cd23bfd379854de489cccb65` | Annotated tag peeled through GitHub API |
-| npm dist shasum | `0be094f8e783febba75d591106f5c61c1e511b70` | Owner-recorded GH411 packet; fresh npm receipt still required |
-| darwin-arm64 archive SHA-256 | `a212eee63ba2f45fd83bd28f77a3e3313a336ad17a4c25adf617942eef5e0e2c` | Official release asset digest read |
-| linux-x64 archive SHA-256 | `04586a0ec46c3283fbdaef85530f561f71f0b5e136ad0cb9ef63683615609780` | Official release asset digest read |
-| win32-x64 archive SHA-256 | `11c395820a5aaa8ebcc0686b476d0ac98a730274ebfbdc8cf5538a7c2815cb5d` | Official release asset digest read |
+| npm dist shasum | `0be094f8e783febba75d591106f5c61c1e511b70` | Matches [npm metadata](https://registry.npmjs.org/electron/44.4.5), read 2027-01-02 |
+| darwin-arm64 archive SHA-256 | `a212eee63ba2f45fd83bd28f77a3e3313a336ad17a4c25adf617942eef5e0e2c` | Matches `SHASUMS256.txt`, read 2027-01-02 |
+| linux-x64 archive SHA-256 | `04586a0ec46c3283fbdaef85530f561f71f0b5e136ad0cb9ef63683615609780` | Matches `SHASUMS256.txt`, read 2027-01-02 |
+| win32-x64 archive SHA-256 | `11c395820a5aaa8ebcc0686b476d0ac98a730274ebfbdc8cf5538a7c2815cb5d` | Matches `SHASUMS256.txt`, read 2027-01-02 |
 
-Before approval, compare each archive digest with the exact matching line of the release's
-`SHASUMS256.txt` and retain those raw bytes. Metadata inspection is not a downloaded-archive
-verification. The raw checksum file could not be retrieved in this drafting session; no binary
-was downloaded or executed. A runtime startup witness also checks `process.versions.electron`
-and actual main-process API shape. GH495 specifies child-only environment control.
+The three archive digests match their lines in the release
+[SHASUMS256.txt](https://github.com/electron/electron/releases/download/v44.4.5/SHASUMS256.txt),
+retrieved 2027-01-02. Before approval, retain those raw bytes and the npm receipt. No binary was
+downloaded or executed. A runtime startup witness checks `process.versions.electron` and the actual
+main-process API shape. The version alone is not enough:
+[Node mode sets it too](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/common/node_bindings.cc#L1235-L1238)
+(`versions.SetReadOnly(ELECTRON_PROJECT_NAME, ELECTRON_VERSION_STRING);`, used by `node_main.cc`).
+GH495 specifies child-only environment control.
 
 The pinned upstream test workflow sets CrashReporter `DialogType=server` and Electron
 `ApplePersistenceIgnoreState=YES` on macOS. Reproduce the relevant settings on a dedicated,
@@ -250,7 +264,7 @@ closed-set explanation and GH566 D2/D3/D7/consumer protocol in one approved chan
 
 Rejected for this differential class: assigning `artifact.sha256` to manifest bytes, installed
 Electron binaries, a JSON reserialization, or an arbitrary ZIP. Each has a separate named digest.
-GH663's existing v1 showcase producer continues to use manifest bytes.
+GH663's proposed v1 showcase producer keeps manifest bytes.
 
 ### 4.5 Failure and lanes
 
@@ -260,7 +274,8 @@ of OS quiescence. Bound output and parsing before allocating from child-controll
 A run receipt is accepted only after required cleanup succeeds.
 
 A Keld missing-export error is recorded as an arm failure with the relevant existing diagnostic;
-it never suppresses neighboring fixtures. For an uncited cell, GH532 still forces evidence
+it never suppresses neighboring fixtures. Bun reports a missing named export as a `SyntaxError`
+without a KELD code ([GH565](gh565-link-time-electron-bindings/index.md)), so the harness attaches the code. For an uncited cell, GH532 still forces evidence
 `unknown`; the separate run failure stays visible and fails the harness. No invented KELD code
 is allocated by this spec; GH1101 and the implementation owner must approve any unmet code need.
 
@@ -356,6 +371,6 @@ The following questions block implementation.
 
 - GH411 raw repeated-run/renderer receipt, including any allowed normalizer, is still absent.
 - Approve the explicit DifferentialV2/digest amendment and the shared test-source location.
-- Verify raw SHASUMS lines and fresh npm receipt; qualify recorder OS preparation and limits.
+- Retain the raw SHASUMS and npm receipts; qualify recorder OS preparation and limits.
 - Select existing typed diagnostics for malformed rows, undeclared variability and child cleanup,
   or obtain any necessary allocation through GH1101 before emitting a new identifier.
