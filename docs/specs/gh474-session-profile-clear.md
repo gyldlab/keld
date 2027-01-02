@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-474
 - Owner: @0monish (specification coordination)
-- Updated: 2026-12-30
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -15,13 +15,12 @@ The first caller is Zettlr's main-window close handler. Keep path-selected store
 
 - FACT: [KEL-135](kel135-persistent-profile-identity.md) owns profile selection, identifier binding, lease and lifecycle. The app cannot choose a profile path or a persistent identifier.
 - FACT: [KEL-102](kel102-host-guard-enforcement.md) and [Architecture 03](../architecture/03-security.md) govern privileged operations. `crates/keld-ipc/src/guard_dispatch.rs:1` documents the single guard-before-handler entry point.
-- FACT: At the historical Pin above, `crates/keld-wv/src/wkwebview/macos_profile.rs:295` sets the selected WK store. Its existing clean-shutdown path at line 338 releases that store. Selective clear needs a separate live operation and shutdown barrier.
-- FACT: [#553](https://github.com/gyldlab/keld/issues/553) owns the shared facade export. [#554](https://github.com/gyldlab/keld/issues/554) owns conformance. #471 owns custom-scheme registration and #1358 owns the Zettlr proof.
-- FACT: Current main already has a frozen shared `defaultSession` and its Ready-gated accessor at `packages/@keld/electron/src/session.ts:137@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
-- FACT: Source tests cover stable object identity and pre-Ready refusal at `packages/@keld/electron/src/session-web-request.recording.test.ts:32@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. This is not native profile identity.
-- FACT: Partition/path factories still refuse at `packages/@keld/electron/src/session.ts:140@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. The storage and persistence members remain GH-474 refusals in `packages/@keld/electron/src/session-unsupported.ts:14@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d` (also lines 36, 66–70).
-- FACT: The current WebContents interface at `packages/@keld/electron/src/types/browser-window.ts:33@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d` has no session accessor. The four-reference identity and native persistence proof remain open.
-- FACT: Current macOS profile code retains the selected store for each view at `crates/keld-wv/src/wkwebview/macos_profile.rs:298@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d` and verifies its persistence at line 321. Existing clean shutdown at line 385 is not selective-clear support.
+- FACT: [#553](https://github.com/gyldlab/keld/issues/553) owns the shared facade export. [#554](https://github.com/gyldlab/keld/issues/554) owns conformance. #471 owns custom-scheme registration and #1354 owns the Zettlr proof.
+- FACT: Current main already has a frozen shared `defaultSession` and its Ready-gated accessor at `packages/@keld/electron/src/session.ts:137`.
+- FACT: Source tests cover stable object identity and pre-Ready refusal at `packages/@keld/electron/src/session-web-request.recording.test.ts:32`. This is not native profile identity.
+- FACT: Partition/path factories still refuse at `packages/@keld/electron/src/session.ts:140`. The storage and persistence members remain GH-474 refusals in `packages/@keld/electron/src/session-unsupported.ts:14` (also lines 36, 66–70).
+- FACT: The current WebContents interface at `packages/@keld/electron/src/types/browser-window.ts:40` has no session accessor. The four-reference identity and native persistence proof remain open.
+- FACT: Current macOS profile code retains the selected store for each view at `crates/keld-wv/src/wkwebview/macos_profile.rs:298` and verifies its persistence at line 322. Existing clean shutdown at line 386 is not selective-clear support. Selective clear needs a separate live operation and shutdown barrier.
 - FACT: Electron v44.4.5 [partition and default-session docs][sessions] bind the empty partition to the default. Its [storage method][storage] accepts storages and a single origin. [clearData][data] uses separate names and filtering rules.
 - FACT: Electron clearData documents registrable-domain deletion for cookies when filtering by origins. Other storage matching can depend on top-level site, origin and third-party context.
 - FACT: The [public WK record][record] groups website data by domain using the public suffix list. The [store API][store] removes selected types for records or after a date.
