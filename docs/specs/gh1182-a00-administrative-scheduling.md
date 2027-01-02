@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1182
 - Owner: GYLDLAB (KELD maintainers)
-- Updated: 2026-11-28
-- Pin: 2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a
+- Updated: 2027-01-02
+- Pin: 30e640cfe5234cd9ff434abbcce7ab09e0ff6f85
 
 ## 1. Goal & non-goals
 
@@ -16,19 +16,21 @@ Do not credit V3, A24, final CI, or any of the ten authentic workflows.
 
 - FACT: The [N7 council handoff](https://github.com/gyldlab/keld/issues/1182#issuecomment-7153099684) says “It keeps two separate predicates:” (retrieved 2026-11-27). These are baseline eligibility and launch admissibility, not policy approval.
 - FACT: The [historical evidence search](https://github.com/gyldlab/keld/issues/1182#issuecomment-7227592989) records “N2 normal authorized old-logon lifecycle and N3 correlated terminal/new identity evidence” (retrieved 2026-11-27). It also records the retained council revision’s N5 ordering.
-  The retained `round2-kel53-revision.md` SHA-256 is `36aec1c8de5ee3cf8a8f27cb243a8cbb8d341b31635f050ecea78f3b49229c0a`. These are program predicates, not numbered clauses in KEL-53.
-- FACT: KEL-96 retains Host startup and lifecycle ownership. See §4.4 `docs/specs/kel96-no-flag-host-boot.md:360@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a` and T4 `docs/specs/kel96-no-flag-host-boot.md:651@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
-  Its exact-object dev-stage sentinel remains unchanged: `docs/specs/kel96-no-flag-host-boot.md:543@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
-- FACT: KEL-135 retains exclusive leases and marker-validated Host scavenging. See `docs/specs/kel135-persistent-profile-identity.md:457@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
-- FACT: KEL-102 retains authenticated dispatch, quiescing, and revocation. See `docs/specs/kel102-host-guard-enforcement.md:522@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a` and `docs/specs/kel102-host-guard-enforcement.md:578@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
-- FACT: KEL-53 Machine-UAC owner-loss retirement requires independent writer exclusion and exact logon retirement. See `docs/specs/kel53-full-package-activation.md:1243@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
+  The search names the retained file `round2-kel53-revision.md` but gives no digest. Its SHA-256 is recorded as `36aec1c8de5ee3cf8a8f27cb243a8cbb8d341b31635f050ecea78f3b49229c0a`.
+  A [later check on the machine](https://github.com/gyldlab/keld/pull/1604#issuecomment-7235820946) says the record “matches its stated SHA-256” (retrieved 2027-01-02). These are program predicates, not numbered clauses in KEL-53.
+- FACT: KEL-96 retains Host startup and lifecycle ownership. See §4.4 `docs/specs/kel96-no-flag-host-boot.md:360@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` and T4 `docs/specs/kel96-no-flag-host-boot.md:651@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
+  Its exact-object dev-stage sentinel remains unchanged: `docs/specs/kel96-no-flag-host-boot.md:543@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
+- FACT: KEL-135 retains exclusive leases and marker-validated Host scavenging. See `docs/specs/kel135-persistent-profile-identity.md:457@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
+- FACT: KEL-102 retains authenticated dispatch, quiescing, and revocation. See `docs/specs/kel102-host-guard-enforcement.md:522@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` and `docs/specs/kel102-host-guard-enforcement.md:578@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
+- FACT: KEL-53 Machine-UAC owner-loss retirement requires independent writer exclusion and exact logon retirement. See `docs/specs/kel53-full-package-activation.md:1243@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
   The pinned clause identifies exact-content approval as pending. It governs MachineUacDirect. This proposal does not apply to an activation or update.
-- FACT: GH-1188 retains normal browser release evidence. See A10 `docs/specs/gh1188-windows-window-adapter.md:955@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`, A24 `docs/specs/gh1188-windows-window-adapter.md:969@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a` and D8 `docs/specs/gh1188-windows-window-adapter.md:1044@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
+- FACT: GH-1188 retains normal browser release evidence. See A10 `docs/specs/gh1188-windows-window-adapter.md:947@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`, A24 `docs/specs/gh1188-windows-window-adapter.md:961@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` and D8 `docs/specs/gh1188-windows-window-adapter.md:1036@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
 - FACT: Open tracker [GH-1187](https://github.com/gyldlab/keld/issues/1187) requires “actual Windows primary-role explicit profile admission” and descendant custody (retrieved 2026-11-28).
 - FACT: Open tracker [GH-1183](https://github.com/gyldlab/keld/issues/1183) states “Native OS acceptance remains **BLOCKED** until a verified Windows operator runs it.” (retrieved 2026-11-28). These tracker requirements are not approved specifications.
 - FACT: GH-499 owns the B2 identity check. The [exact Host identity review packet](https://github.com/gyldlab/keld/issues/499#issuecomment-7210114330) says “A qualified new Host image needs a reviewed identity binding followed by rebuilt CLI and native qualification.” (retrieved 2026-11-27).
 - FACT: The [P6 physical preflight](https://github.com/gyldlab/keld/issues/1182#issuecomment-7226623191) pins the reviewed combined driver and replay evidence. It says “These checks establish present empty-state and byte custody, not N2/N3 lifecycle acceptance.” (retrieved 2026-11-27). It does not admit launch.
-- FACT: `MAINTAINERS.md:20@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a` and `docs/agents/spec-template.md:8@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a` require independent review and human sign-off.
+- FACT: `MAINTAINERS.md:20@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` and `docs/agents/spec-template.md:8@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` set the review rule and the approval gate.
+  A change normally needs approval from another maintainer. Implementation may start only at `approved`, which needs human sign-off.
 
 ## 3. Acceptance criteria
 
@@ -38,9 +40,9 @@ Do not credit V3, A24, final CI, or any of the ten authentic workflows.
 - **When:** An independent verifier checks the bound evidence and records its limits.
 - **Then:** The baseline can become eligible only if all D-2 checks pass. Missing, inaccessible, contradictory, or stale required evidence leaves it on HOLD.
 - **Negative control:**
-  - **Single fault:** Substitute a name-only process list for exact custody reconciliation.
+  - **Single fault:** Make the verifier accept a name-only process list for exact custody reconciliation.
   - **At-risk precondition:** Every other baseline check passes.
-  - **Expected RED:** No eligible baseline receipt is issued.
+  - **Expected RED:** The faulty verifier issues an eligible receipt. The test requires HOLD, so it fails.
 
 ### AC-2: The ordinary lifecycle path is unchanged
 
@@ -50,7 +52,7 @@ Do not credit V3, A24, final CI, or any of the ten authentic workflows.
 - **Negative control:**
   - **Single fault:** Map the administrative baseline receipt to ordinary N3.
   - **At-risk precondition:** Use a valid administrative receipt with no ordinary retirement evidence.
-  - **Expected RED:** The ordinary acceptance evaluator rejects the attempted PASS.
+  - **Expected RED:** The faulty evaluator records an N3 PASS. The test requires no PASS, so it fails.
 
 ### AC-3: Baseline eligibility does not admit launch
 
@@ -60,7 +62,7 @@ Do not credit V3, A24, final CI, or any of the ten authentic workflows.
 - **Negative control:**
   - **Single fault:** Omit the exclusive slot check.
   - **At-risk precondition:** Use a valid baseline and unspent key. W08, B2, exact preflight and a fresh seal otherwise pass.
-  - **Expected RED:** The nonlaunching test observes an allowed admission decision during a conflicting slot. An independent witness verifies zero real spawns.
+  - **Expected RED:** The faulty admission allows the request during a conflicting slot, so the nonlaunching test fails. An independent witness still verifies zero real spawns.
 
 ## 4. Design
 
@@ -198,7 +200,9 @@ None. Scheduling evidence only.
 - **Status:** open
 - **Owner:** Existing P6 owner, with the W08, B2 and K10 slot owners.
 - **Impact:** Current evidence does not prove all D-2 facts or admit execution.
-- **Check:** Reconcile the boot observation difference in E-1. Verify D-2 after T-1. Verify each D-3 gate. Preserve the ordinary acceptance contract.
+  FACT: The [B2 reconciliation](https://github.com/gyldlab/keld/issues/1182#issuecomment-7534500031) found no retained Host that matches the pinned Host digest (retrieved 2027-01-02). The D-3 identity gate cannot pass until an owner resolves this.
+- **Check:** First confirm that the boot and logon in E-1 still exist. The last recorded readback is from 2026-11-28. If either one is gone, D-2 item 1 refuses this recovery.
+  Reconcile the boot observation difference in E-1. Verify D-2 after T-1. Verify each D-3 gate. Preserve the ordinary acceptance contract.
 
 ### B-3: Actual nonlaunching test surface
 
