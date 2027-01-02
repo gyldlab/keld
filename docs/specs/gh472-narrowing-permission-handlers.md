@@ -26,7 +26,7 @@ Non-goals:
 - `crates/keld-wv/src/media.rs:1` and `crates/keld-wv/AGENTS.md` own the engine media boundary.
 - [Mapping owner GH-505](https://github.com/gyldlab/keld/issues/505).
 - `docs/specs/gh594-window-web-grants.md` is the draft for per-window camera and microphone grants.
-- [Default Session draft](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md). It is not on main.
+- Default Session draft: `docs/specs/gh474-session-profile-clear.md`.
 - [Electron Session oracle](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/session.md).
 - [Electron security guide](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/tutorial/security.md).
 

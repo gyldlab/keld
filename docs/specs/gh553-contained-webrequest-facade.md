@@ -28,7 +28,7 @@ Non-goals:
 - `packages/@keld/electron/src/session.ts:73` holds the admission and registration code.
 - `docs/architecture/03-security.md` and `docs/architecture/04-electron-compat.md`.
 - `docs/specs/gh553-empty-stylesheet-policy.md` adds the second selector, `original-editor-offline-empty-style`.
-- [Default Session draft](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md). It is not on main.
+- Default Session draft: `docs/specs/gh474-session-profile-clear.md`.
 - [Containment resource draft](https://github.com/gyldlab/keld/blob/8e8ec354f03e01b15a043d74a361e263967ef496/docs/specs/gh473-macos-resource-origin.md). It is not on main.
 - [Initial D1 adoption](https://github.com/gyldlab/keld/issues/553#issuecomment-6561125416).
 - [Scoped selector and pairing adoption](https://github.com/gyldlab/keld/issues/553#issuecomment-6561790580).

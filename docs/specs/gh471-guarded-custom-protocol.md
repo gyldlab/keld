@@ -28,7 +28,7 @@ Non-goals:
 - `docs/architecture/05-webview-and-native.md:28` sketches `register_scheme`. `crates/keld-wv/src/engine.rs:8` omits it from v0.
 - [Resource adapter draft](https://github.com/gyldlab/keld/blob/8e8ec354f03e01b15a043d74a361e263967ef496/docs/specs/gh473-macos-resource-origin.md). It is not on main.
 - [Fixed scheme reservation](https://github.com/gyldlab/keld/issues/471#issuecomment-6396933045).
-- [Default Session draft](https://github.com/gyldlab/keld/blob/ffdbb828d36b40718f99d7b823830b924c120123/docs/specs/gh474-session-profile-clear.md). It is not on main.
+- Default Session draft: `docs/specs/gh474-session-profile-clear.md`.
 - `docs/specs/kel130-retained-filesystem.md` owns the retained filesystem broker.
 - [Electron protocol oracle](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/protocol.md).
 - [Original Zettlr producer](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/app/util/custom-protocols.ts).
