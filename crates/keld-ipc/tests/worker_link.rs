@@ -25,7 +25,11 @@
 //! platform difference is an explicit per-OS expectation that cites its OS
 //! fact, never a skip.
 #![cfg(any(unix, windows))]
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are the assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are the assertion oracles"
+)]
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -185,6 +189,22 @@ impl Role {
         self.collect(status)
     }
 
+    /// Observes a role report without losing it from final diagnostics.
+    fn wait_for_report(&mut self, expected: &str, timeout: Duration) {
+        let started = Instant::now();
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(timeout.saturating_sub(started.elapsed()))
+                .unwrap_or_else(|err| panic!("waiting for {expected}: {err}; saw {:?}", self.seen));
+            let matched = line == expected;
+            self.seen.push(line);
+            if matched {
+                return;
+            }
+        }
+    }
+
     /// Writes one line to the role's stdin: the host's observable "go" for a
     /// role that must outlive a host-side observation.
     fn release(&mut self) {
@@ -254,10 +274,20 @@ fn start_with_link(scenario: &str) -> (BootstrapStream, Role, String) {
             panic!("role did not authenticate: {}", output.diagnostics());
         }
     };
+    #[cfg(unix)]
+    if scenario == "second-link" {
+        let (endpoint, _) = keld_ipc::parse_app_link(&link).expect("parse the role's app link");
+        let metadata = std::fs::symlink_metadata(endpoint);
+        assert!(
+            matches!(metadata, Err(ref error) if error.kind() == std::io::ErrorKind::NotFound),
+            "admission must remove the locator before listener drop: {metadata:?}"
+        );
+    }
     peer_fact(
         stream.set_app_link_deadlines(Some(APP_LINK_IO_DEADLINE)),
         "host app-link deadlines",
     );
+    drop(listener);
     (stream, role, link)
 }
 
@@ -293,6 +323,10 @@ fn write_arm_b_load(
             let start = *paced_from.get_or_insert_with(Instant::now);
             let due = start + ARM_B_PACE * (seq - ARM_B_BURST);
             if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                #[allow(
+                    clippy::disallowed_methods,
+                    reason = "paces frames at the rate under test"
+                )]
                 thread::sleep(wait);
             }
         }
@@ -594,6 +628,36 @@ fn mirror_values(scenario: &str, reentrant: bool, duplicate: bool) {
     }
 }
 
+/// Main consumer completion cannot impersonate physical read-counter release.
+#[test]
+fn event_receipt_follows_physical_ring_release_after_reentrant_call() {
+    let (mut stream, mut role) = start("after-ring-release");
+    long_reads(&stream);
+    let first = read_call_named(&mut stream, "after-ring");
+    host_event(&mut stream, 0, 8);
+    let nested = read_call_named(&mut stream, "ring-nested");
+    // The blocking reply uses its separate slot, not the event ring.
+    host_reply(&mut stream, nested, b"nested-reply");
+    // Keep the ordinary reply out of the ring until the EVENT has been measured.
+    role.wait_for_report("KELD_WL ring-bytes-released=24", Duration::from_secs(10));
+    host_reply(&mut stream, first, b"first-reply");
+    let healthy = read_call_named(&mut stream, "ring-healthy");
+    host_reply(&mut stream, healthy, b"healthy-reply");
+    expect_report(
+        &role.finish(),
+        &[
+            ("ring-before-receipt", "0"),
+            ("ring-after-receipt", "1"),
+            ("ring-bytes-released", "24"),
+            ("ring-dispatch-count", "1"),
+            ("ring-first", "first-reply"),
+            ("ring-nested", "nested-reply"),
+            ("ring-healthy", "healthy-reply"),
+            ("done", "true"),
+        ],
+    );
+}
+
 /// One decode per record; exact object identity and captured source receiver.
 #[test]
 fn mirror_decodes_once_and_dispatches_the_exact_applied_object() {
@@ -786,6 +850,32 @@ fn criterion5_close_without_err_throws_022_and_keeps_prior_records() {
             ("close-events", "3"),
             ("close-in-order", "true"),
             ("later-code", "KELD-IPC-022"),
+            ("done", "true"),
+        ],
+    );
+}
+
+/// GH-1095 AT-B2 and AT-B1 (spec §4.5, criterion 9): `WorkerLink.call`
+/// rejects with `KELD-IPC-022` both for a CALL the host read before it
+/// closed the link and for a call made after that end, which the role
+/// refuses before posting. The same code covers "the host read it" and
+/// "never sent", so it is outcome unknown. Control: a REPLY published before
+/// the close settles the call with that reply instead
+/// (`review_reply_published_before_the_close_wins`).
+#[test]
+fn gh1095_ipc_022_is_one_code_for_a_read_call_and_an_unsent_call() {
+    let (mut stream, role) = start("gh1095-unknown-after-end");
+    read_call_named(&mut stream, "pending-at-close");
+    stream.shutdown_app_link().expect("host closes the link");
+    drop(stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("pending-code", "KELD-IPC-022"),
+            ("pending-returned", "false"),
+            ("after-end-code", "KELD-IPC-022"),
+            ("after-end-returned", "false"),
             ("done", "true"),
         ],
     );
@@ -1010,14 +1100,109 @@ fn criterion10_record_bound_overflow_fails_closed_with_026() {
     overflow("overflow-records", 20, "8");
 }
 
+fn compat_event(stream: &mut BootstrapStream, seq: u32, len: usize) {
+    host_write(
+        stream,
+        FrameKind::Event,
+        keld_ipc::channel_table::COMPAT_CONTROL.id(),
+        CorrelationId(0),
+        &seq_payload(seq, len),
+    );
+}
+
+/// GH-545: the largest compat EVENT, eight times the ring, arrives whole and in
+/// order between ordinary EVENTs, and costs the ring only its header.
+#[test]
+fn document_sized_event_keeps_order_beside_a_default_ring() {
+    let maximum = keld_ipc::compat_control::COMPAT_DATA_FRAME_BYTES;
+    let (mut stream, role) = start("detached-event");
+    long_reads(&stream);
+    let call = read_call_named(&mut stream, "detached");
+    host_event(&mut stream, 0, 8);
+    compat_event(&mut stream, 1, maximum);
+    host_event(&mut stream, 2, 8);
+    compat_event(&mut stream, 3, 65_536);
+    host_reply(&mut stream, call, b"ok");
+    let again = read_call_named(&mut stream, "again");
+    compat_event(&mut stream, 4, maximum);
+    host_reply(&mut stream, again, b"ok");
+    let output = role.finish();
+    // Five records: two 8-byte events, a bare header, 64 KiB inline, "ok".
+    let ring = (5 * 16 + 8 + 8 + 65_536 + 2).to_string();
+    expect_report(
+        &output,
+        &[
+            ("detached-1-bytes", maximum.to_string().as_str()),
+            ("detached-3-bytes", "65536"),
+            ("detached-ring", ring.as_str()),
+            ("detached-applied", "1,3,4"),
+            ("detached-early", "4"),
+            ("detached-4-bytes", maximum.to_string().as_str()),
+            ("detached-exact", "true"),
+            ("detached-events", "5"),
+            ("detached-in-order", "true"),
+            ("done", "true"),
+        ],
+    );
+}
+
+/// GH-545: a released document must not look unreleased once the ring counters
+/// have moved half their range past it.
+#[test]
+fn a_document_after_two_gib_of_ring_traffic_is_still_admitted() {
+    let (mut stream, role) = start("detached-wrap");
+    long_reads(&stream);
+    let first = read_call_named(&mut stream, "first");
+    compat_event(&mut stream, 0, 65_537);
+    host_reply(&mut stream, first, b"ok");
+    let between = read_call_named(&mut stream, "between");
+    host_event(&mut stream, 1, 8);
+    host_reply(&mut stream, between, b"ok");
+    let second = read_call_named(&mut stream, "second");
+    compat_event(&mut stream, 2, 65_537);
+    host_reply(&mut stream, second, b"ok");
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("detached-events", "3"),
+            ("detached-in-order", "true"),
+            ("done", "true"),
+        ],
+    );
+}
+
+/// GH-545: a second document before the first is released fails closed, so the
+/// memory beside the ring is one document, not one per free record.
+#[test]
+fn second_unreleased_document_fails_closed_with_026() {
+    let (mut stream, role) = start("detached-second");
+    long_reads(&stream);
+    read_call_named(&mut stream, "detached");
+    compat_event(&mut stream, 0, 65_537);
+    compat_event(&mut stream, 1, 65_537);
+    read_until_link_loss(&mut stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("call-code", "KELD-IPC-026"),
+            ("detached-events", "1"),
+            ("detached-0-bytes", "65537"),
+            ("done", "true"),
+        ],
+    );
+}
+
 /// Criterion 11: a second `open` in the realm is `KELD-IPC-005` before any
 /// connect; a second connect to the consumed locator is refused by the OS;
 /// the first link keeps working.
 ///
 /// The role-visible code, `KELD-IPC-005` for the second `open`, is asserted
 /// on every OS. How the OS refuses the second connect is per OS (#528 T5):
-/// - Unix: the bootstrap listener unlinks its one-use socket path once it
-///   has accepted, so the role's second connect fails at once with `ENOENT`.
+/// - Unix: the role can attempt the second connect while the listener is
+///   closing, so the OS refuses with `ENOENT` or `ECONNREFUSED`. After host
+///   admission completes, the locator must be unlinked and return `NotFound`.
 /// - Windows: the pipe has one instance (`nMaxInstances` is 1), and that
 ///   instance is the connected first link. So `CreateFileW` refuses any other
 ///   client at once with `ERROR_PIPE_BUSY` (231). The host opens the pipe
@@ -1044,25 +1229,38 @@ fn criterion11_second_open_and_second_connect_are_refused() {
             .expect_err("the consumed pipe must refuse a second client");
         assert_eq!(refused.raw_os_error(), Some(ERROR_PIPE_BUSY), "{refused}");
     }
-    #[cfg(not(windows))]
-    let _ = link;
+    #[cfg(unix)]
+    {
+        let (endpoint, _) = keld_ipc::parse_app_link(&link).expect("parse the role's app link");
+        let error = std::os::unix::net::UnixStream::connect(endpoint)
+            .expect_err("the admitted locator must be unlinked");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+    }
     let call = read_call_named(&mut stream, "still-up");
     host_reply(&mut stream, call, b"first-link-up");
     let output = role.finish();
-    let mut expected = vec![
+    let expected = [
         ("second-open", "KELD-IPC-005"),
         ("first-link", "first-link-up"),
         ("done", "true"),
     ];
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         assert!(
             !output.report().contains_key("second-connect"),
             "the Windows role makes no raw second connect: {}",
             output.diagnostics()
         );
-    } else {
-        expected.push(("second-connect", "refused:ENOENT"));
     }
+    #[cfg(unix)]
+    assert!(
+        matches!(
+            output.report().get("second-connect").map(String::as_str),
+            Some("refused:ENOENT" | "refused:ECONNREFUSED")
+        ),
+        "second-connect: {}",
+        output.diagnostics()
+    );
     expect_report(&output, &expected);
 }
 
@@ -1303,6 +1501,26 @@ fn criterion18_blocking_reply_uses_its_slot_when_the_ring_is_full() {
     );
 }
 
+/// GH-1710: the Worker heartbeat runs only while main is parked in a call.
+#[test]
+fn an_idle_worker_link_has_no_heartbeat() {
+    let (mut stream, role) = start("heartbeat-only-while-parked");
+    long_reads(&stream);
+    let _held = read_call_named(&mut stream, "held");
+    read_until_link_loss(&mut stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("before-call", "0"),
+            ("call-code", "KELD-IPC-006"),
+            ("beats-while-parked", "true"),
+            ("after-call", "0"),
+            ("done", "true"),
+        ],
+    );
+}
+
 /// Criterion 18: a blocking REPLY of `replyBytes + 1` payload bytes fails closed.
 #[test]
 fn criterion18_oversize_blocking_reply_fails_closed_with_026() {
@@ -1333,6 +1551,10 @@ fn claim_stall(reply_delay: Duration) {
     let call = read_call_named(&mut stream, "stall");
     // Artificial host delay (load shaping): the late-round-trip arm proves
     // that no assertion depends on the deadline outrunning the reply.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"stalled-reply");
     let output = role.finish();
@@ -1416,6 +1638,9 @@ fn criterion20_outbound_frames_keep_send_order() {
     expect_report(
         &output,
         &[
+            ("oversized-sendEvent", "true"),
+            ("oversized-call", "true"),
+            ("oversized-callBlocking", "true"),
             ("c2", "r2"),
             ("w-bytes-delta", "0"),
             ("w-recs-delta", "0"),
@@ -1578,6 +1803,10 @@ fn claim_skip_publish(reply_delay: Duration) {
     long_reads(&stream);
     let call = read_call_named(&mut stream, "skip");
     // Artificial host delay (load shaping), as in `claim_stall`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"never-published");
     read_until_link_loss(&mut stream);
@@ -1617,6 +1846,10 @@ fn claim_step_throw(reply_delay: Duration) {
     long_reads(&stream);
     let call = read_call_named(&mut stream, "claim-throw");
     // Artificial host delay (load shaping), as in `claim_stall`.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "artificial host delay shapes load; no assertion waits on it"
+    )]
     thread::sleep(reply_delay);
     host_reply(&mut stream, call, b"claimed");
     read_until_link_loss(&mut stream);
@@ -1875,6 +2108,10 @@ fn expiry_during_park_keeps_a_retained_reply() {
     host_reply(&mut stream, early, b"early-reply");
     // Load shaping, not synchronization: keep the park longer than the async
     // call's 200 ms deadline. The role asserts that precondition itself.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "load shaping: the park must outlast the call deadline"
+    )]
     thread::sleep(Duration::from_millis(600));
     host_reply(&mut stream, park, b"park-reply");
     let output = role.finish();
@@ -1922,6 +2159,10 @@ fn expiry_after_the_link_ended_rejects_with_the_recorded_code() {
     read_call_named(&mut stream, "long-park");
     // Load shaping, not synchronization: keep the park past the async call's
     // 200 ms deadline before the host closes without answering either call.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "load shaping: the park must outlast the call deadline"
+    )]
     thread::sleep(Duration::from_millis(600));
     stream.shutdown_app_link().expect("host closes the link");
     drop(stream);
@@ -1999,6 +2240,23 @@ fn source_replay(scenario: &str) -> (BootstrapStream, Role, keld_ipc::window::Wi
         subscribe,
         &encode(&LifecycleResponse::Subscribed).expect("Subscribed codec"),
     );
+    // Only the macOS Host supports the additional compat subscription.
+    #[cfg(target_os = "macos")]
+    {
+        let (compat_subscribe, bytes) = read_call(&mut stream);
+        assert_eq!(compat_subscribe.channel, LIFECYCLE_CHANNEL);
+        assert_eq!(
+            decode::<LifecycleRequest>(&bytes).expect("compat Subscribe codec"),
+            LifecycleRequest::Subscribe {
+                channel: keld_ipc::channel_table::COMPAT_CONTROL.wire_id()
+            }
+        );
+        host_reply(
+            &mut stream,
+            compat_subscribe,
+            &encode(&LifecycleResponse::Subscribed).expect("compat Subscribed codec"),
+        );
+    }
     (stream, role, window)
 }
 
@@ -2081,6 +2339,56 @@ fn source_nested_destroy_keeps_each_terminal_until_its_own_throwing_dispatch() {
             ),
             ("ordinary-callback-root", "true"),
             ("callback-throws", "1"),
+            ("done", "true"),
+        ],
+    );
+}
+
+#[test]
+fn native_file_open_wake_is_hook_free_and_dispatches_only_the_original_intent() {
+    use keld_ipc::codec::{decode, encode};
+    use keld_ipc::lifecycle::LifecycleEvent;
+    use keld_ipc::window::{WindowRequest, WindowResponse};
+    let (mut stream, role, window) = source_replay("source-native-file-open");
+    for (maximized, path) in [
+        (true, "/private/tmp/é/demo.drawio"),
+        (false, "/private/tmp/../escape"),
+    ] {
+        let (fence, bytes) = read_call(&mut stream);
+        assert_eq!(fence.channel, keld_ipc::channel_table::WINDOW.id());
+        assert_eq!(
+            decode::<WindowRequest>(&bytes).expect("fence codec"),
+            WindowRequest::SetMaximized { window, maximized }
+        );
+        // Serde validates path grammar on decode, not encode. The second
+        // frame deliberately represents a malformed peer event.
+        host_write(
+            &mut stream,
+            FrameKind::Event,
+            LIFECYCLE_CHANNEL,
+            CorrelationId(0),
+            &encode(&LifecycleEvent::OpenFileRequested {
+                path: path.to_owned(),
+            })
+            .expect("lifecycle wire codec"),
+        );
+        host_reply(
+            &mut stream,
+            fence,
+            &encode(&WindowResponse::Accepted).expect("fence reply codec"),
+        );
+    }
+    read_until_link_loss(&mut stream);
+    let output = role.finish();
+    expect_report(
+        &output,
+        &[
+            ("file-open", "1"),
+            ("wake-hooks", "0"),
+            ("forged", "0"),
+            ("quit", "0"),
+            ("last-window", "0"),
+            ("malformed", "KELD-IPC-003"),
             ("done", "true"),
         ],
     );
