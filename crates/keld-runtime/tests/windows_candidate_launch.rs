@@ -8,8 +8,15 @@
 //! Job accounting, the child's exit code and the claimant refusal class.
 
 #![cfg(windows)]
-#![allow(unsafe_code)] // isolated test-only token, handle-table and session observation with local ABI proofs
-#![allow(clippy::expect_used, clippy::panic)] // process fixture invariants must abort loudly
+#![allow(
+    unsafe_code,
+    reason = "isolated test-only token, handle-table and session observation with local ABI proofs"
+)]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "process fixture invariants must abort loudly"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 #[path = "support/windows_standard_handles.rs"]
@@ -143,8 +150,8 @@ fn the_candidate_inherits_no_handle_of_the_caller() {
         .open(system32().join("cmd.exe"))
         .expect("open an inheritable marker");
     let marker_value: HANDLE = marker.as_raw_handle().cast();
-    // SAFETY: the marker handle is live and owned here; only its inherit bit changes.
     assert_ne!(
+        // SAFETY: the marker handle is live and owned here; only its inherit bit changes.
         unsafe { SetHandleInformation(marker_value, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) },
         0,
         "make the marker inheritable: {}",
@@ -627,8 +634,8 @@ impl Report {
 /// the connected pipe reports.
 fn claimant_by_pid(process_id: u32) -> WindowsProcessPeer {
     let mut session_id = 0_u32;
-    // SAFETY: the PID names a live test-owned process; the output is writable.
     assert_ne!(
+        // SAFETY: the PID names a live test-owned process; the output is writable.
         unsafe { ProcessIdToSessionId(process_id, &raw mut session_id) },
         0,
         "query the claimant session: {}",
@@ -675,8 +682,8 @@ struct TokenFacts {
 impl TokenFacts {
     fn of(process: HANDLE) -> Self {
         let mut raw_token = std::ptr::null_mut();
-        // SAFETY: the process handle is live; the output receives one token handle.
         assert_ne!(
+            // SAFETY: the process handle is live; the output receives one token handle.
             unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut raw_token) },
             0,
             "open the process token: {}",
@@ -732,8 +739,8 @@ fn token_information(token: &OwnedHandle, class: i32) -> Vec<usize> {
             .expect("fits")
             .div_ceil(size_of::<usize>())
     ];
-    // SAFETY: the aligned storage has at least `bytes` writable bytes.
     assert_ne!(
+        // SAFETY: the aligned storage has at least `bytes` writable bytes.
         unsafe {
             GetTokenInformation(
                 token.as_raw_handle().cast(),

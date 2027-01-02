@@ -1,4 +1,5 @@
 //! Authenticated macOS guardian bootstrap and registration ownership.
+use super::generation_wire::write_launch;
 use super::process_group::validate_guardian_child_group;
 use super::{
     BootstrapAdmission, BootstrapListener, BootstrapRejection, BootstrapRejectionObserver, Child,
@@ -20,6 +21,18 @@ pub struct GuardianBootstrap {
     pub(super) liveness_writer: Option<ChildStdin>,
     pub(super) quit_ack_reader: Option<ChildStdout>,
     pub(super) registration: BootstrapListener,
+    pub(super) launch: Launch,
+}
+
+/// Where a Guardian gets its launch arguments from.
+#[derive(Debug)]
+pub(super) enum Launch {
+    /// From its command line.
+    CommandLine,
+    /// From the Host after registration, which has not chosen them yet.
+    Awaited,
+    /// From the Host after registration.
+    Chosen(Vec<String>),
 }
 
 impl GuardianBootstrap {
@@ -44,6 +57,28 @@ impl GuardianBootstrap {
     /// missing acknowledgment-pipe failure.
     pub fn spawn_supervised(mut command: Command) -> Result<Self, RuntimeError> {
         Self::spawn_inner(&mut command, true)
+    }
+
+    /// [`Self::spawn_supervised`] before the Host has checked its application.
+    ///
+    /// This Guardian must run
+    /// [`super::run_guarded_primary_awaiting_launch`]. It can use the time to
+    /// check the application itself, but it cannot start Bun before
+    /// [`Self::set_launch`] and registration. Dropping the bootstrap instead
+    /// kills it: it owns no child and no resource at that point.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same typed bootstrap failures as [`Self::spawn_supervised`].
+    pub fn spawn_awaiting_launch(mut command: Command) -> Result<Self, RuntimeError> {
+        let mut pending = Self::spawn_inner(&mut command, true)?;
+        pending.launch = Launch::Awaited;
+        Ok(pending)
+    }
+
+    /// Chooses the launch arguments that registration will hand over.
+    pub fn set_launch(&mut self, arguments: Vec<String>) {
+        self.launch = Launch::Chosen(arguments);
     }
 
     fn spawn_inner(command: &mut Command, supervised: bool) -> Result<Self, RuntimeError> {
@@ -109,6 +144,7 @@ impl GuardianBootstrap {
             liveness_writer: Some(liveness_writer),
             quit_ack_reader,
             registration,
+            launch: Launch::CommandLine,
         })
     }
 
@@ -232,6 +268,30 @@ impl GuardianBootstrap {
     ) -> Result<GuardedPrimary, RuntimeError> {
         self.register_guarded_primary_until_inner(
             deadline,
+            false,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    /// Requires the qualified primary's runtime facts before its bound handoff.
+    ///
+    /// The existing authenticated role admission consumes and acknowledges Init
+    /// before returning a generation. Select this only when the canonical preload
+    /// awaits that acknowledgment before application dependencies. Native UI
+    /// readiness and permission admission remain separate.
+    ///
+    /// # Errors
+    ///
+    /// Returns the existing registration errors, or a later generation admission
+    /// failure when runtime facts are missing, malformed or exceed their deadline.
+    pub fn register_guarded_primary_with_runtime_process_facts_until(
+        self,
+        deadline: Instant,
+    ) -> Result<GuardedPrimary, RuntimeError> {
+        self.register_guarded_primary_until_inner(
+            deadline,
+            true,
             #[cfg(test)]
             None,
         )
@@ -243,12 +303,13 @@ impl GuardianBootstrap {
         deadline: Instant,
         fence: super::generation_host::GenerationRegistrationFence,
     ) -> Result<GuardedPrimary, RuntimeError> {
-        self.register_guarded_primary_until_inner(deadline, Some(fence))
+        self.register_guarded_primary_until_inner(deadline, false, Some(fence))
     }
 
     fn register_guarded_primary_until_inner(
         mut self,
         deadline: Instant,
+        require_runtime_process_facts: bool,
         #[cfg(test)] registration_fence: Option<
             super::generation_host::GenerationRegistrationFence,
         >,
@@ -257,7 +318,7 @@ impl GuardianBootstrap {
             .registration
             .accept_authenticated_until(deadline, &NoopRegistrationObserver)
             .map_err(|source| lifecycle_error("macOS guardian registration admission", source));
-        let control = match admission {
+        let mut control = match admission {
             Ok(BootstrapAdmission::Authenticated(stream)) => stream,
             Ok(BootstrapAdmission::Cancelled) => {
                 return Err(self.reject_registration(lifecycle_error(
@@ -273,6 +334,18 @@ impl GuardianBootstrap {
             }
             Err(error) => return Err(self.reject_registration(error)),
         };
+        let handed_over = match &self.launch {
+            Launch::CommandLine => Ok(()),
+            Launch::Awaited => Err(lifecycle_error(
+                "macOS guardian launch hand-over",
+                io::Error::new(io::ErrorKind::InvalidInput, "no launch was chosen"),
+            )),
+            Launch::Chosen(arguments) => write_launch(&mut control, arguments),
+        };
+        if let Err(error) = handed_over {
+            drop(control);
+            return Err(self.reject_registration(error));
+        }
         let child = self.child.take().ok_or_else(|| {
             lifecycle_error(
                 "macOS guardian generation owner",
@@ -307,6 +380,7 @@ impl GuardianBootstrap {
             quit_ack_reader,
             control,
             deadline,
+            require_runtime_process_facts,
             #[cfg(test)]
             registration_fence,
         )
@@ -330,6 +404,11 @@ impl Drop for GuardianBootstrap {
         else {
             return;
         };
+        if !matches!(self.launch, Launch::CommandLine) {
+            // Without its launch arguments it has started nothing. Waiting for
+            // it to notice would only delay the Host's own refusal.
+            let _ = child.kill();
+        }
         drop(liveness_writer);
         let _ = reap_pending_guardian(&mut child);
     }
