@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1129
 - Owner: @0monish (specification coordination)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -20,8 +20,11 @@ Scope includes source demand, independent observation and the handoff to the Lin
 - FACT: #1159 `docs/specs/gh500-drawio-product-corpus-partitions.md:1@384ffa7cb52ff32afd993035a9434bd54c934ee2` defines the first macOS partitions. Linux inclusion requires its owner's review.
 - FACT: [#1406](https://github.com/gyldlab/keld/issues/1406) owns Linux installed packaging design. Its proposed installation path lacks Linux product qualification.
 - FACT: [#1124](https://github.com/gyldlab/keld/issues/1124) assigns Linux terminal proof here. #589 and #1183 own other platforms.
-- FACT (2026-12-30 reconciliation): The [GH-1125 Linux window adapter specification](https://github.com/gyldlab/keld/blob/9ad098959dd9c3c22a873b9de3b0af2e51772305/docs/specs/gh1125-linux-window-adapter.md) is approved and landed.
+- FACT: The [GH-1125 Linux window adapter specification](gh1125-linux-window-adapter.md) is approved and landed.
   This establishes the design only; [GH-1125](https://github.com/gyldlab/keld/issues/1125) remains open and Linux installed draw.io/X11/Wayland product qualification remains separate.
+- FACT: Main verifies the Linux no-flag Host on Wayland only. X11 is unverified (`docs/engineering/product-status.tsv:31`).
+- FACT: Main has no Linux facade window session (`docs/engineering/product-status.tsv:15`).
+- FACT: Main refuses an explicit security profile on Linux with KELD-CORE-034 (`crates/keld-core/src/app_session/profile_preflight.rs:92`).
 
 ### Pinned application trace
 
@@ -240,6 +243,7 @@ None. This proof tests correctness and attribution.
 - **Status:** open
 - **Owner:** #500/#587 for Linux partition and collector, #532/#566 for citations, #1125–#1128 and native family owners for demanded behavior.
 - **Impact:** A missing prerequisite blocks only operations that consume it. Missing trusted Host admission blocks every product success.
+  Linux facade windows and explicit Legacy admission are missing on main. Without them, draw.io cannot run on Keld.
 - **Check:** Name exact accepted artifacts for each exercised dependency. Demonstrate one admitted current-generation observation and one rejected stale observation.
 
 ### U-1: Linux execution
