@@ -180,3 +180,94 @@ fn malformed_or_wildcard_renderer_channel_declarations_never_become_permits() {
         Decision::Deny(DenyReason::ChannelForbidden { .. })
     ));
 }
+
+#[test]
+fn a_grant_of_one_window_is_refused_to_another_window() {
+    let manifest = parse_manifest(
+        r#"{"windows":{"editor":{"channels":["el:doc.open"]},"help":{"channels":["el:help.open"]}}}"#,
+    )
+    .expect("two windows");
+    for (window, channel, allowed) in [
+        ("editor", "doc.open", true),
+        ("editor", "help.open", false),
+        ("help", "help.open", true),
+        ("help", "doc.open", false),
+    ] {
+        let outcome = evaluate_query(
+            &manifest,
+            view(),
+            RendererChannelQuery {
+                channel,
+                current_window: manifest.window_channel_grants(window),
+            },
+        );
+        assert_eq!(
+            matches!(&outcome, Decision::Allow(_)),
+            allowed,
+            "{window} {channel}: {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn a_channel_name_is_compared_by_exact_bytes() {
+    let manifest = parse_manifest(r#"{"windows":{"editor":{"channels":["el:doc.open"]}}}"#)
+        .expect("one channel");
+    for channel in [
+        "Doc.open",
+        "doc%2Eopen",
+        " doc.open",
+        "doc.open ",
+        "doc.ope\u{43f}",
+    ] {
+        let outcome = evaluate_query(
+            &manifest,
+            view(),
+            RendererChannelQuery {
+                channel,
+                current_window: manifest.window_channel_grants("editor"),
+            },
+        );
+        assert!(
+            matches!(
+                &outcome,
+                Decision::Deny(DenyReason::ChannelForbidden { .. })
+            ),
+            "{channel:?}: {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn a_channel_name_has_at_most_256_utf8_bytes_and_no_control_character() {
+    let manifest = |topic: &str| {
+        let channels = [format!("el:{topic}")];
+        parse_manifest(
+            &serde_json::json!({ "windows": { "editor": { "channels": channels } } }).to_string(),
+        )
+    };
+    // The second name has 128 characters, but 256 bytes.
+    for topic in ["a".repeat(256), "\u{e9}".repeat(128)] {
+        let manifest = manifest(&topic).expect("256 bytes are allowed");
+        let outcome = evaluate_query(
+            &manifest,
+            view(),
+            RendererChannelQuery {
+                channel: &topic,
+                current_window: manifest.window_channel_grants("editor"),
+            },
+        );
+        assert!(matches!(&outcome, Decision::Allow(_)), "{outcome:?}");
+    }
+    for topic in [
+        "a".repeat(257),
+        "\u{e9}".repeat(128) + "a",
+        "open\0".to_owned(),
+        "open\u{1f}".to_owned(),
+        "open\u{7f}".to_owned(),
+        "open\u{80}".to_owned(),
+        "open\u{9f}".to_owned(),
+    ] {
+        assert!(manifest(&topic).is_err(), "{topic:?}");
+    }
+}
