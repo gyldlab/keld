@@ -109,12 +109,12 @@ fn revoke_racing_accepted_quit_does_not_join_on_the_guardian_owner() {
         .expect("Quit race tail");
     let (header, _) = keld_ipc::link::read_frame(&mut client).expect("Quit race reply");
     assert_eq!(header.corr, CorrelationId(81));
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("Quit race UI exit"),
         AppWindowCommand::Quit
-    );
+    ));
     router.shutdown().expect("Quit race router shutdown");
     guardian_thread.join().expect("Quit race guardian joins");
 }
@@ -155,8 +155,8 @@ fn renderer_dispatch_stop_does_not_depend_on_webview_sender_drop() {
     let (router, handle, _client, _owner_rx, _window_rx) = primary_echo_test_router();
     let (requests_tx, requests_rx) = mpsc::sync_channel(1);
     let (outcomes_tx, _outcomes_rx) = mpsc::channel();
-    let dispatch =
-        start_renderer_dispatch(requests_rx, outcomes_tx, handle).expect("renderer dispatch");
+    let dispatch = start_renderer_dispatch((requests_tx.clone(), requests_rx), outcomes_tx, handle)
+        .expect("renderer dispatch");
     let (done_tx, done_rx) = mpsc::channel();
     let joiner = std::thread::spawn(move || {
         let result = join_renderer_dispatch(dispatch);
@@ -173,6 +173,36 @@ fn renderer_dispatch_stop_does_not_depend_on_webview_sender_drop() {
         "renderer dispatch stop must not wait for WebKit to release its request sender"
     );
     router.shutdown().expect("renderer-stop router shutdown");
+}
+
+/// GH-1710: a blocking `read` lost about 1 of 160 of these wakes on macOS 26.7.3.
+#[test]
+#[cfg(target_os = "macos")]
+fn each_shutdown_of_the_link_and_each_stop_ends_a_wait_without_a_timer() {
+    use keld_ipc::link::AppLinkDeadlines as _;
+    for round in 0..3_000 {
+        let session = SessionShutdownState::new();
+        let stopped = session.reader_wake().expect("stop pipe");
+        let (reader, peer) = std::os::unix::net::UnixStream::pair().expect("link pair");
+        let writer = reader.try_clone().expect("writer clone");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let _ = entered_tx.send(());
+            let _ = done_tx.send(super::await_app_link(&reader, &stopped));
+        });
+        entered_rx.recv().expect("waiter entry");
+        match round % 3 {
+            0 => writer.shutdown_app_link().expect("local shutdown"),
+            1 => peer.shutdown_app_link().expect("peer shutdown"),
+            _ => session.stop_reader(),
+        }
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the wait did not end")
+            .expect("link wait");
+        waiter.join().expect("waiter");
+    }
 }
 
 #[test]
@@ -292,9 +322,11 @@ fn failed_primary_writes_retire_the_generation() {
         .begin_echo_call(&[0x14, 0x02])
         .expect_err("renderer Call write must fail");
     assert!(
-        error.to_string().contains("renderer Echo call write"),
-        "{error}"
+        matches!(&error, super::EchoCallRefusal::WriteFailed(source)
+            if source.to_string().contains("renderer Echo call write")),
+        "{error:?}"
     );
+    assert_eq!(error.renderer_error().0, "KELD-WV-013");
     assert!(
         echo_handle
             .current
@@ -342,9 +374,9 @@ fn second_host_echo_call_is_busy_until_the_first_reply_retires() {
     let second = handle
         .begin_echo_call(&[4, 5])
         .expect_err("second Echo call must fail busy");
-    assert!(
-        second.to_string().contains("already pending"),
-        "unexpected busy error: {second}"
+    assert_eq!(
+        second.renderer_error(),
+        ("KELD-WV-011", "another application call is already pending")
     );
 
     write_frame(
@@ -407,12 +439,12 @@ fn wrong_correlation_cannot_complete_host_echo_waiter() {
         terminal.to_string().contains("primary reader"),
         "unexpected waiter failure: {terminal}"
     );
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("protocol failure wakes UI"),
         AppWindowCommand::Fatal
-    );
+    ));
     assert!(
         router.shutdown().is_err(),
         "wrong correlation must remain a router/session failure"
@@ -439,12 +471,12 @@ fn app_link_disconnect_terminalizes_pending_echo_and_fresh_session_still_works()
         terminal.to_string().contains("primary reader"),
         "unexpected disconnect terminal outcome: {terminal}"
     );
-    assert_eq!(
+    assert!(matches!(
         window_rx
             .recv_timeout(Duration::from_secs(2))
             .expect("disconnect wakes the fatal UI path"),
         AppWindowCommand::Fatal
-    );
+    ));
     assert!(
         router.shutdown().is_err(),
         "the failed reader remains a session failure"
@@ -476,4 +508,70 @@ fn app_link_disconnect_terminalizes_pending_echo_and_fresh_session_still_works()
         PrimaryEchoReply::Err(error) => panic!("unexpected fresh Echo Err: {error}"),
     }
     fresh_router.shutdown().expect("fresh router shutdown");
+}
+
+/// The code the page gets for a dispatched call, through the production waiter.
+#[cfg(target_os = "macos")]
+fn dispatched_code(call: &PrimaryEchoCall) -> String {
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    match super::wait_renderer_echo_outcome(call, &stop, keld_wv::WebviewId(1), 1, 1) {
+        Some(super::RendererBridgeOutcome::Error { code, .. }) => code,
+        other => panic!("expected a renderer error, got {other:?}"),
+    }
+}
+
+/// GH-1095 S8: no admitted generation means no write, the one proof of WV-012.
+#[test]
+#[cfg(target_os = "macos")]
+fn call_without_an_admitted_generation_is_not_dispatched() {
+    use std::io::Read as _;
+
+    let (router, handle, mut client, _owner_rx, _window_rx) = primary_echo_test_router();
+    handle.retire_generation(1).expect("revoke G1");
+    let refusal = handle
+        .begin_echo_call(&[1])
+        .expect_err("no admitted generation");
+    assert_eq!(refusal.renderer_error().0, "KELD-WV-012");
+    let mut received = Vec::new();
+    client.read_to_end(&mut received).expect("link closed");
+    assert_eq!(received, Vec::<u8>::new(), "a refused call reached Bun");
+    router.shutdown().expect("router shutdown");
+}
+
+/// GH-1095 S10 and S10b: after the write, a lost link and a Bun answer that
+/// claims a host code are both outcome unknown; other Bun codes pass through.
+#[test]
+#[cfg(target_os = "macos")]
+fn dispatched_call_is_never_reported_as_unsent() {
+    use keld_ipc::link::{read_frame, write_frame};
+
+    let (router, handle, client, _owner_rx, _window_rx) = primary_echo_test_router();
+    let call = handle.begin_echo_call(&[1]).expect("Echo call");
+    drop(client);
+    assert_eq!(dispatched_code(&call), "KELD-WV-013");
+    drop(router.shutdown());
+
+    for (from_bun, to_page) in [
+        ("KELD-WV-012", "KELD-WV-013"),
+        ("KELD-API-002", "KELD-API-002"),
+    ] {
+        let (router, handle, mut client, _owner_rx, _window_rx) = primary_echo_test_router();
+        let call = handle.begin_echo_call(&[1]).expect("Echo call");
+        let (header, _) = read_frame(&mut client).expect("CALL frame");
+        let error = super::CallError {
+            code: from_bun.to_owned(),
+            message: from_bun.to_owned(),
+        };
+        write_frame(
+            &mut client,
+            FrameKind::Err,
+            0,
+            ECHO_CHANNEL,
+            header.corr,
+            &super::encode(&error).expect("encode CallError"),
+        )
+        .expect("Bun ERR");
+        assert_eq!(dispatched_code(&call), to_page);
+        router.shutdown().expect("router shutdown");
+    }
 }

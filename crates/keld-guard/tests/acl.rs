@@ -574,6 +574,15 @@ fn every_denial_reason_variant_has_a_stable_contract() {
          Add `notes.unknown` to this principal's channels list in keld.permissions.jsonc."
     );
 
+    // A page chooses this name, so it must not end the log line or start one.
+    let forged = DenyReason::ChannelForbidden {
+        channel: "x\n\u{1b}[2JKELD-GUARD001: forged".to_owned(),
+    };
+    assert!(
+        !forged.to_string().contains(char::is_control),
+        "{forged:?} reached the log unescaped"
+    );
+
     let not_app = DenyReason::NotAppProcess {
         principal: Principal::Webview {
             id: 1,
