@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-1182
 - Owner: GYLDLAB (KELD specification owners)
-- Updated: 2026-12-10
-- Pin: 2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a
+- Updated: 2027-01-02
+- Pin: 30e640cfe5234cd9ff434abbcce7ab09e0ff6f85
 
 ## 1. Goal & non-goals
 
@@ -21,16 +21,18 @@ Non-goals:
 
 ## 2. Spec refs
 
-- FACT: KEL-96 assigns the shipping Host ownership of the UI event loop, windows, authenticated app-link, and supervised Bun lifecycle. Its approved lifecycle requires Ready after authenticated HELLO and native readiness. Source: `docs/specs/kel96-no-flag-host-boot.md:10-16,153-164,188-194@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
-- FACT: KEL-102 owns one immutable host-session policy snapshot and the sole production Guard evaluation and privileged dispatch boundary. Source: `docs/specs/kel102-host-guard-enforcement.md:84-90,212-218@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
-- FACT: Architecture 02 binds lifecycle traffic to an authenticated generation. A replacement receives Ready only after fresh HELLO. The old endpoint is revoked before successor acceptance. Source: `docs/architecture/02-ipc.md:169-176@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
-- FACT: Architecture 02 defines the existing lifecycle channel and its I/O deadlines. It does not select a W08 diagnostic receiver. Source: `docs/architecture/02-ipc.md:314-331@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
+- FACT: KEL-96 assigns the shipping Host ownership of the UI event loop, windows, authenticated app-link, and supervised Bun lifecycle. Its approved lifecycle requires Ready after authenticated HELLO and native readiness. Source: `docs/specs/kel96-no-flag-host-boot.md:10-16,153-164,188-194@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
+- FACT: KEL-102 owns one immutable host-session policy snapshot and the sole production Guard evaluation and privileged dispatch boundary. Source: `docs/specs/kel102-host-guard-enforcement.md:84-90,212-218@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
+- FACT: Architecture 02 binds lifecycle traffic to an authenticated generation. A replacement receives Ready only after fresh HELLO. The old endpoint is revoked before successor acceptance. Source: `docs/architecture/02-ipc.md:172-180@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
+- FACT: Architecture 02 defines the existing lifecycle channel and its I/O deadlines. It does not select a W08 diagnostic receiver. Source: `docs/architecture/02-ipc.md:318-339@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
 - FACT: The prior P1 Host/Guard/independent council reviewed packet SHA-256 `202a39dae69e9c66cc64102e0edd1d9100113295236d7ad107a5e7682592208a`. Its decision selects a prospective logical reporter-to-receiver shape only.
   [KEL-102 decision](https://linear.app/gyldlab-keld/issue/KEL-102#comment-da02c3f9-0dd7-4178-a79f-f2e909339a3c), retrieved 2026-11-30: “This is not selection or admission of an actual native endpoint.”
 - FACT: The [KEL-96 review handoff](https://linear.app/gyldlab-keld/issue/KEL-96#comment-f986e989-9e40-4dd8-87af-0feaa2be5ffd), retrieved 2026-11-30, lists open implementation decisions:
   “actual collection interface and responsible owner, finite sampling lifetime/cadence, independent cutoff attribution, and consumer receipt mapping.”
   The KEL-102 decision above separately requires an independently qualified, attempt-scoped receiver and a measured existing cold scheduling opportunity.
 - FACT: GH446 requires separate producer, attributable receiver, and actual consumer evidence. It rejects producer-side success as proof of consumption. [GH446 A04 handoff](https://github.com/gyldlab/keld/issues/446#issuecomment-7181775532), retrieved 2026-11-30: “A producer-side success alone is not proof of consumption.”
+- FACT: The [W08 source investigation](https://github.com/gyldlab/keld/issues/1182#issuecomment-7235993727), retrieved 2027-01-02, is agent-authored and is not an owner decision.
+  It recommends “**NO-REUSE for current qualification; APPROVE SPEC SCOPE for owner consideration**, not approval to implement.”
 - UNKNOWN: No source-reviewed, owner-selected W08 receiver or measured cold cadence is recorded in these references. This specification therefore selects no implementation seam.
 
 ## 3. Acceptance criteria
@@ -83,9 +85,9 @@ Non-goals:
   The limits remain 64 retained slots, 66 frames, 887 bytes, and at most 66 opportunities. The 887-byte accounting scope remains UNKNOWN. No byte-budget pass is valid until its owner defines that scope.
   Overflow or truncation marks evidence incomplete. It cannot extend the attempt.
 - **Negative control:**
-  - **Single fault:** Omit only the terminal frame from the frame count.
+  - **Single fault:** Make the ledger omit only the terminal frame from the frame count.
   - **At-risk precondition:** The prefix fits all limits. Adding the terminal crosses only the 66-frame limit.
-  - **Expected RED:** The control fails if the verifier accepts the over-budget composition.
+  - **Expected RED:** The faulty ledger accepts the over-budget composition. The 67-frame test detects this and fails.
 
 ### AC-5: Mismatch, duplication, lateness, and reordering never produce a pass
 
@@ -105,10 +107,9 @@ Non-goals:
 - **When:** The receiver refuses, expires, overflows, or loses its consumer.
 - **Then:** Existing authorization, Guard decisions, Ready publication, startup, recovery, shutdown, and retirement follow their approved contracts. Diagnostic failure yields only nonpassing evidence: UNKNOWN or REFUSED. The affected attempt's A04 remains UNKNOWN. No role gains authority and no product path waits for diagnostic success.
 - **Negative control:**
-  - **Single fault:** Make diagnostic receiver delivery unavailable while keeping the normal lifecycle inputs unchanged.
-  - **At-risk precondition:** The product session is otherwise eligible to reach its existing lifecycle outcome.
-  - **Expected RED:** Any changed permission result, lifecycle transition, deadline, or process retirement fails this criterion.
-
+  - **Single fault:** Make Ready publication wait for the diagnostic receiver's answer.
+  - **At-risk precondition:** Receiver delivery is unavailable. The session is otherwise eligible for Ready.
+  - **Expected RED:** Ready is late or absent compared with a run without diagnostics, so this criterion fails.
 
 ### AC-7: Evidence identifies the exact supervised Bun runtime
 
@@ -142,17 +143,16 @@ Non-goals:
 
 Any accepted reporter MUST run in the native Windows `keld-host` process. This names the required reporter owner, not its source seam or receiver.
 
-Candidate for owner review:
-
-1. Existing Host-owned native readiness events and their Core publication path. The owner must show where a sample can be attributed without changing Ready behavior.
+Candidate for owner review: existing Host-owned native readiness events and their Core publication path. The owner must show where a sample can be attributed without changing Ready behavior.
 
 **FACT:** The existing app-link contract carries endpoint and possession secret. Its Host router serves echo and lifecycle traffic. KEL-72 exposes Ready, LastWindowClosed, and Quit.
-**FACT:** The pinned app-link contract below defines no W08 diagnostic payload.
+On macOS, an installed original app also receives QuitRequested, ReopenRequested, and OpenFileRequested.
+**FACT:** The app-link contract below and the channel table define no W08 diagnostic payload or channel.
 **UNKNOWN:** No independent W08 consumer or approved receiver contract is evidenced by the Section 2 references.
 The existing app-link is NOT a W08 receiver candidate.
 MUST NOT repurpose lifecycle frames. MUST NOT add diagnostic payloads to lifecycle events.
 MUST NOT infer W08 delivery from echo.
-Source: `docs/architecture/02-ipc.md:43-49,72-87,169-178,314-331@2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`.
+Source: `docs/architecture/02-ipc.md:43-49,72-95,172-182,318-339@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85` and `crates/keld-ipc/src/channel_table.rs:185-254@30e640cfe5234cd9ff434abbcce7ab09e0ff6f85`.
 
 If native readiness cannot provide independent receipt and consumption, record NO-REUSE. A new receiver then requires a separate approved transport and wire contract. This draft does not select or authorize that contract.
 
@@ -323,7 +323,7 @@ Required controls include:
 
 - **Run:** Existing KEL-96/KEL-102/GH446 owner records and source review; no W08 receiver is selected by this draft.
 - **n:** One published P1 council decision and the current pinned owner specifications.
-- **Environment:** Historical source pin `2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`; Windows native evidence remains unrun.
+- **Environment:** Records reviewed at historical source pin `2c17ea7d8479ce1fef7c2ff51ecf82a214966f8a`; Windows native evidence remains unrun.
 - **Limits:** Does not prove an actual receiver, measured cadence, native delivery, consumer receipt, or implementation behavior.
 
 ### E-2: Future native cadence and delivery qualification
@@ -350,7 +350,7 @@ No product performance change is proposed. The diagnostic keeps 66 opportunities
 
 ### Q-1: Which existing Host-owned cold scheduling opportunity can carry the observation?
 
-The existing native readiness path remains subject to review. The authenticated app-link lifecycle path is excluded by D-1 and D-5. The retained technical recommendation is NO-REUSE. Source ownership, independent receipt, matching-generation consumption, and measured cadence remain unproved. This draft selects no receiver.
+The existing native readiness path remains subject to review. The authenticated app-link lifecycle path is excluded by D-1 and D-5. The technical recommendation in Section 2 is NO-REUSE. Source ownership, independent receipt, matching-generation consumption, and measured cadence remain unproved. This draft selects no receiver.
 
 ### B-1: Host source and cold scheduling boundary are unselected
 
