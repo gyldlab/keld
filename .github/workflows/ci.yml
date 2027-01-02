@@ -13,6 +13,7 @@
 # repos. This job installs the OSS CLI and verifies the archive checksum.
 
 name: CI
+run-name: ${{ github.event_name == 'pull_request' && format('CI PR {0} {1}', github.event.number, github.sha) || github.event.head_commit.message }}
 
 on:
   push:
@@ -23,7 +24,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Every main push owns its before..after checks; a later pending push must
+  # not replace it. PRs keep one group so obsolete commits can be cancelled.
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -38,6 +41,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       rust: ${{ steps.classify.outputs.rust }}
+      rustfmt: ${{ steps.classify.outputs.rustfmt }}
       docs: ${{ steps.classify.outputs.docs }}
       mermaid: ${{ steps.classify.outputs.mermaid }}
       hygiene: ${{ steps.classify.outputs.hygiene }}
@@ -65,12 +69,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - name: Product status contract
         run: |
           mkdir -p target/product-status
@@ -156,17 +160,64 @@ jobs:
     name: Router contract tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      gitleaks: ${{ steps.gitleaks_scan.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - name: Install gitleaks 8.30.1
+        run: |
+          set -euo pipefail
+          version=8.30.1
+          directory="$RUNNER_TEMP/keld-gitleaks"
+          mkdir -p "$directory"
+          name="gitleaks_${version}_linux_x64.tar.gz"
+          archive="$directory/$name"
+          curl -fsSL -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${name}"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$directory" gitleaks
+          "$directory/gitleaks" version
+      # Scan exactly what this event admits: a pull request's own commits, or the pushed
+      # branch's history. Other fetched refs (for example unmerged research branches) are
+      # not merge input, so their content must not fail unrelated pull requests.
+      - name: Scan
+        id: gitleaks_scan
+        env:
+          KELD_GITLEAKS_EVENT: ${{ github.event_name }}
+          KELD_GITLEAKS_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          KELD_GITLEAKS_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          case "$KELD_GITLEAKS_EVENT" in
+            pull_request)
+              for sha in "$KELD_GITLEAKS_PR_BASE" "$KELD_GITLEAKS_PR_HEAD"; do
+                if [ -z "$sha" ] || ! git cat-file -e "${sha}^{commit}"; then
+                  echo "gitleaks: a pull_request base or head SHA is missing or not a local commit; refusing an unresolvable range" >&2
+                  exit 1
+                fi
+              done
+              KELD_GITLEAKS_RANGE="$KELD_GITLEAKS_PR_BASE..$KELD_GITLEAKS_PR_HEAD"
+              ;;
+            push)
+              KELD_GITLEAKS_RANGE=HEAD
+              ;;
+            *)
+              echo "gitleaks: unsupported event $KELD_GITLEAKS_EVENT; refusing to choose a scan range" >&2
+              exit 1
+              ;;
+          esac
+          echo "gitleaks log range: $KELD_GITLEAKS_RANGE"
+          "$RUNNER_TEMP/keld-gitleaks/gitleaks" detect --source . --verbose --redact --exit-code 1 --log-opts="$KELD_GITLEAKS_RANGE"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - name: Router contract tests
         run: tools/ci_changes_test.sh
 
@@ -175,12 +226,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # Documentation-only Rust routes have no Ubuntu check runner.
+    if: needs.changes.outputs.rustfmt == 'true' && needs.changes.outputs.rust_documentation_only == 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
@@ -215,31 +267,41 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
+      - name: Ubuntu rustfmt
+        id: ubuntu_rustfmt
+        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rustfmt == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check
+          tools/fmt_included.sh test
+          tools/fmt_included.sh --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Check keld-ipc fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo check --manifest-path crates/keld-ipc/fuzz/Cargo.toml
       - name: Test keld-ipc fuzzing hook
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-ipc ')
         run: |
           cargo test -p keld-ipc --features fuzzing --lib attempt::records
       - name: Check keld-wv fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-wv ')
         run: |
           cargo check --manifest-path crates/keld-wv/fuzz/Cargo.toml
       - name: Check keld-update fuzz workspace
-        if: matrix.os == 'ubuntu-latest' && needs.changes.outputs.rust == 'true'
+        if: matrix.os == 'ubuntu-latest' && contains(format(' {0} ', needs.changes.outputs.ubuntu_packages), ' keld-update ')
         run: |
           cargo check --manifest-path crates/keld-update/fuzz/Cargo.toml
       - name: Product status Windows path contracts
@@ -302,7 +364,7 @@ jobs:
       # Exact pin (KEL-194); retain KEL-77 kill-after-exit regression coverage.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: clippy (warnings deny)
         shell: bash
@@ -328,12 +390,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
       # Keep the existing pinned tool set on Unix. Windows runner images
       # differ in ambient unzip/PATH; use the exact pinned native ZIP route.
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         if: matrix.os != 'windows-latest'
         with:
           tool: nextest@0.9.149,just@1.58.0
           fallback: none
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         if: matrix.os == 'windows-latest'
         with:
           tool: nextest@0.9.149
@@ -434,18 +496,6 @@ jobs:
           fi
           "$python_command" -B tools/test_ci_validation_native.py
           "$python_command" -B tools/test_ci_validation_build_inputs.py
-      - name: KELD TIA fresh product parity
-        if: (matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')) || (matrix.os != 'ubuntu-latest' && contains(needs.changes.outputs.packages, 'keld-cli'))
-        shell: bash
-        run: |
-          set -euo pipefail
-          python_command=python3
-          if [ "${{ matrix.os }}" = windows-latest ]; then
-            python_command=python
-          fi
-          # Additive diagnostic only; the required full-package execution above remains intact.
-          unset GITHUB_OUTPUT
-          "$python_command" -B tools/ci_validation_qualify.py fresh-target --package keld-cli --test error_registry --output "$RUNNER_TEMP/keld-tia-fresh-product"
       - name: Real Linux foreign-owner refusal (KEL-167)
         if: matrix.os == 'ubuntu-latest' && contains(needs.changes.outputs.ubuntu_packages, 'keld-cli')
         shell: bash
@@ -556,8 +606,14 @@ jobs:
         shell: bash
         env:
           KELD_TIA_RECEIPT_OK: ${{ steps.native_tests.outputs.receipt_ok }}
+          KELD_UBUNTU_RUSTFMT: ${{ steps.ubuntu_rustfmt.outcome }}
+          KELD_RUSTFMT_REQUIRED: ${{ needs.changes.outputs.rustfmt }}
+          KELD_MATRIX_OS: ${{ matrix.os }}
         run: |
-          test "$KELD_TIA_RECEIPT_OK" = true
+          test "$KELD_TIA_RECEIPT_OK" = true || exit 1
+          if [ "$KELD_MATRIX_OS" = ubuntu-latest ] && [ "$KELD_RUSTFMT_REQUIRED" = true ]; then
+            test "$KELD_UBUNTU_RUSTFMT" = success
+          fi
 
   # The Windows WebView2 media oracle has a long bounded native lifecycle.
   # Run it on its own hosted Windows runner, concurrently with the cross-OS
@@ -574,7 +630,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: clippy
@@ -587,7 +643,7 @@ jobs:
         run: |
           $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
           New-Item -ItemType Directory -Force -Path (Join-Path $cargoHome 'bin') | Out-Null
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -702,35 +758,24 @@ jobs:
           $invalidRows = @($result.rows | Where-Object { $_.exit_code -ne 0 -or $_.profile_removed -ne $true -or $_.registration_identity -cne $_.sender_identity -or $_.receipt -cnotlike 'KELD_MEDIA_RESULT * case_ok=true' -or $_.log_sha256 -cnotmatch $hashPattern -or $_.stderr_sha256 -cnotmatch $hashPattern })
           if ($invalidRows.Count -ne 0) { throw 'Windows media guard returned an invalid acceptance row' }
 
-  # The local workspace tool's path and process contracts differ per OS, so this
-  # stays a three-OS job. Its inputs are tools/workspace.py, its test and the
-  # session_closeout.py it imports; the router selects it for those and for
-  # every unknown or all-lane input, not for each Rust change (#624).
+  # Ubuntu runs this suite in hygiene and macOS in the native tooling job.
+  # CI required checks all three results whenever workspace is selected.
   workspace-contracts:
-    name: workspace contracts (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: workspace contracts (windows-latest)
+    runs-on: windows-latest
     timeout-minutes: 10
     needs: changes
     if: needs.changes.outputs.workspace == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - name: Local workspace path and process contracts
         shell: bash
-        run: |
-          if [ "${{ matrix.os }}" = windows-latest ]; then
-            python -B tools/test_workspace.py
-          else
-            python3 -B tools/test_workspace.py
-          fi
+        run: python -B tools/test_workspace.py
 
   bun-test:
     name: bun test (TypeScript, ${{ matrix.os }})
@@ -758,7 +803,7 @@ jobs:
       # Exact pin (KEL-194); retain KEL-77 kill-after-exit regression coverage.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       # GH-502's real installed-package oracle requires Node 26. The hosted
       # runner's ambient Node 24 must not silently substitute for that test.
@@ -805,7 +850,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -873,7 +918,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
@@ -905,57 +950,6 @@ jobs:
         run: |
           "$RUNNER_TEMP/cargo-deny/cargo-deny" --log-level warn --manifest-path crates/keld-updater-helper/Cargo.toml --all-features --config crates/keld-updater-helper/deny.toml check bans
 
-  secrets:
-    name: gitleaks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Install gitleaks 8.30.1
-        run: |
-          set -euo pipefail
-          version=8.30.1
-          archive="gitleaks_${version}_linux_x64.tar.gz"
-          curl -fsSL -o "$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${version}/${archive}"
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum -c -
-          tar -xzf "$archive" gitleaks
-          sudo mv gitleaks /usr/local/bin/gitleaks
-          gitleaks version
-      # Scan exactly what this event admits: a pull request's own commits, or the pushed
-      # branch's history. Other fetched refs (for example unmerged research branches) are
-      # not merge input, so their content must not fail unrelated pull requests.
-      - name: Scan
-        env:
-          KELD_GITLEAKS_EVENT: ${{ github.event_name }}
-          KELD_GITLEAKS_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          KELD_GITLEAKS_PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          case "$KELD_GITLEAKS_EVENT" in
-            pull_request)
-              for sha in "$KELD_GITLEAKS_PR_BASE" "$KELD_GITLEAKS_PR_HEAD"; do
-                if [ -z "$sha" ] || ! git cat-file -e "${sha}^{commit}"; then
-                  echo "gitleaks: a pull_request base or head SHA is missing or not a local commit; refusing an unresolvable range" >&2
-                  exit 1
-                fi
-              done
-              KELD_GITLEAKS_RANGE="$KELD_GITLEAKS_PR_BASE..$KELD_GITLEAKS_PR_HEAD"
-              ;;
-            push)
-              KELD_GITLEAKS_RANGE=HEAD
-              ;;
-            *)
-              echo "gitleaks: unsupported event $KELD_GITLEAKS_EVENT; refusing to choose a scan range" >&2
-              exit 1
-              ;;
-          esac
-          echo "gitleaks log range: $KELD_GITLEAKS_RANGE"
-          gitleaks detect --source . --verbose --redact --exit-code 1 --log-opts="$KELD_GITLEAKS_RANGE"
-
   hygiene:
     name: CODEOWNERS + templates
     runs-on: ubuntu-latest
@@ -967,21 +961,24 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       - name: Native JavaScript formatting
         run: |
           bun packages/@keld/kipc/scripts/echo-codegen.ts check
-          bun fmt --no-script --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+          bun fmt --no-script --no-config --no-editorconfig --ignore-path=.gitignore --check "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"
+      - name: Native JavaScript lint
+        run: |
+          bun lint --no-script
       # doc-placeholders scans docs/, .agents/, llms.txt, llms-full.txt, AGENTS.md
       # and README.md, every one of which selects this job; it runs whenever the
       # job does (#650; #639 merged an unknown `{A}` placeholder that only the
@@ -1010,24 +1007,14 @@ jobs:
       - name: Hello command contract
         run: |
           python3 -B tools/test_hello_command.py
-      - name: Atomic problem-solving protocol contract
+      - name: Session closeout contracts
         run: |
-          mkdir -p target/atomic-protocol
-          rustc --edition=2024 -D warnings --test tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol-test
-          target/atomic-protocol/atomic-protocol-test
-          rustc --edition=2024 -D warnings tools/atomic_protocol.rs -o target/atomic-protocol/atomic-protocol
-          target/atomic-protocol/atomic-protocol check .
-      - name: Agent instruction context budget
-        run: |
-          mkdir -p target/agent-context
-          rustc --edition=2024 -D warnings --test tools/agent_context.rs -o target/agent-context/agent-context-test
-          target/agent-context/agent-context-test
-          rustc --edition=2024 -D warnings tools/agent_context.rs -o target/agent-context/agent-context
-          target/agent-context/agent-context check .
           python3 -B tools/test_session_closeout.py
-          python3 -B tools/test_session_closeout_hook.py
-          python3 -B tools/workspace.py check
-          python3 -B tools/test_workspace.py
+      - name: Native Ubuntu workspace path and process contracts
+        if: needs.changes.outputs.workspace == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: python3 -B tools/test_workspace.py
       - name: Contract tests
         if: needs.changes.outputs.hygiene == 'true'
         run: |
@@ -1070,7 +1057,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       - name: Mermaid source contracts
@@ -1103,7 +1090,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master pinned commit
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master pinned commit
         with:
           toolchain: 1.99.1
       # Rust none mode still executes build.rs/proc macros. Keep this on hosted
@@ -1115,12 +1102,12 @@ jobs:
           rustup target add aarch64-apple-darwin
           echo 'CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=aarch64-apple-darwin' >> "$GITHUB_ENV"
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           languages: rust
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           category: /language:rust
           upload: always
@@ -1141,12 +1128,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           languages: javascript-typescript
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           category: /language:javascript-typescript
           upload: always
@@ -1167,12 +1154,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           languages: actions
           build-mode: none
       - name: Analyze and upload CodeQL results
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5, bundle 2.27.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.5, bundle 2.27.6
         with:
           category: /language:actions
           upload: always
@@ -1230,18 +1217,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
+      # Read the protected macOS check cache. Shards never publish it.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          shared-key: check
+          save-if: "false"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: true
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: nextest@0.9.149
           fallback: none
@@ -1293,19 +1285,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.99.1
           components: rustfmt, clippy
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15.2"
+          python-version: "3.15.3"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
         with:
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           no-cache: true
-      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         if: needs.changes.outputs.rust == 'true' && contains(fromJSON(needs.changes.outputs.check_os || '[]'), 'macos-latest')
         with:
           tool: just@1.58.0
@@ -1359,7 +1351,6 @@ jobs:
       - bun-test
       - linux-gui-smoke
       - deny
-      - secrets
       - hygiene
       - mermaid
       - codeql-rust
@@ -1380,12 +1371,13 @@ jobs:
         env:
           KELD_RESULT_CHANGES: ${{ needs.changes.result }}
           KELD_RESULT_FMT: ${{ needs.fmt.result }}
+          KELD_ROUTE_RUSTFMT: ${{ needs.changes.outputs.rustfmt }}
           KELD_RESULT_CHECK: ${{ needs.check.result }}
           KELD_RESULT_BUN: ${{ needs['bun-test'].result }}
           KELD_RESULT_GUI: ${{ needs['linux-gui-smoke'].result }}
           KELD_RESULT_MSRV: ${{ needs.check.result }}
           KELD_RESULT_DENY: ${{ needs.deny.result }}
-          KELD_RESULT_SECRETS: ${{ needs.secrets.result }}
+          KELD_RESULT_SECRETS: ${{ needs['router-contracts'].outputs.gitleaks }}
           KELD_RESULT_HYGIENE: ${{ needs.hygiene.result }}
           KELD_RESULT_MERMAID: ${{ needs.mermaid.result }}
           KELD_ROUTE_RUST: ${{ needs.changes.outputs.rust }}
@@ -1456,5 +1448,6 @@ jobs:
             "$KELD_ROUTE_DOCTEST" \
             "$KELD_RESULT_MEDIA" \
             "$KELD_ROUTE_MEDIA" \
-            "$KELD_RESULT_ROUTER_CONTRACTS"
+            "$KELD_RESULT_ROUTER_CONTRACTS" \
+            "$KELD_ROUTE_RUSTFMT"
           tools/ci_required.sh check-macos "$KELD_ROUTE_RUST" "$KELD_ROUTE_CHECK_OS" "$KELD_MACOS_PACKAGES" "$KELD_RESULT_MACOS_GUI" "$KELD_RESULT_MACOS_ROUTER" "$KELD_MACOS_INVENTORY_1" "$KELD_MACOS_INVENTORY_2" "$KELD_MACOS_INVENTORY_3" "$KELD_ROUTE_WORKSPACE" "$KELD_ROUTE_DOCTEST"

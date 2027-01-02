@@ -318,33 +318,18 @@ test.each([
   ".gitignore",
   ".GITIGNORE",
   "crates/keld-cli/templates/hello/.gitignore",
-  ".prettierignore",
-  "packages/demo/.prettierignore",
-  ".prettierrc",
-  "packages/demo/.prettierrc.yaml",
-  "packages/demo/prettier.config.cjs",
-  ".editorconfig",
-  "crates/keld-cli/templates/hello/.editorconfig",
-  ".oxfmtrc.jsonc",
-  "packages/demo/oxfmt.config.ts",
-  "packages/demo/package.yaml",
-  "packages/demo/package.yml",
-  "packages/demo/biome.jsonc",
-] as const)(
-  "formatter policy input %s cannot alter required checks",
-  async (filename) => {
-    const f = fixture([{ filename, status: "modified" }]);
-    await expect(f.run()).rejects.toThrow("protected CI authority");
-  },
-);
+] as const)("ignore file %s cannot alter required checks", async (filename) => {
+  const f = fixture([{ filename, status: "modified" }]);
+  await expect(f.run()).rejects.toThrow("protected CI authority");
+});
 
-test("added, deleted and renamed formatter authority cannot masquerade as documentation", async () => {
+test("added, deleted and renamed ignore files cannot masquerade as documentation", async () => {
   for (const file of [
     { filename: "packages/demo/.gitignore", status: "added" },
-    { filename: ".prettierignore", status: "removed" },
+    { filename: "packages/demo/.gitignore", status: "removed" },
     {
-      filename: "docs/old-format-config.md",
-      previous_filename: "packages/demo/.prettierrc",
+      filename: "docs/old-ignore-list.md",
+      previous_filename: "packages/demo/.gitignore",
       status: "renamed",
     },
   ]) {
@@ -380,6 +365,9 @@ test("a native formatter false-green from tracked source plus ignore is refused"
           process.execPath,
           "fmt",
           "--no-script",
+          "--no-config",
+          "--no-editorconfig",
+          "--ignore-path=.gitignore",
           ...flags,
           "**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
         ],

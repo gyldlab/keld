@@ -80,10 +80,14 @@ require a 32-byte session token in the v2 `HELLO` payload,
 minted by the host and passed to the child in `KELD_APP_LINK` as
 `<endpoint>#<64 hex chars>`. Invalid endpoint/token text is `KELD-IPC-007`
 before connect. On the wire, a wrong `HELLO` shape is `KELD-IPC-005`, while
-`KELD-IPC-007` is reserved for an exactly shaped foreign token (§2). The
-shipping `keld dev` path keeps the listener and supervised Bun live for the hello
-window duration; `keld-cli` diagnostics (`ipc-echo` / `ipc-client`) re-export the
-same listener. Decimal loopback endpoints remain explicit client-only diagnostic
+`KELD-IPC-007` is reserved for an exactly shaped foreign token (§2). In
+shipping `keld dev`, the staged no-flag host owns the listener and Bun
+supervision, not the CLI. The hello-window session belongs to the retained
+diagnostic/test path (`crates/keld-cli/src/dev.rs`: compare `run_dev_host`
+with `run_dev_with_window`). The separate `ipc-echo` diagnostic starts an
+`EchoServer`; `ipc-client echo` takes an explicit link
+(`crates/keld-cli/src/main.rs`: `run_ipc_echo_demo`, `run_ipc_client_echo`).
+Decimal loopback endpoints remain explicit client-only diagnostic
 compatibility; no shipping Windows app-link producer binds or falls back to TCP.
 Real Windows KEL-101/T4 evidence observed `ERROR_ACCESS_DENIED` from a distinct
 ordinary-user token before admission, followed by an authorized same-user echo
@@ -293,15 +297,15 @@ payload:= postcard-encoded schema type (structured) | raw bytes (flags.RAW)
   `KELD-RUNTIME-002`: three crashes really happened. A crash after any echo REPLY
   is strictly after the record. Before GH-674 those successors were restarted, failed to
   connect, and tripped the crash-loop breaker whenever teardown came late.
-  `keld dev` does not paper over the death. It reports it
-  rather than pretending the app is alive: teardown reads the supervisor's
-  `CrashLedger`, which records unrequested self-termination independently of exit
-  status, and the window path exits 1 with `KELD-CORE-033` quoting the nested
+  This retained hello-window path reports the death rather than pretending
+  the app is alive: teardown reads the supervisor's `CrashLedger`, which
+  records unrequested self-termination independently of exit status. The
+  window-phase error is `KELD-CORE-033` quoting the nested
   `KELD-RUNTIME-*` cause (KEL-105/KEL-116 option (a), SURFACE). A completed
   windowless echo explicitly accepts status-zero self-termination after its reply;
-  it does not change the ledger fact or weaken the window policy. The
-  fresh-generation macOS product path is the KEL-96/T3 owner described above;
-  it does not change this retained diagnostic/legacy contract.
+  it does not change the ledger fact or weaken the window policy. The shipping
+  no-flag primary uses fresh generations (§7); it does not change this
+  retained diagnostic contract.
 - **v0 session:** one `HELLO` per connection, then N `CALL`/`REPLY` pairs until
   stream EOF. `echo_call` is the one-shot helper (deadline + handshake + one
   CALL). Further CALLs on the same stream use `echo_invoke` and must not send a
@@ -312,7 +316,11 @@ payload:= postcard-encoded schema type (structured) | raw bytes (flags.RAW)
   loop a persistent Bun child needs; it is not a 10k-call latency bench (KEL-30
   AC3 / KEL-39 remain parked).
 - **v0 host lifecycle (KEL-72):** `LIFECYCLE_CHANNEL` is `ChannelId(3)`. The host
-  sends `Event` frames (`Ready`, `LastWindowClosed`); the app process sends a
+  sends `Event` frames: `Ready` (tag 0), `LastWindowClosed` (1), and on macOS for an
+  installed original app `QuitRequested` (2), `ReopenRequested` (3) and
+  `OpenFileRequested { path }` (4). Tags are only ever appended, but an older app-side
+  SDK refuses a tag that it does not know and ends the link, so the Host and the SDK
+  must come from the same release. The app process sends a
   `Call` `Quit` and the host replies, then the serve loop returns. The GH-531
   lifecycle payload also declares `Subscribe { channel }`, with `Subscribed`
   or a closed `SubscribeRefused` reason. The standalone lifecycle server
@@ -411,7 +419,10 @@ static, append-only table owned by `keld-ipc` (name, `u16` id, receive-policy cl
 guard reference); id `0` stays reserved for `HELLO`, and ids are never renumbered or
 reused. TypeScript constants are generated from it by the KEL-98 generator. It is live
 since X05-T4 (#597): `keld_ipc::channel_table` holds echo = 1, fs = 2, lifecycle = 3,
-the KEL-89 auth allocation = 4, and the GH-531 window allocation = 5;
+the KEL-89 auth allocation = 4, the GH-531 window allocation = 5, guarded native
+dialogs = 6 (`system.dialog`), renderer control for the Electron-compatible page link
+= 7 (every delivery needs its exact per-window channel grant), and the guarded native
+application menu = 8 (`system.menu`);
 every production id derives from it, the TypeScript ids are a generated, drift-checked
 region of `transport.ts`. Window uses the existing structured Call/Reply/Event
 frame shape; its allocation and payload declarations do not change the frame or
@@ -449,11 +460,13 @@ compromised keeps the host's threat model uniform).
 
 ## 5. Electron-compat mapping (why this design carries the shim)
 
-- `ipcRenderer.send/on` ⇄ EVENT frames on a compat channel namespace (`el:*`).
-- `ipcRenderer.invoke`/`ipcMain.handle` ⇄ CALL/REPLY with structured-clone-compatible
-  codec: a `postcard`-encoded SCV (structured-clone value) sum type covering Electron's
-  value domain (incl. Buffer/TypedArray → bulk lane refs, Date, Map/Set, Error).
-- `webContents.send` ⇄ host-routed EVENT to a specific webview principal.
+- `ipcRenderer.send/on`, `ipcMain.on`, `event.reply` and `webContents.send` use channel 7
+  (`compat-control`). Host to Bun is an EVENT. Bun to host is a CALL. The topic is data
+  in the message: `el:<topic>` names the permission grant, not a channel.
+- `packages/@keld/kipc/src/endpoint-value-codec.ts` encodes the values. The host forwards
+  the bytes and does not read them. The [codec spec](../specs/gh544-endpoint-value-codec/index.md)
+  lists the accepted values. `Buffer`, `Map` and `Set` are refused.
+- `ipcMain.handle` stores a handler, but nothing calls it yet. `ipcRenderer.invoke` is planned.
 - `MessagePort`s ⇄ host-owned virtual-port pairs with dedicated bounded channel routes
   and credit windows. A port capability binds to one authenticated role or webview
   generation; transfer is one-shot, receiver-bound and host-authorized. Browser and Bun
@@ -463,7 +476,7 @@ compromised keeps the host's threat model uniform).
   window-bound Bun role, not an arbitrary child-process escape hatch. Its PID is
   diagnostic only and never authorizes, identifies, reaps or routes a Keld role.
 - Semantics preserved: ordering per channel, `event.sender`/`senderFrame` identity
-  (host mints principal ids), sync `sendSync` supported but rate-limited + dev-warned
+  (host mints principal ids), sync `sendSync` planned, rate-limited + dev-warned
   (it's a blocking CALL with a deadline; Electron apps abuse it, so it must exist).
 
 ## 6. Hot-path implementation rules (Bun-rewrite discipline)
@@ -475,17 +488,25 @@ compromised keeps the host's threat model uniform).
   messages; everything else completes on I/O threads.
 - Frame header parse is branch-lean; struct layouts audited (`#[repr]`, size asserts in
   tests — the Bun port's "56-byte Path" lesson).
-- Benchmarks in `bench/ipc/`: small-call RTT, 64 KiB/1 MiB/16 MiB inline bulk (a
+- **Benchmark targets:** small-call RTT, 64 KiB/1 MiB/16 MiB inline bulk (a
   shared-memory lane, once one exists, is measured as its own lane), 1M-msg soak with
   backpressure, restart-storm. Budgets: RTT p99 ≤ 100 µs; bulk ≥ 1 GB/s only when a shm
-  lane is enabled (architecture 01 §5); zero drops.
+  lane is enabled (architecture 01 §5); zero drops. See the
+  [budget scoreboard](../engineering/budget-scoreboard.md) for the KEL-99
+  Windows RTT diagnostic, not a qualification of these targets.
 
 ## 7. Failure & lifecycle semantics
 
-- App-role crash: the destination host parks only that role's channels, buffers nothing
-  (credit hits zero), emits a role-qualified `runtime-crashed` event and restarts per
-  policy. Its in-flight calls reject with a registered role-qualified `KELD-*` error;
-  other principals continue. KEL-70 currently proves generic child restart only.
+- **App-role crash today:** KEL-70 covers child restart. The KEL-96 no-flag
+  primary can recover from a qualifying Bun crash by authenticating a fresh
+  generation in the same window (see `crates/keld-host/tests/no_flag/`:
+  [macOS](../../crates/keld-host/tests/no_flag/macos/recovery.rs),
+  [Windows](../../crates/keld-host/tests/no_flag/windows/recovery.rs) and
+  [Linux](../../crates/keld-host/tests/no_flag/linux/recovery.rs)).
+- **App-role crash target:** the host parks only that role's channels, buffers
+  nothing (credit hits zero), emits a role-qualified `runtime-crashed` event
+  and restarts per policy. Its in-flight calls reject with a registered
+  role-qualified `KELD-*` error; other principals continue.
   Under GH-527 (approved spec), the death of a role's transport Worker is that role's link
   loss and follows this path. A parked caller wakes with `KELD-IPC-025`, not at its
   call deadline; if the link had already ended with another code, the first recorded

@@ -139,6 +139,9 @@ impl Fixture {
             fs_worker_commands: None,
             auth: None,
             auth_commands: None,
+            dialog: None,
+            menu: None,
+            compat: None,
             guardian: GuardianOwnerHandle {
                 command_tx: guardian_tx,
             },
@@ -155,6 +158,7 @@ impl Fixture {
             None,
             None,
             Some((verified.clone(), configuration, None)),
+            None,
         )?;
         router
             .handle
@@ -294,6 +298,54 @@ fn begin(hint: Option<String>) -> AuthRequest {
         scopes: None,
         login_hint: hint,
     }
+}
+
+/// GH-1710: the idle worker has no timer, so a lost wake hangs this test.
+#[test]
+fn each_call_and_each_stop_wakes_the_parked_auth_worker() -> FixtureResult<()> {
+    for round in 0..200 {
+        let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
+        for corr in 1..=round % 4 {
+            assert_eq!(fixture.call(&begin(None), corr)?.code, "KELD-GUARD001");
+        }
+        fixture.finish()?;
+    }
+    Ok(())
+}
+
+/// A failure stops the worker without the admission lock, so a caller can still be inside.
+/// Its lease is not a leak.
+#[test]
+fn the_stopped_auth_worker_waits_for_a_caller_inside_admission() -> FixtureResult<()> {
+    let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
+    let handle = fixture.router.handle.clone();
+    let session = Arc::clone(handle.auth.as_ref().ok_or("host auth owner absent")?);
+    let admission = handle.shutdown.transition_guard();
+    let ticket = session.reserve(1, CorrelationId(1))?;
+    let mut worker = fixture.router.auth_worker.take().ok_or("worker absent")?;
+    let (done, ended) = mpsc::channel();
+    let stop = std::thread::spawn(move || done.send(worker.stop_and_join()));
+    // Without the wait, the worker counts the lease now and fails.
+    assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
+    drop(ticket);
+    drop(admission);
+    ended.recv_timeout(Duration::from_secs(5))??;
+    stop.join().map_err(|_| "stop panicked")??;
+    fixture.finish()?;
+    Ok(())
+}
+
+/// A wait inside a publication can use up the unpark of a stop, so the flag must count too.
+#[test]
+fn a_stop_whose_unpark_is_used_up_does_not_park_the_auth_worker() {
+    let session = AuthSession::new();
+    session.stop_tail(); // no worker is registered, so nothing is unparked
+    let (_work, receiver) = mpsc::sync_channel(1);
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(super::next_work(&receiver, &session, true).is_err());
+    });
+    assert_eq!(ended.recv_timeout(Duration::from_secs(5)), Ok(true));
 }
 
 #[test]
@@ -881,6 +933,147 @@ fn accepted_quit_auth_poison_still_quiesces_fs_and_reaches_guardian_tail() -> Fi
 }
 
 #[test]
+fn accepted_quit_late_auth_tail_failure_wakes_exactly_one_ui_fatal() -> FixtureResult<()> {
+    use super::super::AppWindowCommand;
+
+    let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
+    let session = Arc::clone(
+        fixture
+            .router
+            .handle
+            .auth
+            .as_ref()
+            .expect("actual host-owned Auth session"),
+    );
+    let (entered_tx, entered_rx) = mpsc::sync_channel(1);
+    let (release_tx, release_rx) = mpsc::sync_channel(1);
+    *session
+        .tail_exit_test_gate
+        .lock()
+        .expect("test-only Auth worker tail barrier") = Some((entered_tx, release_rx));
+
+    // Use the real primary UnixStream and its correlated Quit reply, not a
+    // fabricated worker outcome. Retire the generation BEFORE poisoning Auth:
+    // the reader's earlier pre-retirement failure path must not send Fatal.
+    write_frame(
+        &mut fixture.client,
+        FrameKind::Call,
+        0,
+        keld_ipc::LIFECYCLE_CHANNEL,
+        CorrelationId(171),
+        &encode(&keld_ipc::LifecycleRequest::Quit)?,
+    )?;
+    fixture.acknowledge_prepare()?;
+    let (reply, payload) = read_frame(&mut fixture.client)?;
+    assert_eq!(
+        (reply.kind, reply.channel, reply.corr),
+        (
+            FrameKind::Reply,
+            keld_ipc::LIFECYCLE_CHANNEL,
+            CorrelationId(171)
+        ),
+        "actual primary IPC Quit must receive its original correlated reply"
+    );
+    assert!(
+        matches!(
+            decode::<keld_ipc::LifecycleResponse>(&payload)?,
+            keld_ipc::LifecycleResponse::Quit
+        ),
+        "the correlated native frame must contain a valid lifecycle Quit reply"
+    );
+    fixture.client.shutdown(std::net::Shutdown::Write)?;
+    assert!(
+        fixture.acknowledge_tail_if_reached()?,
+        "actual Guardian shutdown must still be reached"
+    );
+    entered_rx.recv_timeout(Duration::from_secs(5))?;
+    fixture
+        .take_reader(1)?
+        .join()
+        .expect("join original primary reader")
+        .expect("clean pre-poison Quit reader retains no error");
+    let generation_removed = fixture
+        .router
+        .handle
+        .current
+        .lock()
+        .map_err(|_| "current generation lock poisoned")?
+        .is_none();
+    assert!(
+        generation_removed,
+        "the accepted Quit must retire its generation before the injected tail fault"
+    );
+    let completion = *session
+        .completion
+        .lock()
+        .map_err(|_| "auth completion lock poisoned")?;
+    assert_eq!(
+        completion,
+        (false, true),
+        "the worker's physical drain has not yet completed, but Quit was accepted"
+    );
+    assert!(
+        fixture.window.try_recv().is_err(),
+        "no reader, Guardian or upstream Auth failure may preemptively mask the worker's missing terminal wake"
+    );
+    poison_auth_pending(&session, || {
+        panic!("poison only after accepted Quit and original generation retirement");
+    })?;
+    release_tx.send(())?;
+
+    let terminal = fixture.window.recv_timeout(Duration::from_secs(5));
+    assert!(
+        matches!(terminal, Ok(AppWindowCommand::Fatal)),
+        "actual failed Auth worker must wake the original UI with Fatal; observed={terminal:?}"
+    );
+    let error = fixture
+        .finish()
+        .expect_err("failed terminal Auth cleanup must remain a typed error");
+    assert_eq!(error.code(), "KELD-CORE-037");
+    assert_eq!(error.phase, "auth tail");
+    assert_eq!(error.detail, "caller lock poisoned");
+    assert!(
+        fixture.window.try_recv().is_err(),
+        "late worker error may not emit duplicate Fatal or a false successful Quit"
+    );
+    Ok(())
+}
+
+#[test]
+fn previously_reported_auth_failure_does_not_emit_second_terminal_fatal() -> FixtureResult<()> {
+    use super::super::AppWindowCommand;
+
+    let mut fixture = Fixture::new("{}", AuthConfiguration::new())?;
+    let session = fixture
+        .router
+        .handle
+        .auth
+        .as_ref()
+        .expect("actual host-owned Auth worker");
+    // The existing record_failure path publishes the first Fatal when a
+    // native ownership invariant fails, then continues draining the worker.
+    // Its final Err must not publish a second independent terminal command.
+    session.ownership_fault.store(true, Ordering::Release);
+    // Production stops the tail after this store; that wakes the idle worker.
+    session.stop_tail();
+    let terminal = fixture.window.recv_timeout(Duration::from_secs(5));
+    assert!(
+        matches!(terminal, Ok(AppWindowCommand::Fatal)),
+        "the existing Auth owner fault must wake the UI once; observed={terminal:?}"
+    );
+    let error = fixture
+        .finish()
+        .expect_err("the original typed Auth owner failure must remain fatal");
+    assert_eq!(error.code(), "KELD-CORE-037");
+    assert_eq!(error.phase, "auth ownership");
+    assert!(
+        fixture.window.try_recv().is_err(),
+        "previously reported worker error must not add duplicate Fatal or a false Quit"
+    );
+    Ok(())
+}
+
+#[test]
 fn cli_loss_auth_poison_preserves_echo_error_link_close_and_guardian_tail() -> FixtureResult<()> {
     use super::super::AppWindowCommand;
     use std::io::Read as _;
@@ -1316,7 +1509,7 @@ fn anchor_close_keeps_host_auth_and_real_token_denials_live() -> FixtureResult<(
         let fatal = fixture
             .window
             .try_iter()
-            .any(|command| command == super::super::AppWindowCommand::Fatal);
+            .any(|command| matches!(command, super::super::AppWindowCommand::Fatal));
         // Join the actual reader/Native worker before any predicate can panic.
         let cleanup = fixture.finish();
         assert_eq!(

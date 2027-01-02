@@ -62,9 +62,9 @@ impl CensusFixture {
         let index = self.children.len();
         self.children.push(child);
         let child = &self.children[index];
-        // SAFETY: both handles are live, owned by this fixture, and the child
-        // is assigned to the outer Job before any nested family assignment.
         assert_ne!(
+            // SAFETY: both handles are live, owned by this fixture, and the child
+            // is assigned to the outer Job before any nested family assignment.
             unsafe {
                 AssignProcessToJobObject(
                     self.outer.handle.as_raw_handle().cast(),
@@ -188,9 +188,9 @@ fn observe_retains_a_family_after_its_direct_launch_exits() {
     let mut fixture = CensusFixture::new();
     let leader = fixture.add_member(true);
     let survivor = fixture.add_member(false);
-    // SAFETY: the survivor and family are test-owned and already in the same
-    // outer Job. This fixture tests retained native membership, not inheritance.
     assert_ne!(
+        // SAFETY: the survivor and family are test-owned and already in the same
+        // outer Job. This fixture tests retained native membership, not inheritance.
         unsafe {
             AssignProcessToJobObject(
                 fixture.families[0].handle.as_raw_handle().cast(),
@@ -417,10 +417,10 @@ fn exit_confirmation_keeps_verified_family_objects_open_and_counts_the_final_lis
                 });
             }
             if snapshots == 2 {
-                // SAFETY: the child is fixture-owned. CompareObjectHandles
-                // resolves both values in this process's handle table; a
-                // closed or unrelated handle cannot prove object identity.
                 assert_ne!(
+                    // SAFETY: the child is fixture-owned. CompareObjectHandles
+                    // resolves both values in this process's handle table; a
+                    // closed or unrelated handle cannot prove object identity.
                     unsafe { CompareObjectHandles(opened.get(), child) },
                     0,
                     "the exact classified family object must remain open"
@@ -481,6 +481,10 @@ fn observe_checks_the_deadline_after_the_confirming_snapshot() {
         let snapshot = list_job_process_ids(raw, "slow confirmation fixture")?;
         if snapshots == 2 {
             // Inject enumeration latency, not a synchronization dependency.
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "injects enumeration latency; not synchronization"
+            )]
             std::thread::sleep(
                 deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10),
             );
@@ -499,6 +503,10 @@ fn observe_checks_the_deadline_after_a_slow_clean_snapshot() {
     let refusal = observe_census(raw, &[], Instant::now() + Duration::from_millis(10), || {
         let snapshot = list_job_process_ids(raw, "slow snapshot fixture")?;
         // Deliberate enumeration-latency fault, not synchronization by sleeping.
+        #[allow(
+            clippy::disallowed_methods,
+            reason = "injects enumeration latency; not synchronization"
+        )]
         std::thread::sleep(Duration::from_millis(40));
         Ok(snapshot)
     })
@@ -514,9 +522,9 @@ fn thread_cpu_100ns() -> u64 {
     let mut exit = creation;
     let mut kernel = creation;
     let mut user = creation;
-    // SAFETY: the pseudo handle is this live test thread. All four outputs are
-    // writable FILETIME values. This is independent timing observation only.
     assert_ne!(
+        // SAFETY: the pseudo handle is this live test thread. All four outputs are
+        // writable FILETIME values. This is independent timing observation only.
         unsafe {
             GetThreadTimes(
                 GetCurrentThread(),

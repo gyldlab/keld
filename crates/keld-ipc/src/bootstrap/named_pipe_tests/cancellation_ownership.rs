@@ -34,8 +34,8 @@ fn a_cancelled_lifecycle_instance_refuses_its_one_shot_and_sends_no_receipt() {
         .cloned()
         .expect("the unconsumed instance");
     let mut server_session = 0_u32;
-    // SAFETY: this live process PID and writable session output are valid.
     assert_ne!(
+        // SAFETY: this live process PID and writable session output are valid.
         unsafe { ProcessIdToSessionId(std::process::id(), &raw mut server_session) },
         0
     );
