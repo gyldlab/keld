@@ -29,6 +29,7 @@
 import { describe, expect, test } from "bun:test";
 
 import * as electron from "./index";
+import { makeFixture } from "./original-recovery-startup.test-role.ts";
 
 const { app } = electron;
 
@@ -416,4 +417,86 @@ test("constructor options cannot impersonate the internal replay identity", () =
   );
   expect(constructionError(hostile).message).toContain("KELD-CORE-040");
   expect(electron.BrowserWindow.getAllWindows()).toEqual([]);
+});
+
+describe("loadFile and reload over the one load owner (GH-538 T-5)", () => {
+  const refuse = (code: string) =>
+    `invokeWindow = () => Promise.reject(linkError("${code}", "refused"))`;
+
+  test("window.load-file.app-path: the window and its contents send Electron's file URL to the one load owner", async () => {
+    const f = makeFixture();
+    const win = f.construct();
+    await win.loadFile("editor/index.html");
+    await win.loadFile("/other/a b#1.html", { query: { lang: "a b", x: "#" } });
+    await win.webContents.loadFile("index.html", { search: "?a=1", hash: "h" });
+    expect(f.loadCalls().map((call) => call.uri)).toEqual([
+      "file:///sealed/editor/index.html",
+      "file:///other/a b%231.html?lang=a%20b&x=%23",
+      "file:///sealed/index.html?a=1#h",
+    ]);
+    // Electron throws here and returns no Promise.
+    for (const target of [win, win.webContents])
+      expect(() => target.loadFile(1 as unknown as string)).toThrow(
+        "Must pass filePath as a string",
+      );
+  });
+
+  test("window.load-file.outside-entry: a refused file rejects with KELD-CORE-051", async () => {
+    const f = makeFixture();
+    const win = f.construct();
+    f.run(refuse("KELD-CORE-051"));
+    for (const target of [win, win.webContents])
+      expect(await target.loadFile("/tmp/export.html").catch((e) => e)).toEqual(
+        expect.objectContaining({ code: "KELD-CORE-051" }),
+      );
+
+    const unhandled: unknown[] = [];
+    const listener = (error: unknown) => unhandled.push(error);
+    process.on("unhandledRejection", listener);
+    const reported = f.reported.length;
+    try {
+      void win.loadFile("/tmp/export.html");
+      void win.loadURL("file:///tmp/export.html");
+      await Bun.sleep(0);
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
+    expect(unhandled).toEqual([]);
+    expect(f.reported.length - reported).toBe(2);
+  });
+
+  test("window.reload.current-document: the window and its contents load the current document again through the one load owner", async () => {
+    const f = makeFixture();
+    const win = f.construct();
+    win.reload();
+    expect(f.loadCalls()).toEqual([]);
+
+    await win.loadFile("index.html");
+    let finished = 0;
+    win.webContents.on("did-finish-load", () => finished++);
+    const current = "keld-original://qualified/index.html";
+    win.webContents.getURL = () => `${current}?lang=en#/route`;
+    expect(win.reload()).toBeUndefined();
+    expect(win.webContents.reload()).toBeUndefined();
+    expect(f.loadCalls().slice(1)).toEqual(
+      Array(2).fill({
+        variant: "LoadUrl",
+        window: { id: win.id, incarnation: 101n },
+        uri: `${current}?lang=en`,
+      }),
+    );
+    expect(finished).toBe(2);
+    await Bun.sleep(0);
+    expect(f.reported).toEqual([]);
+
+    f.run(refuse("KELD-CORE-050"));
+    win.reload();
+    await Bun.sleep(0);
+    expect(f.reported).toEqual([
+      expect.objectContaining({ code: "KELD-CORE-050" }),
+    ]);
+
+    win.destroy();
+    expect(() => win.reload()).toThrow("KELD-COMPAT-011");
+  });
 });

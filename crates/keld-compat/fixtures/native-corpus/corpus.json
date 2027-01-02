@@ -91,6 +91,23 @@
       "negative_control": "Removing the callable or changing named/default method identity, accepting the unsupported option instead of KELD-COMPAT-010, or returning a non-Promise for valid options fails the mapped source case. The rejection is consumed without checking its result; actual clicked response, checkbox state and parentless native completion remain separate GH-478 requirements."
     },
     {
+      "operation_id": "dialog.show-message-box.modal-parent-focus",
+      "oracle_id": "electron-v44.4.5.dialog.show-message-box.modal",
+      "doc_citation": {
+        "url": "https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/dialog.md#dialogshowmessageboxwindow-options",
+        "quote": "The `window` argument allows the dialog to attach itself to a parent window, making it modal.",
+        "quote_sha256": "sha256:0028e3721c58c58988254bafd243fc2da2fb9f4322a942a42cbb23a63635a0e1"
+      },
+      "expected_verdict": "fail",
+      "implementing_ticket": "GH-1189",
+      "platforms": [
+        "macos"
+      ],
+      "test_path": "packages/@keld/electron/src/dialog.test.ts",
+      "test_name": "dialog.show-message-box.modal-parent-focus today: parent focus fires only after its async Message or Open dialog settles",
+      "negative_control": "Deleting app.ts's DialogFocusHold.hold call or either around() wrapper fires the parent's focus before the dialog Promise settles and fails the mapped case. It controls only the Host seam; native modality, OS focus order and the Windows receipts remain separate GH-1189 requirements."
+    },
+    {
       "operation_id": "menu.build-from-template",
       "oracle_id": "electron-v44.4.5.menu.build-from-template",
       "doc_citation": {
@@ -122,7 +139,7 @@
       ],
       "test_path": "packages/@keld/electron/src/native-surface.test.ts",
       "test_name": "menu.set-application-menu source: void call reports actual missing-link failure; native acceptance remains pending GH-480",
-      "negative_control": "A non-undefined return, unhandled rejection, failed child completion, missing or duplicate diagnostic, or diagnostic code/phase/result other than KELD-IPC-007/menu-install/not-sent fails the mapped missing-link case. This does not observe successful native installation; actual application-menu installation remains a separate GH-480 requirement."
+      "negative_control": "A non-undefined return, unhandled rejection, failed child completion, missing or duplicate diagnostic, or diagnostic code/phase/result other than KELD-CLI-010/pre-send/not-sent fails the mapped missing-link case. This does not observe successful native installation; actual application-menu installation remains a separate GH-480 requirement."
     },
     {
       "operation_id": "menu-item.role-overrides-click",

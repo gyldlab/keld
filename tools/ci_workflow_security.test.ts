@@ -4087,19 +4087,12 @@ test("Mac GUI restores the check cache without a writer", () => {
   }
 });
 
-test("PR impact identity and test focus cannot be supplied by a caller", () => {
+test("PR run identity and native test packages cannot be supplied by a caller", () => {
   const name = fixture();
   (name as unknown as Step)["run-name"] =
     "${{ github.event.pull_request.title }}";
   expect(() => check(name)).toThrow("impact identity");
   const f = fixture();
-  (step(f, "check", "test").env as Step).KELD_CI_FOCUS = "echo";
+  (step(f, "check", "test").env as Step).KELD_CI_PACKAGES = "keld-ipc";
   expect(() => check(f)).toThrow("reviewed native environment");
-});
-
-test("router lookup credential stays scoped to same-repository synchronize events", () => {
-  const f = fixture();
-  const env = step(f, "changes", "Classify changed-path ownership").env as Step;
-  env.KELD_CI_LOOKUP_TOKEN = "${{ github.token }}";
-  expect(() => check(f)).toThrow("change router classifier");
 });

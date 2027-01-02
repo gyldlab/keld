@@ -500,13 +500,12 @@ line** to [`docs/agents/learnings.md`](../agents/learnings.md) **in the same PR*
 - YYYY-MM-DD [area] fact. (evidence: path, issue, or command)
 ```
 
-`[area]` is a crate short name (`ipc`, `wv`, `guard`, `native`, `runtime`, `update`,
-`pack`, `compat`, `core`, `cli`), or `ts`, `build`, `ci`, `process`. Grep the file first
+`[area]` is a crate without `keld-`, or a topic such as `ts`, `build` or `ci`. Search the file first
 so you do not duplicate an entry, and keep it to facts — opinions do not belong there.
 A real entry from the log, which would have saved someone an afternoon:
 
 ```
-- 2026-08-08 [wv] wry compiles open_devtools/close_devtools only under cfg(any(debug_assertions, feature="devtools")) — keld-wv pins the `devtools` feature or release builds fail. (evidence: competitors/wry/src/lib.rs `pub fn open_devtools`, crates/keld-wv/Cargo.toml)
+- 2026-08-28 [build] Put the `//!` docs of an integration test before its `#![cfg(...)]`. Otherwise, on another OS, the cfg removes the docs and `-D missing-docs` fails the empty crate. (evidence: KEL-78, PR #108 Windows CI)
 ```
 
 Agents search the file by area; they do not read all of it. Maintainers move stable

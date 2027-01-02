@@ -51,11 +51,16 @@ app.on("window-all-closed", () => {
   );
 });
 
-const frozen = (descriptor: PropertyDescriptor | null, value: unknown) =>
+// As in Electron, only defaultApp is non-configurable.
+const readOnly = (
+  descriptor: PropertyDescriptor | null,
+  value: unknown,
+  configurable: boolean,
+) =>
   descriptor?.value === value &&
   descriptor.writable === false &&
   descriptor.enumerable === true &&
-  descriptor.configurable === false;
+  descriptor.configurable === configurable;
 
 if (
   early.type !== "browser" ||
@@ -65,8 +70,8 @@ if (
   early.argv.length !== 2 ||
   early.argv[0] !== bundledBun ||
   early.argv[1] !== entry ||
-  !frozen(early.defaultDescriptor, true) ||
-  !frozen(early.resourcesDescriptor, resourcesRoot) ||
+  !readOnly(early.defaultDescriptor, true, false) ||
+  !readOnly(early.resourcesDescriptor, resourcesRoot, true) ||
   hostLaunchFacts?.schema !== 6 ||
   hostLaunchFacts.kind !== "local-development" ||
   hostLaunchFacts.root !== appRoot ||

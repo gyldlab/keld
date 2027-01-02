@@ -252,14 +252,14 @@ fn refusal_error_drains_once_after_close_and_preserves_native_custody() {
 #[test]
 fn only_a_latched_fault_runs_the_shared_stop_reaction() {
     let state = State::new();
-    assert!(!state.release.poll_host_receipts_with(|| {
+    assert!(!state.release.poll_host_receipts_with(false, || {
         panic!("healthy polling must not stop native resources");
     }));
     assert!(state.release.armed_at.get().is_none());
     state.release.latch_fault(ProfileReleaseFault::AbnormalExit);
     let mut views = BTreeMap::from([(1, state.resource("managed"))]);
     let mut custody = ManagedCustody::<u32>::default();
-    assert!(state.release.poll_host_receipts_with(|| {
+    assert!(state.release.poll_host_receipts_with(false, || {
         close_managed_resources(
             &mut views,
             &mut custody,

@@ -8,6 +8,7 @@ use crate::support::dev_cycle::ShippingLaunchCleanup;
 use crate::support::native_window::native_window_rows;
 use crate::support::process::{await_process_gone, process_group};
 use crate::support::product::ProductFixture;
+use keld_core::app_session::DEV_STAGE_ID_ENV;
 use std::fs;
 use std::io::{BufReader, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -336,6 +337,7 @@ fn public_destroy_fulfills_closed_then_all_closed_before_sync_return() {
         .current_dir(staged.root())
         .env("KELD_T1B_CONTROL", &listener_path)
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -641,6 +643,7 @@ fn public_electron_browser_window_uses_native_host_and_vetoes_unsaved_close() {
         .current_dir(staged.root())
         .env("KELD_T1B_CONTROL", &listener_path)
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -699,7 +702,6 @@ fn public_electron_browser_window_uses_native_host_and_vetoes_unsaved_close() {
         "one destroyed window must never evict the surviving window's close listener"
     );
     await_visible_native_census(host_pid, &initial);
-
     writer
         .write_all(b"QUIT_WHILE_OPEN\n")
         .expect("attempt unsupported non-vetoable application Quit");
@@ -750,6 +752,7 @@ fn external_appkit_close_fails_closed_instead_of_leaving_a_ghost_browser_window(
         .env("KELD_T1B_CONTROL", &listener_path)
         .env("KELD_T1B_UNEXPECTED_NATIVE_CLOSE", "1")
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -816,6 +819,7 @@ fn native_schema_two_subscribe_creates_one_real_app_window_without_authority_lea
         .current_dir(staged.root())
         .env("KELD_T1B_CONTROL", &listener_path)
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -967,6 +971,7 @@ fn a_system_quit_asks_every_window_and_ends_an_app_without_windows() {
         .current_dir(staged.root())
         .env("KELD_T1B_CONTROL", &listener_path)
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1006,6 +1011,108 @@ fn a_system_quit_asks_every_window_and_ends_an_app_without_windows() {
     request_system_quit(host_pid);
     let output = wait_child_output(cleanup.release(), EVENT_DEADLINE);
     assert!(output.status.success(), "system Quit failed: {output:?}");
+    await_process_gone(bun_pid);
+}
+
+const DIALOG_ROLE: &str = r#"
+import { createConnection } from "node:net";
+import { createInterface } from "node:readline";
+const control = createConnection({ path: process.env.KELD_T1B_CONTROL! });
+await new Promise<void>((resolve, reject) => { control.once("connect", resolve); control.once("error", reject); });
+const report = (message: string) => control.write(`${message}\n`);
+const { app, BrowserWindow, dialog } = await import("./packages/@keld/electron/src/index.ts");
+app.on("window-all-closed", () => {});
+await app.whenReady();
+const win = new BrowserWindow({ width: 640, height: 480 });
+report(`OPEN ${process.pid}`);
+for await (const command of createInterface({ input: control })) {
+  if (command === "SHOW") {
+    dialog.showMessageBox(win, { message: "Unsaved changes", buttons: ["Save", "Cancel", "Discard"], defaultId: 2, cancelId: 1 })
+      .then(({ response }) => report(`ANSWER ${response}`), (error) => report(`REFUSED ${error.code}`));
+  } else if (command === "DESTROY") {
+    win.destroy();
+  } else if (command === "QUIT") {
+    await app.quit();
+    report("QUIT_REPLY");
+  }
+}
+"#;
+
+/// Presses Return in the exact process, as a user does for the default button.
+fn press_return(pid: u32) {
+    let script = format!(
+        "import CoreGraphics\n\
+         for down in [true, false] {{ CGEvent(keyboardEventSource: nil, virtualKey: 36, keyDown: down)!.postToPid({pid}) }}"
+    );
+    let output = Command::new("/usr/bin/swift")
+        .args(["-e", &script])
+        .output()
+        .expect("post Return");
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn a_message_box_returns_the_pressed_button_and_ends_with_its_window() {
+    let fixture = ProductFixture::new("message-box");
+    fs::write(
+        fixture.project.join("keld.permissions.jsonc"),
+        r#"{"app":{"system":["dialog"]}}"#,
+    )
+    .expect("dialog permission");
+    let staged = stage_role(&fixture, DIALOG_ROLE, false);
+    let listener_path = fixture.root.path().join("dialog.sock");
+    let listener = UnixListener::bind(&listener_path).expect("dialog control");
+    listener.set_nonblocking(true).expect("bounded accept");
+    let child = Command::new(staged.host())
+        .process_group(0)
+        .current_dir(staged.root())
+        .env("KELD_T1B_CONTROL", &listener_path)
+        .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("shipping Host");
+    let mut cleanup = ShippingLaunchCleanup::new(child);
+    let host = cleanup.cli.as_mut().expect("live Host");
+    let host_pid = host.id();
+    let _lease = host.stdin.take().expect("retain dev lease");
+    let stream = accept_before(&listener, Instant::now() + EVENT_DEADLINE);
+    stream
+        .set_read_timeout(Some(EVENT_DEADLINE))
+        .expect("bounded read");
+    let mut reader = BufReader::new(stream.try_clone().expect("control clone"));
+    let mut writer = stream;
+    let open = read_control_line(&mut reader);
+    let bun_pid = parse_pid(open.strip_prefix("OPEN "), &open);
+    cleanup.record_authenticated_groups(process_group(host_pid), process_group(bun_pid));
+    let window = visible_app_windows(host_pid);
+    assert_eq!(window.len(), 1, "one real window");
+    let await_sheet = || {
+        let deadline = Instant::now() + EVENT_DEADLINE;
+        while visible_app_windows(host_pid).len() < 2 {
+            assert!(Instant::now() < deadline, "no native message box");
+            std::thread::yield_now();
+        }
+    };
+
+    writer.write_all(b"SHOW\n").expect("first message box");
+    await_sheet();
+    press_return(host_pid);
+    assert_eq!(read_control_line(&mut reader), "ANSWER 2");
+    await_visible_native_census(host_pid, &window);
+
+    writer.write_all(b"SHOW\n").expect("second message box");
+    await_sheet();
+    writer.write_all(b"DESTROY\n").expect("destroy its window");
+    assert_eq!(read_control_line(&mut reader), "REFUSED KELD-NATIVE-012");
+    await_visible_native_close(host_pid);
+
+    writer.write_all(b"QUIT\n").expect("Quit");
+    assert_eq!(read_control_line(&mut reader), "QUIT_REPLY");
+    let output = wait_child_output(cleanup.release(), EVENT_DEADLINE);
+    assert!(output.status.success(), "Host failed: {output:?}");
     await_process_gone(bun_pid);
 }
 
@@ -1124,6 +1231,7 @@ fn assert_late_package_boot_mode(with_sidecar: bool, recover: bool) {
         .current_dir(staged.root())
         .env("KELD_T1B_CONTROL", &listener_path)
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
         .env("KELD_NATIVE_WINDOW_FACADE", "unknown-caller-value")
         .env("KELD_F2_HAS_SIDECAR", if with_sidecar { "1" } else { "0" })
         .env("KELD_F2_RECOVER", if recover { "1" } else { "0" })
@@ -1259,6 +1367,7 @@ control.end();
         .current_dir(staged.root())
         .env("KELD_T1B_CONTROL", &listener_path)
         .env("KELD_DEV_LEASE", "stdin-v1")
+        .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
         .env("KELD_NATIVE_WINDOW_FACADE", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1323,6 +1432,7 @@ fn no_sidecar_runtime_config_is_refused_before_the_shipping_entry_executes() {
             .process_group(0)
             .current_dir(staged.root())
             .env("KELD_DEV_LEASE", "stdin-v1")
+            .env(DEV_STAGE_ID_ENV, crate::dev_stage_id(staged.root()))
             .env("KELD_F2_ENTRY_MARKER", &marker)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

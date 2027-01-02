@@ -30,7 +30,6 @@ import ci_validation_run as native
 
 
 SCHEMA = "keld.ci-hosted-fresh-evidence/v1"
-FOCUSED_SCHEMA = "keld.focused-tests/v1"
 TRACKED_SCHEMA = "keld.ci-hosted-tracked-files/v1"
 ORIGIN_KEYS = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB")
 LOG_PREFIX = "KELD_TIA_FRESH_EVIDENCE_V1"
@@ -715,7 +714,7 @@ def logged_execution(text):
     if len(jobs) != 1:
         raise ValueError("missing or ambiguous complete hosted job record")
     (_, platform_name), job = jobs[0]
-    if (job["schema"] not in (SCHEMA, FOCUSED_SCHEMA) or job["platform"] != platform_name
+    if (job["schema"] != SCHEMA or job["platform"] != platform_name
             or job["reuse"] != {"admissible": False}
             or job["required_check_authority"] is not False):
         raise ValueError("unsupported hosted job observation")
@@ -723,38 +722,6 @@ def logged_execution(text):
     if platform_name not in executor.NATIVE_PLATFORMS.values():
         raise ValueError("unsupported recorded native platform")
     selected = selected_packages(job["existing_route"], platform_name)
-    if job["schema"] == FOCUSED_SCHEMA:
-        # Test-only owners can have no cases on this OS. Do not present
-        # focused evidence as completed packages or authorize reuse from logs.
-        targets = job["targets"]
-        if (names != selected or len(records) != 1 or not isinstance(targets, list) or not targets):
-            raise ValueError("invalid focused job")
-        seen = set()
-        for row in targets:
-            package, target, result = row["package"], row["target"], row["outcomes"]
-            suite = package if target["kind"] == "lib" else package + "::" + target["name"]
-            if (suite in seen or package not in names or result["complete"] is not True
-                    or result["schema"] != outcomes.SCHEMA or not result["passed"]
-                    or result["scope"] != "one-nextest-invocation"
-                    or type(result["native_exit_code"]) is not int or result["native_exit_code"] != 0
-                    or result["undiscovered_suites"]
-                    or check_normalized_dispositions(row["inventory"], result) != {suite}
-                    or any(not isinstance(row.get(key), str) or not re.fullmatch("[0-9a-f]{64}", row[key])
-                           for key in ("inventory_sha256", "junit_sha256"))):
-                raise ValueError("invalid focused target")
-            expected = outcomes.target_digest(row["inventory"], package=package, target=target,
-                                              platform=platform_name, version=native.NEXTEST_VERSION)
-            if expected != row["inventory_sha256"]:
-                raise ValueError("focused inventory digest differs")
-            args = row.get("command")
-            cases = [case["test_name"] for case in result["passed"]] if result["filtered"] else None
-            if (not isinstance(args, list) or len(args) < 8 or not isinstance(args[6], str)
-                    or not args[6].startswith("keld-ci:") or not args[6].endswith("/reporting.toml")
-                    or args != executor.focused_args(package, target, args[6], cases)):
-                raise ValueError("invalid focused command")
-            seen.add(suite)
-        return {"schema": FOCUSED_SCHEMA, "job": job, "origin_authenticated": False,
-                "required_check_authority": False, "reuse": {"admissible": False}}
     if (names != selected
             or [row["package"] for row in job["package_receipts"]] != names
             or set(records) != {("job", platform_name)} | {("package", name) for name in names}):

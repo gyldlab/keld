@@ -29,11 +29,19 @@ export interface CloseEvent {
   preventDefault(): void;
 }
 
+/** Parts of the file URL, passed to `url.format()` as in Electron. */
+export interface LoadFileOptions {
+  hash?: string;
+  query?: Record<string, string>;
+  search?: string;
+}
+
 /** Public content lifetime surface; the Host alone owns native release. */
 export interface WebContents {
   /** Last actual native committed URL; empty before the first committed document. */
   getURL(): string;
   isDestroyed(): boolean;
+  loadFile(filePath: string, options?: LoadFileOptions): Promise<void>;
   off<K extends keyof WebContentsEventMap>(
     event: K,
     listener: (...args: WebContentsEventMap[K]) => void,
@@ -46,6 +54,7 @@ export interface WebContents {
     event: K,
     listener: (...args: WebContentsEventMap[K]) => void,
   ): this;
+  reload(): void;
   send(channel: string, ...args: unknown[]): void;
 }
 

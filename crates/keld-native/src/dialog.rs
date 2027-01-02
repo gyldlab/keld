@@ -14,6 +14,15 @@ pub mod macos_file;
 /// The Host owns Guard, parent identity, correlation, and callback retirement.
 #[cfg(target_os = "macos")]
 pub mod macos_message;
+/// GH-1189 Windows Common Item Open and Save dialogs; Core keeps them test-gated.
+#[cfg(windows)]
+pub mod windows_file;
+/// GH-1189 owner subclass that stops Tao's `WM_ENTERIDLE` spin during `Show`.
+#[cfg(windows)]
+mod windows_idle;
+/// GH-1189 Windows Message task dialog; Core keeps it test-gated.
+#[cfg(windows)]
+pub mod windows_message;
 
 use std::collections::HashSet;
 use std::fmt;
@@ -269,14 +278,16 @@ pub enum DialogReplyV1 {
     Open {
         /// Native Cancel is a value with an empty path list.
         canceled: bool,
-        /// At most 32 actual OS-selected absolute POSIX paths, in order.
+        /// At most 32 actual OS-selected absolute paths, in order: POSIX on
+        /// macOS, drive-letter rooted on Windows.
         file_paths: Vec<String>,
     },
     /// Actual native Save location or Cancel, with no file creation.
     Save {
         /// Native Cancel is a value, not a synthetic last path.
         canceled: bool,
-        /// Actual absolute POSIX save location; empty only on Cancel.
+        /// Actual absolute save location (POSIX on macOS, drive-letter rooted on
+        /// Windows); empty only on Cancel.
         file_path: String,
     },
 }
@@ -401,12 +412,32 @@ pub fn validate_save_options(options: &SaveDialogOptions) -> Result<(), IpcError
     Ok(())
 }
 
+/// The one selected-path rule. The SDK decoder mirrors it
+/// (`selectedFilePath` in `packages/@keld/kipc/scripts/echo-codegen.ts`).
+#[cfg(not(windows))]
 fn selected_path(path: &str) -> bool {
     path.len() <= 4096
         && path.starts_with('/')
         // A backslash is an ordinary character in a macOS file name.
         && !path.contains('\0')
         && !path.split('/').any(|part| part == "..")
+}
+
+/// The one selected-path rule on Windows: a drive letter with a root
+/// (`C:\`, mapped drives included) followed only by ordinary names. UNC,
+/// `\\?\`, `\\.\`, drive-relative and rootless paths, and `..`, are refused.
+#[cfg(windows)]
+pub(crate) fn selected_path(path: &str) -> bool {
+    use std::path::{Component, Path, Prefix};
+    let mut components = Path::new(path).components();
+    path.len() <= 4096
+        && !path.contains('\0')
+        && matches!(
+            components.next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
+        )
+        && components.next() == Some(Component::RootDir)
+        && components.all(|part| matches!(part, Component::Normal(_)))
 }
 
 /// Validate the native result *before* serializing the original correlation.

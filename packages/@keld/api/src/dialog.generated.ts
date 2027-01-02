@@ -186,13 +186,17 @@ function fileOptions(
     return invalid("file dialog options exceed bounded envelope");
   return bytes;
 }
+/** Mirrors Native `selected_path`: macOS absolute POSIX; Windows drive-letter root only. */
 function selectedFilePath(value: string): boolean {
-  return (
-    Buffer.byteLength(value, "utf8") <= 4096 &&
-    value.startsWith("/") &&
-    !value.includes("\0") &&
-    !value.split("/").includes("..")
-  );
+  if (Buffer.byteLength(value, "utf8") > 4096 || value.includes("\0"))
+    return false;
+  if (process.platform === "win32")
+    // Disk prefix plus root (no UNC, \\?\, \\.\ or drive-relative), then no `..`.
+    return (
+      /^[A-Za-z]:[\\/]/.test(value) && !value.split(/[\\/]/).includes("..")
+    );
+  // A backslash is an ordinary character in a macOS file name.
+  return value.startsWith("/") && !value.split("/").includes("..");
 }
 
 /** Snapshot one bounded request in Native's postcard declaration order. */

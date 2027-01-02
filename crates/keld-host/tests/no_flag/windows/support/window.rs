@@ -16,7 +16,7 @@ pub(crate) mod initial_focus;
 pub(crate) mod native_control;
 mod observation;
 #[cfg(all(feature = "profile-test-hooks", debug_assertions))]
-mod user32_input;
+pub(crate) mod user32_input;
 
 /// The independent per-PID top-level census used by product facade acceptance.
 mod census {

@@ -32,6 +32,8 @@ mod facade_window;
 #[cfg(target_arch = "aarch64")]
 #[path = "no_flag/macos/installed_bundle.rs"]
 mod installed_bundle;
+#[path = "no_flag/macos/launch_facts.rs"]
+mod launch_facts;
 #[path = "no_flag/macos/lifecycle.rs"]
 mod lifecycle;
 #[cfg(feature = "profile-test-hooks")]
@@ -56,6 +58,13 @@ mod wait_capture;
 use std::io::Read;
 use std::os::unix::net::{UnixDatagram, UnixListener};
 use std::path::Path;
+
+fn dev_stage_id(root: &Path) -> String {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let metadata = std::fs::metadata(root).expect("retained stage identity fixture");
+    format!("{}:{}", metadata.dev(), metadata.ino())
+}
 
 #[test]
 fn keld_dev_helper_process() {

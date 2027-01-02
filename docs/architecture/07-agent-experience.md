@@ -73,9 +73,12 @@ docs      https://keld.dev/e/KELD-<area><nnn> (task-oriented page, works in llms
 - **Examples as tests**: every documented API has a runnable happy-path, a
   validation-error, and an edge-case example; CI extracts and executes doc snippets so
   examples cannot drift.
-- **Generated project guidance**: `create-keld` and `keld migrate` emit an `AGENTS.md`
+- **Generated project guidance** (target, not live): `create-keld` emits an `AGENTS.md`
   into the app (build/dev/test commands for *that* app, Keld conventions, permission
-  workflow, link to llms.txt) — Bun's `bun init` precedent. Keld's own docs ship an
+  workflow, link to llms.txt) — Bun's `bun init` precedent. Migration-generated
+  `AGENTS.md` is a later, separately owned CLI-guidance phase, outside GH-497's
+  first-proof `keld migrate --write` output set. It requires a separate approved
+  file owner, output contract, consent and rollback tests. Keld's own docs ship an
   `agents.md` alongside llms.txt (Shopify precedent).
 
 ## 4. Official Keld MCP server
@@ -96,7 +99,7 @@ fix this set. See `crates/keld-cli/src/mcp/server.rs` for the handlers.
 | Tool | Does | Notes |
 |---|---|---|
 | `keld_scaffold_app` | run create-keld with template/features; returns file map + next steps | idempotent into an empty dir |
-| `keld_migrate_analyze` | run the Electron analyzer; returns compat report (score, per-API status, fix list) | read-only |
+| `keld_migrate_analyze` | **Target, not live:** static Electron analysis; returns classified counts, per-API status, fix list and omitted-input reasons, never a product PASS claim | read-only |
 | `keld_dev_inspect` | running dev app: windows (id, title, url, state), app-process status, recent restarts | dev-mode only |
 | `keld_ipc_trace` | recent kipc frames on a channel, decoded, summarized; `sample_limit`/`channel` filters | dev-mode only; JSON debug codec |
 | `keld_logs_search` | query unified log (host/app/renderer, principal-tagged) by pattern/severity/time | `search`, never `read_all` |
