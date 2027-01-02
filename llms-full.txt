@@ -1891,8 +1891,9 @@ for every privileged call.
 principal field on the wire. KEL-70 supervises the generic child but does not bind its
 accepted link to a role principal. `keld-guard::evaluate` takes a `Principal` and
 default-denies anything other than `AppProcess` (`KELD-GUARD006`) so `app`
-scopes cannot be applied to a webview or plugin by accident. Channel grants
-are not evaluated. Echo dispatch does not call the guard — it is an
+scopes cannot be applied to a webview or plugin by accident. A page's message on
+the Electron-compatible link needs an exact `el:` grant of its window, which
+`RendererChannelQuery` checks (§2). Echo dispatch does not call the guard — it is an
 unprivileged demo channel (KEL-30), deliberately not routed through this.
 `keld_ipc::guard_dispatch::dispatch_privileged` (KEL-69) is the sanctioned
 guard-before-handler entry point for a privileged `Call`: it runs
