@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-574
 - Owner: @0monish (specification coordination)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -13,8 +13,11 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
 ## 2. Spec refs
 
 - FACT: [Architecture 05](../architecture/05-webview-and-native.md) governs backend handles. [Architecture 02](../architecture/02-ipc.md) governs Host events. [Architecture 04](../architecture/04-electron-compat.md) governs compatibility and score reporting.
-- FACT: #449 owns window identity. #459 owns the webContents facade and macOS delegate. #508 owns generated wire constants. [#573][source-1] owns pinned conformance and the destroy oracle.
-- FACT: `crates/keld-wv/src/webview2/mod.rs:1598` installs the environment BrowserProcessExited observer. Its separate release obligation survives this proposal.
+- FACT: #449 owns window identity. #459 owns the webContents facade and macOS delegate. The [#508 channel table](gh508-kipc-channel-table.md) owns generated wire constants. [#573][source-1] owns pinned conformance and the destroy oracle.
+- FACT: `crates/keld-wv/src/webview2/mod.rs:1875` creates the environment BrowserProcessExited observer. Its separate release obligation survives this proposal.
+- FACT: `crates/keld-wv/src/webview2/browser_instance.rs:308` installs a per-view ProcessFailed handler for the profile release owner. `crates/keld-wv/src/webview2/browser_instance.rs:139` ignores every kind except BrowserProcessExited.
+- FACT: `packages/@keld/electron/src/browser-window.ts:290` defines the webContents facade on main. No responsiveness event reaches it.
+- FACT: WebKit's [responsiveness timer][source-9] reports a hang only after a message that started the timer gets no reply. Input events start it. Retrieved 2027-01-02.
 - FACT: `crates/keld-wv/AGENTS.md:5` restricts native operations. The verifier must inspect the actual platform bindings and exact allowed paths before implementation.
 - FACT: Electron v44.4.5 specifies [BrowserWindow events][source-2] and [webContents events][source-3]. Its responsive event follows a previously unresponsive web page. Retrieved 2026-11-06.
 - FACT: WebKitGTK defines [“is-web-process-responsive”][source-4] as a readable property since 2.34. Retrieved 2026-11-06.
@@ -30,13 +33,14 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
 [source-6]: https://github.com/MicrosoftDocs/webview2-win32-reference/blob/ec5ef41865aaeeea937b7d0b9225d099f3921bac/1-0-4314-35/icorewebview2processfailedeventargs2.md#L46-L55
 [source-7]: https://github.com/WebKit/WebKit/blob/febeda30215e0030c6279cc8a6fdbddd81ec8d31/Source/WebKit/UIProcess/API/Cocoa/WKWebView.h
 [source-8]: https://github.com/WebKit/WebKit/blob/febeda30215e0030c6279cc8a6fdbddd81ec8d31/Source/WebKit/UIProcess/API/Cocoa/WKNavigationDelegate.h
+[source-9]: https://github.com/WebKit/WebKit/blob/febeda30215e0030c6279cc8a6fdbddd81ec8d31/Source/WebKit/UIProcess/ResponsivenessTimer.cpp
 
 ## 3. Acceptance criteria
 
 ### AC-1: Deliver a Linux hang and its true recovery
 
 - **Given:** Two views are attached and initially responsive. Only A’s renderer enters a controlled stall.
-- **When:** Observe A’s GTK property become false. Check both surfaces before the external test controller releases the stall.
+- **When:** Send real input to A during the stall. Observe A’s GTK property become false. Check both surfaces before the external test controller releases the stall.
   After release, observe the property become true.
 - **Then:** Each A surface receives exactly one unresponsive after the false observation and before release. Neither receives responsive while the property remains false.
   Each receives one responsive only after the true observation. B receives zero when its renderer remains responsive.
@@ -100,7 +104,7 @@ Deliver supported renderer-hang transitions to the affected BrowserWindow and we
 Linux: connect notify::is-web-process-responsive at view attachment. Read the property through its approved binding on the UI thread. Connection plus initial sample must exclude a lost transition.
 An initial true value establishes the healthy baseline silently. If already false at attachment, publish one observed unresponsive level after the facade can receive it. Publish the next true only to that binding.
 Retain one bounded state per active native view. Repeated property notifications with the same value are idempotent. A view that remains healthy never emits responsive.
-Windows: reuse one per-view ProcessFailed handler with #488. Select RENDER_PROCESS_UNRESPONSIVE by kind. The value 259 is irrelevant to transition classification.
+Windows: reuse the existing per-view ProcessFailed handler and share it with #488. Its BrowserProcessExited behavior stays unchanged. Select RENDER_PROCESS_UNRESPONSIVE by kind. The value 259 is irrelevant to transition classification.
 Emit the first hang for that binding and coalesce repeats. Microsoft’s cited contract provides no positive recovery event on this route. Silence, navigation success, JS callbacks and timers cannot establish recovery.
 The Windows lane can report at most one hang per qualified native binding without a proven reset. A later independent hang on that same binding may go unreported. Record this partial coverage.
 Only a qualified new native binding starts a fresh episode without a recovery event. A document navigation or reload alone does not qualify a replacement. A future positive recovery signal requires separate qualification.
@@ -146,7 +150,8 @@ Compatibility fallback is the corresponding documented partial row. Observable a
 
 ## 7. Test plan & evidence
 
-Drive a disposable renderer with a bounded blocking task and an external release mechanism. Keep the GTK UI loop and controller running. For each backend record real source changes, per-target deliveries, duplicate events, window identity and teardown.
+Drive a disposable renderer with a bounded blocking task and an external release mechanism.
+A stall alone can leave the GTK property true. Send native input to the stalled view. Keep the GTK UI loop and controller running. For each backend record real source changes, per-target deliveries, duplicate events, window identity and teardown.
 For Linux AC-1, record the native false and true observations and each delivery in one ordered trace.
 Before releasing the stall, confirm each A surface has received exactly one unresponsive and zero responsive. Check recovery only after observing true.
 
@@ -187,8 +192,8 @@ Keep constant state per attached view with no steady-state polling. Use existing
 ### B-1: Existing owner contracts
 
 - **Status:** open
-- **Owner:** #573, #449, #459 and #508 maintainers, plus each native backend owner.
-- **Impact:** #573 conformance, #449/#459 paired facade objects and #508 generated event ownership. Shared Windows ProcessFailed registration requires agreement with #488.
+- **Owner:** #573, #449 and #459 maintainers, the #508 table owner, plus each native backend owner.
+- **Impact:** #573 conformance, #449/#459 paired facade objects and a new event entry under the #508 channel table. Shared Windows ProcessFailed registration requires agreement with #488.
 - **Check:** Attach accepted versions, mapped red cases and actual native subscription ownership to the implementation claim. Reject any parallel event registry.
   For T-2 only, include evidence of the GH-1125 Linux facade and native-window qualification.
 
