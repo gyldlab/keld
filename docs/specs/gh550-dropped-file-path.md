@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-550
 - Owner: 0monish (tracker)
-- Updated: 2026-11-06
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -16,7 +16,8 @@ Expose the real path synchronously to an authorized preload for the exact engine
 - FACT: [Upstream binding](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/renderer/api/electron_api_web_utils.cc#L14-L22) converts the supplied value into a Blink WebBlob and queries its backing path. An unconvertible value throws.
 - FACT: [Electron's tests](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/spec/api-web-utils-spec.ts#L12-L58) expect empty for bare Blob and cover a file input with isolation disabled. Neither tests OS drag into an isolated preload.
 - FACT: Zettlr v4.9.0's [page caller](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/win-main/index.ts#L52-L68) passes each drop File. Its [preload wrapper](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/common/modules/preload/index.ts#L94-L104) turns an empty path or exception into undefined.
-- FACT: `docs/architecture/05-webview-and-native.md:186-194` states a destination contract, not live behavior. An HTTPS adapter must bind its capability to one active WebView/navigation generation. The live hello backends do not implement this resource routing. #467 owns bridge isolation. #549 owns synchronous return semantics. #1354 owns Zettlr product evidence.
+- FACT: `docs/architecture/05-webview-and-native.md:205-212` states a destination contract, not live behavior. An HTTPS adapter must bind its capability to one active WebView/navigation generation. The live hello backends do not implement this resource routing. #467 owns bridge isolation. #549 owns synchronous return semantics. #1354 owns Zettlr product evidence.
+- FACT: Main's original-app preload on macOS has no usable `webUtils`. Any member access fails as unsupported (`packages/@keld/electron/src/preload-runtime.ts:889`).
 - FACT: WebKit's [content world](https://github.com/WebKit/WebKit/blob/febeda30215e0030c6279cc8a6fdbddd81ec8d31/Source/WebKit/UIProcess/API/Cocoa/WKContentWorld.h#L32-L59)
   shares DOM access between namespaces.
   Its [script message](https://github.com/WebKit/WebKit/blob/febeda30215e0030c6279cc8a6fdbddd81ec8d31/Source/WebKit/UIProcess/API/Cocoa/WKScriptMessage.h#L42-L49)
