@@ -1,6 +1,9 @@
 //! Native-owned main-thread AS presentation and primitive handoff.
 //! No profile, PKCE, grant, registry, caller or capacity policy lives here.
-#![allow(unsafe_code)] // KEL-89 typed AS operations; nearest AGENTS.md owns the exact allowance.
+#![allow(
+    unsafe_code,
+    reason = "KEL-89 typed AS operations; nearest AGENTS.md owns the exact allowance"
+)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::OperationId;

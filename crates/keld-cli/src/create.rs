@@ -48,7 +48,9 @@ impl std::fmt::Display for CreateError {
             Self::Io(e) => write!(
                 f,
                 "KELD-CLI-022: failed to write template — {e}. \
-                 Check the parent path exists and is a writable directory."
+                 Resolve the I/O error above and check that the parent path exists and is a writable directory. \
+                 If the target directory was created, it may contain incomplete files. \
+                 Inspect and preserve any files in that directory, then retry with an unused project name."
             ),
         }
     }
@@ -208,6 +210,30 @@ mod tests {
     }
 
     #[test]
+    fn io_error_guidance_is_conditional_and_preserves_os_error() {
+        let source = std::io::Error::from_raw_os_error(2);
+        let original_message = source.to_string();
+        let original_kind = source.kind();
+        let original_os_error = source.raw_os_error();
+        let err = CreateError::from(source);
+
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "KELD-CLI-022: failed to write template — {original_message}. \
+                 Resolve the I/O error above and check that the parent path exists and is a writable directory. \
+                 If the target directory was created, it may contain incomplete files. \
+                 Inspect and preserve any files in that directory, then retry with an unused project name."
+            )
+        );
+        let CreateError::Io(source) = err else {
+            panic!("I/O conversion must preserve the public error variant");
+        };
+        assert_eq!(source.kind(), original_kind);
+        assert_eq!(source.raw_os_error(), original_os_error);
+    }
+
+    #[test]
     fn invalid_parent_file_is_cli_022() {
         let dir = tempfile::tempdir().expect("tempdir");
         let parent = dir.path().join("not-a-dir");
@@ -216,6 +242,16 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("KELD-CLI-022"), "{msg}");
         assert!(msg.contains("writable"), "{msg}");
+        assert!(
+            msg.contains("If the target directory was created, it may contain incomplete files."),
+            "{msg}"
+        );
+        assert!(
+            msg.contains(
+                "Inspect and preserve any files in that directory, then retry with an unused project name."
+            ),
+            "{msg}"
+        );
         assert!(!parent.join("app").exists());
     }
 
@@ -489,15 +525,48 @@ mod tests {
     }
 
     #[test]
-    fn created_app_omits_unavailable_native_lint_script() {
+    fn created_app_native_lint_reports_configured_errors_without_writing() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = create_project(dir.path(), "demo").expect("create");
-        let package = fs::read_to_string(root.join("package.json")).expect("package");
-        let manifest: serde_json::Value = serde_json::from_str(&package).expect("package JSON");
+        let git = |args: &[&str]| {
+            let result = formatter_fixture_command("git", dir.path())
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .expect("configure isolated app Git repository");
+            assert!(result.success(), "git {args:?} failed: {result}");
+        };
+        git(&["init", "-q", "--template="]);
+        git(&["config", "maintenance.auto", "false"]);
+        let lint = || {
+            formatter_fixture_command("bun", dir.path())
+                .args(["run", "lint"])
+                .current_dir(&root)
+                .output()
+                .expect("run generated app lint")
+        };
+        let fresh = lint();
+        assert!(fresh.status.success(), "fresh app: {fresh:?}");
+
+        fs::write(
+            root.join("bunfig.toml"),
+            "[lint.rules]\nno-dupe-keys = 'error'\n",
+        )
+        .expect("select a blocking native lint rule");
+        let path = root.join("src/lint control.ts");
+        let duplicate = b"export const demo = { value: 1, value: 2 };\n";
+        fs::write(&path, duplicate).expect("plant duplicate key");
+        let rejected = lint();
+        assert!(!rejected.status.success(), "duplicate key passed");
         assert!(
-            manifest["scripts"].get("lint").is_none(),
-            "native lint remains deferred until stable Bun supports it: {package}"
+            [&rejected.stdout, &rejected.stderr]
+                .iter()
+                .any(|bytes| String::from_utf8_lossy(bytes).contains("no-dupe-keys")),
+            "expected native lint diagnostic: {rejected:?}"
         );
+        assert_eq!(fs::read(&path).expect("read after lint"), duplicate);
+        fs::write(path, b"export const demo = { value: 1 };\n").expect("correct duplicate key");
+        assert!(lint().status.success());
     }
 
     #[test]

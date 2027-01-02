@@ -1,17 +1,18 @@
 //! Host-owned persistent guardian and exact registered-generation lifecycle.
 use super::generation_host::{
-    GenerationHostAdmission, is_initial_recovery_denied, is_post_shutdown_spawn_refused,
+    GenerationChanges, GenerationHostAdmission, WorkerEnd, is_initial_recovery_denied,
+    is_post_shutdown_spawn_refused, runtime_io_kind,
 };
 use super::process_group::{GroupIdentity, terminate_attested_group};
 #[cfg(test)]
 use super::terminate_registered_group;
 use super::{
     Arc, BoundRoleGeneration, Child, ChildStdin, ChildStdout, Duration, ExitStatus,
-    GUARDIAN_SHUTDOWN_DEADLINE, Instant, JoinHandle, Mutex, Receiver, RecoveryState, RoleEvent,
-    RuntimeError, SUPERVISED_ORDERLY_SHUTDOWN, SUPERVISED_QUIT_ACCEPTED, Write, collapse_failures,
-    io, lifecycle_error, lock_recovery, mpsc, read_supervised_orderly_ack,
-    read_supervised_quit_ack, reject_host_registration, run_generation_host,
-    set_liveness_nonblocking, thread,
+    GENERATION_CONTROL_POLL, GUARDIAN_SHUTDOWN_DEADLINE, Instant, JoinHandle, Mutex, Receiver,
+    RecoveryState, RoleEvent, RuntimeError, SUPERVISED_ORDERLY_SHUTDOWN, SUPERVISED_QUIT_ACCEPTED,
+    Write, collapse_failures, io, lifecycle_error, lock_recovery, mpsc,
+    read_supervised_orderly_ack, read_supervised_quit_ack, reject_host_registration,
+    run_generation_host, set_liveness_nonblocking, thread,
 };
 
 /// One host-visible update from the guarded primary-generation owner.
@@ -36,6 +37,7 @@ pub struct GuardedPrimary {
     pub(super) current_generation: Arc<Mutex<Option<RegisteredPrimaryGeneration>>>,
     pub(super) recovery_decision: Arc<Mutex<RecoveryState>>,
     pub(super) updates_rx: Receiver<GuardedPrimaryUpdate>,
+    pub(super) changes: Arc<GenerationChanges>,
     pub(super) worker: Option<JoinHandle<Result<(), RuntimeError>>>,
     pub(super) shutdown_attributed: bool,
     /// An earlier shutdown returned a fatal error after consuming OS/worker
@@ -97,6 +99,7 @@ impl GuardedPrimary {
         quit_ack_reader: ChildStdout,
         control: std::os::unix::net::UnixStream,
         first_record_deadline: Instant,
+        require_runtime_process_facts: bool,
         #[cfg(test)] registration_fence: Option<
             super::generation_host::GenerationRegistrationFence,
         >,
@@ -125,10 +128,14 @@ impl GuardedPrimary {
         let recovery_for_worker = Arc::clone(&recovery_decision);
         // Bind every later KGC1 SPAWNED record to this retained OS child.
         // A valid control token alone does not authorize an arbitrary PGID.
-        let admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        let mut admission = GenerationHostAdmission::new(child.id(), first_record_deadline);
+        admission.require_runtime_process_facts = require_runtime_process_facts;
+        let changes = Arc::clone(&admission.changes);
+        let worker_end = WorkerEnd(Arc::clone(&changes));
         let worker = match thread::Builder::new()
             .name("keld-runtime-guardian-generation-host".to_owned())
             .spawn(move || {
+                let _worker_end = worker_end;
                 run_generation_host(
                     admission,
                     control,
@@ -157,6 +164,7 @@ impl GuardedPrimary {
             current_generation,
             recovery_decision,
             updates_rx,
+            changes,
             worker: Some(worker),
             shutdown_attributed: false,
             shutdown_failed: false,
@@ -220,6 +228,15 @@ impl GuardedPrimary {
         self.updates_rx.recv_timeout(timeout).ok()
     }
 
+    /// Calls `on_change` now and after each new update, so its owner needs no timer.
+    ///
+    /// `true` means that the Guardian or its generation worker ends. This is said a moment
+    /// before [`Self::poll_fatal`] can see it: poll until it does. `on_change` runs on the
+    /// worker thread, so it must not block and must not call this value.
+    pub fn on_change(&self, on_change: impl Fn(bool) + Send + 'static) {
+        self.changes.watch(Box::new(on_change));
+    }
+
     /// Records accepted host shutdown before a correlated reply is published.
     ///
     /// Use it only for a Quit accepted from a bound generation. The Guardian
@@ -262,7 +279,8 @@ impl GuardedPrimary {
     }
 
     /// Polls guardian/control health and invokes the current-group fail-safe
-    /// before returning a terminal error.
+    /// before returning a terminal error. After a closed control stream it
+    /// waits up to 5 seconds for the guardian exit.
     ///
     /// # Errors
     ///
@@ -272,17 +290,10 @@ impl GuardedPrimary {
         match self.child.try_wait() {
             Ok(None) => {}
             Ok(Some(status)) => {
-                self.liveness_writer.take();
                 let generation = take_generation(&self.current_generation);
-                let group_pid = generation.map_or(0, |generation| generation.group_pid);
-                let cleanup_error = generation
-                    .and_then(|generation| terminate_generation(generation).err())
-                    .map(|error| io::Error::other(error.to_string()));
-                Err(RuntimeError::GuardianExited {
-                    group_pid,
-                    exit_code: status.code(),
-                    cleanup_error,
-                })?;
+                let cleanup =
+                    generation.and_then(|generation| terminate_generation(generation).err());
+                return Err(self.guardian_exited(status, generation, cleanup));
             }
             Err(source) => {
                 let error = lifecycle_error("macOS guardian generation process inspection", source);
@@ -294,17 +305,61 @@ impl GuardedPrimary {
                 };
             }
         }
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
-            let result = self.join_worker_with_shutdown_proof();
-            if let Err(error) = result {
-                let cleanup = self.fail_safe_current_group().err();
-                return match cleanup {
-                    Some(cleanup_error) => Err(collapse_failures(vec![error, cleanup_error])),
-                    None => Err(error),
-                };
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Err(error) = self.join_worker_with_shutdown_proof()
+        {
+            let generation = take_generation(&self.current_generation);
+            let cleanup = generation.and_then(|generation| terminate_generation(generation).err());
+            // A dying guardian closes its control stream before the OS
+            // reports its exit. Wait for that exit, because it is the cause.
+            if matches!(
+                runtime_io_kind(&error),
+                Some(
+                    io::ErrorKind::UnexpectedEof
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                )
+            ) && let Some(status) = self.wait_for_exit()
+            {
+                return Err(self.guardian_exited(status, generation, cleanup));
             }
+            return Err(match cleanup {
+                Some(cleanup) => collapse_failures(vec![error, cleanup]),
+                None => error,
+            });
         }
         Ok(())
+    }
+
+    fn wait_for_exit(&mut self) -> Option<ExitStatus> {
+        let deadline = Instant::now() + GUARDIAN_SHUTDOWN_DEADLINE;
+        loop {
+            match self.child.try_wait() {
+                Ok(None) if Instant::now() < deadline => {
+                    #[allow(
+                        clippy::disallowed_methods,
+                        reason = "bounded poll: every pass checks an explicit deadline"
+                    )]
+                    thread::sleep(GENERATION_CONTROL_POLL);
+                }
+                Ok(status) => return status,
+                Err(_) => return None,
+            }
+        }
+    }
+
+    fn guardian_exited(
+        &mut self,
+        status: ExitStatus,
+        generation: Option<RegisteredPrimaryGeneration>,
+        cleanup: Option<RuntimeError>,
+    ) -> RuntimeError {
+        self.liveness_writer.take();
+        RuntimeError::GuardianExited {
+            group_pid: generation.map_or(0, |generation| generation.group_pid),
+            exit_code: status.code(),
+            cleanup_error: cleanup.map(|error| io::Error::other(error.to_string())),
+        }
     }
 
     /// Closes the liveness writer, waits the guardian, and joins generation
@@ -376,6 +431,10 @@ impl GuardedPrimary {
                     break;
                 }
                 Err(source) => {
+                    // On macOS a Child whose status was reaped elsewhere
+                    // has only a numeric PID left. ECHILD proves that this
+                    // owner cannot wait it, not that its PID is still ours.
+                    let child_authority_lost = source.raw_os_error() == Some(nix::libc::ECHILD);
                     failures.push(lifecycle_error(
                         "macOS guardian generation shutdown wait",
                         source,
@@ -383,12 +442,15 @@ impl GuardedPrimary {
                     if let Err(error) = self.fail_safe_current_group() {
                         failures.push(error);
                     }
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
+                    if !child_authority_lost {
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
+                    }
                     break;
                 }
             }
         }
+        self.interrupt_stalled_worker_after_reap(status.is_some(), deadline);
         let worker_failed = if let Err(error) = self.join_worker_with_shutdown_proof() {
             failures.push(error);
             true
@@ -551,6 +613,38 @@ impl GuardedPrimary {
             ));
         }
         Ok(())
+    }
+
+    fn interrupt_stalled_worker_after_reap(&self, guardian_reaped: bool, deadline: Instant) {
+        // Only the retained Child terminal status proves it is safe to
+        // interrupt a worker whose peer may still be the actual Guardian.
+        // Give the existing EOF and CLEAR protocol its full original budget.
+        if !guardian_reaped {
+            return;
+        }
+        if !lock_recovery(&self.recovery_decision).shutdown_acknowledged {
+            return;
+        }
+        // A registered group may be awaiting a complete queued CLEAR. Arm
+        // the post-reap request at the original deadline even in that case;
+        // the worker checks its registration before honoring the request.
+        // Do not acquire the generation lock while holding recovery.
+        while self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+            && Instant::now() < deadline
+        {
+            thread::yield_now();
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+        {
+            lock_recovery(&self.recovery_decision).guardian_reaped_shutdown_at =
+                Some(Instant::now());
+        }
     }
 
     pub(super) fn join_worker(&mut self) -> Result<(), RuntimeError> {

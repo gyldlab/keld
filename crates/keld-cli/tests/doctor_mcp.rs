@@ -1,6 +1,10 @@
 //! Integration tests for `keld doctor --json` and `keld mcp` (KEL-42).
 
-#![allow(clippy::expect_used, clippy::panic)] // extra test crate: expect/panic are assertion oracles
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "extra test crate: expect/panic are assertion oracles"
+)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
@@ -76,6 +80,61 @@ fn doctor_json_emits_findings_array_matching_library() {
             lib_f.error.is_some(),
             "error presence mismatch for {}",
             lib_f.label
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn doctor_json_uses_one_bun_probe_for_output_and_exit_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = empty_path_dir();
+    let probe = bin.path().join("bun");
+    std::fs::write(
+        &probe,
+        r#"#!/bin/sh
+[ "$1" = --version ] || exit 64
+count=0
+if [ -f probe-count ]; then
+    IFS= read -r count < probe-count
+fi
+printf '%s\n' "$((count + 1))" > probe-count
+code=$KELD_DOCTOR_PROBE_FIRST
+if [ "$count" -gt 0 ]; then
+    code=$((1 - code))
+fi
+if [ "$code" -eq 0 ]; then
+    printf '1.4.4\n'
+fi
+exit "$code"
+"#,
+    )
+    .expect("write Bun version probe");
+    std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700))
+        .expect("make probe executable");
+
+    for first_exit in [0, 1] {
+        let cwd = tempfile::tempdir().expect("probe cwd");
+        let project = create_project(cwd.path(), "app").expect("create isolated project");
+        let output = Command::new(keld_bin())
+            .args(["doctor", "--json"])
+            .current_dir(&project)
+            .env("PATH", bin.path())
+            .env("KELD_DOCTOR_PROBE_FIRST", first_exit.to_string())
+            .output()
+            .expect("spawn doctor");
+        let value: Value = serde_json::from_slice(&output.stdout).expect("parse findings");
+        let findings = value.as_array().expect("findings array");
+        let bun = findings
+            .iter()
+            .find(|item| item["label"] == "bun")
+            .expect("Bun finding");
+        assert_eq!(bun["ok"].as_bool(), Some(first_exit == 0));
+        assert_eq!(output.status.code(), Some(first_exit));
+        assert_eq!(
+            std::fs::read_to_string(project.join("probe-count")).expect("read probe count"),
+            "1\n"
         );
     }
 }
@@ -351,6 +410,98 @@ fn mcp_doctor_matches_cli_json_over_stdio() {
         assert!(finding["label"].is_string(), "{finding}");
         assert!(finding["ok"].is_boolean(), "{finding}");
         assert!(finding["detail"].is_string(), "{finding}");
+    }
+}
+
+#[test]
+fn doctor_profile_text_exit_json_and_mcp_agree_for_actual_cli_processes() {
+    let dir = tempfile::tempdir().expect("owned project root");
+    create_project(dir.path(), "app").expect("stock scaffold");
+    let project = std::fs::canonicalize(dir.path().join("app")).expect("canonical project");
+    let policy = project.join("keld.permissions.jsonc");
+
+    for (case, source, ok, code, detail_fragment) in [
+        ("absent", None, true, None, "no profile selected"),
+        (
+            "legacy",
+            Some(r#"{"profile":"legacy"}"#),
+            true,
+            None,
+            "legacy — zero-authority claim forfeited",
+        ),
+        (
+            "strict",
+            Some(r#"{"profile":"strict"}"#),
+            false,
+            Some("KELD-GUARD011"),
+            "requested strict",
+        ),
+        (
+            "invalid",
+            Some(r#"{"profile":null}"#),
+            false,
+            Some("KELD-GUARD005"),
+            "KELD-GUARD005",
+        ),
+    ] {
+        match source {
+            Some(bytes) => std::fs::write(&policy, bytes).expect("test-owned manifest"),
+            None => assert!(!policy.exists(), "stock scaffold has no profile manifest"),
+        }
+
+        let human = Command::new(keld_bin())
+            .arg("doctor")
+            .current_dir(&project)
+            .output()
+            .expect("spawn real text doctor");
+        let json = Command::new(keld_bin())
+            .args(["doctor", "--json"])
+            .current_dir(&project)
+            .output()
+            .expect("spawn real JSON doctor");
+        let findings: Value =
+            serde_json::from_slice(&json.stdout).expect("CLI returned JSON findings");
+        let array = findings
+            .as_array()
+            .expect("doctor JSON must remain an array");
+        let profile = array
+            .iter()
+            .find(|finding| finding["label"] == "security_profile")
+            .expect("real CLI must include profile finding");
+        assert_eq!(profile["ok"].as_bool(), Some(ok), "{case}: {profile}");
+        let detail = profile["detail"].as_str().expect("string detail");
+        assert!(detail.contains(detail_fragment), "{case}: {detail}");
+        assert_eq!(
+            profile.pointer("/error/code").and_then(Value::as_str),
+            code,
+            "{case}: {profile}"
+        );
+        if case != "invalid" {
+            assert!(detail.contains("runtime admission not performed"), "{case}");
+        }
+        let mark = if ok { "ok" } else { "FAIL" };
+        let expected_line = format!("[{mark}] security_profile — {detail}");
+        let human_text = std::str::from_utf8(&human.stdout).expect("text doctor UTF-8");
+        assert!(
+            human_text
+                .lines()
+                .any(|line| line == expected_line.as_str()),
+            "{case}: {human_text}"
+        );
+        let exit = i32::from(
+            !array
+                .iter()
+                .all(|finding| finding["ok"].as_bool() == Some(true)),
+        );
+        assert_eq!(human.status.code(), Some(exit), "{case}: {human_text}");
+        assert_eq!(json.status.code(), Some(exit), "{case}: {findings}");
+
+        let response = mcp_tools_call(&serde_json::json!({
+            "name": "keld_doctor",
+            "arguments": { "project_root": project.clone() }
+        }));
+        assert_eq!(response["result"]["resultType"], "complete", "{case}");
+        assert_eq!(response["result"]["structuredContent"], findings, "{case}");
     }
 }
 
