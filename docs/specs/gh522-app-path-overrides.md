@@ -3,8 +3,8 @@
 - Status: draft
 - Tracker: GH-522
 - Owner: 0monish (tracker)
-- Updated: 2026-12-30
-- Pin: 0eb3ce203187f35c5276a4237189c906a5220d5a
+- Updated: 2027-01-02
+- Pin: 030ee225faf429b45af0116a212859563f3277ff
 
 ## 1. Goal & non-goals
 
@@ -18,11 +18,12 @@ Support Zettlr's synchronous main-process data-directory and log-directory sette
 - INFERRED: This source path lacks a missing-directory refusal. Keep the explicit #522 refusal. Measure the exact Electron binary separately before claiming behavioral parity.
 - FACT: [Electron log API](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md#L604-L611) requires an absolute explicit path and defines per-platform defaults. [macOS source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_app_mac.mm#L20-L27) uses bundle name.
 - FACT: [Windows/Linux source](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/shell/browser/api/electron_api_app.cc#L886-L913) appends logs to current userData. [Zettlr v4.9.0](https://github.com/Zettlr/Zettlr/blob/04128af42b58f7fea3f39f7b1efd597f5021f48a/source/main.ts#L56-L73) calls both setters in order.
-- FACT: `packages/@keld/electron/src/app-surface.test.ts:103` records getPath's absence on the historical Pin above. #452 owns authenticated session facts and synchronous getters. `docs/specs/kel135-persistent-profile-identity.md:31` assigns persistent profile selection to the Host.
-- FACT: Current main exposes synchronous `getPath` at `packages/@keld/electron/src/app.ts:555@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`. It reads captured appData, userData and documents; other unprovided paths, including logs and sessionData, retain typed refusal at `packages/@keld/electron/src/app-session-facts.ts:159@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
-- FACT: The Host captures native paths for macOS at `crates/keld-core/src/app_session/launch_facts.rs:430@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`; the installed original-app schema adds them at line 499, while the schema-six local bundle leaves them absent at line 478.
-- FACT: Source tests cover captured values and partial absence at `packages/@keld/electron/src/launch-facts.test.ts:54@3ab1ec545d3b5cb31877ccd3f3ee3c99345f4c1d`.
+- FACT: #452 owns authenticated session facts and synchronous getters. `docs/specs/kel135-persistent-profile-identity.md:31` assigns persistent profile selection to the Host.
+- FACT: Current main exposes synchronous `getPath` at `packages/@keld/electron/src/app.ts:555`. It reads captured appData, userData and documents; other unprovided paths, including logs and sessionData, retain typed refusal at `packages/@keld/electron/src/app-session-facts.ts:163`.
+- FACT: The Host captures native paths for macOS at `crates/keld-core/src/app_session/launch_facts.rs:438`; the installed original-app schema adds them at line 505, while the schema-six local bundle leaves them absent at line 484.
+- FACT: Source tests cover captured values and partial absence at `packages/@keld/electron/src/launch-facts.test.ts:54`.
 - FACT: The current facade does not expose setPath or setAppLogsPath. Reuse the existing bounded getter and its typed absence; remaining facts, synchronous setter authority and native qualification stay open.
+- FACT: [Electron sessionData](https://github.com/electron/electron/blob/694f45852a0f1726cd23bfd379854de489cccb65/docs/api/app.md) “By default this points to `userData`.” Retrieved 2027-01-02.
 
 ## 3. Acceptance criteria
 
@@ -84,13 +85,15 @@ Support Zettlr's synchronous main-process data-directory and log-directory sette
 
 Read and update the same facade state synchronously. Never publish a partial update before the final inspection or authorized creation succeeds. A new Bun generation starts from its own admitted facts. Do not place path values in environment variables, manifests or engine profile keys. Keep the KEL-135 identity immutable across role restarts and window creation.
 
+A userData override does not move the Host store. Electron's default sessionData follows userData. Record this as a divergence too.
+
 ### D-2: Apply validation at the correct authority
 
 For ordinary directory overrides require the native absolute-path grammar, an existing directory and authorized metadata access. Do not stat arbitrary names through a privileged Host helper. For a denied probe, report an access failure without disclosing existence or implying the caller can create the directory.
 
 Separate location selection from authorization for subsequent reads and writes. Preserve symlink, reparse and containment policy at the owning filesystem boundary. A positive directory check does not bind future file operations safely. Use the existing principal's approved filesystem mechanism for any creation. Do not silently enable broader grants in Legacy or Strict.
 
-Synchrony is part of Electron compatibility. A Promise changes a same-turn Zettlr caller. If the profile lacks an admitted synchronous metadata or log-creation path, leave that operation unsupported for the profile. B-1 requires proof before enabling it. Do not add synchronous Host IPC or a nested event loop without a separately approved design.
+Synchrony is part of Electron compatibility. A Promise changes a same-turn Zettlr caller. If the profile lacks an admitted synchronous metadata or log-creation path, leave that operation unsupported for the profile. B-1 requires proof before enabling it. Do not add a new blocking Host operation or a nested event loop without a separately approved design.
 
 ### D-3: Keep native profile state and log behavior explicit
 
@@ -132,8 +135,8 @@ On macOS identified stores use the actual store identity and persisted marker, n
 ### E-1: Pinned source audit
 
 - **Run:** Inspect the pinned Electron API, setter implementation, Chromium PathService and Zettlr caller. Compare #452 facts and KEL-135 profile ownership.
-- **n:** One Electron release and its Chromium version, one Zettlr release, one KELD main revision.
-- **Environment:** GitHub connector, 2026-11-06. Source inspection only.
+- **n:** One Electron release and its Chromium version, one Zettlr release, one KELD revision.
+- **Environment:** GitHub connector, 2026-11-06. Source inspection only. KELD citations use the header Pin.
 - **Limits:** No Electron binary or KELD native behavior ran. Record both upstream measured behavior and the KELD requirement on each tested OS.
 
 ## 8. Review gates triggered
